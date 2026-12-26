@@ -39,7 +39,7 @@ export const configFile = Effect.gen(function* () {
   return (yield* variable("BERCAIL_CONFIG")) ?? `${xdg}/bercail/config.toml`;
 });
 
-// Show checks the whole name, even bytes after a newline. Keep Bash's first-line
+// Show and trust check the whole name, even bytes after a newline. Keep Bash's first-line
 // lookup for the trust key until the writers and readers can move together.
 export const mainCheckoutPaths = (root: string, nul: boolean) =>
   Effect.gen(function* () {

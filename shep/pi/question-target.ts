@@ -724,7 +724,7 @@ export function pushedPolicy(q: Question): { main: string; sha256: string } | { 
 }
 
 // Trust HASH as main checkout MAIN's policy file, as bercail policy trust records it
-// (policy_trust_hash in lib/policy.sh): the whole registry written to a private temp file,
+// (src/commands/policy.ts): the whole registry written to a private temp file,
 // then renamed over it. The registry is the one beside the ledger's state dir STATE
 // (<state>/bercail/shep), so a ledger elsewhere never trusts a policy here.
 export function writePolicyTrust(state: string, main: string, sha256: string) {

@@ -1,7 +1,8 @@
 // Repo policy, local overrides, trust and the guard decisions they produce.
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { expect, it, type TestContext, vi } from "vite-plus/test";
 import { shellChild } from "./shell_child.ts";
 
@@ -412,20 +413,22 @@ it("untrust refuses multiple trust objects without claiming the checkout was not
 });
 
 it.skipIf(process.platform !== "linux")(
-  "untrust never writes a state path Node decoded with replacement",
+  "trust and untrust never write a state path Node decoded with replacement",
   async (ctx) => {
     const { direct, run } = await fixture(ctx);
-    const trust = await direct(String.raw`declare REPO WT; init_repo
+    const trust = await direct(String.raw`declare REPO WT; commit_policy
     export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state-"$'\xff'
     other="$BATS_TEST_TMPDIR/state-"$'\xef\xbf\xbd'"/bercail"
     mkdir -p "$other"
     jq -n --arg m "$REPO" '{($m):{}}' >"$other/policy-trust.json"
     _sc_out="$other/policy-trust.json"`);
     const before = readFileSync(trust);
-    const result = await run('policy untrust "$REPO"');
-    expect(result.status).toBe(1);
-    expect(result.output).toContain("UTF-8");
-    expect(readFileSync(trust)).toEqual(before);
+    for (const verb of ["trust", "untrust"]) {
+      const result = await run(`policy ${verb} "$REPO"`);
+      expect(result.status).toBe(1);
+      expect(result.output).toContain("UTF-8");
+      expect(readFileSync(trust)).toEqual(before);
+    }
   },
 );
 
@@ -556,6 +559,135 @@ it("trust-pinned trusts the file only while its sha256 and its main checkout are
   await check('[[ "$(policy trust-pinned "$hash" "$REPO" "$WT")" == "trusted $WT/.bercail/policy.toml"* ]]');
   await check('[[ "$(field "$REPO" .trusted)" == true ]]');
 });
+
+it("trust-pinned from a worktree records the hash it checked, even if the file changes before the write, without jq", async (ctx) => {
+  const { direct, run, guards } = await fixture(ctx);
+  const [main, trust, hash] = (
+    await direct(String.raw`declare REPO WT; commit_policy
+    cd "$WT"
+    mkdir -p "$(dirname "$TRUST")"
+    mkfifo "$TRUST"
+    printf -v _sc_out '%s\n%s\n%s' "$REPO" "$TRUST" "$(sha256sum <.bercail/policy.toml | cut -d' ' -f1)"`)
+  ).split("\n");
+  const file = `${main}.feature/.bercail/policy.toml`;
+  writeFileSync(join(guards, "jq"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+  // The registry is read once the hash is checked. A pipe holds that read until the file is looser.
+  const edit = spawn("sh", [
+    "-c",
+    'exec 3>"$1"; echo "agent_may_release = true" >>"$2"; printf %s "$3" >&3',
+    "sh",
+    trust!,
+    file,
+    JSON.stringify({ [main!]: { sha256: "old", extra: 1 } }).replace(/}$/, ',"receipt":1.0}'),
+  ]);
+  const result = await run(`policy trust-pinned ${hash} "$REPO" "$WT"`).finally(() => edit.kill());
+  expect(result).toEqual({
+    status: 0,
+    output: [
+      `trusted ${file} for ${main} (sha256 ${hash!.slice(0, 12)})`,
+      "agents now: push ask, integrate direct, releases are the person's",
+      "An edit to the file goes back to asking until you trust it again.",
+    ].join("\n"),
+  });
+  expect(readFileSync(file, "utf8")).toContain("agent_may_release = true");
+  const text = readFileSync(trust!, "utf8");
+  expect(JSON.parse(text)).toEqual({
+    [main!]: { file, sha256: hash, trusted_at: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/) },
+    receipt: 1,
+  });
+  expect(text).toContain('"receipt": 1.0');
+  expect(statSync(trust!).mode & 0o777).toBe(0o600);
+});
+
+it("trust refuses a checkout whose name, or main checkout's name, loses a line break", async (ctx) => {
+  const { direct, run } = await fixture(ctx);
+  const trust = await direct(String.raw`cd "$BATS_TEST_TMPDIR"
+    for repo in twin $'twin\n' $'twin\nother' $'gone\nother' $'real\n'; do
+      git init -q "$repo"
+      git -C "$repo" commit -q --allow-empty -m init
+      write_policy "$repo"
+    done
+    git -C $'twin\nother' worktree add -q -b feature "$PWD/linked"
+    write_policy linked
+    ln -s $'real\n' link
+    mkdir -p "$(dirname "$TRUST")"
+    jq -n --arg m "$(pwd -P)/twin" '{($m):{sha256:"kept"}}' >"$TRUST"
+    _sc_out="$TRUST"`);
+  const before = readFileSync(trust);
+  for (const dir of ["$'twin\\n'", "$'twin\\nother'", "$'gone\\nother'", "linked", "link"]) {
+    expect(await run(`policy trust ${dir}`), dir).toEqual({
+      status: 1,
+      output: "bercail policy: ambiguous checkout path; use a name without line breaks",
+    });
+    expect(readFileSync(trust)).toEqual(before);
+  }
+});
+
+it("trust refuses a worktree when Git's listing gives untrust another key", async (ctx) => {
+  const { direct, run, guards } = await fixture(ctx);
+  const [git, wt, trust] = (
+    await direct(String.raw`declare REPO WT; commit_policy
+    printf -v _sc_out '%s\n%s\n%s' "$(command -v git)" "$WT" "$TRUST"`)
+  ).split("\n");
+  writeFileSync(
+    join(guards, "git"),
+    `#!/bin/sh\ncase "$*" in *"worktree list --porcelain") exit 1 ;; esac\nexec '${git}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  expect(await run('policy trust "$WT"')).toEqual({
+    status: 1,
+    output: `bercail policy: cannot determine the main checkout for ${wt}`,
+  });
+  expect(existsSync(trust!)).toBe(false);
+});
+
+it("a trust registry that is not one UTF-8 JSON object refuses a trust and keeps its bytes", async (ctx) => {
+  const { direct, run } = await fixture(ctx);
+  const [trust, hash] = (
+    await direct(String.raw`declare REPO WT; commit_policy
+    mkdir -p "$(dirname "$TRUST")"
+    printf -v _sc_out '%s\n%s' "$TRUST" "$(field "$REPO" .sha256)"`)
+  ).split("\n");
+  for (const bytes of ["{} {}", '{"a": ', "[]", "7", '{"\xff":{}}']) {
+    writeFileSync(trust!, bytes, "latin1");
+    for (const verb of ["trust", `trust-pinned ${hash} "$REPO"`]) {
+      const result = await run(`policy ${verb} "$REPO"`);
+      expect(result, `${verb} on ${bytes}`).toEqual({
+        status: 1,
+        output: `bercail policy: cannot read ${trust} as one UTF-8 JSON object; nothing changed`,
+      });
+      expect(readFileSync(trust!, "latin1")).toBe(bytes);
+      expect(readdirSync(dirname(trust!))).toEqual(["policy-trust.json"]);
+    }
+  }
+});
+
+it.skipIf(process.getuid?.() === 0)(
+  "trust grants nothing when it cannot read the policy or the registry, or replace the registry",
+  async (ctx) => {
+    const { direct, run } = await fixture(ctx);
+    const [trust, policy] = (
+      await direct(String.raw`declare REPO WT; commit_policy
+      mkdir -p "$(dirname "$TRUST")"
+      echo '{"/other":{"sha256":"kept"}}' >"$TRUST"
+      printf -v _sc_out '%s\n%s' "$TRUST" "$REPO/.bercail/policy.toml"`)
+    ).split("\n");
+    const before = readFileSync(trust!);
+    for (const [path, mode, usual, said] of [
+      [policy!, 0o000, 0o644, `cannot read ${policy}: Permission denied; nothing trusted`],
+      [trust!, 0o000, 0o600, `cannot read ${trust}: `],
+      [dirname(trust!), 0o500, 0o700, `cannot replace ${trust}: `],
+    ] as const) {
+      chmodSync(path, mode);
+      const result = await run('policy trust "$REPO"');
+      chmodSync(path, usual);
+      expect(result.status, path).toBe(1);
+      expect(result.output).toContain(said);
+      expect(result.output).not.toContain("agents now");
+      expect(readFileSync(trust!)).toEqual(before);
+    }
+  },
+);
 
 it('config.toml [policy."<main checkout>"] overrides without trust', async (ctx) => {
   const { direct, check, localOut } = await fixture(ctx);

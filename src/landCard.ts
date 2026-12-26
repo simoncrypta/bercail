@@ -599,7 +599,7 @@ const releaseTag = (chain: Chain, wt: string, bin: string, main: string, url: st
     chain.tagged = tag;
   });
 
-// policy_trust_hash: MAIN's policy file FILE trusted at HASH, written whole into
+// As bercail policy trust writes it: MAIN's policy file FILE trusted at HASH, written whole into
 // the trust registry (a temp file beside it, then a rename). Its errors in the log.
 const trustHash = (chain: Chain, main: string, file: string, hash: string) =>
   Effect.gen(function* () {
@@ -1473,7 +1473,7 @@ const runChain = (chain: Chain, dir: string) =>
         stdoutEncoding: "latin1",
       });
       const landed = blob.exitCode === 0 ? sha256(Buffer.from(blob.stdout, "latin1")) : "";
-      // policy_trust_hash "$(git_backend_main …)" "$(git_backend_main …)/$POLICY_FILE": read twice, for the trust only.
+      // The main checkout is read twice, for the trust only.
       const trusted = Effect.gen(function* () {
         const repo = (yield* mainCheckout(main)) ?? "";
         return yield* trustHash(chain, repo, `${(yield* mainCheckout(main)) ?? ""}/${POLICY_FILE}`, trust);

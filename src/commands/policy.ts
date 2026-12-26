@@ -1,10 +1,11 @@
 import { Buffer, isUtf8 } from "node:buffer";
 import { dirname } from "node:path";
+import type { Schema } from "effect";
 import { Console, Effect, FileSystem } from "effect";
 import { Argument, Command } from "effect/cli";
 import { childEnv, git, gitOut, heedSigint } from "../git.ts";
 import { compact, isJsonObject, pretty, savedJson } from "../json.ts";
-import { writeWhole } from "../notify/inbox.ts";
+import { isoNow, writeWhole } from "../notify/inbox.ts";
 import { Proc } from "../platform/capabilities.ts";
 import type { PolicyJson } from "../policy.ts";
 import {
@@ -23,8 +24,8 @@ const ruleLines = (rules: string) => {
   return text === "" ? [] : text.split("\n").map((line) => `  ${line}`);
 };
 
-// The handoff quotes the brief. The guard gives the prompt to each desk.
-const agentText = ({ repo, file, trusted, policy: p }: PolicyJson) => {
+// What the handoff quotes and trust prints.
+const briefOf = ({ policy: p }: PolicyJson) => {
   let brief = `push ${String(p.push)}`;
   if (p.integrate) {
     brief += `, integrate ${String(p.integrate)}`;
@@ -32,8 +33,12 @@ const agentText = ({ repo, file, trusted, policy: p }: PolicyJson) => {
   if (p.integrate === "pr" && p.pr_draft) {
     brief += " (draft PRs)";
   }
-  brief += p.agent_may_release ? ", agents may release" : ", releases are the person's";
+  return brief + (p.agent_may_release ? ", agents may release" : ", releases are the person's");
+};
 
+// The guard gives the prompt to each desk.
+const agentText = (read: PolicyJson) => {
+  const { repo, file, trusted, policy: p } = read;
   const lines = [`Git policy for ${repo} (\`bercail policy show\` prints it):`];
   if (file && !trusted) {
     lines.push(
@@ -76,7 +81,7 @@ const agentText = ({ repo, file, trusted, policy: p }: PolicyJson) => {
     "Commit, push, open a PR, or release only when the person or your job asks for it; this policy says how. The guard checks recognized git, gt, gh, origin, and entire commands: force-push flags, + refspecs, --mirror, deleting main, --no-verify, PR merges (gh pr merge, gt merge, gh api writes to /pulls/N/merge), trail approvals (entire trail approve), and trail merges (entire trail merge) are blocked regardless of policy; Shep alone may merge a trail, and the guard asks the person first. Shep may force push in two shapes only, each on a guard card: a restack a desk prepared, git -C <worktree> push --force-with-lease=refs/heads/<branch>:<old head> <remote> <new head>:refs/heads/<branch>; and a delete of landed CI refs, as a ready land event writes it (one ref runs with no card where shep_may_run lists land ref delete).",
     "The guard is a seatbelt, not a sandbox. Commands launched inside another program (python -c, a script file) are not seen; the same rules still apply.",
   );
-  return { brief, prompt: lines.join("\n") };
+  return { brief: briefOf(read), prompt: lines.join("\n") };
 };
 
 const table = ({ repo, root, file, trusted, policy: p, sources }: PolicyJson) => {
@@ -237,43 +242,123 @@ const preview = Command.make("preview", { words: Argument.String("word").pipe(Ar
   }).pipe(Effect.scoped),
 );
 
-const untrust = Command.make("untrust", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+// The key bercail has always written, from Bash's $(pwd -P): no trailing LFs.
+const chomp = (path: string) => path.replace(/\n+$/, "");
+
+// Where trust and untrust write. Both take the key from here: under another one, an
+// untrust would leave the grant in place.
+const trustPlace = (dir: string, mode: "trust" | "untrust") =>
   Effect.gen(function* () {
-    const checkout = yield* policyCheckout(words[0] || ".", "untrust");
+    const checkout = yield* policyCheckout(dir, mode);
     if ("error" in checkout) {
       yield* Console.error(checkout.error);
       return yield* new Failed();
     }
-    // The Bash writer captures $(git_backend_main ...), stripping trailing LFs after pwd -P.
-    const main = checkout.main.replace(/\n+$/, "");
-    const file = yield* policyTrustFile;
-    if (file.includes("\uFFFD")) {
+    const registry = yield* policyTrustFile;
+    if (registry.includes("\uFFFD")) {
       return yield* refuse("ambiguous state path; use a UTF-8 name without U+FFFD");
     }
-    const trust = yield* regularText(file);
-    const absent = Console.log(`${main} was not trusted`);
-    if (!trust || "error" in trust) {
-      return yield* absent;
-    }
-    // Never rewrite another checkout's key with replacement characters, or treat a stream as absent.
-    const invalid = refuse(`cannot read ${file} as one UTF-8 JSON object; nothing changed`);
-    if (!isUtf8(trust.bytes)) {
-      return yield* invalid;
-    }
-    const text = Buffer.from(trust.bytes).toString();
-    const all = yield* savedJson(text, "preserve");
-    if (all === undefined && !/^\uFEFF?[ \n\r\t]*$/.test(text)) {
-      return yield* invalid;
-    }
+    return { root: chomp(checkout.root), main: chomp(checkout.main), registry };
+  });
+
+const notOneObject = (registry: string) => refuse(`cannot read ${registry} as one UTF-8 JSON object; nothing changed`);
+
+// The registry's JSON, or none for blank text. Invalid UTF-8 would rewrite another
+// checkout's key, and a stream is not an absent entry.
+const registryJson = (registry: string, bytes: Uint8Array) =>
+  Effect.gen(function* () {
+    const text = Buffer.from(bytes).toString();
+    const all = isUtf8(bytes) ? yield* savedJson(text, "preserve") : undefined;
+    return all === undefined && !/^\uFEFF?[ \n\r\t]*$/.test(text) ? yield* notOneObject(registry) : all;
+  });
+
+const replaceRegistry = (registry: string, all: object) =>
+  writeWhole(dirname(registry), "policy-trust.json.", registry, `${pretty(all)}\n`).pipe(
+    Effect.catch((error) => refuse(`cannot replace ${registry}: ${error.message}`)),
+  );
+
+const untrust = Command.make("untrust", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+  Effect.gen(function* () {
+    const { main, registry } = yield* trustPlace(words[0] || ".", "untrust");
+    const saved = yield* regularText(registry);
+    const all = saved && "bytes" in saved ? yield* registryJson(registry, saved.bytes) : undefined;
     if (!isJsonObject(all) || !Object.hasOwn(all, main)) {
-      return yield* absent;
+      return yield* Console.log(`${main} was not trusted`);
     }
     const { [main]: _, ...next } = all;
-    yield* writeWhole(dirname(file), "policy-trust.json.", file, `${pretty(next)}\n`).pipe(
-      Effect.catch((error) => refuse(`cannot replace ${file}: ${error.message}`)),
-    );
+    yield* replaceRegistry(registry, next);
     yield* Console.log(`untrusted ${main}: the guard asks again`);
   }),
 );
 
-export const policyCommand = Command.make("policy").pipe(Command.withSubcommands([show, preview, untrust]));
+// Trust DIR's policy file; with a pin, only while its sha256 and the main checkout its
+// trust is kept under are still those. One read of the file gives the hash that is
+// checked and recorded.
+const grant = (dir: string, pin?: { readonly hash: string; readonly main: string }) =>
+  Effect.gen(function* () {
+    const { root, main, registry } = yield* trustPlace(dir, "trust");
+    const file = `${root}/${POLICY_FILE}`;
+    const read = yield* regularText(file);
+    if (!read) {
+      return yield* refuse(`${file} does not exist; nothing to trust`);
+    }
+    if ("error" in read) {
+      return yield* refuse(`cannot read ${file}: ${read.error}; nothing trusted`);
+    }
+    const hash = policyHash(read.bytes);
+    if (pin && pin.hash !== hash) {
+      return yield* refuse(
+        `${file} is sha256 ${hash.slice(0, 12)} now, not the ${pin.hash.slice(0, 12)} its card showed; nothing trusted`,
+      );
+    }
+    if (pin && pin.main !== main) {
+      return yield* refuse(`${dir} is a checkout of ${main} now, not the ${pin.main} its card showed; nothing trusted`);
+    }
+    const fs = yield* FileSystem.FileSystem;
+    // Only a missing registry is an empty one: any other failed read would drop its entries.
+    const saved = yield* fs
+      .readFile(registry)
+      .pipe(
+        Effect.catch((error) =>
+          error.reason._tag === "NotFound"
+            ? Effect.succeed(new Uint8Array())
+            : refuse(`cannot read ${registry}: ${error.message}; nothing trusted`),
+        ),
+      );
+    const all = (yield* registryJson(registry, saved)) ?? {};
+    if (!isJsonObject(all)) {
+      return yield* notOneObject(registry);
+    }
+    yield* fs
+      .makeDirectory(dirname(registry), { recursive: true })
+      .pipe(Effect.catch((error) => refuse(`cannot replace ${registry}: ${error.message}`)));
+    const entries: Readonly<Record<string, Schema.Json>> = all;
+    yield* replaceRegistry(registry, { ...entries, [main]: { file, sha256: hash, trusted_at: yield* isoNow } });
+    yield* Console.log(`trusted ${file} for ${main} (sha256 ${hash.slice(0, 12)})`);
+    const now = yield* policyJson(dir);
+    yield* Console.log(`agents now: ${"json" in now ? briefOf(now.json) : ""}`);
+    yield* Console.log("An edit to the file goes back to asking until you trust it again.");
+  });
+
+const trust = Command.make("trust", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+  grant(words[0] || "."),
+);
+
+// A guard card's worker's trust, of the file and main checkout the card showed. Its own
+// verb, so an older bercail refuses it rather than trust whatever the repo holds by then.
+const trustPinned = Command.make(
+  "trust-pinned",
+  { words: Argument.String("word").pipe(Argument.variadic()) },
+  ({ words }) =>
+    Effect.gen(function* () {
+      const [hash = "", main = "", dir = ""] = words;
+      if (words.length !== 3 || !/^[0-9a-f]{64}$/.test(hash) || !main.startsWith("/")) {
+        return yield* usage("bercail policy: usage: bercail policy trust-pinned SHA256 MAIN_CHECKOUT REPO");
+      }
+      yield* grant(dir || ".", { hash, main });
+    }),
+);
+
+export const policyCommand = Command.make("policy").pipe(
+  Command.withSubcommands([show, preview, untrust, trust, trustPinned]),
+);

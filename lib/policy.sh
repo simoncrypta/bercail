@@ -172,66 +172,16 @@ policy_json() {
       }'
 }
 
-# Trust HASH as main checkout MAIN's policy FILE: what bercail policy trust records,
-# and what a land card's pick records for the policy file its change lands.
-policy_trust_hash() {
-  local main="$1" file="$2" hash="$3" trust tmp
-  trust="$(policy_trust_file)"
-  mkdir -p "$(dirname "$trust")"
-  [[ -s "$trust" ]] || printf '{}\n' >"$trust"
-  tmp="$(mktemp "$trust.XXXXXX")"
-  jq --arg m "$main" --arg f "$file" --arg h "$hash" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '.[$m] = {file: $f, sha256: $h, trusted_at: $at}' "$trust" >"$tmp" && mv "$tmp" "$trust"
-}
-
-# Trust DIR's policy file; with EXPECT and MAIN, only while its sha256 and the main
-# checkout its trust is kept under are still those.
-_policy_trust_apply() {
-  local dir="$1" expect="$2" expect_main="$3" out file main hash
-  out="$(policy_json "$dir" 2>/dev/null)" || { _policy_err "$dir is not a git checkout"; return 1; }
-  file="$(jq -r .file <<<"$out")"
-  main="$(jq -r .repo <<<"$out")"
-  hash="$(jq -r .sha256 <<<"$out")"
-  [[ -n "$file" ]] || { _policy_err "$(jq -r .root <<<"$out")/$POLICY_FILE does not exist; nothing to trust"; return 1; }
-  [[ -z "$expect" || "$expect" == "$hash" ]] || {
-    _policy_err "$file is sha256 ${hash:0:12} now, not the ${expect:0:12} its card showed; nothing trusted"
-    return 1
-  }
-  [[ -z "$expect_main" || "$expect_main" == "$main" ]] || {
-    _policy_err "$dir is a checkout of $main now, not the $expect_main its card showed; nothing trusted"
-    return 1
-  }
-  policy_trust_hash "$main" "$file" "$hash"
-  printf 'trusted %s for %s (sha256 %s)\n' "$file" "$main" "${hash:0:12}"
-  printf 'agents now: %s\n' "$(policy_json "$dir" 2>/dev/null | jq -r .brief)"
-  printf 'An edit to the file goes back to asking until you trust it again.\n'
-}
-
-_policy_trust() {
-  _policy_trust_apply "${1:-.}" "" ""
-}
-
-# bercail policy trust-pinned SHA256 MAIN REPO: a guard card's worker's trust, of
-# the file and main checkout the card showed. Its own verb, so an older bercail
-# refuses it rather than trust whatever the repo holds by then.
-_policy_trust_pinned() {
-  [[ $# -eq 3 && "$1" =~ ^[0-9a-f]{64}$ && "$2" == /* ]] \
-    || usage "bercail policy: usage: bercail policy trust-pinned SHA256 MAIN_CHECKOUT REPO"
-  _policy_trust_apply "$3" "$1" "$2"
-}
-
 cmd_policy() {
   local sub="${1:-show}"
   shift || true
   case "$sub" in
     # Keep dispatch with the libs: an update can replace them before the launcher.
-    show | preview | untrust) run_compiled policy "$sub" "$@" ;;
+    show | preview | untrust | trust | trust-pinned) run_compiled policy "$sub" "$@" ;;
     init)
       # shellcheck source=lib/policy-init.sh
       source "$(dirname "${BASH_SOURCE[0]}")/policy-init.sh"
       _policy_init "$@" ;;
-    trust) _policy_trust "$@" ;;
-    trust-pinned) _policy_trust_pinned "$@" ;;
     *) usage "bercail policy: usage: bercail policy show [--json] [repo] | preview [repo] | trust [repo] | untrust [repo] | init --repo DIR --profile guarded|branch-pr|branch-trail --backend gh|entire [--verify NAME] [--write]" ;;
   esac
 }

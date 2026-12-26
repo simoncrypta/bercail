@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { Effect, FileSystem } from "effect";
 import { deskSecretFile, secretProblem } from "./deskSecret.ts";
-import { gitOut } from "./git.ts";
+import { git } from "./git.ts";
 import { Paths } from "./platform/capabilities.ts";
 import { isJsonObject, jsonOf } from "./json.ts";
 import { json } from "./platform/config.ts";
@@ -259,7 +259,7 @@ export const policyTrust = (main: string) =>
     return entry === undefined || isJsonObject(entry) ? { entry } : { code: 5 };
   });
 
-export const policyCheckout = (dir: string, mode?: "show" | "preview" | "untrust") =>
+export const policyCheckout = (dir: string, mode?: "show" | "preview" | "untrust" | "trust") =>
   Effect.gen(function* () {
     // Node replaces invalid bytes in argv and Git output with U+FFFD, possibly naming another checkout.
     const ambiguous = (path: string) => mode !== undefined && path.includes("\uFFFD");
@@ -267,21 +267,38 @@ export const policyCheckout = (dir: string, mode?: "show" | "preview" | "untrust
     if (ambiguous(dir)) {
       return badPath;
     }
-    const top = yield* gitOut(["-C", dir, "rev-parse", "--show-toplevel"], { quiet: true });
-    if (ambiguous(top.out)) {
+    const top = yield* git(["-C", dir, "rev-parse", "--show-toplevel"], { quiet: true });
+    const named = top.stdout.replaceAll("\0", "").replace(/\n+$/, "");
+    if (ambiguous(named)) {
       return badPath;
     }
-    if (!top.ok) {
+    if (top.exitCode !== 0) {
       return { error: `bercail policy: ${dir} is not a git checkout` };
     }
-    const root = yield* physical(top.out);
+    // Where a line break was cut from a name, what is left can be another repo: grant it nothing.
+    const brokenName = { error: "bercail policy: ambiguous checkout path; use a name without line breaks" };
+    if (mode === "trust" && top.stdout.endsWith("\n\n")) {
+      return brokenName;
+    }
+    const root = yield* physical(named);
+    const unknownMain = { error: `bercail policy: cannot determine the main checkout for ${root}` };
     const checkout = yield* mainCheckoutPaths(root, mode === "show");
     if (mode === "show" && !checkout.listed) {
-      return { error: `bercail policy: cannot determine the main checkout for ${root}` };
+      return unknownMain;
     }
     const main = checkout.main ?? root;
     if (ambiguous(checkout.listed) || ambiguous(main)) {
       return badPath;
+    }
+    if (mode === "trust") {
+      // The key is the one untrust finds. The whole name only says whether to use it.
+      const whole = yield* mainCheckoutPaths(root, true);
+      if (/\n/.test(whole.listed + main)) {
+        return brokenName;
+      }
+      if (!whole.listed || whole.main !== checkout.main) {
+        return unknownMain;
+      }
     }
     return { root, main };
   });

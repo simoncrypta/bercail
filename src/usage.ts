@@ -50,9 +50,10 @@ const presenter: CliOutput.Presenter = {
 };
 
 const parserArgs = (args: ReadonlyArray<string>) => {
-  // Pass even --version literally. Preview and untrust take the first word as a directory.
-  if (args[0] === "policy" && (args[1] === "show" || args[1] === "preview" || args[1] === "untrust")) {
-    return ["policy", args[1], "--", ...args.slice(2)];
+  // Pass even --version literally. All but show take a word in its place, a directory or a pin.
+  const verb = args[1] ?? "";
+  if (args[0] === "policy" && ["show", "preview", "untrust", "trust", "trust-pinned"].includes(verb)) {
+    return ["policy", verb, "--", ...args.slice(2)];
   }
   // The guard takes one literal word after --reason, even "--version". Join
   // it only for Effect; desk answer checks the original argv from Stdio.
