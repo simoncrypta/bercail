@@ -1,7 +1,0 @@
-{
-  "schema": 1,
-  "tool": "bgrep",
-  "version": "0.1.7",
-  "published_at": "2026-12-11T05:09:05Z",
-  "notes": "- Fixed a Windows crash (`std.text.push_byte`, exit 101) on Unicode paths, `--path-separator` rewrites, non-ASCII `-E` values and ignore rules.\n- `-z` uses slice-by-8 CRC32, 4-byte refills and fused inflate for gzip (up to 1.4× faster than `rg -z`)."
-}

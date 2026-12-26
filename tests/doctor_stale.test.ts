@@ -112,7 +112,7 @@ it("doctor exits zero on a complete deployed install with no recorded source", (
   rmSync(source);
   expect(statSync(join(share, "libexec/bercail.mjs")).isFile()).toBe(true);
   expect(readFileSync(join(home, "mise.argv"), "utf8")).toMatch(
-    /^use -g http:bgrep\[.*,checksum=sha256:.*\]@0\.1\.7\n*$/s,
+    /^use -g http:bgrep\[.*,checksum=sha256:.*\]@0\.1\.9\n*$/s,
   );
   const { status, output } = run([...isolated, join(home, ".local/bin/bercail"), "doctor"]);
   expect(status, output).toBe(0);

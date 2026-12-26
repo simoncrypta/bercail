@@ -396,17 +396,17 @@ it("a Herdr release is dated by latest.json's Last-Modified", async (ctx) => {
   );
 });
 
-it("a Blood release comes from its latest.json, with its date and notes", async (ctx) => {
+it("a Blood release comes from its stable channel, with its date and changelog", async (ctx) => {
   const { check, direct } = await fixture(ctx);
-  await direct(String.raw`manifest "$(entry bgrep blood:bgrep 0.1.6)"
-    # 0.1.7 came out 2026-12-11T05:09:05Z.
-    DEPS_TEST_NOW="$(date -u -d 2026-12-12T12:00:00Z +%s)" track check`);
+  await direct(String.raw`manifest "$(entry bgrep blood:bgrep 0.1.7)"
+    # 0.1.9 came out 2026-12-16T03:32:02Z.
+    DEPS_TEST_NOW="$(date -u -d 2026-12-17T12:00:00Z +%s)" track check`);
   await check('[[ "$rc" -eq 0 ]] || fail "rc $rc: $out"');
   await direct(String.raw`declare create
     create="$(gh_calls "issue create")"`);
-  await check('[[ "$(arg "$create" --title)" == "deps: bgrep 0.1.7" ]] || fail "title: $create"');
-  await check(String.raw`[[ "$(arg "$create" --body)" == *"released 2026-12-11."*"https://blood-lang.org/changelog#bgrep"*"> - Fixed a Windows crash"* ]] \
-      || fail "date, link and notes: $create"`);
+  await check('[[ "$(arg "$create" --title)" == "deps: bgrep 0.1.9" ]] || fail "title: $create"');
+  await check(String.raw`[[ "$(arg "$create" --body)" == *"released 2026-12-16."*"https://github.com/anomalyco/blood/blob/production/apps/bgrep/CHANGELOG.md"* ]] \
+      || fail "date and link: $create"`);
 });
 
 it("GNU Bash is its newest release and official patch, dated by the patch", async (ctx) => {

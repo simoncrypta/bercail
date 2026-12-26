@@ -1,0 +1,7 @@
+{
+  "app": "bgrep",
+  "artifact": "cli",
+  "channel": "stable",
+  "published_at": "2026-12-16T03:32:02Z",
+  "release": { "version": "0.1.9" }
+}

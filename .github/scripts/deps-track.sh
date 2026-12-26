@@ -77,10 +77,11 @@ lookup_herdr() {
   jq --arg date "$date" '{tag: .version, published: $date, url: "https://herdr.dev/changelog", notes: .notes}' <<<"$body"
 }
 
-# Blood's tools publish latest.json beside each release, with its date and notes.
+# Blood's tools are apps on Anomaly's release service, whose stable channel
+# names the newest release and its date. Its notes are in the tool's changelog.
 lookup_blood() {
-  fetch "https://blood-lang.org/releases/$1/latest.json" | jq --arg tool "$1" \
-    '{tag: .version, published: .published_at, url: "https://blood-lang.org/changelog#\($tool)", notes: .notes}'
+  fetch "https://anoma.ly/release/$1/cli/stable.json" | jq --arg tool "$1" \
+    '{tag: .release.version, published: .published_at, url: "https://github.com/anomalyco/blood/blob/production/apps/\($tool)/CHANGELOG.md"}'
 }
 
 # The names an Apache index at URL $1 links to, one a line.

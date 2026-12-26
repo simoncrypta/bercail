@@ -250,7 +250,7 @@ it("install_dependencies installs with bash when the compiled bercail does not r
 it("ensure_bgrep installs the build lib/deps.json pins for this CPU with mise", async () => {
   const { direct, check } = await fixture();
   await direct("declare machine asset");
-  for (const machine of ["x86_64:linux-x86_64-baseline", "aarch64:linux-arm64"]) {
+  for (const machine of ["x86_64:linux-x64-baseline", "aarch64:linux-arm64"]) {
     await direct(
       `machine=$1
       asset="\${machine#*:}"
@@ -260,7 +260,7 @@ it("ensure_bgrep installs the build lib/deps.json pins for this CPU with mise", 
     );
     await check('assert_eq 0 "$rc" "ensure_bgrep ($asset)"');
     await check(
-      String.raw`[[ "$(cat "$out/mise.log")" =~ ^mise\ use\ -g\ http:bgrep\[url=https://blood-lang\.org/releases/bgrep/v0\.1\.7/bgrep-0\.1\.7-$asset\.tar\.gz,checksum=sha256:[0-9a-f]{64}\]@0\.1\.7$ ]] || fail "$asset: $(cat "$out/mise.log")"`,
+      String.raw`[[ "$(cat "$out/mise.log")" =~ ^mise\ use\ -g\ http:bgrep\[url=https://anoma\.ly/release/bgrep/files/[0-9a-f]{64}/bgrep-0\.1\.9-$asset\.tar\.gz,checksum=sha256:[0-9a-f]{64}\]@0\.1\.9$ ]] || fail "$asset: $(cat "$out/mise.log")"`,
     );
   }
 });

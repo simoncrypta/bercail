@@ -120,7 +120,7 @@ it.effect("on Windows installs MinGit, git-wt and bgrep with mise and Herdr with
         "use",
         "-g",
         expect.stringMatching(
-          /^http:bgrep\[url=\S+\/bgrep-0\.1\.7-windows-x86_64\.zip,checksum=sha256:[0-9a-f]{64}\]@0\.1\.7$/,
+          /^http:bgrep\[url=\S+\/bgrep-0\.1\.9-windows-x64\.zip,checksum=sha256:[0-9a-f]{64}\]@0\.1\.9$/,
         ),
       ],
       ["mise", "use", "-g", "github:git-for-windows/git[asset_pattern=MinGit-*-64-bit.zip,bin_path=cmd]"],
@@ -142,10 +142,10 @@ it.effect("installs bgrep's build for this CPU, pinned by its checksum, and repo
   return Effect.gen(function* () {
     const spec = (asset: string) =>
       new RegExp(
-        `^http:bgrep\\[url=https://blood-lang\\.org/releases/bgrep/v0\\.1\\.7/bgrep-0\\.1\\.7-${asset},checksum=sha256:[0-9a-f]{64}\\]@0\\.1\\.7$`,
+        `^http:bgrep\\[url=https://anoma\\.ly/release/bgrep/files/([0-9a-f]{64})/bgrep-0\\.1\\.9-${asset},checksum=sha256:\\1\\]@0\\.1\\.9$`,
       );
     expect(yield* installed("linux-x64")).toEqual([
-      ["mise", "use", "-g", expect.stringMatching(spec("linux-x86_64-baseline\\.tar\\.gz"))],
+      ["mise", "use", "-g", expect.stringMatching(spec("linux-x64-baseline\\.tar\\.gz"))],
     ]);
     expect(yield* installed("linux-arm64")).toEqual([
       ["mise", "use", "-g", expect.stringMatching(spec("linux-arm64\\.tar\\.gz"))],

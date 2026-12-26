@@ -192,19 +192,19 @@
     "source": "blood:bgrep",
     "min": null,
     "why": null,
-    "known": "0.1.7",
+    "known": "0.1.9",
     "pinned_in": ["lib/deps.json:http:bgrep["],
-    "notes": "Blood's ripgrep-compatible search, which desks run in place of rg (bstack/pi/instructions.md), with rg as their fallback. bercail install pins each build below by the sha256 in the release's SHA256SUMS.txt (https://blood-lang.org/releases/bgrep/v<version>/SHA256SUMS.txt): a bump changes each URL, @version and checksum together. Linux x64 takes the baseline build, which runs without AVX2. It has no build for Intel macOS or musl.",
+    "notes": "Blood's ripgrep-compatible search, which desks run in place of rg (bstack/pi/instructions.md), with rg as their fallback. When bumping, take each URL and SHA-256 from .release.targets in https://anoma.ly/release/bgrep/cli/stable.json and change @version with them. Linux x64 takes the baseline build, which runs without AVX2. Blood lists Windows x64 as x86-64-v3 (AVX2), Windows 10 or newer (https://github.com/anomalyco/blood/blob/production/docs/releasing.md#release-a-tool). It has no build for Intel macOS or musl.",
     "install": {
       "linux": {
-        "x64": "http:bgrep[url=https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-linux-x86_64-baseline.tar.gz,checksum=sha256:a90b04b757c5e06066c7af1ce5783b796010681f3ec817fd2c4b42e4e2b57d59]@0.1.7",
-        "arm64": "http:bgrep[url=https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-linux-arm64.tar.gz,checksum=sha256:43a42d64d1d865c31e8c68d7f28cbd7e5e68468a47aa822eaf2ba8f5c8079907]@0.1.7"
+        "x64": "http:bgrep[url=https://anoma.ly/release/bgrep/files/5978cab207bc2549862cc77b6cad35e3d65152338894b054bedbbc08f52f4802/bgrep-0.1.9-linux-x64-baseline.tar.gz,checksum=sha256:5978cab207bc2549862cc77b6cad35e3d65152338894b054bedbbc08f52f4802]@0.1.9",
+        "arm64": "http:bgrep[url=https://anoma.ly/release/bgrep/files/ed2705dd278fcbf027e82de9860c0a25935fba0586cabb504ddf240d2f95bea4/bgrep-0.1.9-linux-arm64.tar.gz,checksum=sha256:ed2705dd278fcbf027e82de9860c0a25935fba0586cabb504ddf240d2f95bea4]@0.1.9"
       },
       "macos": {
-        "arm64": "http:bgrep[url=https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-macos-arm64.tar.gz,checksum=sha256:703ec8375514d3df9766e55b6d1fb4808be2fe4a436f2adfa0be6fab77621880]@0.1.7"
+        "arm64": "http:bgrep[url=https://anoma.ly/release/bgrep/files/dee688d0274f37107aac96eafc5f37cba7df2dbac00aa06e11bc685c518c37d1/bgrep-0.1.9-macos-arm64.tar.gz,checksum=sha256:dee688d0274f37107aac96eafc5f37cba7df2dbac00aa06e11bc685c518c37d1]@0.1.9"
       },
       "windows": {
-        "x64": "http:bgrep[url=https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-windows-x86_64.zip,checksum=sha256:3b605dbf4b978b3103d4e05b08bbd99ee5a716c74cdace4392500c1c24a27502]@0.1.7"
+        "x64": "http:bgrep[url=https://anoma.ly/release/bgrep/files/29273ae076bcbbf5a9d82dd2301fdd87c18a39e2429a71e727b3a8647c03f4d2/bgrep-0.1.9-windows-x64.zip,checksum=sha256:29273ae076bcbbf5a9d82dd2301fdd87c18a39e2429a71e727b3a8647c03f4d2]@0.1.9"
       }
     }
   },
