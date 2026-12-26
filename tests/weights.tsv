@@ -141,7 +141,8 @@ tests/routine_loop.bats	68.424
 tests/routine_mistakes.bats	1.176
 tests/routine_mistakes.test.ts	5.599
 tests/routine_night.bats	100.292
-tests/routine_rules.bats	47.580
+tests/routine_rules.bats	9.815
+tests/routine_rules.test.ts	17.418
 tests/routines.test.ts	0.482
 tests/run.bats	59.248
 tests/sandbox.test.ts	0.871

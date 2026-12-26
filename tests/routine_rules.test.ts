@@ -2,7 +2,8 @@
 // which it finds past or ended by a later rule, and which it leaves. The rest
 // of the routine is in routine_rules.bats. A stand-in for hc and for the
 // clock; the real query, runner and question CLI, in a scratch HOME.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
 import { isolate, ROOT } from "./shell.ts";
@@ -23,44 +24,247 @@ const UNTIL_23_OVER =
   "2026-12-20 [all] Claude usage has reset (Simon, 2026-12-20): the until-2026-12-23 'Claude only for Shep' limit is over, so Claude models (Fable judges included) may run again. Default routing still holds: desks on GPT Astra unless Simon names a model.";
 
 const endedBy = (rule: string) => `A later rule of the same or wider scope says it is over: ${rule}`;
+const DAY = 1795478400; // 2026-11-24 00:00 UTC
 
 function rules(ctx: TestContext) {
-  const { home, env, stub, run, need, needCompiled } = isolate();
+  const { dir, home, env, stub, run, need, needCompiled } = isolate();
   need(ctx, "jq", "flock", "sha256sum");
   needCompiled(ctx);
   const state = join(home, ".local/state/bercail/shep");
   const config = join(home, ".config/bercail");
-  for (const path of [state, config]) mkdirSync(path, { recursive: true });
-  writeFileSync(join(config, "config.toml"), '[routine.rules]\nrun = "rules"\nat = "12:30"\n');
-  stub("hc", `[ "$*" = "ls --json" ] || exit 2\necho '{"terminals":[]}'`);
-  env.HC_BIN = "hc";
-  env.BERCAIL_ROOT = ROOT;
-
-  const at = (now: string, list: string[]) => {
-    stub("date", `[ "$1" = "+%s" ] && echo ${Date.parse(`${now}Z`) / 1000} || exec /bin/date "$@"`);
-    writeFileSync(join(state, "preferences.md"), list.map((rule) => `- ${rule}\n`).join(""));
+  const prefs = join(state, "preferences.md");
+  const desks = join(dir, "desks");
+  for (const path of [state, config, join(state, "inbox")]) mkdirSync(path, { recursive: true });
+  writeFileSync(join(config, "config.toml"), '[routine.rules]\nrun = "rules"\nat = "07:45"\n');
+  // hc: ls --json, and nothing else, lists the addresses in $HC_DESKS, one a
+  // line. $HC_FAIL: it fails, or as "shape" prints something else.
+  stub(
+    "hc",
+    `[ "$*" = "ls --json" ] || exit 2
+case "\${HC_FAIL:-}" in
+  "") jq -Rn '{terminals: [inputs | {address: ., state: "live"}]}' "$HC_DESKS" ;;
+  shape) echo '[]' ;;
+  *) exit 1 ;;
+esac`,
+  );
+  writeFileSync(desks, "");
+  env.HC_BIN = join(dir, "bin/hc");
+  env.HC_DESKS = desks;
+  // clock EPOCH: date +%s says EPOCH from now on.
+  const clock = (epoch: number) => {
+    stub("date", `[ "$1" = "+%s" ] && echo ${epoch} || exec /bin/date "$@"`);
   };
-  const checked = (argv: string[]) => {
-    const { status, output } = run(argv, { cwd: home });
+  clock(DAY + 36000);
+  // rule LINE: a standing rule, "DATE [SCOPE] RULE", as bercail shep remember writes it.
+  const rule = (line: string) => {
+    if (!existsSync(prefs)) writeFileSync(prefs, "# Standing rules the person gave Shep.\n\n");
+    appendFileSync(prefs, `- ${line}\n`);
+  };
+  // found TITLE LINE: a rule the next run must find, new, for TITLE.
+  let want = "";
+  const found = (title: string, line: string) => {
+    rule(line);
+    want += `  new      rules:${createHash("sha256").update(line).digest("hex").slice(0, 12)}  ${title}\n`;
+    want += `           ${line}\n`;
+  };
+  const at = (now: string, list: string[]) => {
+    clock(Date.parse(`${now}Z`) / 1000);
+    writeFileSync(prefs, list.map((rule) => `- ${rule}\n`).join(""));
+  };
+  const checked = (argv: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) => {
+    const { status, output } = run(argv, { cwd: home, ...opts });
     expect(status, output).toBe(0);
     return output;
   };
+  const queryArgv = ["node", join(ROOT, "src/main.ts"), "routine", "query", "rules", "rules"];
   // What the query finds in LIST at NOW, as [rule, why].
   const finds = (now: string, list: string[]) => {
     at(now, list);
-    return checked(["node", join(ROOT, "src/main.ts"), "routine", "query", "rules", "rules"])
+    return checked(queryArgv, { env: { BERCAIL_ROOT: ROOT } })
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line) as { title: string; detail: string })
       .map(({ title, detail }) => [detail, title]);
   };
+  // What the last run found, as bercail routine show prints it.
+  const shown = () => {
+    const runs = readFileSync(join(home, ".local/state/bercail/routines/rules/runs.jsonl"), "utf8");
+    const id = (JSON.parse(runs.trimEnd().split("\n").at(-1)!) as { id: string }).id;
+    return checked([join(ROOT, "bin/bercail"), "routine", "show", "rules", "--run", id], { cwd: ROOT })
+      .split("\n")
+      .slice(1)
+      .join("\n")
+      .replace(/\n+$/, "");
+  };
+  // The first run finds the rules given to found, and no other.
+  const findsThem = () => {
+    const { status, output } = run([join(ROOT, "bin/bercail"), "routine", "run", "rules"], { cwd: ROOT });
+    expect(status, `run: ${output}`).toBe(0);
+    expect(output.startsWith("rules: emitted, "), `the run: ${output}`).toBe(true);
+    const got = shown();
+    expect(got, `expected:\n${want}\ngot:\n${got}`).toBe(want.slice(0, -1));
+  };
   // The outcome line of a run the runner keeps.
   const routine = (now: string, list: string[]) => {
     at(now, list);
-    return checked([join(ROOT, "bin/bercail"), "routine", "run", "rules"]);
+    return checked([join(ROOT, "bin/bercail"), "routine", "run", "rules"], { cwd: ROOT });
   };
-  return { finds, routine };
+  return { clock, rule, found, findsThem, shown, run, env, state, finds, routine };
 }
+
+it("the rules routine finds a rule for a day or night now past, a night only from noon the next day, and none for a bare date", (ctx) => {
+  const { clock, rule, found, findsThem, run, shown } = rules(ctx);
+  clock(DAY + 43140); // 11:59
+  found(
+    "For the night of 2026-11-22, now past",
+    "2026-11-22 [all] Night of 2026-11-22/23: Shep may land reviewed jobs without asking.",
+  );
+  found("For the night of 2026-11-21, now past", "2026-11-21 [app] 2026-11-21 night: keep every builder on Opus.");
+  found("For 2026-11-14, now past", "2026-11-14 [app] On 2026-11-14, Shep may restart the staging box.");
+  found("For 2026-11-23, now past", "2026-11-23 [all] 2026-11-23: Work through the review queue before any new job.");
+  // No date in the rule: tonight and today are the day it was remembered.
+  found(
+    "For the night of 2026-11-22, now past",
+    "2026-11-22 [all] Simon is going to sleep: tonight, answer reversible cards without him.",
+  );
+  found("For 2026-11-23, now past", "2026-11-23 [all] No release for today.");
+  found("For 2026-11-22, now past", "2026-11-22 [app] Today only: the importer may run without its smoke checks.");
+  found("For 2026-11-21, now past", "2026-11-21 [all] Just today, answer the kvm cards for Simon.");
+  // Remembered after midnight: the night it names counts, not tonight from its date.
+  found(
+    "For the night of 2026-11-22, now past",
+    "2026-11-23 [all] Night of 2026-11-22: Simon is going to sleep, answer guard cards with Deny.",
+  );
+  // Last night ends at noon, and today is not over.
+  rule("2026-11-23 [all] Night of 2026-11-23: leave the kvm repo alone.");
+  rule("2026-11-24 [all] Hold every push to kvm, for today.");
+  // It starts that day: it is not for that day only.
+  rule("2026-11-23 [all] Starting today, never push master without a review.");
+  // One of its two nights is still ahead.
+  rule("2026-11-20 [all] Night of 2026-11-22 and night of 2026-11-30: no deploys.");
+  // A date that says when, not until when; one in a branch name; one that is no
+  // date; and a line that is no rule.
+  rule("2026-11-23 [all] The GLKVM is back online (2026-11-23), so its jobs may run.");
+  rule("2026-11-23 [all] Release plans (2026-11-23): ship kvm on Fridays only.");
+  rule("2026-11-14 [app] Drills run on branch rwx-drill-2026-11-14.");
+  rule("2026-11-20 [all] On 2026-13-45, a date that is none, nothing is due.");
+  rule("Tonight only, a line with no date or scope.");
+  findsThem();
+  clock(DAY + 43200); // 12:00
+  const { status, output } = run([join(ROOT, "bin/bercail"), "routine", "run", "rules"], { cwd: ROOT });
+  expect(status, `run: ${output}`).toBe(0);
+  expect(output.startsWith("rules: emitted, 10 found (1 new, 0 changed); run "), `the run at noon: ${output}`).toBe(
+    true,
+  );
+  const atNoon = shown();
+  expect(atNoon, `last night, at noon: ${atNoon}`).toMatch(
+    /new      rules:[^\n]*  For the night of 2026-11-23, now past\n           2026-11-23 \[all\] Night of 2026-11-23: leave the kvm repo alone\./,
+  );
+});
+
+it("the rules routine finds a rule for desks hc no longer has, and none while hc has one of them", (ctx) => {
+  const { rule, found, findsThem, env } = rules(ctx);
+  writeFileSync(env.HC_DESKS!, "t1aa\nt2wr\nvps/t9aa\n");
+  rule("2026-11-20 [t1aa] Answer its guard cards with Allow.");
+  found("For desk t9zz, which hc no longer has", "2026-11-20 [t9zz] Stage nothing until the judge has replied.");
+  found(
+    "For desk t1d7, which hc no longer has",
+    "2026-11-20 [app] On desk t1d7 (the importer), never restart the worker.",
+  );
+  rule("2026-11-20 [app] On Lesentiel desks t2wp, t2wr, t2wv and t2wx, skip the describe step.");
+  found(
+    "For desks t3aa, t3ab and t3ac, which hc no longer has",
+    "2026-11-20 [all] On desks t3aa, t3ab and t3ac, the builder runs on Opus.",
+  );
+  // A desk on another machine, which hc lists under its whole address.
+  rule("2026-11-20 [app] On desk vps/t9aa, never restart the database.");
+  // One gone here, one on another machine that may be live.
+  rule("2026-11-20 [app] On desks t1d7 and vps/t9aa, do not restart the worker.");
+  // t4zz is not said to be a desk, and this desk rule names none.
+  rule("2026-11-20 [app] Build t4zz first, then the importer.");
+  rule("2026-11-20 [all] A done desk waits for review before its worktree goes.");
+  findsThem();
+});
+
+it("the rules routine finds a one-use rule whose card was claimed, and none for a card unclaimed, of another revision, or a condition", (ctx) => {
+  const { rule, found, findsThem, run, state } = rules(ctx);
+  // A scratch ledger, as the question store keeps it, of four cards on one repo:
+  // Q1@1, a push the guard claimed on 2026-11-16; Q2@1, the same push, which
+  // nobody answered; Q3@1, a guard card whose Allow its worker claimed on
+  // 2026-11-17; and Q4@1, a land card whose chain its worker claimed on 2026-11-18.
+  const ledger = run(
+    [
+      "jq",
+      "-n",
+      String.raw`("a" * 40) as $sha | ("b" * 64) as $hash
+    | def card($n; $kind; $options; $target): {id: "Q\($n)", revision: 1, status: "pending", createdAt: "2026-11-15T08:00:00.000Z",
+          proposals: [], kind: $kind, prompt: "Card \($n)?", options: $options, origin: {event: "chat", session: "shep-1", entry: null},
+          target: ({repo: "/srv/app", issue: null, topic: "card-\($n)", worktree: null, desk: null, space: null, session: null,
+            action: null, head: null, stagedTree: null, base: null, baseRef: null} + $target)};
+      def picked($at): . + {status: "answered",
+          answer: {requestId: "pick-\(.id)", choice: .options[0], source: "panel picker", at: $at, head: null, stagedTree: null}};
+      def push($n): card($n; "review"; ["Push it", "Not yet"]; {issue: "app-1", worktree: "/srv/app", action: "stage-only review",
+            head: $sha, stagedTree: $sha, base: $sha, baseRef: "master"})
+          + {push: {approves: "Push it", remote: "origin", refs: ["refs/heads/master"], url: "/srv/origin.git"}};
+      {version: 1, selected: null, requests: [], questions: [
+        (push(1) | picked("2026-11-16T09:00:00.000Z")
+          + {pushed: {at: "2026-11-16T09:30:00.000Z", remote: "origin", refspecs: ["\($sha):refs/heads/master"]}}),
+        push(2),
+        (card(3; "guard"; ["Allow", "Deny"]; {})
+          + {guard: {ticket: "0123456789ab", worker: "guard-ask-0123456789ab", op: {kind: "push"}, facts: {},
+              expires: "2026-11-17T09:00:00.000Z"}}
+          | picked("2026-11-17T07:59:00.000Z") + {guardClaim: {at: "2026-11-17T08:00:00.000Z"}}),
+        (card(4; "land"; ["Ship it", "Not yet"]; {issue: "app-2", worktree: "/srv/app.importer", desk: "t1d7", space: "sp1",
+            session: "s1", action: "land", head: $sha, stagedTree: $sha, base: $sha, baseRef: "master", branch: "refs/heads/importer"})
+          + {land: {url: "/srv/origin.git", github: "acme/app", ciRef: "refs/heads/bercail-land/importer/0123456789ab",
+              policyTrust: null, registered: true, clean: true, handoffBranch: "importer", description: {tree: $sha, message: $hash},
+              policy: {file: $hash, trusted: true, hash: $hash}, requiredCi: [{path: ".github/workflows/ci.yml", id: 1}],
+              bercail: "/usr/bin/bercail", review: {required: false, highStakes: []}, reviewer: null}}
+          | picked("2026-11-18T10:00:00.000Z") + {landing: {starts: [], claim: {at: "2026-11-18T10:01:00.000Z"}, steps: []}})]}`,
+    ],
+    { cwd: ROOT },
+  );
+  expect(ledger.status, ledger.output).toBe(0);
+  writeFileSync(join(state, "questions.json"), ledger.output);
+  // The real question CLI reads it: four cards, three of them claimed.
+  const read = run([join(ROOT, "bin/bercail"), "shep", "question", "json"], { cwd: ROOT });
+  expect(read.status, read.output).toBe(0);
+  const cards = (
+    JSON.parse(read.output) as {
+      questions: Array<{ pushed?: { at: string }; guardClaim?: { at: string }; landing?: { claim?: { at: string } } }>;
+    }
+  ).questions;
+  expect(
+    cards.map((card) => (card.pushed ?? card.guardClaim ?? card.landing?.claim)?.at.slice(0, 10) ?? null),
+    "the scratch ledger does not read as four cards",
+  ).toEqual(["2026-11-16", null, "2026-11-17", "2026-11-18"]);
+  found(
+    "Names Q1@1, a once-only permission used on 2026-11-16",
+    "2026-11-16 [app] Shep may push master once on Q1@1 without asking again.",
+  );
+  found("Names Q1@1, a once-only permission used on 2026-11-16", "2026-11-16 [all] Skip the judge once, for q1.");
+  found("Names Q1@1, a once-only permission used on 2026-11-16", "2026-11-16 [app] Q1@1 permits a single push.");
+  found(
+    "Names Q3@1, a once-only permission used on 2026-11-17",
+    "2026-11-17 [app] The Allow on Q3@1 was single-use, for the tag.",
+  );
+  found(
+    "Names Q4@1, a once-only permission used on 2026-11-18",
+    "2026-11-18 [app] Q4@1 is a one-time go-ahead to land the importer.",
+  );
+  found(
+    "Names Q4@1, a once-only permission used on 2026-11-18",
+    "2026-11-18 [all] Ship the importer one time, on Q4@1.",
+  );
+  // The claim is its condition, not its one use.
+  rule("2026-11-16 [app] Once Q1@1 is claimed, deny every subsequent push.");
+  rule("2026-11-16 [app] Rebuild the site once, when Q2@1 is answered.");
+  rule("2026-11-16 [app] Q1@2 allows one more push, once.");
+  rule("2026-11-16 [app] Q1@1 settled how master is pushed.");
+  rule("2026-11-16 [all] Run the migration once for Q9@1.");
+  rule("2026-11-20 [all] Once every open job is done, tidy the worktrees.");
+  findsThem();
+});
 
 it("finds an overnight rule from noon the next day", (ctx) => {
   const { finds } = rules(ctx);
