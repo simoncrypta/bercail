@@ -153,7 +153,7 @@ const readPair = (line: string) => {
   return { key: key.text, rest: s.slice(blank(s, eq + 1)) };
 };
 
-// A table header and its line, as toml_tables gives them.
+// A table header and its line.
 export interface TomlTable {
   readonly section: ReadonlyArray<string>;
   readonly line: number;
@@ -235,12 +235,10 @@ const parse = (text: string) => {
 
 export const records = (text: string): ReadonlyArray<TomlRecord> => parse(text).records;
 
-// toml_tables: each header, in file order. One inside a multi-line string is
-// none, and a malformed one is left out (records names it).
+// Headers in file order, excluding malformed ones and text inside multi-line strings.
 export const tables = (text: string): ReadonlyArray<TomlTable> => parse(text).tables;
 
-// toml_section: a dotted name as a header writes it (layout, policy."~/a.b"),
-// as its path. None when it is not one.
+// The path of a dotted name such as layout or policy."~/a.b", or undefined for an invalid name.
 export const section = (name: string) => {
   const read = readName(name);
   return read && blank(name, read.end) === name.length ? read.path : undefined;
