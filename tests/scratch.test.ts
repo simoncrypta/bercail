@@ -412,6 +412,7 @@ it("without the compiled bercail a run keeps its command's status and its folder
     '[[ "$status" -eq 1 && "$output" == *"needs the compiled bercail"* ]] || fail "it hid why: $status $output"',
   );
   await check('[[ -d "$seen" && -d "$BERCAIL_TMP_ROOT/old" ]] || fail "it removed what it could not check: $output"');
+  await check(`jq -e '.removed == 0' "$XDG_STATE_HOME/bercail/tmp-sweep.json" >/dev/null`);
   await direct("scratch sweep >/dev/null");
   await check(
     '[[ ! -e "$seen" && ! -e "$BERCAIL_TMP_ROOT/old" ]] || fail "a sweep with the compiled bercail left one of them"',
@@ -756,6 +757,26 @@ RM
   await check('[[ -e done ]] && flock -n "$lock" true || fail "lock stayed after removal"');
 });
 
+it("a child left by rm keeps a second sweep out after the first sweep ends", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(String.raw`cd "$BATS_TEST_TMPDIR"
+    : >"$BERCAIL_TMP_ROOT/old"
+    aged 3 "$BERCAIL_TMP_ROOT/old"
+    mkfifo release
+    exec 9<>release
+    cat >bin/rm <<'RM'
+#!/bin/bash
+(read -r -t 30 _ <release && : >done) </dev/null >/dev/null 2>&1 &
+RM
+    chmod +x bin/rm
+    PATH="$PWD/bin:$PATH" scratch sweep >out
+    scratch sweep >>out
+    busy=0; flock -n "$XDG_RUNTIME_DIR/bercail-tmp-sweep.lock" true || busy=$?
+    echo >&9
+    for _ in {1..300}; do [[ -e done ]] && break; sleep .05; done`);
+  await check(`[[ -e done && "$busy" == 1 && -e "$BERCAIL_TMP_ROOT/old" ]] || fail "flock $busy: $(cat out)"`);
+});
+
 it("a sweep keeps entries shown elsewhere at the start or when it reaches them", async (ctx) => {
   const { check, direct, run } = await fixture(ctx);
   await direct(`${HOOK}
@@ -795,59 +816,87 @@ RM
   await check(`[[ "$(cd "$tmp" && echo */*)" == [ab]/new-work ]] || fail "left: $(find "$tmp")"`);
 });
 
-it("scratch old looks at the next entry only after it reads a line, and stops when its input ends", async (ctx) => {
+it("the compiled sweep removes a byte name without stdin and publishes a private record", async (ctx) => {
   const { check, direct } = await fixture(ctx);
-  await direct(String.raw`declare tmp="$BERCAIL_TMP_ROOT" first="" second="" third=""
-    mkdir "$tmp/a" "$tmp/b" "$tmp/c"
-    aged 3 "$tmp"/*
-    look() {
-      coproc node "$ROOT/src/main.ts" scratch old "$tmp" 2
-      exec {from}<&"${"${COPROC[0]}"}" {to}>&"${"${COPROC[1]}"}"
-      eval "exec ${"${COPROC[1]}"}>&-"
-      IFS= read -r -d '' -u "$from" first
-      sleep 1 # Time for a look that does not wait.
-    }
-    look
-    for entry in "$tmp"/*; do [[ "$entry" == "$first" ]] || : >"$entry/new-work"; done
-    echo >&"$to"
-    IFS= read -r -d '' -u "$from" second || true
-    exec {from}<&- {to}>&-
-    wait
-    aged 3 "$tmp"/*
-    look
-    exec {to}>&-
-    IFS= read -r -d '' -u "$from" third || true`);
-  await check('[[ "$first" == "$tmp"/[abc] && -z "$second" ]] || fail "then it printed: $second"');
-  await check('[[ -z "$third" ]] || fail "with no more input it printed: $third"');
+  await direct(String.raw`cd "$BATS_TEST_TMPDIR"
+    name="$BERCAIL_TMP_ROOT/"$'caf\xe9'
+    record="$XDG_STATE_HOME/bercail/tmp-sweep.json"
+    : >"$name"
+    aged 3 "$name"
+    printf '→ removed %s\n→ removed 1 entries from %s older than 2 days\n' "$name" "$BERCAIL_TMP_ROOT" >expected
+    rc=0; node "$ROOT/src/main.ts" scratch old "$BERCAIL_TMP_ROOT" 2 --parent "$BASHPID" </dev/null >out || rc=$?`);
+  await check('[[ "$rc" == 0 && ! -e "$name" ]] && cmp expected out || fail "status $rc, output: $(od -c out)"');
+  await check(`[[ "$(stat -c %a "$record")" == 600 ]] && jq -e '.removed == 1' "$record" >/dev/null`);
 });
 
-it("a look that ends while a sweep removes an entry does not end the sweep", async (ctx) => {
+it("publishing the sweep record keeps the lock through wrapper exit", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(`${HOOK}
+    cd "$BATS_TEST_TMPDIR"
+    hook 'const { rename } = fs;
+      fs.rename = (from, to, cb) => {
+        if (String(to).endsWith("/tmp-sweep.json")) {
+          fs.writeFileSync("ready", "");
+          const until = Date.now() + 30000;
+          while (!fs.existsSync("release") && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        }
+        rename(from, to, cb);
+      };'
+    record="$XDG_STATE_HOME/bercail/tmp-sweep.json"
+    lock="$XDG_RUNTIME_DIR/bercail-tmp-sweep.lock"
+    NODE_OPTIONS="--require=$PWD/hook.cjs" "$ROOT/bin/bercail" scratch sweep >out 2>&1 &
+    sweep=$!
+    for _ in {1..300}; do [[ -e ready || -e "$record" ]] && break; sleep .05; done
+    [[ -e ready ]] || fail "no pending record: $(cat out)"
+    kill -TERM "$sweep"
+    wait "$sweep" || [[ $? == 143 ]]
+    busy=0; flock -n "$lock" true || busy=$?
+    : >release
+    for _ in {1..300}; do [[ -s "$record" ]] && flock -n "$lock" true && break; sleep .05; done`);
+  await check('[[ "$busy" == 1 ]] && flock -n "$lock" true || fail "flock while publishing: $busy"');
+  await check(`jq -e '.removed == 0' "$record" >/dev/null || fail "record not published"`);
+});
+
+it("a sweep rechecks the temp root after waiting for the removal lock", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(String.raw`cd "$BATS_TEST_TMPDIR"
+    mkdir outside
+    : >outside/old
+    : >"$BERCAIL_TMP_ROOT/old"
+    aged 3 "$BERCAIL_TMP_ROOT/old"
+    cat >bin/flock <<'FLOCK'
+#!/bin/bash
+if [[ "$*" == '-n -s 3' && ! -e original ]]; then
+  if [[ -e first ]]; then mv "$BERCAIL_TMP_ROOT" original && ln -s "$PWD/outside" "$BERCAIL_TMP_ROOT"; else : >first; fi
+fi
+exec /usr/bin/flock "$@"
+FLOCK
+    chmod +x bin/flock
+    PATH="$PWD/bin:$PATH" scratch sweep >out 2>&1`);
+  await check('[[ -f original/old && -f outside/old ]] || fail "redirected: $(cat out)"');
+});
+
+it("rm failure on a raw byte name reaches the caller without a record", async (ctx) => {
   const { check, direct, run } = await fixture(ctx);
-  await direct(String.raw`: >"$BERCAIL_TMP_ROOT/gone"
-    cat >"$BATS_TEST_TMPDIR/bin/node" <<'NODE'
-#!/bin/sh
-case " $* " in *" scratch old "*) ;; *) exit 0 ;; esac
-exec <&-
-printf '%s/gone\0' "$BERCAIL_TMP_ROOT"
-for _ in $(seq 1 100); do [ -e "$BERCAIL_TMP_ROOT/gone" ] || break; sleep 0.1; done
-NODE`);
-  await run('PATH="$BATS_TEST_TMPDIR/bin:$PATH" scratch sweep');
-  await check('[[ "$status" -eq 0 && "$output" == *"removed 1 entries"* ]] || fail "status $status: $output"');
+  await direct(String.raw`cd "$BATS_TEST_TMPDIR"
+    : >"$BERCAIL_TMP_ROOT/"$'caf\xe9'
+    aged 3 "$BERCAIL_TMP_ROOT"/*
+    printf '#!/bin/sh\nexit 23\n' >bin/rm
+    chmod +x bin/rm`);
+  await run('PATH="$PWD/bin:$PATH" scratch sweep');
+  await check('[[ "$status" == 23 && ! -e "$XDG_STATE_HOME/bercail/tmp-sweep.json" ]] || fail "$status: $output"');
 });
 
-it("a sweep does not remove what a list cut short names", async (ctx) => {
-  const { check, direct } = await fixture(ctx);
-  // This look ends while it writes the path of notes-old.
-  await direct(String.raw`: >"$BERCAIL_TMP_ROOT/notes" && : >"$BERCAIL_TMP_ROOT/gone"
-    cat >"$BATS_TEST_TMPDIR/bin/node" <<'NODE'
-#!/bin/sh
-case " $* " in *" scratch old "*) ;; *) exit 0 ;; esac
-printf '%s/gone\0' "$BERCAIL_TMP_ROOT"
-read -r _
-printf '%s/notes' "$BERCAIL_TMP_ROOT"
-NODE
-    PATH="$BATS_TEST_TMPDIR/bin:$PATH" scratch sweep >/dev/null`);
-  await check('[[ "$(ls -A "$BERCAIL_TMP_ROOT")" == notes ]] || fail "left: $(ls -A "$BERCAIL_TMP_ROOT")"');
+it("an executable scanner that fails to start still replaces the stale record with zero", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(String.raw`record="$XDG_STATE_HOME/bercail/tmp-sweep.json"
+    mkdir -p "$XDG_STATE_HOME/bercail"
+    echo '{"removed":7}' >"$record"
+    printf '#!/bin/sh\necho startup >&2; exit 42\n' >"$BATS_TEST_TMPDIR/bin/node"`);
+  await run('PATH="$BATS_TEST_TMPDIR/bin:$PATH" scratch sweep');
+  await check(
+    `[[ "$status" == 0 && "$output" == startup ]] && jq -e '.removed == 0' "$record" >/dev/null || fail "$status: $output"`,
+  );
 });
 
 it("a sweep stops when the temp root becomes a link during the mount check", async (ctx) => {

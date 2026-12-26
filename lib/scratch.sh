@@ -183,11 +183,6 @@ _scratch_would_remove() {
 
 SCRATCH_TMP_DAYS=2
 
-# What the last sweep of the temp dir did, for doctor.
-_scratch_tmp_record() {
-  printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/bercail/tmp-sweep.json"
-}
-
 # Skip an absent temp folder silently. Without 64 spare descriptors, Bash's
 # own reads can also fail silently: a glob finds nothing, and a $( ) succeeds.
 _scratch_tmp_can_scan() {
@@ -198,40 +193,12 @@ _scratch_tmp_can_scan() {
   [[ "$limit" == unlimited ]] || { [[ "$limit" =~ ^[0-9]+$ ]] && ((limit - ${#open[@]} >= 64)); }
 }
 
-# The scanner waits for each removal to finish. An active rm inherits the
-# lock so it can finish alone even if this shell exits. A stuck look must not.
-_scratch_tmp_each_old() {
-  local root="$1" days="$2" lock="${3:-}" entry found answer
-  _scratch_tmp_can_scan "$root" || return 0
-  coproc {
-    [[ -z "$lock" ]] || exec {lock}>&-
-    exec_compiled scratch old "$root" "$days"
-  }
-  # Copies: Bash closes its own once the look ends, even before they are read.
-  { exec {found}<&"${COPROC[0]:-}" {answer}>&"${COPROC[1]:-}"; } 2>/dev/null || return 0
-  # LC_ALL=C: before 5.3, Bash takes the NUL for the rest of a character that a
-  # name ends in the middle of, and then both sides wait.
-  while LC_ALL=C IFS= read -r -d '' -u "$found" entry; do
-    _scratch_tmp_remove "$entry"
-    # In a subshell: once the look is gone, SIGPIPE ends that, not the sweep.
-    (printf '\n' >&"$answer") 2>/dev/null || break
-  done
-  exec {found}<&- {answer}>&-
-}
-
-_scratch_tmp_remove() {
-  _scratch_rm "$1"
-  [[ ! -e "$1" && ! -L "$1" ]] || return 0
-  info "removed $1"
-  SCRATCH_TMP_COUNT=$((SCRATCH_TMP_COUNT + 1))
-}
-
 # Removes the old entries and records what it did; with DRY 1, only lists them.
 # With flock and XDG_RUNTIME_DIR, when several desks end together, one sweeps
 # and the others skip.
 _scratch_tmp_sweep() {
-  local dry="$1" days="$2" root="${BERCAIL_TMP_ROOT:-/tmp}" record tmp fd rc=0
-  SCRATCH_TMP_COUNT=0
+  local dry="$1" days="$2" root="${BERCAIL_TMP_ROOT:-/tmp}" fd gate rc=0 parent="$BASHPID" started record tmp
+  local -a lock=()
   if [[ "$dry" -eq 1 ]]; then
     if _scratch_tmp_can_scan "$root"; then
       run_compiled scratch old "$root" "$days" --dry-run || rc=$?
@@ -241,15 +208,32 @@ _scratch_tmp_sweep() {
     return 0
   fi
   if [[ -n "${XDG_RUNTIME_DIR:-}" ]] && command -v flock >/dev/null 2>&1; then
+    # Converting exclusive to shared is not atomic. Admit one sweep at a
+    # time, and only if no writer from a previous sweep is still working.
+    exec {gate}>>"$XDG_RUNTIME_DIR/bercail-tmp-sweep.gate" || return 0
+    flock -n "$gate" || return 0
     exec {fd}>"$XDG_RUNTIME_DIR/bercail-tmp-sweep.lock" || return 0
     flock -n "$fd" || return 0
+    flock -n -s "$fd" || return 0
+    lock=(--lock "$XDG_RUNTIME_DIR/bercail-tmp-sweep.lock")
   fi
-  _scratch_tmp_each_old "$root" "$days" "${fd:-}"
-  [[ "$SCRATCH_TMP_COUNT" -eq 0 ]] || info "removed $SCRATCH_TMP_COUNT entries from $root older than $days days"
-  record="$(_scratch_tmp_record)"
+  if _scratch_tmp_can_scan "$root"; then
+    # Only the startup byte goes into the substitution. Output goes straight
+    # to the caller, and a stuck scanner inherits neither lock.
+    {
+      started="$(
+        if [[ -n "${fd:-}" ]]; then exec {gate}>&- {fd}>&-; fi
+        exec_compiled scratch old "$root" "$days" --parent "$parent" --started-fd 3 "${lock[@]}" 3>&1 >&4
+      )" || rc=$?
+    } 4>&1
+    [[ -z "$started" ]] || return "$rc"
+  fi
+  # No scanner (missing root, too few fds, missing or broken Node): don't
+  # leave the last sweep's count in doctor.
+  record="${XDG_STATE_HOME:-$HOME/.local/state}/bercail/tmp-sweep.json"
   mkdir -p "${record%/*}" && tmp="$(mktemp "$record.XXXXXX")" || return 0
-  jq -n --arg root "$root" --argjson days "$days" --argjson removed "$SCRATCH_TMP_COUNT" \
-    '{at: (now | todate), root: $root, days: $days, removed: $removed}' >"$tmp" \
+  jq -n --arg root "$root" --argjson days "$days" \
+    '{at: (now | todate), root: $root, days: $days, removed: 0}' >"$tmp" \
     && mv "$tmp" "$record" || rm -f "$tmp"
 }
 

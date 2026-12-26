@@ -1,9 +1,11 @@
-// Which of lib/scratch.sh's leased folders are nobody's any more, and which
-// entries of the temp dir are old and unused. Bash holds the locks and removes
-// the folders and entries.
+// Bash removes the leased folders. Here we check their holders and sweep the temp dir.
+import { isUtf8 } from "node:buffer";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { Clock, Effect, FileSystem, Schema } from "effect";
-import { Host, Proc, Processes } from "./platform/capabilities.ts";
+import { Clock, Console, Effect, FileSystem, Schema } from "effect";
+import { ExitWith } from "./commands/failed.ts";
+import { isoNow, writeWhole } from "./notify/inbox.ts";
+import { Host, Paths, Proc, Processes } from "./platform/capabilities.ts";
+import { lockFd, openLock } from "./platform/flock.ts";
 
 // The pids whose run in ROOT has ended (ps sees a process kill -0 may not
 // signal) and whose folder no process has as TMPDIR: every lease's, or ONLY's.
@@ -161,7 +163,7 @@ export const eachOld = <E, R>(
   given: string,
   days: number,
   held: ReadonlySet<string>,
-  each: (path: string) => Effect.Effect<unknown, E, R>,
+  each: (path: string, checkRoot: Effect.Effect<void, LookFailed>) => Effect.Effect<unknown, E, R>,
 ) =>
   Effect.gen(function* () {
     const uid = BigInt((yield* Host).uid ?? -1);
@@ -198,8 +200,78 @@ export const eachOld = <E, R>(
         const mounted = yield* mounts;
         if (!mounted.has("/") && !mounted.has(name)) {
           yield* checkRoot;
-          yield* each(path);
+          yield* each(path, checkRoot);
         }
       }
     }
   });
+
+// A scanner can outlive the wrapper. Check the parent *after* taking a
+// share, so even if Bash exits now, a new sweep cannot pass its exclusive
+// check until this write and any children that inherited the share finish.
+export const writer =
+  (parent: number, lock: string | undefined) =>
+  <A, E, R>(write: (fd: number | undefined) => Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      let fd: number | undefined;
+      if (lock !== undefined) {
+        // A stalled look that resumes after Bash has gone need not even contend.
+        if (process.ppid !== parent) {
+          return yield* new ExitWith({ code: 1 });
+        }
+        fd = yield* openLock(lock, "r");
+        yield* lockFd("flock", fd, lock, ["-n", "-s"]);
+      }
+      if (process.ppid !== parent) {
+        return yield* new ExitWith({ code: 1 });
+      }
+      return yield* write(fd);
+    }).pipe(Effect.scoped);
+
+// Node decodes argv as UTF-8. For other names pass one complete path on
+// stdin. exec preserves rm's exit code where xargs would substitute 123.
+export const removeOld = (path: string, checkRoot: Effect.Effect<void, LookFailed>, write: ReturnType<typeof writer>) =>
+  Effect.gen(function* () {
+    const proc = yield* Proc;
+    const bytes = Buffer.from(path, "latin1");
+    const raw = !isUtf8(bytes);
+    const stdin = raw ? Buffer.from(`${path}\0`, "latin1") : undefined;
+    const from = raw ? ["-files0-from", "-"] : [bytes.toString()];
+    // Check again inside each write: even taking the share can take time.
+    // Only chmod directories: a file may have hard links outside.
+    const find = [...from, "-xdev", "-type", "d", "!", "-perm", "-u+w", "-exec", "chmod", "u+w", "{}", "+"];
+    yield* write((inheritFd) =>
+      checkRoot.pipe(Effect.andThen(proc.run("find", find, { stdin, inheritFd }).pipe(Effect.ignore))),
+    );
+    const args = ["-rf", "--one-file-system", "--"];
+    const read = 'LC_ALL=C IFS= read -r -d "" name && exec "$@" "$name"';
+    const { exitCode } = yield* write((inheritFd) => {
+      const options = { stdin, inheritFd, inheritOutput: true, keepOutputOnSignal: true };
+      const rm = raw
+        ? proc.run("bash", ["-c", read, "_", "rm", ...args], options)
+        : proc.run("rm", [...args, bytes.toString()], options);
+      return checkRoot.pipe(
+        Effect.andThen(
+          rm.pipe(
+            Effect.tapError(({ command }) =>
+              Console.error(`error: could not run ${command} to remove ${bytes.toString()}`),
+            ),
+            Effect.mapError(() => new ExitWith({ code: 127 })),
+          ),
+        ),
+      );
+    });
+    if (exitCode !== 0) {
+      return yield* new ExitWith({ code: exitCode });
+    }
+    return yield* looked(() => lstatSync(bytes, { throwIfNoEntry: false }) === undefined);
+  });
+
+export const recordSweep = (root: string, days: number, removed: number) =>
+  Effect.gen(function* () {
+    const paths = yield* Paths;
+    const dir = paths.bstackState ?? paths.state;
+    const data = JSON.stringify({ at: yield* isoNow, root, days, removed }, null, 2);
+    yield* (yield* FileSystem.FileSystem).makeDirectory(dir, { recursive: true });
+    yield* writeWhole(dir, "tmp-sweep.json.", `${dir}/tmp-sweep.json`, `${data}\n`);
+  }).pipe(Effect.catch((error) => Console.error(error.message)));
