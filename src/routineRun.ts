@@ -149,7 +149,7 @@ export const routineRun = (lib: string, name: string, when: number | "--dry-run"
       error = "output over 64 KB";
     } else if (code !== 0) {
       const lines = stderr.toString().replace(/\n$/, "").split("\n");
-      // A busy issues/night query met the slot without replacing its last offer.
+      // A busy issues/night query met the slot without a failure.
       if (code === 75 && !stdout.length && stderr.length && (entry.run === "issues" || entry.run === "night")) {
         load = excerpt(lines.at(-1));
       } else {
@@ -157,7 +157,7 @@ export const routineRun = (lib: string, name: string, when: number | "--dry-run"
         error = `exit ${code}${tail ? `: ${tail}` : ""}`;
       }
     } else {
-      const rows = yield* Effect.result(routineFindings(stdout.toString()));
+      const rows = yield* Effect.result(routineFindings(stdout.toString(), run));
       if (rows._tag === "Failure") {
         error = `bad output: ${rows.failure}`;
       } else {

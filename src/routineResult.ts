@@ -20,7 +20,7 @@ export interface RunContext {
   start: string;
   end: string;
   start_s: number;
-  entry: Pick<RoutineEntry, "at" | "every">;
+  entry: Pick<RoutineEntry, "at" | "every" | "run">;
   load: string;
   slot: number | null;
   slot_stamp: string | null;
@@ -73,6 +73,10 @@ export const routineResult = (
   const s: Row = Object.fromEntries(Object.entries(state));
   let result: RoutineResult;
   if (c.load !== "") {
+    // Reopen the same offer when room returns, even in the same hour.
+    if (c.entry.run === "night" && isJsonObject(s.sent) && isJsonObject(s.sent.night)) {
+      s.sent = { night: { ids: [] } };
+    }
     result = {
       state: Object.assign(s, { next_due: next }),
       run: Object.assign(run, {
@@ -96,11 +100,22 @@ export const routineResult = (
     };
   } else {
     const sent = isJsonObject(s.sent) ? s.sent : {};
-    const found = findings.map((f): Row => {
-      const h = sent[keyOf(f)];
-      return Object.assign({}, f, {
-        status: h === undefined || h === null ? "new" : h === f.hash ? "same" : "changed",
-      });
+    const nextSent = new Map<string, Json>();
+    const found = findings.map(({ offer, hash, ...f }): Row => {
+      const key = keyOf(f);
+      if (isJsonObject(offer)) {
+        // Night has one offer. Compare across midnight and remember departures
+        // even on quiet runs, so an issue returning to the list counts again.
+        const prior = sent.night ?? sent[key];
+        const ids = list(offer.ids);
+        const seen = isJsonObject(prior) && prior.repo === f.repo ? list(prior.ids) : [];
+        nextSent.set("night", { repo: f.repo, ids });
+        const same = offer.working && ids.every((id) => seen.includes(id));
+        return { ...f, status: prior === undefined ? "new" : same ? "same" : "changed" };
+      }
+      const h = sent[key];
+      nextSent.set(key, hash ?? null);
+      return { ...f, status: h === undefined || h === null ? "new" : h === hash ? "same" : "changed" };
     });
     const counts = {
       found: found.length,
@@ -112,7 +127,7 @@ export const routineResult = (
       state: Object.assign(s, {
         failures: 0,
         next_due: next,
-        sent: Object.fromEntries(findings.map((f) => [keyOf(f), f.hash ?? null])),
+        sent: Object.fromEntries(nextSent),
         kept: c.id,
       }),
       run: Object.assign(run, {
@@ -123,7 +138,7 @@ export const routineResult = (
         error: null,
       }),
       paused_now: false,
-      findings: found.map((f) => Object.fromEntries(Object.entries(f).filter(([key]) => key !== "hash"))),
+      findings: found,
       event: outcome === "emitted" ? event(outcome, counts) : null,
     };
   }

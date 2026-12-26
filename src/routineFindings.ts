@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { byBytes, compact, isJsonObject, jsonOf } from "./json.ts";
+
+const nightOffer = Schema.is(Schema.Struct({ ids: Schema.NonEmptyArray(Schema.String), working: Schema.Boolean }));
 
 // The runner has already bounded the query to 64 KB. Check the entire batch
 // before returning anything: a partial set would forget previously sent keys.
-export const routineFindings = (text: string) =>
+export const routineFindings = (text: string, run?: string) =>
   Effect.gen(function* () {
     const rows = [];
     const keys = new Set<string>();
@@ -38,11 +40,18 @@ export const routineFindings = (text: string) =>
         repo: yield* field("repo"),
         issue: yield* field("issue"),
       };
-      // Existing state.json hashes cover jq -cS output including its final LF.
-      const hash = createHash("sha256")
-        .update(`${compact(row, true)}\n`)
-        .digest("hex");
-      rows.push({ ...row, hash });
+      if (run === "night") {
+        if (!nightOffer(value.offer)) {
+          return yield* Effect.fail(`line ${n} has no valid night offer`);
+        }
+        rows.push({ ...row, offer: value.offer });
+      } else {
+        // Existing state.json hashes cover jq -cS output including its final LF.
+        const hash = createHash("sha256")
+          .update(`${compact(row, true)}\n`)
+          .digest("hex");
+        rows.push({ ...row, hash });
+      }
       // jq group_by reports the first repeated key in byte order, not query order.
       if (keys.has(key) && (duplicate === undefined || byBytes(key, duplicate) < 0)) {
         duplicate = key;

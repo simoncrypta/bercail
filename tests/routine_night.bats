@@ -268,6 +268,10 @@ loaded() {
   assert_eq 1 "$(find "$STATE/inbox" -name 'routine*' | wc -l)" "events sent to Shep"
   out="$("$ROOT/bin/bercail" shep queue --repo "$APP" --json)"
   jq -e '.repo | .over and .lines == 5561 and .budget == 1000' <<<"$out" >/dev/null || fail "queue: $out"
+
+  # Working on the staged change takes it off the queue and clears the warning.
+  desk t10 "$APP.export" working app-9
+  night_run "skipped (quiet), 1 found"
 }
 
 @test "the night routine names 10 issues and counts the rest" {
@@ -353,23 +357,74 @@ fails() {
   fails "$why" query
 }
 
-@test "each hour with work and room sends one event; a second run that hour is quiet, and a run under load is skipped" {
+night_run() {
   local out
+  out="$(routine run night)" || fail "night run: $out" || return
+  [[ "$out" == "night: $1"* ]] || fail "expected $1, got $out"
+}
+
+@test "with a desk working, positive room changes and midnight stay quiet, but room returning wakes Shep" {
+  local out
+  printf 'hours = "all"\n' >>"$CONFIG"
   issue app-1 2 2026-11-01T08:00:00Z
-  out="$(routine run night)" || fail "the 23:00 run: $out"
-  [[ "$out" == "night: emitted, 1 found (1 new, 0 changed)"* ]] || fail "the 23:00 run: $out"
-  clock $((DAY + 23 * 3600 + 1800))
-  out="$(routine run night)" || fail "the 23:30 run: $out"
-  [[ "$out" == "night: skipped (quiet)"* ]] || fail "the 23:30 run: $out"
-  clock $((DAY + 86400 + 1800))
+  desk t2 "$APP" working app-2
+  night_run "emitted, 1 found (1 new, 0 changed)"
+  memory 4194304
+  night_run "skipped (quiet), 1 found"
+  clock $((DAY + 86400))
+  night_run "skipped (quiet), 1 found"
+  out="$(routine run night --dry-run)" || fail "dry run: $out"
+  [[ "$out" == *"1 ready issue at 00:00, room for 1 desk (memory)"*"app-1 (P2): Issue app-1"* ]] || fail "dry run: $out"
   memory 3145728
-  out="$(routine run night)" || fail "the 00:30 run: $out"
-  [[ "$out" == "night: skipped (load): 0 new desks: memory 3.0 GiB free of 32.0 GiB, under 4.0 GiB; run "* ]] || fail "the 00:30 run: $out"
-  memory 6291456
-  clock $((DAY + 86400 + 3600))
-  out="$(routine run night)" || fail "the 01:00 run: $out"
-  [[ "$out" == "night: emitted, 1 found (0 new, 1 changed)"* ]] || fail "the 01:00 run: $out"
+  night_run "skipped (load): 0 new desks: memory 3.0 GiB free of 32.0 GiB, under 4.0 GiB; run "
+  memory 4194304
+  night_run "emitted, 1 found (0 new, 1 changed)"
   assert_eq 2 "$(find "$STATE/inbox" -name 'routine*' | wc -l)" "the events in Shep's inbox"
+}
+
+@test "night wakes Shep every run until a desk works in this repo, even with another repo working" {
+  git_init "$HOME/Work/other"
+  issue app-1 2 2026-11-01T08:00:00Z
+  desk t1 "$HOME/Work/other" working other-1
+  desk t2 "$APP" working app-2
+  night_run "emitted, 1 found (1 new, 0 changed)"
+  desk t4 "$APP" working
+  jq '.[1].status.state = "idle" | .[2].labels["bercail.shep"] = "bg"' "$HC_DATA/terminals.json" >"$HC_DATA/terminals.tmp"
+  mv "$HC_DATA/terminals.tmp" "$HC_DATA/terminals.json"
+  night_run "emitted, 1 found (0 new, 1 changed)"
+  night_run "emitted, 1 found (0 new, 1 changed)"
+  desk t3 "$APP" working app-3
+  night_run "skipped (quiet), 1 found"
+}
+
+@test "night replaces a saved full-row hash once, then remembers departures without waking Shep" {
+  local dir="$XDG_STATE_HOME/bercail/routines/night" hash
+  desk t1 "$APP" working app-1
+  issue app-2 1 2026-11-01T08:00:00Z
+  issue app-3 2 2026-11-01T08:00:00Z
+  hash="$(query | jq -cS '. + {issue:null}' | sha256sum)"
+  mkdir -p "$dir"
+  jq -nc --arg h "${hash%% *}" '{sent:{"night:2026-11-24":$h}}' >"$dir/state.json"
+  night_run "emitted, 1 found (0 new, 1 changed)"
+  night_run "skipped (quiet), 1 found"
+  desk t2 "$APP" working app-2
+  night_run "skipped (quiet), 1 found"
+  jq '.[0:1]' "$HC_DATA/terminals.json" >"$HC_DATA/terminals.tmp"
+  mv "$HC_DATA/terminals.tmp" "$HC_DATA/terminals.json"
+  night_run "emitted, 1 found (0 new, 1 changed)"
+}
+
+@test "night stays quiet when an issue joins below the ten shown and wakes when it reaches tenth" {
+  local i out
+  desk t1 "$APP" working app-1
+  for i in $(seq 10 19); do issue "app-$i" 2 "2026-11-${i}T08:00:00Z"; done
+  night_run "emitted, 1 found (1 new, 0 changed)"
+  issue app-20 2 2026-11-20T08:00:00Z
+  night_run "skipped (quiet), 1 found"
+  out="$(routine run night --dry-run)" || fail "dry run: $out"
+  [[ "$out" == *"11 ready issues"*"app-19 (P2): Issue app-19; and 1 more"* ]] || fail "dry run: $out"
+  desk t2 "$APP" working app-10
+  night_run "emitted, 1 found (0 new, 1 changed)"
 }
 
 @test "the night routine keeps the hours its entry gives: all of them, keyed by each day, or a window within the day" {

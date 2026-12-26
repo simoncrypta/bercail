@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { OptionalLocks } from "./git.ts";
 import { byBytes, compact, jsonOf, loose, nullable } from "./json.ts";
+import { variable } from "./platform/env.ts";
 import { failed, out } from "./routineList.ts";
 import { epoch, LEDGER, readyCards, readyHanded, readyQueue, readyRepo, source } from "./routineReady.ts";
 import { now as wallClock, validEntry } from "./routineRun.ts";
@@ -86,7 +87,8 @@ export const routineNight = (name: string) =>
     if (issues.length === 0) {
       return;
     }
-    const names = issues.slice(0, SHOWN).map(({ id, title, priority }) => {
+    const shown = issues.slice(0, SHOWN);
+    const names = shown.map(({ id, title, priority }) => {
       const label = typeof priority === "number" ? `P${priority}` : "no priority";
       return `${id} (${label}): ${title.replaceAll(/\p{White_Space}+/gu, " ")}`;
     });
@@ -94,5 +96,9 @@ export const routineNight = (name: string) =>
     const warning = over ? ["the review queue is over its budget"] : [];
     const detail = [...names, ...rest, ...warning].join("; ");
     const title = `${count(issues.length, "ready issue")} at ${hh}:00, room for ${count(room.desks, "desk")} (${room.by})`;
-    yield* out(`${compact({ key: `night:${night}`, title, detail, repo: main })}\n`);
+    // Only the runner needs the comparison inputs. Keep the public query as it was.
+    const finding = { key: `night:${night}`, title, detail, repo: main };
+    const working = live.some((desk) => !desk.bg && desk.repo === main && desk.state === "working");
+    const offer = { ids: shown.map(({ id }) => id), working };
+    yield* out(`${compact((yield* variable("BERCAIL_ROUTINE_RUN")) ? { ...finding, offer } : finding)}\n`);
   }).pipe(Effect.provideService(OptionalLocks, false));
