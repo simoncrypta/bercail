@@ -1206,6 +1206,27 @@ it("--resume reopens the transcript file its record names, and its session id on
   [[ "$out" == "pi [--no-extensions] [--append-system-prompt] [] [--session-id] [0199-s] [--model] "* ]] || fail "a session never written: $out"`);
 });
 
+it("--resume brings back an explore session with a conversation, and ends the terminal of one without", async () => {
+  await deskCase(String.raw`
+  local out file="$BATS_TEST_TMPDIR/s.jsonl" explore='{"bercail.role":"explore","bercail.space":"sp1"}'
+  arrange_resume "" '[]'
+  keep_desk true "$explore"
+  out="$("$ROOT/bin/bercail-desk-agent" --resume)" || fail "resume: $out"
+  [[ "$out" == *" [--session-id] [0199-s] "* ]] || fail "ended with no word on its transcript: $out"
+  rm "$BATS_TEST_TMPDIR/pi-ran"
+  jq --arg f "$file" '.session_file = $f' "$RECORDS/t9.json" >"$RECORDS/x" && mv "$RECORDS/x" "$RECORDS/t9.json"
+  # On a terminal, as Herdr runs it, where a refused resume leaves a shell.
+  out="$(SHELL=/bin/bash script -qec "SHELL=/bin/false '$ROOT/bin/bercail-desk-agent' --resume" /dev/null </dev/null)"     || fail "it did not end by itself: $out"
+  [[ -z "$out" && ! -e "$BATS_TEST_TMPDIR/pi-ran" ]] || fail "want no Pi, no shell and no words: $out"
+  keep_desk true '{"bercail.role":"explore","bercail.space":"sp2"}'
+  if out="$(desk --resume 2>&1 </dev/null)"; then fail "ended on another space's record: $out"; fi
+  keep_desk true "$explore"
+  printf '{"type":"session","id":"0199-s"}\n' >"$file"
+  out="$("$ROOT/bin/bercail-desk-agent" --resume)" || fail "resume: $out"
+  [[ "$out" == *" [--session] [$file] "* ]] || fail "its conversation did not come back: $out"
+  expect "$(record .explore)" true "its record says it is no desk"`);
+});
+
 // A Pi started with no session, or on an id whose transcript is there but was
 // not seen, would open an empty session over the desk's.
 it("--resume starts no Pi when its reader fails or its flags pick another session, and says so", async () => {

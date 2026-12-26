@@ -619,6 +619,7 @@ it("a shown space gets its desk once, under its Shell (no tab of its own); a qui
       pendingReview: {},
       lastAuto: {},
       starting: {},
+      git: {},
       hadDesk: new Set(),
     });
     const starts = () => ran.filter(([c, op]) => c === "hc" && op === "run");
@@ -687,6 +688,50 @@ it("a shown space gets its desk once, under its Shell (no tab of its own); a qui
     expect(starts(), "a space with no Shell must not start a desk").toHaveLength(3);
     expect(herdr.notes[0]?.level, "no Shell: the person is told why").toBe("warning");
   }
+});
+
+it("a main checkout's space stays a plain shell until Ctrl+Shift+A, which starts an explore session there; its worktree's space gets a desk", async () => {
+  const ran: string[][] = [];
+  const repoOf: Record<string, string> = { "/r": "/r", "/r/sub": "/r", "/r.wt": "/r.wt" };
+  herdr = state({
+    layout: structuredClone(shipped),
+    spaces: ["s1", "s2", "s3"].map((id, i) => ({ id, tabs: [{ id: `tab${i}`, named: true }], folder: "/r" })),
+    panes: ["/r/sub", "/r.wt", "/r.wt"].map((cwd, i) => ({ pane: `p${i}`, tab: `tab${i}`, terminal: `sh${i}`, cwd })),
+    terminals: [0, 1, 2].map((i) => ({ address: `sh${i}`, state: "live", labels: {} })),
+    exec: (cmd, args, { cwd }: any = {}) => {
+      if (cmd === "git") return { code: 0, stdout: `${repoOf[cwd]}\n/r/.git\n`, stderr: "" };
+      if (args[0] === "run") ran.push(args.filter((a) => /^(bercail\.|\/)/.test(a)));
+      return { code: 0, stdout: "{}", stderr: "" };
+    },
+  });
+  herdr.spaces[2].folder = "/r.wt";
+  const d = new Desk();
+  Object.assign(d, { cfg: {}, prev: {}, pendingReview: {}, lastAuto: {}, starting: {}, git: {}, hadDesk: new Set() });
+  const settle = () => new Promise((r) => setImmediate(r));
+  show(d, "s1");
+  await settle();
+  // Made on the main checkout, its Shell now in a worktree.
+  show(d, "s2");
+  await settle();
+  expect(ran, "showing a main checkout's space started an agent").toEqual([]);
+  show(d, "s3");
+  await settle();
+  expect(ran, "the worktree's space").toEqual([["/r.wt", "bercail.role=agent", "bercail.space=s3"]]);
+  ran.length = 0;
+  herdr.focused = { space: "s1", pane: "p0" };
+  await d.command("agent");
+  expect(ran, "Ctrl+Shift+A on the main checkout").toEqual([["/r/sub", "bercail.role=explore", "bercail.space=s1"]]);
+  // The column shows it like a desk, and the key focuses it: never a second one.
+  herdr.terminals.push({
+    address: "t9",
+    state: "live",
+    labels: { "bercail.role": "explore", "bercail.space": "s1" },
+  });
+  show(d, "s1");
+  expect(stack().active).toBe("desk-t9");
+  await d.command("agent");
+  expect(ran).toHaveLength(1);
+  expect(calls("pane.focus").at(-1)?.[1]).toEqual({ terminal: "t9" });
 });
 
 it("every mod reads [herdr] backend and names ids across machines the same way", () => {
@@ -768,6 +813,7 @@ it("Start the agent on a machine hc can't reach says why and starts nothing; one
       pendingReview: {},
       lastAuto: {},
       starting: {},
+      git: {},
       hadDesk: new Set(),
     });
     await desk.start(herdr.spaces[0]);
@@ -809,6 +855,7 @@ it("Start the agent in a space on another machine starts it there, with that mac
     pendingReview: {},
     lastAuto: {},
     starting: {},
+    git: {},
     hadDesk: new Set(),
   });
   show(d, "box/sp1");

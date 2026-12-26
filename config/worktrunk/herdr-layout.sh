@@ -31,6 +31,14 @@ _wt_git_main_worktree() {
     | awk '/^worktree / { print substr($0, 10); exit }'
 }
 
+# Folder $1 is in its repo's main checkout. A space there stays a plain shell:
+# the person starts an agent in it by hand (Ctrl+Shift+A).
+_wt_on_main_checkout() {
+  local paths
+  paths="$(git -C "$1" rev-parse --path-format=absolute --show-toplevel --git-common-dir 2>/dev/null)" || return 1
+  [[ "${paths#*$'\n'}" == "${paths%%$'\n'*}/.git" ]]
+}
+
 _wt_herdr_app_running() {
   "$HERDR_APP" status >/dev/null 2>&1
 }
@@ -258,7 +266,7 @@ _wt_herdr_start_desk() {
 }
 
 # The checkout's space, and its desk agent unless it has one.
-# WT_HERDR_NO_DESK=1 (review, the main checkout's space): the space only.
+# WT_HERDR_NO_DESK=1 (review, the main checkout's space), or a main checkout: the space only.
 wt_herdr_layout_create() {
   _wt_herdr_reachable || {
     echo "Neither the Herdr app nor hc answers; start one and run: wt switch $(basename "$2")" >&2
@@ -270,7 +278,7 @@ wt_herdr_layout_create() {
 _wt_herdr_layout_create_locked() {
   local label="$1" workdir="$2" space
   space="$(_wt_herdr_resolve_space "$label" "$workdir")" || return 1
-  [[ "${WT_HERDR_NO_DESK:-}" != 1 ]] || return 0
+  [[ "${WT_HERDR_NO_DESK:-}" != 1 ]] && ! _wt_on_main_checkout "$workdir" || return 0
   [[ -n "$(_wt_herdr_space_desk "$space")" ]] || _wt_herdr_start_desk "$space" "$workdir" || true
 }
 
@@ -360,7 +368,7 @@ wt_herdr_attach() {
     done
   fi
   space="$(_wt_herdr_resolve_space "$session_name" "$worktree_path")" || return 1
-  [[ -n "$(_wt_herdr_space_desk "$space")" ]] \
+  _wt_on_main_checkout "$worktree_path" || [[ -n "$(_wt_herdr_space_desk "$space")" ]] \
     || wt_herdr_start_default_agent "$session_name" "$worktree_path" || true
   "$HERDR_APP" do space.select --id "$space" >/dev/null 2>&1 || true
 }

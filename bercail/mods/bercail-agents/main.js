@@ -75,7 +75,8 @@ const kidStatus = (k, listed) => {
 export const machineOf = (address) => (address?.includes("/") ? address.slice(0, address.indexOf("/")) : null);
 export const qualify = (raw, machine) => (machine && raw ? `${machine}/${raw}` : raw);
 
-// bercail desks (live terminals labelled bercail.role=agent) that agents() doesn't
+// bercail desks (live terminals labelled bercail.role=agent) and explore sessions
+// (explore: an agent the person opened on a main checkout) that agents() doesn't
 // list and that no listed agent draws as a sub-agent: a row each, shaped like AgentInfo.
 // No pane: `desk` marks the row, and a click asks bercail-desk to show it.
 export function deskRows(list, all, spaceList, f) {
@@ -83,7 +84,7 @@ export function deskRows(list, all, spaceList, f) {
   const spaceOf = new Map(spaceList.map((s) => [s.id, s]));
   const spaceId = (k) => qualify(k.labels["bercail.space"], machineOf(k.address));
   return all
-    .filter((k) => k.state === "live" && k.labels?.["bercail.role"] === "agent" && !listed.has(k.address) && !listed.has(k.parent))
+    .filter((k) => k.state === "live" && ["agent", "explore"].includes(k.labels?.["bercail.role"]) && !listed.has(k.address) && !listed.has(k.parent))
     .map((k) => ({
       address: k.address,
       pane: null,

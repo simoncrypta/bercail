@@ -672,10 +672,11 @@ it("the keyboard follows the view and comes back where it was", async () => {
   ).toEqual(null);
 });
 
-it("a round trip through Shep puts the keyboard back on the desk", async () => {
+it.each(["agent", "explore"])("a round trip through Shep puts the keyboard back on the space's %s", async (role) => {
   // The nav copy remembers where the keyboard was in each space, desks too, while the
   // space view stays.
   setup({ terminals: [shep, DESK("t5", "s1")], focused: f({ terminal: "t5" }) });
+  herdr.terminals[1].labels["bercail.role"] = role;
   herdr.layout = withView(herdr.layout, "space");
   v = nav();
   v.sync();
@@ -822,6 +823,18 @@ it("the dialog's bar closes back to where the keyboard was, or shows the space",
   const names = herdr.calls.map(([n]) => n).join();
   expect(names, "Show in space ran").toBe("closeOverlay,space.select,layout.hide,layout.show,agent.focus");
   expect(viewOf(herdr.layout), "Show in space must show the space view").toBe("space");
+  for (const [role, title] of [
+    ["agent", "Desk"],
+    ["explore", "Explore session"],
+  ]) {
+    herdr.terminals[0].labels["bercail.role"] = role;
+    herdr.els.length = 0;
+    v.render(cx);
+    expect(
+      herdr.els.some((e) => e.kids.includes(title)),
+      title,
+    ).toBe(true);
+  }
 });
 
 it("clicking a space shows it in the space view; other layouts only select", async () => {

@@ -182,6 +182,35 @@ it("post-start starts a desk even when enabled is false, leaves a live desk, and
   expect(await logged("-q", "^hc run")).toBe(false);
 });
 
+it("a main checkout's space is a plain shell for the hook and for dev; its worktree's gets a desk", async () => {
+  const { dir, state, mainRepo, direct, logged, clear } = await fixture();
+  const repo = await mainRepo();
+  const sub = join(repo, "sub");
+  mkdirSync(sub);
+  const attach = 'wt_herdr_attach "$1"';
+  for (const folder of [repo, sub]) {
+    rmSync(join(state, "spaces.json"), { force: true });
+    await direct(create, folder);
+    await direct(attach, folder);
+    expect(await logged("-q", `space.new .*--folder ${folder} `)).toBe(true);
+  }
+  expect(await logged("-q", "^hc run")).toBe(false);
+  const tree = join(dir, "repo.x");
+  await direct(
+    `git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+    git -C "$1" worktree add -q -b x "$2"`,
+    repo,
+    tree,
+  );
+  for (const open of [create, attach]) {
+    // The fixture gives every new space one id.
+    rmSync(join(state, "spaces.json"));
+    clear();
+    await direct(open, tree);
+    expect(await logged("-q", "^hc run .*--label bercail.role=agent"), open).toBe(true);
+  }
+});
+
 it("handoff starts the desk agent under the Shell, no tab of its own, with its prompt (real TERM)", async () => {
   const { openSpace, direct, checkout, logged, agent } = await fixture();
   await openSpace();

@@ -647,9 +647,12 @@ export const rememberDesk = ([address, pid, cwd, pi, role, prompt, hc, ...argv]:
     const terminal = jqRead(hc || (yield* getTerminal(address)))?.value;
     const labels = at(terminal, "labels");
     const space = text(at(labels, "bercail.space"));
-    if (!space || at(labels, "bercail.role") !== "agent") {
+    const terminalRole = at(labels, "bercail.role");
+    if (!space || (terminalRole !== "agent" && terminalRole !== "explore")) {
       return [];
     }
+    // An agent the person opened on a main checkout: doctor and the stale-code list tell it from a desk.
+    const explore = terminalRole === "explore" ? true : undefined;
     const given =
       /^Your job is (trail:[1-9]\d*)/.exec(prompt)?.[1] ??
       /beads issue ([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)/.exec(prompt)?.[1];
@@ -659,7 +662,7 @@ export const rememberDesk = ([address, pid, cwd, pi, role, prompt, hc, ...argv]:
     const saved = at(record, "issue") === issue ? at(record, "issue_title") : "";
     const title = label === issue ? at(labels, "bercail.issue_title") : saved;
     const desk = { address, session, cwd, harness: "pi", pi, issue, issue_title: issue && text(title), space, role };
-    const entry = { ...desk, args, pid: Number(pid), session_file };
+    const entry = { ...desk, explore, args, pid: Number(pid), session_file };
     const fs = yield* FileSystem.FileSystem;
     const dir = posix.dirname(path);
     yield* fs.makeDirectory(posix.dirname(dir), { recursive: true });
@@ -702,6 +705,10 @@ const getTerminal = (address: string) =>
     return Option.isSome(got) && got.value.exitCode === 0 ? raw(got.value.stdout) : "";
   });
 
+// nativeResume's one word for an explore session whose transcript was never written: no
+// conversation to bring back, so bercail-desk-agent ends its terminal.
+const END = "end";
+
 // What bercail-desk-agent --resume starts when Herdr resumes the kept desk in
 // terminal ADDRESS: hc's text for it, then its record's folder and role, the Pi
 // and its flags. Unbuildable says why it starts nothing, which is what any read
@@ -713,10 +720,20 @@ export const nativeResume = (address: string) =>
     const labels = at(terminal, "labels");
     const space = alt(at(labels, "bercail.space"));
     const kept = at(terminal, "state") === "live" && at(terminal, "keep") === true;
-    if (!kept || at(labels, "bercail.role") !== "agent" || space === "") {
+    const explore = at(labels, "bercail.role") === "explore";
+    if (!kept || !(explore || at(labels, "bercail.role") === "agent") || space === "") {
       return yield* new Unbuildable({ why: `${address} is not a kept desk` });
     }
     const { path, record } = yield* deskRecord(address);
+    if (
+      explore &&
+      typeof at(record, "session_file") === "string" &&
+      at(record, "address") === address &&
+      at(record, "space") === space &&
+      Option.isNone(yield* sessionFile(record))
+    ) {
+      return [END];
+    }
     const [session, folder] = [at(record, "session"), at(record, "cwd")];
     const role = alt(at(record, "role"));
     const args = alt(at(record, "args"), []);

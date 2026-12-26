@@ -6,7 +6,7 @@
 # resumes it in place. What stays here: desk agent and the install part.
 #
 # Record: desk-sessions/<address>.json {address, session, cwd, harness, pi, issue,
-# issue_title, space, role, args, pid}. Its mtime is a heartbeat while the agent lives.
+# issue_title, space, role, explore, args, pid}. Its mtime is a heartbeat while the agent lives.
 # A live Pi also writes $XDG_RUNTIME_DIR/bercail/open-sessions/<pid>.json
 # {pid, start_ticks, sessions} so an idle agent (hc records {}) is not started twice.
 

@@ -51,8 +51,15 @@ Decisions:
 - nothing`);
   for (const id of ["t9", "t8", "t20", "t7", "t6"]) rmSync(join(hc, `${id}.json`));
   writeJson(join(hc, "ls.json"), { terminals: [] });
+  writeJson(join(hc, "explore.json"), {
+    terminals: [
+      { address: "t3", cwd: app, state: "live" },
+      { address: "t2", cwd: docs, state: "finished" },
+    ],
+  });
   issues(app, ["app-4", "Backlog", "open"]);
   expect(ok("board")).toBe(`Desk room: 1 new desk: memory 4.0 GiB free of 32.0 GiB
+Explore sessions on main checkouts, not desks: t3 (~/Work/app)
 Other repos: ~/Work/app (1 open), ~/Work/docs (1 open), ~/Work/tools (no beads)
 Waiting on the person:
 - nothing

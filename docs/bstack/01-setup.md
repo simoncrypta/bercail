@@ -47,7 +47,8 @@ Inside Pi, `/bstack-setup` shows the same thing and tells you what to run.
 dev
 ```
 
-The desk starts Pi as the bstack lead. Pick something small and real,
+On your project's main checkout this opens a plain shell: press `Ctrl+Shift+A`
+to start Pi as the bstack lead. In a worktree the desk starts it for you. Pick something small and real,
 and describe it the way you would to a colleague:
 
 ```text

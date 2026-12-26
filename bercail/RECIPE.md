@@ -171,8 +171,8 @@ is which of `shep` and `work` is hidden.
     it. A 32px header row on `chrome`: a 7px status dot, the agent's program
     name (semibold, `foreground`), its terminal title (`dim`, truncated), and
     the status word in the status color. Below it, the agent's terminal with
-    6px padding. With no desk agent, the column shows "No agent on this
-    desk", a "Start the agent" button filled with `solid`, and a hint line.
+    6px padding. With no desk agent, the column shows "No agent in this
+    space", a "Start the agent" button filled with `solid`, and a hint line.
   - **The tabs**, weight 1, so desk and tabs split the width evenly: the
     shown tab's panes as cards (radius 10, 1px `border`, `accent` on focus,
     8px gaps, a 30px `bercail-pane` header always shown, also on a lone pane).
@@ -322,9 +322,9 @@ is which of `shep` and `work` is hidden.
 - `mods/bercail-agents`: Herdr's `agents` mod (0.1.18) copied with
   `mod.clone {"name":"agents","as":"bercail-agents"}`, in the `agents`
   block. Changed only so it lists desks: a live terminal labelled
-  `bercail.role=agent` that is not in `agents()` and whose parent is not
-  either (a desk under a bash Shell) gets a top-level row in its space,
-  before that space's agents, with its `terminals()` status (done reads
+  `bercail.role=agent` (or `explore`, an agent opened on a main checkout)
+  that is not in `agents()` and whose parent is not either (a desk under a
+  bash Shell) gets a top-level row in its space, before that space's agents, with its `terminals()` status (done reads
   idle, error blocked, as for sub-agents). A click on any row (desk, agent,
   sub-agent) opens the agent dialog above instead of switching spaces.
   A pinned desk reads its pin from the `herdr.pinned` label, as agents do.
@@ -352,7 +352,10 @@ is which of `shep` and `work` is hidden.
   The wrapper runs bstack's Pi lead. The mod finds the desk again by its
   labels in `terminals()`.
   A space shown without a desk gets one, once per app session (one the
-  person quit stays quit).
+  person quit stays quit). A space on a repo's main checkout gets none: the
+  button or `ctrl-shift-a` starts an explore session there, the same
+  terminal labelled `bercail.role=explore`, shown like a desk and never
+  counted as one.
 - Commands it runs: `space.select`, `agent.focus`, `pane.focus`, `pane.go`, `tab.select`, `tab.new` (Review,
   with `argv`), `tab.close`, `tab.rename`, `layout.set`, `layout.select`,
   `layout.show`, `layout.hide`. Programs: `hc`, `git status --porcelain`,
@@ -525,7 +528,7 @@ Tell the person, briefly:
   - `Alt+Down`: the next space; `Ctrl+Alt+Down`: this repo's next worktree.
   - `Ctrl+Shift+L`: switch layouts (back to their old one, or here again).
 - **Commands:**
-  - `dev`: this folder's space, with its desk.
+  - `dev`: this folder's space, with its desk (a main checkout's is a plain shell).
   - `wtc <branch>`: a new worktree with its own space and desk;
     `wtd <branch>` removes it.
   - `/handoff <the job>` in the desk: the job becomes a beads issue and runs in

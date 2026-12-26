@@ -10,7 +10,7 @@ import { readDirectory, readText } from "../files.ts";
 import { at, byBytes, jsonOf } from "../json.ts";
 import { Host, Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
-import { run } from "./context.ts";
+import { run, state } from "./context.ts";
 
 interface StalePi {
   readonly pid: number;
@@ -90,6 +90,16 @@ const staleAt = (proc: string, pid: string, btime: number) =>
     return changed.length > 0 ? [row] : [];
   });
 
+// Pi in an explore session (an agent the person opened on a main checkout), by its
+// record: theirs to restart, so it is on no list.
+const explores = ({ terminal }: StalePi) =>
+  Effect.gen(function* () {
+    const record = terminal
+      ? yield* jsonOf(yield* textOf(`${yield* state}/desk-sessions/${terminal}.json`))
+      : undefined;
+    return at(record, "explore") === true;
+  });
+
 // The live Pi processes whose loaded bercail code changed since they started.
 export const stalePis = Effect.gen(function* () {
   const proc = (yield* variable("BERCAIL_PROC_DIR")) ?? "/proc";
@@ -99,7 +109,7 @@ export const stalePis = Effect.gen(function* () {
   }
   const pids = (yield* readDirectory(proc)).filter((name) => /^\d+$/.test(name)).sort(byBytes);
   const rows = yield* Effect.forEach(pids, (pid) => staleAt(proc, pid, Number(btime)), { concurrency: 8 });
-  return rows.flat();
+  return yield* Effect.filter(rows.flat(), (row) => Effect.map(explores(row), (explore) => !explore));
 });
 
 const field = (value: unknown, key: string) => {

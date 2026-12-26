@@ -28,13 +28,15 @@ Switching views starts and stops nothing. Shep, the desks and every shell keep r
 
 The desk (bstack's Pi lead) sits under the tab bar, beside the current tab's panes. It is an hc terminal, so it keeps running when the window closes or the Shell's program ends. Supported sessions [come back after a reboot](config.md#desks-after-a-reboot). The agents list (bercail's `bercail-agents` mod) has a row for each desk. Click any agent, desk or not, to open its own terminal in a dialog over either view: while it is open, what you type goes to that agent. ✕ or a click beside the dialog closes it and puts the keyboard back; **Show in space** goes to its space instead.
 
+**On a repo's main checkout** a space opens on a plain shell, with no agent, for as long as you leave it so. `Ctrl+Shift+A` there starts an *explore session*: the same Pi lead, to look around the trunk. It has no job and is not a desk. The agents list shows it, and Shep's board and `bercail doctor` name it apart; the stale-code list, the desk count, the routines and Shep's notices leave it out. It ends when you quit it, and comes back after a reboot only if it holds a conversation. Work you find there becomes a job through Shep, in its own worktree.
+
 In the bercail layout (`~/.config/herdr-app/keys.json`, section `layout:bercail`):
 
 | Key | Action |
 |-----|--------|
 | `Ctrl+Shift+H` | Shep view / space view |
 | `Ctrl+Space` | Go to…: Herdr's search for a space, tab or agent |
-| `Ctrl+Shift+A` | Focus the desk agent, or start it |
+| `Ctrl+Shift+A` | Focus the space's agent, or start it: a desk, or on a main checkout an explore session |
 | `Ctrl+Shift+R` | Review |
 | `Ctrl+Shift+S` | Shell tab |
 | `Ctrl+Shift+F` / `G` | Show or hide files / changes |

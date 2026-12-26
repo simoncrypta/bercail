@@ -1155,7 +1155,7 @@ export default class BercailShep extends View {
         terminals().find(
           (t) =>
             t.address === f.terminal &&
-            t.labels?.["bercail.role"] === "agent" &&
+            ["agent", "explore"].includes(t.labels?.["bercail.role"]) &&
             qualify(t.labels?.["bercail.space"], machineOf(t.address)) === f.space,
         );
       if (f.pane) this.back[f.space] = { pane: f.pane };
@@ -2347,7 +2347,7 @@ export default class BercailShep extends View {
     const color = t[status] ?? t.dim;
     const spaceId = a?.space ?? qualify(k?.labels?.["bercail.space"], machineOf(k?.address)) ?? null;
     const space = spaces().find((s) => s.id === spaceId);
-    const desk = k?.labels?.["bercail.role"] === "agent";
+    const desk = { agent: "Desk", explore: "Explore session" }[k?.labels?.["bercail.role"]];
     const pic = icon(k?.program ?? a?.program, 14, t.foreground);
     const button = (id, label, onClick) =>
       div()
@@ -2377,7 +2377,7 @@ export default class BercailShep extends View {
           .flex_none()
           .font_semibold()
           .text_color(t.foreground)
-          .child(desk ? "Desk" : k?.name || a?.program?.name || k?.program?.name || terminal || ""),
+          .child(desk || k?.name || a?.program?.name || k?.program?.name || terminal || ""),
       )
       .when(Boolean(space), (el) =>
         el.child(div().flex_none().max_w(220).truncate().text_color(t.dim).child(space.name)),

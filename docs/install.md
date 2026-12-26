@@ -170,7 +170,7 @@ git -C ~/Work/bercail fetch --no-tags https://github.com/simoncrypta/bercail ref
 Then, in a repo:
 
 ```bash
-dev          # this directory's space, with its desk agent
+dev          # this directory's space
 ```
 
-A space starts its desk as [bstack](bstack.md)'s Pi lead on its own, shown in the desk column. Quit it and it stays quit until `Ctrl+Shift+A` or `dev`, even across a reboot; one still running at shutdown [comes back](config.md#desks-after-a-reboot).
+A repo's main checkout opens on a plain shell; `Ctrl+Shift+A` starts [an agent there](keys.md). A worktree's space starts its desk as [bstack](bstack.md)'s Pi lead on its own, shown in the desk column. Quit it and it stays quit until `Ctrl+Shift+A` or `dev`, even across a reboot; one still running at shutdown [comes back](config.md#desks-after-a-reboot).

@@ -9,7 +9,7 @@ import { isAbsolute } from "node:path";
 import { Effect, Option, Schema } from "effect";
 import { entryAt, exists, FileError, readDirectory } from "./files.ts";
 import type { JsonError } from "./json.ts";
-import { decodeFields, parseJson } from "./json.ts";
+import { decodeFields, isJsonObject, parseJson } from "./json.ts";
 import { Env, Paths, Proc, Processes, Which } from "./platform/capabilities.ts";
 import { variable } from "./platform/env.ts";
 
@@ -70,7 +70,7 @@ const readJson = (path: string) =>
 
 const field = Schema.optional(Schema.Unknown);
 const Loaded = Schema.Struct({ pid: field, start_ticks: field, desk: field, session: field });
-const DeskRecord = Schema.Struct({ pid: field, start_ticks: field, address: field, session: field });
+const DeskRecord = Schema.Struct({ pid: field, start_ticks: field, address: field, session: field, explore: field });
 
 const ticks = (pid: unknown) =>
   typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0
@@ -136,6 +136,8 @@ export const runtimeIdentity = (source: string, share: string, state: string, co
         }).pipe(Effect.ignore);
       }
     }
+    // Agents the person opened on a main checkout, which are not desks.
+    const explore = new Set<unknown>();
     // Legacy desk records are shown explicitly, not retroactively fingerprinted.
     const desks = join(state, "desk-sessions");
     if (unambiguous(state) && (yield* exists(desks))) {
@@ -146,6 +148,9 @@ export const runtimeIdentity = (source: string, share: string, state: string, co
             decodeFields(DeskRecord, "an unreadable desk record"),
           );
           const started = yield* ticks(r.pid);
+          if (started && r.explore === true) {
+            explore.add(r.address);
+          }
           if (
             started &&
             (r.start_ticks === undefined || r.start_ticks === started) &&
@@ -168,7 +173,11 @@ export const runtimeIdentity = (source: string, share: string, state: string, co
       installed_revision: "UNKNOWN (resource fingerprints below)",
       files,
       drift: files.filter((f) => f.source !== f.installed).map((f) => f.resource),
-      loaded: loaded.length ? loaded.map((l) => l.record) : "UNKNOWN (no live startup evidence)",
+      loaded: loaded.length
+        ? loaded.map(({ record, view }) =>
+            isJsonObject(record) && explore.has(view.desk) ? Object.assign({}, record, { explore: true }) : record,
+          )
+        : "UNKNOWN (no live startup evidence)",
       coverage:
         "Surviving startup/desk records only. Unrecorded processes and uninstrumented guards are UNKNOWN, not a claim of global runtime parity.",
       authority: false,

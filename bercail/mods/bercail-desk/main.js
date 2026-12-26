@@ -8,7 +8,9 @@
 // take the keyboard from a command, and agent.focus moves it to the parent pane).
 //
 // A space shown without a desk gets one, once per app session: an agent the
-// person quit stays quit until Ctrl+Shift+A.
+// person quit stays quit until Ctrl+Shift+A. A space on a repo's main checkout
+// stays a plain shell. Ctrl+Shift+A there starts an explore session: the same
+// agent, labelled bercail.role=explore, which bercail never counts as a desk.
 //
 // props.role: "header" (default) runs the logic and takes key commands;
 // "empty" is the placeholder shown in the agent column when the space has no desk;
@@ -211,10 +213,13 @@ export function overBlock(e, last, bottom = Infinity) {
   return was ? "in" : "enter";
 }
 
+// The space's agent: its desk, or the explore session of a main checkout's space.
 function deskFor(spaceId) {
   return (
-    terminals().find((t) => t.state === "live" && t.labels?.["bercail.role"] === "agent" && deskSpace(t) === spaceId) ??
-    null
+    terminals().find(
+      (t) =>
+        t.state === "live" && ["agent", "explore"].includes(t.labels?.["bercail.role"]) && deskSpace(t) === spaceId,
+    ) ?? null
   );
 }
 
@@ -511,31 +516,34 @@ export default class BercailDesk extends View {
     if (direction === "left" && desk && focused()?.pane === before) run("pane.focus", { terminal: desk.address });
   }
 
-  // The spaces in sidebar order (see sidebarOrder), git asked again after 10s.
+  // The checkout folder `cwd` on machine `on` is in, or null; git asked again after 10s.
+  async gitOf(cwd, on) {
+    const now = Date.now();
+    const key = JSON.stringify([on, cwd]);
+    if (!(now - (this.git[key]?.at ?? 0) < 10000)) {
+      let git = null;
+      try {
+        const r = await exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], {
+          cwd,
+          on,
+        });
+        const [top, repo] = r.stdout.trim().split("\n");
+        if (r.code === 0 && top && repo) git = { repo, top, linked: repo !== `${top}/.git` };
+      } catch {
+        /* no folder, or its machine is away: not a repo for now */
+      }
+      this.git[key] = { at: now, git };
+    }
+    return this.git[key].git;
+  }
+
+  // The spaces in sidebar order (see sidebarOrder).
   async spaceOrder() {
     const ps = panes();
-    const now = Date.now();
     const rows = await Promise.all(
       spaces().map(async (s) => {
         const on = s.machine ?? null;
-        const cwd = placeOf(s, ps);
-        const key = JSON.stringify([on, cwd]);
-        if (!(now - (this.git[key]?.at ?? 0) < 10000)) {
-          let git = null;
-          try {
-            const r = await exec(
-              "git",
-              ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
-              { cwd, on },
-            );
-            const [top, repo] = r.stdout.trim().split("\n");
-            if (r.code === 0 && top && repo) git = { repo, top, linked: repo !== `${top}/.git` };
-          } catch {
-            /* no folder, or its machine is away: not a repo for now */
-          }
-          this.git[key] = { at: now, git };
-        }
-        return { id: s.id, machine: on, folder: s.folder, git: this.git[key].git };
+        return { id: s.id, machine: on, folder: s.folder, git: await this.gitOf(placeOf(s, ps), on) };
       }),
     );
     return sidebarOrder(rows);
@@ -570,8 +578,9 @@ export default class BercailDesk extends View {
 
   // The desk agent, a sub-agent of the space's Shell: `bercail desk agent` on the
   // space's machine, which starts bercail-desk-agent there; without bercail (the
-  // layout on its own), plain pi.
-  async start(space) {
+  // layout on its own), plain pi. On a main checkout it is an explore session, and
+  // auto (the space was only shown) starts nothing.
+  async start(space, auto = false) {
     if (this.starting[space.id]) return;
     // One desk per space: a second would never show (deskFor picks the first).
     const desk = deskFor(space.id);
@@ -589,6 +598,11 @@ export default class BercailDesk extends View {
     // On another machine: started there, under its Shell, labelled with its ids.
     const on = space.machine ?? null;
     try {
+      const cwd = placeOf(space, panes());
+      const onMain = async (folder) => (await this.gitOf(folder, on))?.linked === false;
+      const explore = await onMain(cwd);
+      // The Shell of a main checkout's space may have moved to another folder.
+      if (auto && (explore || (await onMain(space.folder)))) return;
       const bercail = await bercailArgv(on);
       const argv = bercail ? [...bercail, "desk", "agent"] : ["pi"];
       const r = await exec("hc", [
@@ -602,9 +616,9 @@ export default class BercailDesk extends View {
         "--parent",
         strip(shell, on),
         "--cwd",
-        placeOf(space, panes()),
+        cwd,
         "--label",
-        "bercail.role=agent",
+        `bercail.role=${explore ? "explore" : "agent"}`,
         "--label",
         `bercail.space=${strip(space.id, on)}`,
         "--",
@@ -692,7 +706,7 @@ export default class BercailDesk extends View {
       // The desk starts on its own in a space shown without one. Only once the
       // core lists the space's Shell: before that, terminals() can't tell
       // whether the space already has a desk.
-      this.start(space);
+      this.start(space, true);
     }
     this.deskFocused = Boolean(desk && !f?.pane && f?.terminal === desk.address);
 
@@ -789,7 +803,7 @@ export default class BercailDesk extends View {
         .bg(t.background)
         .text_color(t.muted)
         .text_size(13)
-        .child("No agent on this desk")
+        .child("No agent in this space")
         .child(
           div()
             .id("start-agent")

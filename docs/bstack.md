@@ -9,7 +9,7 @@ Every install runs bstack: the desk agent is its Pi lead. The defaults below use
 ```bash
 bercail bstack setup     # installs Pi and the Claude bridge; models are picked for you
 bercail bstack status    # what is logged in, which model each role uses
-dev                      # the desk starts Pi as the bstack lead
+dev                      # in a worktree the desk starts Pi as the bstack lead; on a main checkout, Ctrl+Shift+A does
 ```
 
 ## Roles and models

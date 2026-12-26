@@ -31,7 +31,8 @@ fi`,
     mkdir -p "$2/runtime" "$2/desk-sessions" "$HOME/.local/share/bercail/shep"
     jq -n --argjson pid "$1" --arg t "$(awk '{ print $20 }' <<<"\${stat##*)}")" \
       '{pid: $pid, start_ticks: $t, desk: "t1", session: "secret-canary", generation: "shep-workflow-2", guard_generation: "UNKNOWN"}' >"$2/runtime/$1.json"
-    jq -n --argjson pid "$1" '{pid: $pid, address: "t9", session: "secret-canary"}' >"$2/desk-sessions/t9.json"`,
+    jq -n --argjson pid "$1" '{pid: $pid, address: "t9", session: "secret-canary"}' >"$2/desk-sessions/t9.json"
+    jq -n --argjson pid "$1" '{pid: $pid, address: "t8", explore: true}' >"$2/desk-sessions/t8.json"`,
     String(process.pid),
     state,
   );
@@ -48,6 +49,7 @@ Runtime identity (read-only):
 `);
   expect(output).toContain(`
   loaded  t1 generation=shep-workflow-2 guard=UNKNOWN
+  loaded  t8 (explore session, not a desk) generation=UNKNOWN guard=UNKNOWN
   loaded  t9 generation=UNKNOWN guard=UNKNOWN
   --  todos: no target `);
   expect(output).not.toContain("secret-canary");

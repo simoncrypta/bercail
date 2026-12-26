@@ -90,6 +90,8 @@ resume_desk() {
   [[ -n "${HC_TERMINAL_ID:-}" ]] || resume_fail "not in an hc terminal"
   mapfile -d '' -t plan < <(exec_compiled desk resume-plan -- "$HC_TERMINAL_ID" </dev/null)
   wait "$!" || rc=$?
+  # An agent opened on a main checkout that never had a conversation: nothing to bring back.
+  [[ $rc != 0 || "${plan[*]}" != end ]] || exit 0
   if ((rc != 0 || ${#plan[@]} < 6)); then
     ((rc == 1 && ${#plan[@]} == 2)) || plan=("bercail could not read its record" .)
     cd "${plan[1]}" 2>/dev/null || true

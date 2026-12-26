@@ -1104,7 +1104,8 @@ const sections = Effect.gen(function* () {
     for (const record of loaded) {
       // jq's .desk // "Shep": no desk, null or false is Shep.
       const desk = at(record, "desk");
-      const who = desk === undefined || desk === null || desk === false ? "Shep" : scalar(desk);
+      const terminal = desk === undefined || desk === null || desk === false ? "Shep" : scalar(desk);
+      const who = at(record, "explore") === true ? `${terminal} (explore session, not a desk)` : terminal;
       yield* log(
         `  loaded  ${who} generation=${scalar(at(record, "generation"))} guard=${scalar(at(record, "guard_generation"))}`,
       );

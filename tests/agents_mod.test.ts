@@ -131,6 +131,10 @@ it("a desk on another machine gets its row under its space there", () => {
   const sps = [...spaces, { id: "box/s1", name: "far", tabs: [] }];
   const rows = deskRows([], [desk("box/t2", "s1", "box/t1")], sps, null);
   expect(rows).toMatchObject([{ space: "box/s1", space_name: "far" }]);
+  const explore = { ...desk("t3", "s1", "t1"), labels: { "bercail.role": "explore", "bercail.space": "s1" } };
+  expect(deskRows([], [explore], sps, null), "an explore session has a row too").toMatchObject([
+    { address: "t3", space: "s1", desk: true },
+  ]);
   const order = withDesks([agent("t9", "s1")], rows, sps).map((a: { address: string }) => a.address);
   expect(order, "box's desk sorts with box/s1, after s1's agents").toEqual(["t9", "box/t2"]);
 });

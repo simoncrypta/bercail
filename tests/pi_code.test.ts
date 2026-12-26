@@ -114,6 +114,11 @@ it("update names each live Pi whose loaded code or its imports changed after it 
   // Started from the desk's shell, not the desk itself.
   processAt(501, 999, 2000, "t2", "pi", `--extension=${guard}`);
   processAt(601, 1, 2000, "t6", "pi", "-e", `${home}/elsewhere/guard.ts`);
+  // An explore session on a main checkout: the person's own, on no list.
+  processAt(801, 1, 2000, "t8", "pi", "-e", guard);
+  const records = join(home, ".local/state/bercail/desk-sessions");
+  mkdirSync(records, { recursive: true });
+  writeJson(join(records, "t8.json"), { address: "t8", explore: true });
   processAt(701, 1, 2000, "t7", "grep", "-e", guard);
   writeJson(join(hc, "t1.json"), { pid: 100, labels: { "bercail.role": "shep" } });
   writeJson(join(hc, "t2.json"), {

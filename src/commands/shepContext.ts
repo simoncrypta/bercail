@@ -10,12 +10,24 @@ import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { startBackground } from "../shep/background.ts";
 import { brief } from "../shep/brief.ts";
-import { atomic, badUsage, bd, bdIssue, mainOf, problem, queueWait, run, self, stateDir } from "../shep/context.ts";
+import {
+  atomic,
+  badUsage,
+  bd,
+  bdIssue,
+  mainOf,
+  problem,
+  queueWait,
+  run,
+  self,
+  short,
+  stateDir,
+} from "../shep/context.ts";
 import { discuss } from "../shep/discuss.ts";
 import { prepareRun } from "../shep/launch.ts";
 import { queue, queueText } from "../shep/queue.ts";
 import { settings } from "../shep/settings.ts";
-import { backendOf, desks, handoffs, recordsOf, repoList, repos } from "../shep/sources.ts";
+import { backendOf, desks, explorers, handoffs, recordsOf, repoList, repos } from "../shep/sources.ts";
 import { rules, store } from "../shep/store.ts";
 import { boardText, reposText, startText } from "../shep/views.ts";
 import { targetList, todoTargets } from "../todo.ts";
@@ -91,7 +103,7 @@ const boardSnapshot = (seconds: number) =>
         Effect.gen(function* () {
           const { home } = yield* Paths;
           // The todos beside the desks and repos: neither waits on the other's time.
-          const [{ live, all, rec }, todos] = yield* Effect.all(
+          const [{ live, all, rec }, todos, explore] = yield* Effect.all(
             [
               Effect.gen(function* () {
                 const live = yield* desks();
@@ -99,12 +111,17 @@ const boardSnapshot = (seconds: number) =>
                 return { live, all: yield* repos(live, rows), rec: yield* recordsOf(rows) };
               }),
               todoBoard(Math.max(1, Math.min(TODO_WAIT, seconds - TODO_SPARE))),
+              explorers,
             ],
             { concurrency: "unbounded" },
           );
           const room = yield* deskRoom(live.filter((desk) => desk.issue !== null).length);
           // Compaction keeps the part that arrived before a timeout.
           yield* Console.log(`Desk room: ${yield* roomAndCards(room)}`);
+          if (explore.length > 0) {
+            const each = explore.map((t) => `${t.address} (${short(t.cwd, home)})`);
+            yield* Console.log(`Explore sessions on main checkouts, not desks: ${each.join(", ")}`);
+          }
           yield* Console.log(boardText(all, live, rec, todos, home));
           const routine = yield* run(bin, ["shep", "board-routines"], undefined, seconds * 1000);
           if (routine) {

@@ -156,6 +156,17 @@ export const desks = (seconds = 2) =>
     );
   });
 
+// Agents the person opened on a main checkout (the Herdr desk mod's explore
+// sessions): no job and no desk, so only the board names them. None when hc does not answer.
+export const explorers = Effect.gen(function* () {
+  const rows = at(yield* parseJson(yield* hc(["ls", "--json", "--label", "bercail.role=explore"])), "terminals");
+  return (Array.isArray(rows) ? rows : []).flatMap((row) =>
+    at(row, "state") === "live"
+      ? [{ address: string(at(row, "address")) ?? "?", cwd: string(at(row, "cwd")) ?? "?" }]
+      : [],
+  );
+}).pipe(Effect.orElseSucceed(() => []));
+
 export const repoList = (live?: ReadonlyArray<Desk>, history?: ReadonlyArray<Handoff>) =>
   Effect.gen(function* () {
     const { home } = yield* Paths;

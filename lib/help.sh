@@ -274,6 +274,7 @@ EOF
 
 Shell commands:
   dev           Show the Herdr app space for $PWD and start its desk agent
+                (a main checkout opens on a plain shell)
   wtc [branch]  Create worktree + its Herdr app space
   wts [branch]  Switch to existing worktree (fzf if no branch)
   wtd [branch]  Remove worktree + close its space
@@ -287,7 +288,7 @@ Herdr app layout "bercail" (switch with Ctrl+Shift+L):
 Keys in the bercail layout:
   Ctrl+Shift+H         Shep view / space view
   Ctrl+Space           Go to a space, tab or agent (Herdr's search)
-  Ctrl+Shift+A         Focus the desk agent (start it if there is none)
+  Ctrl+Shift+A         Focus the space's agent (start it if there is none)
   Ctrl+Shift+R         Review
   Ctrl+Shift+S         Shell tab
   Ctrl+Shift+F / G     Show or hide files / changes

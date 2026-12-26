@@ -4,7 +4,8 @@
 
 source "${HOME}/.config/worktrunk/herdr-layout.sh"
 
-# The Herdr app space for $PWD (made if missing) with its desk agent, shown.
+# The Herdr app space for $PWD (made if missing) with its desk agent
+# (a main checkout: a plain shell), shown.
 worktree-dev() {
   # shellcheck source=/dev/null
   source "${HOME}/.config/worktrunk/herdr-layout.sh"

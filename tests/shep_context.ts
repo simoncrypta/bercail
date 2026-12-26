@@ -51,7 +51,12 @@ export function shepContext(ctx: TestContext) {
   stub(
     "hc",
     `case "$1" in
-      ls) printf 'hc ls %s\\n' "$*" >>"$LOG"; cat "$HC_DATA/ls.json" ;;
+      ls)
+        printf 'hc ls %s\\n' "$*" >>"$LOG"
+        case "$*" in
+          *bercail.role=explore*) cat "$HC_DATA/explore.json" 2>/dev/null || echo '{"terminals":[]}' ;;
+          *) cat "$HC_DATA/ls.json" ;;
+        esac ;;
       get)
         gate="$HC_DATA/$2.wait"
         ${waitForGate}
