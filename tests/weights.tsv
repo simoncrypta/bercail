@@ -138,7 +138,8 @@ tests/routine_entire_dispatch.bats	34.458
 tests/routine_findings.test.ts	0.116
 tests/routine_issues.bats	130.949
 tests/routine_loop.bats	68.424
-tests/routine_mistakes.bats	40.942
+tests/routine_mistakes.bats	1.176
+tests/routine_mistakes.test.ts	5.599
 tests/routine_night.bats	100.292
 tests/routine_rules.bats	47.580
 tests/routines.test.ts	0.482
