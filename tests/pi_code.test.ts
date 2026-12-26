@@ -19,6 +19,7 @@ import { isolateCli, ROOT, writeJson } from "./shell.ts";
 
 function piCode(ctx: TestContext) {
   const shell = isolateCli(ctx);
+  shell.needCompiled(ctx);
   const { home, env, run, stub } = shell;
   const share = join(home, ".local/share/bercail");
   const guard = join(share, "pi/extensions/guard.ts");
@@ -67,9 +68,10 @@ function piCode(ctx: TestContext) {
       command,
     ]);
   }
-  const report = () => libs("pi_code_report");
+  const bercail = (...args: string[]) => checked([join(ROOT, "bin/bercail"), ...args]);
+  const report = () => bercail("shep", "stale-code", "--report");
   const deploy = () => libs("deploy_shep");
-  const staleJson = () => libs("pi_code_stale_json");
+  const staleJson = () => bercail("shep", "stale-code");
   return { ...shell, share, guard, hc, code, processAt, report, deploy, staleJson };
 }
 
@@ -163,6 +165,39 @@ it("update says nothing when every live Pi started after its code last changed",
   code("pi/extensions/guard.ts", 1500);
   processAt(201, 1, 2000, "t2", "pi", "-e", guard);
   expect(report()).toBe("");
+});
+
+it("update names a role's Pi by its terminal, and an extension folder by its name", (ctx) => {
+  const { share, hc, code, processAt, report } = piCode(ctx);
+  code("pi/extensions/mdream/index.ts", 3000);
+  processAt(201, 1, 2000, "t2", "pi", "-e", `${share}/pi/extensions/mdream/index.ts`);
+  writeJson(join(hc, "t2.json"), { pid: 201, name: "app-1-judge", labels: { "bercail.role": "judge" } });
+  expect(report()).toContain("\n  - judge app-1-judge (t2): let it finish, then start it again · changed: mdream\n");
+});
+
+it("with no /proc, as on macOS, no Pi is listed and update says nothing", (ctx) => {
+  const { report, staleJson } = piCode(ctx);
+  expect(staleJson()).toBe("[]\n");
+  expect(report()).toBe("");
+});
+
+it("with no node on PATH, the report and an exec'd command say so in plain words, with the status a shell gives", (ctx) => {
+  const { run } = piCode(ctx);
+  const tools = run(["bash", "-c", `source "$ROOT/tests/tool_path.sh"; tool_path "$PWD/no-node" bash dirname`]);
+  expect(tools.status, tools.output).toBe(0);
+  const noNode = (call: string) =>
+    run(["bash", "-c", `PATH="$PWD/no-node"; source "$ROOT/lib/common.sh"; ${call} || echo "went on: $?"`]);
+  const said = (command: string) =>
+    `error: bercail ${command} needs Node, and there is no node on PATH: install it, or a release that needs none: mise use -g packslip:github.com/simoncrypta/bercail\n`;
+  expect(noNode("run_compiled shep stale-code --report")).toEqual({
+    status: 0,
+    output: `${said("shep")}went on: 127\n`,
+  });
+  expect(noNode("exec_compiled doctor")).toEqual({ status: 127, output: said("doctor") });
+  // An install that runs a bundle: a deploy from a clone, or a curl install.
+  const bundle = `mkdir -p tree/lib tree/libexec; cp "$ROOT/lib/common.sh" tree/lib/; : >tree/libexec/bercail.mjs
+    PATH="$PWD/no-node"; source tree/lib/common.sh; run_compiled version`;
+  expect(run(["bash", "-c", bundle])).toEqual({ status: 127, output: said("version") });
 });
 
 it("a loaded file changed in the second its Pi started, removed since, or behind an old symlink counts as changed", (ctx) => {

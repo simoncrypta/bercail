@@ -31,7 +31,7 @@ BERCAIL_INSTALL_MODE_FILE="${BERCAIL_SHARE_DIR}/install-mode"
 BERCAIL_RELEASE_DIR="${BERCAIL_SHARE_DIR}/release"
 # The libs every command loads after this file, in order, for install.sh and
 # bin/bercail. The others (review.sh, policy.sh, ...) load with their command.
-BERCAIL_LIBS=(detect deps config skills shell-rc uninstall help omarchy bstack desk pi-code shep)
+BERCAIL_LIBS=(detect deps config skills shell-rc uninstall help omarchy bstack desk shep)
 
 DRY_RUN=0
 YES=0
@@ -69,6 +69,15 @@ refuse_shared_runtime
 run_compiled() { _compiled "" "$@"; }
 exec_compiled() { _compiled exec "$@"; }
 
+# HOW CMD: says so when there is no node, in place of bash's "line N: node: command
+# not found", and ends as that does: status 127, and the shell too under exec.
+_compiled_needs_node() {
+  ! command -v node >/dev/null || return 0
+  printf 'error: bercail %s needs Node, and there is no node on PATH: install it, or a release that needs none: mise use -g packslip:github.com/simoncrypta/bercail\n' "$2" >&2
+  [[ -z "$1" ]] || exit 127
+  return 127
+}
+
 # _compiled HOW CMD...: HOW is exec, or empty to run it as a child.
 _compiled() {
   local how="$1" root bin
@@ -79,8 +88,10 @@ _compiled() {
   if [[ -x "$bin/bercail" ]]; then
     BERCAIL_ROOT="$root" ${how:+"$how"} "$bin/bercail" "$@"
   elif [[ -f "$bin/bercail.mjs" ]]; then
+    _compiled_needs_node "$how" "$1" || return
     BERCAIL_ROOT="$root" ${how:+"$how"} node "$bin/bercail.mjs" "$@"
   elif [[ -f "$root/src/main.ts" && -d "$root/node_modules/effect" ]]; then
+    _compiled_needs_node "$how" "$1" || return
     # A test run's bundle of this checkout's src (tests/run.sh), else src.
     local main="$root/src/main.ts"
     [[ -z "${TESTS_BUNDLE:-}" || "${TESTS_BUNDLE_OF:-}" != "$root" ]] || main="$TESTS_BUNDLE"
@@ -170,7 +181,7 @@ copy_file() {
 # replaces did: every link goes (DIR itself included), and every other file,
 # then the folders left empty, one where a file of RELS goes among them. A
 # plain file of RELS stays, so copy_file leaves it alone when its content does
-# not change, and its mtime says when that content arrived (lib/pi-code.sh).
+# not change, and its mtime says when that content arrived (src/shep/staleCode.ts).
 prune_for_deploy() {
   local dir="$1" rel file
   local -A keep=()

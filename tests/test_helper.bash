@@ -23,7 +23,7 @@ isolate() {
   unset ENTIRE_PLUGIN_DIR
   # Where agents' TMPDIRs go: never the real /var/tmp/bercail-<uid>.
   export BERCAIL_SCRATCH_ROOT="$BATS_TEST_TMPDIR/scratch"
-  # Never scan the host's live Pi processes in lib/pi-code.sh.
+  # Never scan the host's live Pi processes in src/shep/staleCode.ts.
   export BERCAIL_PROC_DIR="$BATS_TEST_TMPDIR/proc"
   mkdir -p "$HOME" "$TMPDIR" "$BERCAIL_TMP_ROOT"
   mkdir -m 700 "$XDG_RUNTIME_DIR"

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
 import { isolate, ROOT } from "./shell.ts";
@@ -98,10 +98,17 @@ it("doctor exits zero on a complete deployed install with no recorded source", (
     `BERCAIL_TMP_ROOT=${env.BERCAIL_TMP_ROOT}`,
     `BERCAIL_PROC_DIR=${env.BERCAIL_PROC_DIR}`,
   ];
+  // A Pi from long before the update, on the guard it installs.
+  const pi = join(env.BERCAIL_PROC_DIR!, "4242");
+  mkdirSync(pi, { recursive: true });
+  writeFileSync(join(pi, "../stat"), "btime 1000\n");
+  writeFileSync(join(pi, "cmdline"), `pi\0-e\0${share}/pi/extensions/guard.ts\0`);
+  writeFileSync(join(pi, "stat"), `4242 (pi) S 1 ${"0 ".repeat(17)}0\n`);
   const update = run([...isolated, `INSTALL_SRC=${ROOT}`, "BERCAIL_NO_PROMPT=1", join(ROOT, "bin/bercail"), "update"], {
     cwd: ROOT,
   });
   expect(update.status, update.output).toBe(0);
+  expect(update.output).toContain("\n  - pid 4242: quit it and start it again · changed: guard.ts\n");
   rmSync(source);
   expect(statSync(join(share, "libexec/bercail.mjs")).isFile()).toBe(true);
   expect(readFileSync(join(home, "mise.argv"), "utf8")).toMatch(
