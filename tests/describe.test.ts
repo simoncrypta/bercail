@@ -4,8 +4,7 @@
 // mechanical rules, then printed for git and the forges. The compiled command
 // runs in this process; each case builds its own repo with real git in a temp
 // HOME. The steps that are still bash's (policy show, scratch dir) run through
-// bin/bercail. DESCRIBE_VIA_BASH=1 runs the same cases against lib/describe.sh's
-// cmd_describe instead, as the port was checked. tests/describe.bats keeps a
+// bin/bercail. tests/describe.bats keeps a
 // smoke of check, stamp and template through bin/bercail, and the documented
 // forge commands.
 import { spawnSync } from "node:child_process";
@@ -35,7 +34,6 @@ import { capturedStdio } from "./parity_harness.ts";
 const ROOT = join(import.meta.dirname, "..");
 // bash, git and jq build the fixtures; none is on the Windows CI job.
 const posixOnly = it.skipIf(process.platform === "win32");
-const VIA_BASH = process.env.DESCRIBE_VIA_BASH === "1";
 
 // $ before a brace, which the template would take for its own.
 const D = "$";
@@ -129,26 +127,12 @@ interface Ran {
 }
 
 // Pass the checkout explicitly: the in-process command shares the runner's cwd.
-const describe = (sub: string, ...words: Array<string>): Promise<Ran> => describeIn(repo, sub, ...words, repo);
+const describe = (sub: string, ...words: Array<string>): Promise<Ran> => runDescribe(sub, ...words, repo);
 
 // A stdout that faults on its first write, as a broken runtime would.
 let faultyStdout = false;
 
-const describeIn = (cwd: string, sub: string, ...words: Array<string>): Promise<Ran> => {
-  if (VIA_BASH) {
-    const ran = spawnSync(
-      "bash",
-      [
-        "-c",
-        'set -euo pipefail; source "$0/lib/common.sh"; source "$0/lib/describe.sh"; cmd_describe "$@"',
-        ROOT,
-        sub,
-        ...words,
-      ],
-      { cwd, env: process.env, encoding: "utf8" },
-    );
-    return Promise.resolve({ stdout: ran.stdout, stderr: ran.stderr, status: ran.status ?? 1 });
-  }
+const runDescribe = (sub: string, ...words: Array<string>): Promise<Ran> => {
   const captured = capturedStdio();
   return Effect.gen(function* () {
     const exit = yield* Effect.exit(
@@ -572,7 +556,7 @@ posixOnly("the staged tree comes from the index git uses, and an index it cannot
   const cwd = process.cwd();
   process.chdir(dir);
   try {
-    const alternate = await describeIn(dir, "check", "repo");
+    const alternate = await runDescribe("check", "repo");
     expect(alternate.status, `a relative GIT_INDEX_FILE is read from the repo: ${alternate.stderr}`).toBe(0);
   } finally {
     process.chdir(cwd);
@@ -788,28 +772,25 @@ posixOnly(
 );
 
 posixOnly("options: describe's errors for check, stamp and template, before it reads the checkout", async () => {
-  const err = (message: string, status = 1) => ({ stdout: "", stderr: `bercail describe: ${message}\n`, status });
-  for (const [sub, flag, args, bashError] of [
-    ["check", "--bogus", [], "unknown option: --bogus"],
-    ["stamp", "--out", ["x.md"], "--out goes with title, body or commit"],
-    ["template", "--out", [], "--out takes the file to write the text to"],
-    ["check", "--reviewed-by", [""], "--reviewed-by takes the reviewer's name"],
-    ["check", "--checkpoints", [], "--checkpoints takes the base ref, as in --checkpoints origin/main"],
+  for (const [sub, flag, ...args] of [
+    ["check", "--bogus"],
+    ["stamp", "--out", "x.md"],
+    ["template", "--out"],
+    ["check", "--reviewed-by", ""],
+    ["check", "--checkpoints"],
   ] as const) {
-    expect(await describeIn(repo, sub, flag, ...args)).toEqual(
-      VIA_BASH
-        ? err(bashError, 2)
-        : {
-            stdout: "",
-            stderr: `bercail describe ${sub}: unknown option ${flag}; run bercail describe ${sub} --help\n`,
-            status: 2,
-          },
-    );
+    expect(await runDescribe(sub, flag, ...args)).toEqual({
+      stdout: "",
+      stderr: `bercail describe ${sub}: unknown option ${flag}; run bercail describe ${sub} --help\n`,
+      status: 2,
+    });
   }
-  expect(await describeIn(repo, "check", join(dir, "nowhere")), "not a checkout").toEqual(
-    err(`${join(dir, "nowhere")} is not a git checkout`),
-  );
-  expect(await describeIn(repo, "check", "--json", repo), "no description").toEqual({
+  expect(await runDescribe("check", join(dir, "nowhere")), "not a checkout").toEqual({
+    stdout: "",
+    stderr: `bercail describe: ${join(dir, "nowhere")} is not a git checkout\n`,
+    status: 1,
+  });
+  expect(await describe("check", "--json"), "no description").toEqual({
     stdout: `${JSON.stringify({
       file: `${repo}/.bercail/description.md`,
       tree: null,
@@ -922,7 +903,7 @@ posixOnly("--out writes the text describe prints, and a refusal removes the file
   expect((await describe("body", "--out", body)).status, "stale").toBe(1);
   expect(() => statSync(body), "a refusal left the older text").toThrow();
   writeFileSync(body, "older\n");
-  expect(await describeIn(repo, "body", "--out", body, join(dir, "no-repo")), "outside a checkout").toEqual({
+  expect(await runDescribe("body", "--out", body, join(dir, "no-repo")), "outside a checkout").toEqual({
     stdout: "",
     stderr: `bercail describe: ${join(dir, "no-repo")} is not a git checkout\n`,
     status: 1,
@@ -952,9 +933,8 @@ posixOnly(
     expect((await describe("body")).stdout, "none").toBe(`${BODY}\n`);
     expect(await describe("body", "--reviewed-by", ""), "an empty reviewer").toEqual({
       stdout: "",
-      stderr: VIA_BASH
-        ? "bercail describe: --reviewed-by takes the reviewer's name\n"
-        : "bercail describe body: Missing value for flag --reviewed-by. Expected: the reviewer's name; run bercail describe body --help\n",
+      stderr:
+        "bercail describe body: Missing value for flag --reviewed-by. Expected: the reviewer's name; run bercail describe body --help\n",
       status: 2,
     });
     writeFileSync(join(repo, ".bercail/policy.toml"), 'provenance = "always"\n');
@@ -967,9 +947,8 @@ posixOnly(
   },
 );
 
-// Only the compiled stamp asks hc: bash's twin is left for these tests alone.
-it.skipIf(process.platform === "win32" || VIA_BASH)(
-  "provenance: the models that answered the lead, not the one its desk started on",
+posixOnly(
+  "provenance: stamp names the models that answered the lead, falling back to the starting model without a label",
   async () => {
     const line = async () => (await describe("body")).stdout.split("\n").at(-2);
     deskRecord("openai/gpt-6.3-astra:high");
@@ -1109,23 +1088,11 @@ it.skipIf(!hasDevFull)("a write to stdout that fails fails the command, as bash'
   await described();
   const full = openSync("/dev/full", "w");
   try {
-    const ran = VIA_BASH
-      ? spawnSync(
-          "bash",
-          [
-            "-c",
-            'set -euo pipefail; source "$0/lib/common.sh"; source "$0/lib/describe.sh"; cmd_describe "$@"',
-            ROOT,
-            "body",
-            repo,
-          ],
-          { cwd: repo, stdio: ["ignore", full, "pipe"], encoding: "utf8" },
-        )
-      : spawnSync(join(ROOT, "bin/bercail"), ["describe", "body", repo], {
-          cwd: repo,
-          stdio: ["ignore", full, "pipe"],
-          encoding: "utf8",
-        });
+    const ran = spawnSync(join(ROOT, "bin/bercail"), ["describe", "body", repo], {
+      cwd: repo,
+      stdio: ["ignore", full, "pipe"],
+      encoding: "utf8",
+    });
     expect(ran.status).toBe(1);
     expect(ran.stderr).toMatch(/No space left on device|no space left on device/);
   } finally {
@@ -1145,7 +1112,7 @@ posixOnly("--out says when it cannot remove its file after a refusal, and the fi
   chmodSync(folder, 0o700);
   expect(ran.status).toBe(1);
   expect(ran.stderr).toContain("--checkpoints no-such-base names no commit");
-  expect(ran.stderr, "says it is still there").toContain(`cannot remove ${VIA_BASH ? "'" : ""}${out}`);
+  expect(ran.stderr, "says it is still there").toContain(`cannot remove ${out}`);
   expect(statSync(out).size, "the file is still there, empty").toBe(0);
 });
 
@@ -1155,12 +1122,12 @@ posixOnly("--out naming a folder refuses and leaves the folder, as rm -f did", a
   mkdirSync(folder);
   const ran = await describe("body", "--out", folder);
   expect([ran.status, ran.stdout]).toEqual([1, ""]);
-  expect(ran.stderr).toContain(`cannot remove ${VIA_BASH ? "'" : ""}${folder}`);
+  expect(ran.stderr).toContain(`cannot remove ${folder}`);
   expect(statSync(folder).isDirectory(), "the folder is still there").toBe(true);
 });
 
-it.skipIf(process.platform === "win32" || VIA_BASH)(
-  "a fault while printing says so on stderr, never on stdout",
+posixOnly(
+  "a fault while printing the body reports the internal error on stderr and leaves stdout empty for git commit -F -",
   async () => {
     await described();
     faultyStdout = true;

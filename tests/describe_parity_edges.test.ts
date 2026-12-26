@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { expect, vi } from "@effect/vitest";
 import { descState } from "../src/describe.ts";
 import type { Fixture } from "./parity_harness.ts";
-import { bashDescribe, compiledDescribe, native, sh } from "./parity_harness.ts";
+import { bashStamp, compiledDescribe, native, sh } from "./parity_harness.ts";
 import { compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
 
 let f: Fixture;
@@ -259,7 +259,7 @@ posixOnly(
         { mode: 0o755 },
       );
       const before = readFileSync(join(f.repo, ".bercail/description.md"), "latin1");
-      const byBash = bashDescribe(f.repo, "stamp", f.repo);
+      const byBash = bashStamp(f.repo);
       const byPort = await compiledDescribe("stamp", f.repo);
       expect([byPort.status, byPort.stdout], cut).toEqual([byBash.status, ""]);
       expect(byPort.status, cut).toBe(143);
@@ -276,7 +276,7 @@ posixOnly("stamp: an info/exclude it cannot write stops it before it writes", as
   const exclude = sh("git rev-parse --path-format=absolute --git-path info/exclude", f.repo).trim();
   sh(`: >"${exclude}"; chmod 444 "${exclude}"`, f.repo);
   const before = readFileSync(join(f.repo, ".bercail/description.md"), "latin1");
-  const byBash = bashDescribe(f.repo, "stamp", f.repo);
+  const byBash = bashStamp(f.repo);
   expect([byBash.status, byBash.stdout, readFileSync(join(f.repo, ".bercail/description.md"), "latin1")]).toEqual([
     1,
     "",

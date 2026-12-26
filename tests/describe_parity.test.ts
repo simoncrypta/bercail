@@ -5,7 +5,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "@effect/vitest";
 import type { Fixture } from "./parity_harness.ts";
-import { bashDescribe, compiledDescribe, sh } from "./parity_harness.ts";
+import { compiledDescribe, sh } from "./parity_harness.ts";
 import { compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
 
 let f: Fixture;
@@ -15,7 +15,11 @@ posixOnly("parity: no description, with and without a staged change, and a folde
   await compare(f.repo);
   sh("change; printf 'scratch\\n' >untracked.txt", f.repo);
   await compare(f.repo);
-  expect(await compiledDescribe("check", f.dir)).toEqual(bashDescribe(f.dir, "check", f.dir));
+  expect(await compiledDescribe("check", f.dir)).toEqual({
+    status: 1,
+    stdout: "",
+    stderr: `bercail describe: ${f.dir} is not a git checkout\n`,
+  });
 });
 
 posixOnly("parity: a stamped description, fresh, stale, and with no title, tree or body", async () => {

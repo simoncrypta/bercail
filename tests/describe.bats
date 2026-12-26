@@ -48,7 +48,20 @@ plain_body() {
   printf 'Adds a line for readers of file.txt.\n\nValidation: bash tests/run.sh passed.\n'
 }
 
+@test "Shep finds the main checkout without describe when the git reader arrives after startup" {
+  local lib="$BATS_TEST_TMPDIR/lib"
+  mkdir "$lib"
+  cp "$ROOT/lib/shep-context.sh" "$lib/"
+  printf 'echo "unexpected describe load" >&2; exit 99\n' >"$lib/describe.sh"
+  run bash -euc 'source "$1/shep-context.sh"; cp "$2/lib/"{git-backend,toml}.sh "$1/"; _shep_main_of "$PWD"' _ "$lib" "$ROOT"
+  [[ "$status" == 0 && "$output" == "$(pwd -P)" ]] || fail "$status: $output"
+}
 
+@test "an unknown describe verb refuses --out before reading the checkout or touching the file" {
+  printf 'keep\n' >message
+  run describe unknown nowhere --out message
+  [[ "$status" == 2 && "$output" == 'bercail describe: --out goes with title, body or commit' && "$(<message)" == keep ]] || fail "$status: $output"
+}
 
 # A change with evidence and a stamped plain description.
 described() {

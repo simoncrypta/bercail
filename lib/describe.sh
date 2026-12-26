@@ -1,21 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# A change's description: .bercail/description.md in the worktree, written at
-# /validate and used as written for the commit message and the PR body. Its
-# frontmatter names the staged tree it describes, so any later edit makes it
-# stale, and title, body and commit refuse a stale or failing description.
-#
-#   bercail describe template [--json] [dir]
-#   bercail describe stamp [dir]
-#   bercail describe check [--json] [dir]
-#   bercail describe title|body|commit [--reviewed-by NAME] [--out FILE] [dir]
-#
-# body and commit end with the provenance the policy asks for (provenance =
-# line, trailer or none): that an agent wrote it, on which model, and who
-# reviewed it, from facts only. The check also weighs the change for its
-# reviewer: its size against the policy's diff_budget, and its stakes from the
-# policy's high_stakes paths. A change the person must review first gets no
-# commit message without --reviewed-by in a repo that commits straight to main.
+# Only unknown verbs reach cmd_describe. The parity tests still compare the
+# readers and stamp below with src/describe.ts.
 
 # shellcheck source=lib/policy.sh
 source "$(dirname "${BASH_SOURCE[0]}")/policy.sh"
@@ -127,21 +113,6 @@ _desc_agent() {
     | (.args // []) as $a | ($a | index("--model")) as $i
     | (if $i == null then "" else $a[$i + 1] | sub("^.*/"; "") | sub(":.*$"; "") end) as $m
     | [$h, $m] | map(select(. != "")) | join(", ")' "$record" 2>/dev/null
-}
-
-# The provenance lines for POLICY's form: line, trailer or none.
-_desc_provenance() {
-  local form="$1" agent="$2" reviewer="$3" by
-  by="bercail${agent:+ ($agent)}"
-  case "$form" in
-    none) ;;
-    trailer) printf 'Assisted-by: %s\n' "$by"; [[ -z "$reviewer" ]] || printf 'Reviewed-by: %s\n' "$reviewer" ;;
-    *) printf 'Written with %s; %s\n' "$by" "$([[ -n "$reviewer" ]] && printf 'reviewed by %s' "$reviewer" || printf 'not yet reviewed')" ;;
-  esac
-}
-
-_desc_provenance_form() {
-  policy_json "$1" 2>/dev/null | jq -r '.policy.provenance // "line" | if . == "" then "line" else . end'
 }
 
 # The staged files as "added<TAB>removed<TAB>path" lines, against BASE (a
@@ -541,84 +512,18 @@ _desc_stamp() {
   printf 'the change: %s\n' "$(desc_change_line "$change")"
 }
 
-# Print the problems; 0 when none fail.
-_desc_report() {
-  jq -r '(.fails[] | "fail: \(.)"), (.warns[] | "warn: \(.)")' <<<"$1" >&2
-  jq -e '.fails | length == 0' <<<"$1" >/dev/null
-}
-
-_desc_check() {
-  local json="$1" root="$2" state
-  state="$(desc_state "$root")" || return 1
-  if [[ "$json" -eq 1 ]]; then
-    printf '%s\n' "$state"
-    jq -e '.fails | length == 0' <<<"$state" >/dev/null
-    return
-  fi
-  if _desc_report "$state"; then
-    printf 'ok %s: %s style, tree %s\n' "$DESC_FILE" "$(jq -r .style <<<"$state")" "$(jq -r '.tree[0:12]' <<<"$state")"
-    printf 'the change: %s\n' "$(desc_change_line "$(jq -c .change <<<"$state")")"
-  else
-    return 1
-  fi
-}
-
-# The Entire-Checkpoint trailers of SINCE..HEAD, oldest first, once each. A
-# squash or a reworded amend drops them, and with them the commit's link to the
-# agent sessions that wrote it.
-_desc_checkpoints() {
-  local root="$1" since="$2"
-  git -C "$root" rev-parse --verify --quiet "$since^{commit}" >/dev/null \
-    || { _desc_err "--checkpoints $since names no commit; pass the base the branch's commits sit on"; return 1; }
-  git -C "$root" log --reverse --format='%(trailers:key=Entire-Checkpoint,valueonly)' "$since..HEAD" \
-    | awk 'NF && !seen[$0]++ { print "Entire-Checkpoint: " $0 }'
-}
-
-# title, body or commit: the text, only when the check passes. body and commit
-# end with the provenance; REVIEWER only when a person reviewed this change.
-# With SINCE, they carry the checkpoint trailers of SINCE..HEAD too.
-_desc_print() {
-  local what="$1" root="$2" reviewer="$3" since="${4:-}" state file body provenance form checkpoints=""
-  state="$(desc_state "$root")" || return 1
-  _desc_report "$state" || { _desc_err "not printing a description that fails the check"; return 1; }
-  if [[ "$what" == commit && -z "$reviewer" ]] && jq -e '.style == "commit" and .change.review == "required"' <<<"$state" >/dev/null; then
-    _desc_err "$(desc_change_line "$(jq -c .change <<<"$state")"), and this repo commits straight to main: once they gave their LGTM, pass --reviewed-by \"<their name>\""
-    return 1
-  fi
-  file="$root/$DESC_FILE"
-  body="$(_desc_body "$file")"
-  [[ -z "$since" ]] || checkpoints="$(_desc_checkpoints "$root" "$since")" || return 1
-  form="$(_desc_provenance_form "$root")"
-  provenance="$(_desc_provenance "$form" "$(_desc_meta "$file" agent)" "$reviewer")"
-  # Trailers share the provenance's block when it is one; git reads only the last paragraph.
-  if [[ -n "$checkpoints" ]]; then
-    if [[ "$form" == trailer && -n "$provenance" ]]; then provenance+=$'\n'"$checkpoints"
-    else provenance+="${provenance:+$'\n\n'}$checkpoints"; fi
-  fi
-  [[ -z "$provenance" ]] || body+=$'\n\n'"$provenance"
-  case "$what" in
-    title) jq -r .title <<<"$state" ;;
-    body) printf '%s\n' "$body" ;;
-    commit) printf '%s\n\n%s\n' "$(jq -r .title <<<"$state")" "$body" ;;
-  esac
-}
-
-# bin/bercail runs every subcommand compiled (src/commands/describe.ts); it
-# comes here only to say the usage for another word. The parity tests run this
-# against the port while shep-context still uses the functions above.
+# Option errors take precedence over the checkout and the unknown verb.
 cmd_describe() {
-  local sub="${1:-check}" json=0 dir="." root reviewer="" since="" out=""
-  shift || true
+  local dir="." out=""
+  shift
   while (($#)); do
     case "$1" in
-      --json) json=1 ;;
+      --json) ;;
       --reviewed-by)
-        reviewer="${2:-}"
-        [[ -n "$reviewer" && "$reviewer" != *$'\n'* ]] || usage "bercail describe: --reviewed-by takes the reviewer's name"
+        [[ -n "${2:-}" && "$2" != *$'\n'* ]] || usage "bercail describe: --reviewed-by takes the reviewer's name"
         shift ;;
       --checkpoints)
-        since="${2:-}"
-        [[ -n "$since" ]] || usage "bercail describe: --checkpoints takes the base ref, as in --checkpoints origin/main"
+        [[ -n "${2:-}" ]] || usage "bercail describe: --checkpoints takes the base ref, as in --checkpoints origin/main"
         shift ;;
       --out)
         out="${2:-}"
@@ -629,31 +534,7 @@ cmd_describe() {
     esac
     shift
   done
-  # A refusal of any kind removes the file, so no older text ships.
-  if [[ -n "$out" ]]; then
-    [[ "$sub" == title || "$sub" == body || "$sub" == commit ]] || usage "bercail describe: --out goes with title, body or commit"
-    rm -f -- "$out"
-  fi
-  root="$(_desc_root "$dir")" || return 1
-  # No index refresh either, so describe commit | git commit -F - finds the index free.
-  export GIT_OPTIONAL_LOCKS=0
-  case "$sub" in
-    template)
-      if [[ "$json" -eq 1 ]]; then
-        desc_template "$root"
-      else
-        desc_template "$root" | jq -r 'if .template != null then .template
-          elif (.choices | length) > 0 then "pick one: " + (.choices | join(", "))
-          else "none" end'
-      fi
-      ;;
-    stamp) _desc_stamp "$root" ;;
-    check) _desc_check "$json" "$root" ;;
-    title|body|commit)
-      [[ -n "$out" ]] || { _desc_print "$sub" "$root" "$reviewer" "$since"; return; }
-      # The text as a file, for a forge's --body-file or git commit -F, in any shell.
-      _desc_print "$sub" "$root" "$reviewer" "$since" >"$out" || { rm -f -- "$out"; return 1; }
-      ;;
-    *) usage "bercail describe: usage: bercail describe template|stamp|check [--json] [dir] | title|body|commit [--reviewed-by NAME] [--checkpoints BASE] [--out FILE] [dir]" ;;
-  esac
+  [[ -z "$out" ]] || usage "bercail describe: --out goes with title, body or commit"
+  _desc_root "$dir" >/dev/null || return 1
+  usage "bercail describe: usage: bercail describe template|stamp|check [--json] [dir] | title|body|commit [--reviewed-by NAME] [--checkpoints BASE] [--out FILE] [dir]"
 }

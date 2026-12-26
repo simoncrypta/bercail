@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "@effect/vitest";
 import type { Fixture } from "./parity_harness.ts";
-import { bashDescribe, compiledDescribe, sh } from "./parity_harness.ts";
+import { compiledDescribe, sh } from "./parity_harness.ts";
 import { compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
 
 let f: Fixture;
@@ -83,7 +83,7 @@ posixOnly(
   },
 );
 
-posixOnly("parity: a 12 MB string in validate.json, plain or with an escape, still lets commit print", async () => {
+posixOnly("a 12 MB string in validate.json, plain or with an escape, still lets commit print", async () => {
   f = fixture();
   sh("change; evidence; plain_body | description 'subject'; stamp", f.repo);
   const evidence = join(f.repo, ".bercail/validate.json");
@@ -93,14 +93,19 @@ posixOnly("parity: a 12 MB string in validate.json, plain or with an escape, sti
     ["with an escape", `${"a".repeat(12_000_000)}\\u00e9`],
   ] as const) {
     writeFileSync(evidence, good.replace(/}\s*$/, `,"unused":"${value}"}\n`));
-    const byBash = bashDescribe(f.repo, "commit", f.repo);
-    expect(byBash.status, `bash, ${what}`).toBe(0);
-    expect(await compiledDescribe("commit", f.repo), what).toEqual(byBash);
+    expect(await compiledDescribe("commit", f.repo), what).toEqual({
+      status: 0,
+      stdout: `subject\n\n${sh("plain_body", f.repo)}\nWritten with bercail; not yet reviewed\n`,
+      stderr: "",
+    });
   }
-  // Conventional Commits and the plain title: both refuse, and print nothing.
   sh(`printf '{"commitlint":{}}\n' >package.json`, f.repo);
-  const byBash = bashDescribe(f.repo, "commit", f.repo);
-  const byPort = await compiledDescribe("commit", f.repo);
-  expect([byPort.status, byPort.stdout], "refused").toEqual([1, ""]);
-  expect(byPort).toEqual(byBash);
+  expect(await compiledDescribe("commit", f.repo)).toEqual({
+    status: 1,
+    stdout: "",
+    stderr:
+      "fail: this repo uses Conventional Commits (commitlint): the title must read type(scope): subject\n" +
+      "warn: changes outside the index are not in the described tree: git add them, or keep them out of the change\n" +
+      "bercail describe: not printing a description that fails the check\n",
+  });
 });

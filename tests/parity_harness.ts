@@ -4,7 +4,7 @@
 // child process, and the port run in this process, both with
 // GIT_OPTIONAL_LOCKS=0 as bercail describe runs them.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
@@ -146,67 +146,18 @@ export interface Ran {
   readonly status: number;
 }
 
-// bercail describe WORDS... as bash's cmd_describe ran it before the port, under bin/bercail's set -euo pipefail.
-export const bashDescribe = (cwd: string, ...words: Array<string>): Ran => {
+// Run the old stamp under the launcher's set -euo pipefail.
+export const bashStamp = (cwd: string): Ran => {
   const ran = spawnSync(
     "bash",
     [
       "-c",
-      'set -euo pipefail; source "$0/lib/common.sh"; source "$0/lib/describe.sh"; cmd_describe "$@"',
+      'set -euo pipefail; source "$0/lib/common.sh"; source "$0/lib/describe.sh"; export GIT_OPTIONAL_LOCKS=0; _desc_stamp "$(pwd -P)"',
       ROOT,
-      ...words,
     ],
     { cwd, env: process.env, encoding: "utf8" },
   );
   return { stdout: ran.stdout, stderr: ran.stderr, status: ran.status ?? 1 };
-};
-
-// bashDescribe(DIR, ...WORDS, DIR) for each WORDS of COMMANDS, in one bash
-// process: the libraries sourced once, each command in a subshell of its own.
-// desc_state, which none of them writes to, runs once for DIR's root, and its
-// output, stderr and status are replayed to each command that reads it: they
-// call it with that root alone.
-export const bashDescribeEach = (dir: string, commands: ReadonlyArray<ReadonlyArray<string>>): Array<Ran> => {
-  const out = mkdtempSync(join(tmpdir(), "describe-"));
-  try {
-    const ran = spawnSync(
-      "bash",
-      [
-        "-c",
-        String.raw`set -euo pipefail; source "$0/lib/common.sh"; source "$0/lib/describe.sh"
-        _parity_out="$1" _parity_dir="$2" _parity_i=0; shift 2; set +e
-        if _parity_root="$(_desc_root "$_parity_dir" 2>/dev/null)"; then
-          # As cmd_describe calls it: in a subshell, its failure handled.
-          (export GIT_OPTIONAL_LOCKS=0; desc_state "$_parity_root") >"$_parity_out/state.out" 2>"$_parity_out/state.err"
-          _parity_state=$?
-          desc_state() {
-            cat "$_parity_out/state.out"; cat "$_parity_out/state.err" >&2; return "$_parity_state"
-          }
-        fi
-        while (($#)); do
-          (set -e; cmd_describe "${D}{@:2:$1}" "$_parity_dir") >"$_parity_out/$_parity_i.out" 2>"$_parity_out/$_parity_i.err"
-          printf '%s\n' "$?"
-          shift "$(($1 + 1))"; _parity_i=$((_parity_i + 1))
-        done`,
-        ROOT,
-        out,
-        dir,
-        ...commands.flatMap((words) => [String(words.length), ...words]),
-      ],
-      { cwd: dir, env: process.env, encoding: "utf8" },
-    );
-    if (ran.status !== 0) {
-      throw new Error(`bashDescribeEach exited ${ran.status}: ${ran.stderr}`);
-    }
-    const status = ran.stdout.trim().split("\n").map(Number);
-    return commands.map((_, i) => ({
-      stdout: readFileSync(join(out, `${i}.out`), "utf8"),
-      stderr: readFileSync(join(out, `${i}.err`), "utf8"),
-      status: status[i] ?? 1,
-    }));
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
 };
 
 // bercail describe SUB WORDS..., compiled, in this process.

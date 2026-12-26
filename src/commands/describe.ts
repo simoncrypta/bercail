@@ -1,4 +1,4 @@
-// bercail describe (lib/describe.sh's cmd_describe): a change's description in
+// bercail describe: a change's description in
 // .bercail/description.md, checked against the staged tree it was stamped for,
 // and printed for git and the forges.
 import { Buffer } from "node:buffer";

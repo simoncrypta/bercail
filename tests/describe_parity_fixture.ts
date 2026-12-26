@@ -1,6 +1,6 @@
 // The shared harness of the tests/describe_parity*.test.ts files: src/describe.ts
 // against lib/describe.sh while both exist: desc_template, desc_change and desc_state
-// value for value, and the commands check, template, title, body, commit and stamp
+// value for value, and stamp
 // byte for byte (stdout, stderr, exit status, and what stamp writes), on fixture repos
 // built with real git. A case makes its repo with fixture(), which compare's snapshot
 // copies; importing this file registers the afterEach that removes it, for the
@@ -15,8 +15,7 @@ import { compact } from "../src/json.ts";
 import type { Fixture } from "./parity_harness.ts";
 import {
   bash,
-  bashDescribe,
-  bashDescribeEach,
+  bashStamp,
   cleanup,
   compiledDescribe,
   fixture as newFixture,
@@ -65,8 +64,7 @@ const written = (root: string) => {
   return { description: read(join(root, ".bercail/description.md")), exclude: read(exclude) };
 };
 
-// Everything at ROOT, the port against bash: the functions, then the commands
-// check and template, then stamp on the same tree twice, put back in between.
+// Compare the readers, then stamp the same tree twice, put back in between.
 // With snapshot false, stamp's output is compared but not what it wrote: a
 // fixture that cannot be copied (an unreadable index) runs it twice in place.
 export const compare = async (root: string, bases: ReadonlyArray<string> = [], snapshot = true) => {
@@ -84,24 +82,8 @@ export const compare = async (root: string, bases: ReadonlyArray<string> = [], s
   const state = await nativeRan(descState(root));
   const value = "state" in state.value ? state.value.state : state.value;
   sameJson("desc_state", bash("desc_state", root), { stderr: state.stderr, value });
-  const commands = [
-    ["check"],
-    ["check", "--json"],
-    ["template"],
-    ["template", "--json"],
-    ["title"],
-    ["body"],
-    ["commit"],
-    ["commit", "--reviewed-by", "Simon"],
-    ["body", "--checkpoints", "HEAD~1"],
-  ];
-  const byBashEach = bashDescribeEach(root, commands);
-  for (const [i, words] of commands.entries()) {
-    const [sub = "", ...rest] = words;
-    expect(await compiledDescribe(sub, ...rest, root), words.join(" ")).toEqual(byBashEach[i]);
-  }
   if (!snapshot) {
-    expect(await compiledDescribe("stamp", root), "stamp").toEqual(bashDescribe(root, "stamp", root));
+    expect(await compiledDescribe("stamp", root), "stamp").toEqual(bashStamp(root));
     return value;
   }
   // Stamp twice from one snapshot of the whole fixture: bash's, then the port's.
@@ -111,7 +93,7 @@ export const compare = async (root: string, bases: ReadonlyArray<string> = [], s
     rmSync(f.dir, { recursive: true, force: true });
     cpSync(copy, f.dir, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
   };
-  const byBash = bashDescribe(root, "stamp", root);
+  const byBash = bashStamp(root);
   const bashWrote = written(root);
   restore();
   const byPort = await compiledDescribe("stamp", root);

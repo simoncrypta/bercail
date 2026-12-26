@@ -1,8 +1,7 @@
 // lib/describe.sh's read and stamp side for the compiled bercail: the staged
 // change as its reviewer meets it (desc_change), everything check knows
 // (desc_state), the PR template, and the stamp's frontmatter. Their bash twins
-// stay for land, review-pr and Shep's context; tests/describe_parity*.test.ts
-// holds each pair equal.
+// remain only as references for tests/describe_parity*.test.ts.
 //
 // The description is read as bytes (latin1 text) where bash's awk passed
 // bytes through, so the stamp rewrites it byte for byte; its title and body
