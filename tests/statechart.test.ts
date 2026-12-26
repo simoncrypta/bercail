@@ -1,4 +1,5 @@
-// [bstack] statechart: installing and reconfiguring tla-ts in a throwaway HOME.
+// [bstack] statechart installs tla-ts from bercail's lockfile and Lean 4 with mise,
+// and deploys the skill only when on. Each case has its own HOME.
 import { dirname, join } from "node:path";
 import { it } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
@@ -125,4 +126,113 @@ it("with statechart on and no npm, the warning says to install Node.js and state
   [[ "$status" -eq 1 ]] || fail "exit $status: $output"
   [[ "$output" == *"install Node.js"*"bercail reconfigure"* ]] || fail "no fix in: $output"
   [[ ! -e "$ENV_FILE" ]] || fail "statechart.env was written"`);
+});
+
+it("with statechart on and mise, Lean is installed from the release upstream pins by sha256, and statechart.env names its root", async () => {
+  await statechart(String.raw`
+  need node
+  libs
+  statechart_on
+  mise_stub
+  PATH="$BIN:$SYS" ensure_statechart_tools
+  grep -qE '^install http:lean\[url=https://github\.com/leanprover/lean4/releases/download/v4\.34\.1/lean-4\.34\.1-[a-z0-9_]+\.zip,checksum=sha256:[0-9a-f]{64}\]@4\.34\.1$' \
+    "$BATS_TEST_TMPDIR/mise.log" || fail "mise: $(cat "$BATS_TEST_TMPDIR/mise.log")"
+  [[ "$(cat "$ENV_FILE")" == "TLA_TS=$CLI"$'\n'"LEAN_SYSROOT=$LEAN" ]] || fail "statechart.env: $(cat "$ENV_FILE")"`);
+});
+
+it("a Lean mise already has is not installed again", async () => {
+  await statechart(String.raw`
+  need node
+  libs
+  statechart_on
+  mise_stub
+  PATH="$BIN:$SYS" ensure_statechart_tools
+  rm "$BATS_TEST_TMPDIR/mise.log"
+  PATH="$BIN:$SYS" ensure_statechart_tools
+  ! grep -q '^install ' "$BATS_TEST_TMPDIR/mise.log" || fail "mise installed again: $(cat "$BATS_TEST_TMPDIR/mise.log")"
+  [[ "$(cat "$ENV_FILE")" == *"LEAN_SYSROOT=$LEAN" ]] || fail "statechart.env: $(cat "$ENV_FILE")"`);
+});
+
+it("with no mise, statechart.env names tla-ts alone, and the warning says the TLA+ check works without Lean", async () => {
+  await statechart(String.raw`
+  statechart_on
+  run env PATH="$BIN:$SYS" bash -c 'for l in common detect deps config; do source "$1/lib/$l.sh"; done; INSTALL_SRC="$1" ensure_statechart_tools' _ "$ROOT"
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$output" == *"no Lean 4"*"TLA+ check works without it"*"install mise"*"bercail reconfigure"* ]] || fail "no fix in: $output"
+  [[ "$(cat "$ENV_FILE")" == "TLA_TS=$CLI" ]] || fail "statechart.env: $(cat "$ENV_FILE")"`);
+});
+
+it("a failed mise install keeps mise's error visible and writes tla-ts alone to statechart.env", async () => {
+  await statechart(String.raw`
+  need node
+  statechart_on
+  mise_stub
+  run env PATH="$BIN:$SYS" MISE_FAIL=1 \
+    bash -c 'for l in common detect deps config; do source "$1/lib/$l.sh"; done; INSTALL_SRC="$1" ensure_statechart_tools' _ "$ROOT"
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$output" == *"mise ERROR HTTP 404"* && "$output" == *"TLA+ check works without it"*"bercail reconfigure"* ]] || fail "no error and fix: $output"
+  [[ "$(cat "$ENV_FILE")" == "TLA_TS=$CLI" ]] || fail "statechart.env: $(cat "$ENV_FILE")"`);
+});
+
+it("bercail's statechart lockfile pins the tla-ts lib/deps.json knows, each package by its sha512", async () => {
+  await statechart(String.raw`
+  libs
+  statechart_on
+  PATH="$BIN:$SYS" ensure_statechart_tools
+  local known
+  known="$(jq -r '.[] | select(.name == "tla-ts") | .known' "$ROOT/lib/deps.json")"
+  [[ "$known" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "lib/deps.json knows no tla-ts: $known"
+  [[ "$(jq -r '.dependencies["tla-ts"]' "$STATECHART_DIR/package.json")" == "$known" ]] || fail "package.json pins another tla-ts"
+  [[ "$(jq -r '.packages["node_modules/tla-ts"].version' "$STATECHART_DIR/package-lock.json")" == "$known" ]] || fail "the lockfile has another tla-ts"
+  jq -e '[.packages | to_entries[] | select(.key != "") | .value.integrity | test("^sha512-")] | length > 0 and all' \
+    "$STATECHART_DIR/package-lock.json" >/dev/null || fail "a locked package has no sha512"`);
+});
+
+it("deploy_skills deploys statechart for Pi only while statechart is on", async () => {
+  await statechart(String.raw`
+  libs
+  statechart_on
+  deploy_skills >/dev/null
+  [[ -x "$AGENTS_SKILLS_DIR/statechart/scripts/statechart-bstack" ]] || fail "the wrapper is missing or not executable"
+  [[ -x "$AGENTS_SKILLS_DIR/statechart/scripts/tla-ts-java" ]] || fail "the java shim is missing or not executable"
+  [[ -L "$HOME/.pi/agent/skills/statechart" ]] || fail "no Pi link"
+  printf '[bstack]\nstatechart = false\n' >"$CONFIG"
+  deploy_skills >/dev/null
+  [[ ! -e "$AGENTS_SKILLS_DIR/statechart" && ! -L "$HOME/.pi/agent/skills/statechart" ]] || fail "the skill stayed after statechart went off"`);
+});
+
+it("with statechart off, a statechart skill that is not bercail's stays", async () => {
+  await statechart(String.raw`
+  libs
+  mkdir -p "$AGENTS_SKILLS_DIR/statechart/scripts"
+  printf -- '---\nname: statechart\n---\n' >"$AGENTS_SKILLS_DIR/statechart/SKILL.md"
+  deploy_skills >/dev/null
+  [[ -f "$AGENTS_SKILLS_DIR/statechart/SKILL.md" ]] || fail "pstack's own copy was removed"`);
+});
+
+it("with statechart on, a statechart skill that is not bercail's is kept, with a warning", async () => {
+  await statechart(String.raw`
+  libs
+  statechart_on
+  mkdir -p "$AGENTS_SKILLS_DIR/statechart/scripts/test"
+  printf -- '---\nname: statechart\n---\n' >"$AGENTS_SKILLS_DIR/statechart/SKILL.md"
+  local err
+  err="$(deploy_skills 2>&1 >/dev/null)"
+  [[ "$err" == *"keeping $AGENTS_SKILLS_DIR/statechart"* ]] || fail "no warning: $err"
+  [[ ! -e "$AGENTS_SKILLS_DIR/statechart/scripts/statechart-bstack" ]] || fail "bercail's copy went over it"
+  printf '[bstack]\nstatechart = false\n' >"$CONFIG"
+  deploy_skills >/dev/null
+  [[ -d "$AGENTS_SKILLS_DIR/statechart/scripts/test" ]] || fail "turning it off removed it"`);
+});
+
+it("the bstack lead loads the statechart skill only while statechart is on", async () => {
+  await statechart(String.raw`
+  libs
+  # shellcheck disable=SC1091
+  source "$ROOT/lib/bstack.sh"
+  _bstack_pi_argv model
+  [[ " ${"${BSTACK_PI_ARGV[*]}"} " != *"/skills/statechart "* ]] || fail "off, yet: ${"${BSTACK_PI_ARGV[*]}"}"
+  statechart_on
+  _bstack_pi_argv model
+  [[ " ${"${BSTACK_PI_ARGV[*]}"} " == *" --skill $AGENTS_SKILLS_DIR/statechart "* ]] || fail "on, yet: ${"${BSTACK_PI_ARGV[*]}"}"`);
 });
