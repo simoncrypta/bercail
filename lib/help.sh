@@ -314,7 +314,7 @@ macOS:
 
 bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   bercail bstack setup   install Pi and the Claude bridge (models are picked for you)
-  bercail bstack status  what is logged in, each model (auto or pinned), each role
+  bercail bstack status  what is logged in, each model (auto or pinned), each role (needs the compiled bercail)
   Mixed defaults: lead, build, autopilot, review-pr and background Shep on GPT Astra.
   Without a GPT pin or login, lead and build use Pi's default model.
   GPT leads start an independent OpenAI Sol judge at all stakes.

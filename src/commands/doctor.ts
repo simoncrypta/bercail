@@ -183,7 +183,7 @@ const PI_READY = '.status == "ready"';
 // The vendored pi-emphasis commit lib/deps.json knows, as jq's .known[0:12].
 const EMPHASIS_REV = (deps.find((dep) => dep.name === "pi-emphasis")?.known ?? "").slice(0, 12);
 
-// _bstack_pi_bridge_present's jq -e on Pi's user settings: settings that are
+// _bstack_pi_bridge_pinned's jq -e on Pi's user settings: settings that are
 // not an object are left to Pi.
 const BRIDGE_SETTINGS = 'type != "object" or any(.packages[]?; (.source? // .) == $pin)';
 
@@ -559,7 +559,7 @@ const sections = Effect.gen(function* () {
     );
   });
 
-  // _bstack_pi_bridge_present checks the declaration before asking Pi for models.
+  // The declaration is checked before Pi is asked for models.
   const piBridge = Effect.fn(function* (listing: Effect.Effect<Catalog>, dir: string) {
     const jq = yield* found("jq");
     const declared =

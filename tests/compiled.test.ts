@@ -3227,7 +3227,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       ["-e openai/g-é", false, undefined],
     ];
     expect(cases.map(([model, lossy]) => known(rows, model, lossy))).toEqual(cases.map(([, , want]) => want));
-    // An empty catalog knows every model, as _bstack_pi_known does before grep.
+    // An empty catalog knows every model: Pi listed none to check it against.
     expect(known([], "-e", true)).toBe(true);
   });
 

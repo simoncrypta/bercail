@@ -1,6 +1,6 @@
 // lib/bstack.sh's automatic model picks, the parts that run no process: what
 // Pi's offline catalog lists, each family's plain releases, and the variant
-// [bstack] effort asks for. sort -V orders the releases where the caller runs it.
+// [bstack] effort asks for. Deployment and doctor order the releases with sort -V.
 
 import deps from "../lib/deps.json" with { type: "json" };
 
@@ -18,8 +18,8 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 // pi --offline -ne -e BRIDGE --list-models, from its status and its stdout less
 // NULs, as $(...) reads it, kept as the doctor asks of it. The bridge is
-// there when the run succeeded and _bstack_pi_bridge_present's awk finds a
-// row whose first field, after spaces and tabs only, is claude-bridge. The
+// there when the run succeeded and lists a row whose first field, after
+// spaces and tabs only, is claude-bridge. The
 // rows are _bstack_pi_load_models's, read whatever the status: past the first
 // line, each of five or more fields split on spaces and tabs, as
 // provider/model and whether it thinks.
@@ -71,12 +71,13 @@ const NAMED: Readonly<Record<string, string>> = {
   glm: "opencode-go/glm-5.4",
 };
 
-// _bstack_newest. Per provider, the first pattern in releases() that matches
+// _bstack_pi_pick_model, over the providers in FROM. Per provider, the first
+// pattern in releases() that matches
 // anything wins (GPT's astra, else sol, else plain), then its numerically
 // highest id, as sort -V does. Never a higher-numbered release of a later pattern.
-export const newest = (rows: Catalog["rows"], family: string) => {
+export const newestListed = (rows: Catalog["rows"], family: string, from: ReadonlyArray<Provider>) => {
   const collator = new Intl.Collator("en", { numeric: true });
-  for (const provider of providers(family)) {
+  for (const provider of from) {
     for (const re of releases(family, provider)) {
       const ids = rows.map((row) => row.id).filter((id) => re.test(id));
       const last = ids.toSorted(collator.compare).at(-1);
@@ -85,8 +86,12 @@ export const newest = (rows: Catalog["rows"], family: string) => {
       }
     }
   }
-  return NAMED[family] ?? "";
+  return undefined;
 };
+
+// _bstack_newest.
+export const newest = (rows: Catalog["rows"], family: string) =>
+  newestListed(rows, family, providers(family)) ?? NAMED[family] ?? "";
 
 // _shep_model: the family [shep] model names, Opus by default, or undefined for an exact pin.
 export const shepFamily = (setting: string) =>
@@ -114,7 +119,7 @@ export const variant = (rows: Catalog["rows"], model: string, effort: string) =>
   return best;
 };
 
-// _bstack_pi_known: grep -qxF matches any whole id in the catalog's bytes.
+// Whether Pi lists MODEL, as grep -qxF matches any whole id in the catalog's bytes.
 // Don't guess lost bytes or interpret a model as grep options.
 export const known = (rows: Catalog["rows"], model: string, lossy: boolean) => {
   if (rows.length === 0) {

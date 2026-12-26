@@ -293,6 +293,7 @@ EOF
 }
 
 @test "an old grok or fallback in config is ignored with a warning, not refused" {
+  need_compiled
   reset_home
   write_pi_config
   set_bstack grok '"xai/grok-4.7"'
@@ -460,7 +461,6 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   set_bstack gpt '"openai/gpt-6.1-sol:xhigh"'
   FAKE_PI_READY="claude-bridge openai" bstack_load_state reload
   assert_eq "openai/gpt-6.1-sol:xhigh" "$(_bstack_pi_model_id "$(FAKE_PI_READY="claude-bridge openai" bstack_resolve_model gpt)")" "a pin written :level reaches Pi as written"
-  _bstack_pi_known "openai/gpt-6.1-sol:xhigh" || fail "a :level pin is a known model"
   set_bstack gpt '""'
 
   set_bstack effort '"none"'
@@ -886,6 +886,7 @@ EOF
 }
 
 @test "GPT-only overrides pins for every role and keeps the guard and read-only reviewer" {
+  need_compiled
   export FAKE_PI_READY='openai claude-bridge'
   write_config <<'EOF'
 [bstack]
@@ -1019,6 +1020,7 @@ gpt_only = true'
 }
 
 @test "status reports roles, missing logins and a pin Pi cannot run" {
+  need_compiled
   reset_home
   write_pi_config
   export FAKE_PI_READY="claude-bridge xai"
@@ -1046,12 +1048,16 @@ gpt_only = true'
 }
 
 @test "setup on Pi deploys and prints the logins to run; on and off are not commands" {
+  need_compiled
   reset_home
   write_pi_config
   FAKE_PI_READY="claude-bridge" bstack_setup >"$BATS_TEST_TMPDIR/setup.log" 2>&1 || fail "setup: $(cat "$BATS_TEST_TMPDIR/setup.log")"
   [[ -f "$(PI_DIR)/instructions.md" ]] || fail "setup deploys"
   grep -q '/login openai' "$BATS_TEST_TMPDIR/setup.log" || fail "setup hints: $(cat "$BATS_TEST_TMPDIR/setup.log")"
   if names_xai <"$BATS_TEST_TMPDIR/setup.log"; then fail "setup names no xAI: $(cat "$BATS_TEST_TMPDIR/setup.log")"; fi
+  # Under set -e, as bin/bercail runs it, with no compiled bercail to report status.
+  (run_compiled() { return 1; }; FAKE_PI_READY="claude-bridge"; export FAKE_PI_READY; bstack_setup) >"$BATS_TEST_TMPDIR/setup.log" 2>&1
+  grep -q '^next: ' "$BATS_TEST_TMPDIR/setup.log" || fail "setup without status: $(cat "$BATS_TEST_TMPDIR/setup.log")"
   local sub out
   for sub in on off; do
     if out="$(cmd_bstack "$sub" 2>&1)"; then fail "bstack $sub ran: $out"; fi
@@ -1310,6 +1316,7 @@ PI
 }
 
 @test "deploy upgrades an older installed bridge to the pin, once, keeping other settings" {
+  need_compiled
   reset_home
   write_pi_config
   export FAKE_PI_READY="claude-bridge openai"
@@ -1328,6 +1335,7 @@ PI
 }
 
 @test "Pi bridge install is required and idempotent; status verifies the actual bridge and Claude Code auth, and deploy the minimum Pi version" {
+  need_compiled
   reset_home
   write_pi_config
   export FAKE_PI_READY="claude-bridge openai"

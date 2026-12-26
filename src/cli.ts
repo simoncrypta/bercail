@@ -1,4 +1,5 @@
 import { Command } from "effect/cli";
+import { bstackCommand } from "./commands/bstack.ts";
 import { catchUpCommand } from "./commands/catchUp.ts";
 import { cleanupCommand } from "./commands/cleanup.ts";
 import { configCommand } from "./commands/config.ts";
@@ -27,6 +28,7 @@ export const bercail = Command.make("bercail").pipe(
     version,
     doctor,
     install,
+    bstackCommand,
     catchUpCommand,
     cleanupCommand,
     configCommand,

@@ -8,7 +8,6 @@ BSTACK_MARKER="managed by bercail (bstack)"
 # Paths below expand at source time. Same default as lib/common.sh: an unset
 # share dir would otherwise become /pi/...
 : "${BERCAIL_SHARE_DIR:=${HOME}/.local/share/bercail}"
-BSTACK_FAMILIES=(claude gpt)
 BSTACK_ROLES=(lead build judge)
 # The Pi profile lives in bercail's share dir: Pi's own files stay the person's,
 # and every launch names this dir with flags.
@@ -107,14 +106,6 @@ bstack_resolve_model() {
   printf '%s' "$model"
 }
 
-bstack_model_source() {
-  if [[ -n "$(toml_value "$BERCAIL_USER_CONFIG" bstack "$1")" ]]; then
-    printf 'pinned'
-  else
-    printf 'auto'
-  fi
-}
-
 # Only the judge tries other families. A lead or builder without a model
 # leaves the choice to Pi rather than switching to Claude.
 bstack_role_model() {
@@ -139,13 +130,6 @@ bstack_role_model() {
 }
 
 # --- logins and models --------------------------------------------------------
-
-_bstack_family_label() {
-  case "$1" in
-    claude) printf 'Claude plan (Claude Code via pi-claude-bridge)' ;;
-    gpt) printf 'Sign in with ChatGPT (openai, or openai-codex)' ;;
-  esac
-}
 
 # Ask Pi once what is logged in and which models it lists. Callers load this in
 # their own shell, so the many $(...) lookups after it reuse the answer.
@@ -199,11 +183,6 @@ _bstack_pick_model() {
   printf '%s%s' "$model" "${variant:+#$variant}"
 }
 
-bstack_login_command() {
-  if [[ "$1" == claude ]]; then printf 'claude auth login'; return 0; fi
-  printf '/login %s (inside pi)' "$(_bstack_pi_providers "$1" | head -1)"
-}
-
 # --- pi -----------------------------------------------------------------------
 
 _bstack_pi_version_ok() {
@@ -218,14 +197,6 @@ _bstack_pi_version_ok() {
 _bstack_pi_bridge_pinned() {
   jq -e --arg pin "$BSTACK_PI_BRIDGE" 'type != "object" or any(.packages[]?; (.source? // .) == $pin)' \
     "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json" >/dev/null 2>&1
-}
-
-# Pinned, and listing its models as the roles load it: from Pi's -e cache.
-_bstack_pi_bridge_present() {
-  dep_present pi && _bstack_pi_bridge_pinned || return 1
-  local table
-  table="$(pi --offline -ne -e "$BSTACK_PI_BRIDGE" --list-models 2>/dev/null)" || return 1
-  awk '$1 == "claude-bridge" { found = 1 } END { exit !found }' <<<"$table"
 }
 
 # The bridge's dummy key and Claude Code's API-key auth are not plan logins.
@@ -688,7 +659,7 @@ _bstack_remove_pi_keys() {
 _bstack_install_pi() {
   dep_present pi || { ! deps_asked && maybe_mise_install pi pi; } || return 1
   _bstack_pi_version_ok || { warn "bstack needs Pi >=$(dep_min pi)"; return 1; }
-  # Not _bstack_pi_bridge_present: the -e cache it reads is filled after this.
+  # The pin alone: the -e cache its models are listed from is filled after this.
   _bstack_gpt_only || _bstack_pi_bridge_pinned || run pi install "$BSTACK_PI_BRIDGE"
 }
 
@@ -714,71 +685,14 @@ _bstack_pi_bridge_cached() {
     "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/tmp/extensions/npm/$hash/node_modules/pi-claude-bridge/package.json" >/dev/null 2>&1
 }
 
-# Is a model in Pi's catalog? It can carry a level either way: model#high or model:high.
-_bstack_pi_known() {
-  local id="${1%%#*}"
-  [[ "$id" =~ ^(.*):(off|minimal|low|medium|high|xhigh|max)$ ]] && id="${BASH_REMATCH[1]}"
-  [[ -z "$BSTACK_MODELS" ]] || grep -qxF "$id" <<<"$BSTACK_MODELS"
-}
-
-bstack_status() {
-  local family role ver model note
-  bstack_load_state reload
-  log "bstack:"
-  if dep_present pi; then
-    ver="$(pi --version 2>/dev/null || true)"
-    log "  pi: $(command -v pi) (${ver:-unknown version})"
-  else
-    log "  pi: missing (bercail bstack setup installs it)"
-  fi
-  if [[ $BSTACK_GPT_ONLY == 1 ]]; then
-    log '  GPT-only dispatch ignores pins and role overrides. Sessions can switch models manually.'
-    [[ -n "$BSTACK_SOL" ]] || { warn "$BSTACK_PAIR_MISSING"; return 1; }
-    for role in "${BSTACK_ROLES[@]}"; do
-      log "    $role = $(_bstack_pi_model_id "$(bstack_role_model "$role")")"
-    done
-    return 0
-  fi
-  if _bstack_pi_bridge_present; then
-    log "  bridge: present ($BSTACK_PI_BRIDGE)"
-  else
-    log "  bridge: missing $BSTACK_PI_BRIDGE (bercail bstack setup)"
-  fi
-  if _bstack_pi_claude_ready; then
-    log "  Claude auth: ready (claude auth status --json)"
-  else
-    log "  Claude auth: no subscription login (claude auth login)"
-  fi
-  log "  on a plan limit: desks Astra > Opus > [bstack] opencode, Shep Opus > opencode, background Shep Astra > opencode, the judge Sol > Sonnet > GLM; all limited: wait for the first reset"
-  log "  logins:"
-  for family in "${BSTACK_FAMILIES[@]}"; do
-    model="$(bstack_resolve_model "$family")"
-    if bstack_family_connected "$family"; then
-      log "    ok  $family  $(_bstack_family_label "$family")  $(_bstack_pi_model_id "${model:-no model listed}") ($(bstack_model_source "$family"))"
-    elif [[ -n "$model" ]]; then
-      log "    ok  $family  $(_bstack_pi_model_id "$model") (pinned; not logged in: $(bstack_login_command "$family"))"
-    else
-      log "    --  $family  $(_bstack_family_label "$family")  log in: $(bstack_login_command "$family")"
-    fi
-  done
-  model="$(bstack_resolve_model fable)"
-  [[ -z "$model" ]] || log "    ok  fable  $(_bstack_pi_model_id "$model") ($(bstack_model_source fable)): the lead trial's judge, and background Shep without a GPT model"
-  log "  roles:"
-  for role in "${BSTACK_ROLES[@]}"; do
-    model="$(bstack_role_model "$role")"
-    note=""
-    [[ -z "$model" ]] || _bstack_pi_known "$model" || note="  (not in pi --list-models)"
-    log "    $role = $(_bstack_pi_model_id "${model:-(the default model in Pi)}")$note"
-  done
-  log "  config: [bstack] in $BERCAIL_USER_CONFIG (auto picks the newest model; set claude, fable or gpt to pin a Pi id)"
-  bstack_warn_old_config
-}
+bstack_status() { run_compiled bstack status; }
 
 # Guided: install Pi and the bridge, then render the agents. Models are picked
 # automatically (auto); a model set in config.toml stays.
 bstack_setup() {
   deploy_bstack || return 1
-  bstack_status
+  # The profile is deployed: a checkout with no compiled bercail still gets the next step.
+  bstack_status || true
   [[ $BSTACK_GPT_ONLY == 0 ]] || return 0
   log ""
   log "next: run claude auth login for Claude; type the /login lines above in pi for other missing logins, then run: bercail update"
