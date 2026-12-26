@@ -98,6 +98,7 @@ class World {
           inEnvironment: no,
           tmpdirs: no,
           held: no(),
+          running: Effect.succeed([]),
           alive: no,
         }),
         Effect.provide(NodeServices.layer),

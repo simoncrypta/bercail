@@ -25,7 +25,7 @@ isolate() {
   export BERCAIL_SCRATCH_ROOT="$BATS_TEST_TMPDIR/scratch"
   # Never scan the host's live Pi processes in src/shep/staleCode.ts.
   export BERCAIL_PROC_DIR="$BATS_TEST_TMPDIR/proc"
-  mkdir -p "$HOME" "$TMPDIR" "$BERCAIL_TMP_ROOT"
+  mkdir -p "$HOME" "$TMPDIR" "$BERCAIL_TMP_ROOT" "$BERCAIL_PROC_DIR"
   mkdir -m 700 "$XDG_RUNTIME_DIR"
   export DESKTOP_TEST="${BATS_TEST_FILENAME##*/}: $BATS_TEST_DESCRIPTION"
   # bats keeps its BATS_TEST_TIMEOUT watchdog's pid in a local, gone by the time

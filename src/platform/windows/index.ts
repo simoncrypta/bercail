@@ -81,6 +81,7 @@ const ProcessesWindows = Layer.succeed(
     inEnvironment: unsupported,
     tmpdirs: unsupported,
     held: unsupported(),
+    running: Effect.succeed([]),
     alive: unsupported,
   }),
 );

@@ -32,6 +32,7 @@ const ProcessesMacos = Layer.effect(
       inEnvironment: unsupported,
       tmpdirs: unsupported,
       held: unsupported(),
+      running: Effect.succeed([]),
       alive,
     }),
   ),

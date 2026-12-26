@@ -24,7 +24,7 @@ export function shellChild() {
     if (task.result?.state === "fail" && existsSync(diagnostics))
       console.error(`${diagnostics}:\n${readFileSync(diagnostics, "utf8")}`);
   });
-  for (const name of ["", "home", "tmp", "system-tmp", "bin"]) mkdirSync(join(dir, name));
+  for (const name of ["", "home", "tmp", "system-tmp", "proc", "bin"]) mkdirSync(join(dir, name));
   renameSync(join(parent, "run"), join(dir, "run"));
   const guards = join(parent, "bin");
   for (const name of ["", ...readdirSync(guards)]) chmodSync(join(guards, name), 0o777 & ~process.umask());

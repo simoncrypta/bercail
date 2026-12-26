@@ -1,5 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
-import { Effect, FileSystem, Layer, Option } from "effect";
+import { Config, Effect, FileSystem, Layer, Option } from "effect";
+import type { Running } from "../capabilities.ts";
 import { HeldUnknown, Processes } from "../capabilities.ts";
 import { alive } from "../posix/alive.ts";
 
@@ -9,11 +10,11 @@ const field = (stat: string, n: number) => stat.slice(stat.lastIndexOf(")") + 2)
 
 // What LOOK finds, or nothing when a path or its process is gone (a closed fd, a
 // zombie) or not readable (a non-dumpable process). Any other error is thrown.
-const look = <A>(read: () => A) => {
+const look = <A>(read: () => A, gone = /^(ENOENT|ESRCH|EACCES)$/) => {
   try {
     return read();
   } catch (error) {
-    if (error instanceof Error && "code" in error && /^(ENOENT|ESRCH|EACCES)$/.test(`${error.code}`)) {
+    if (error instanceof Error && "code" in error && gone.test(`${error.code}`)) {
       return undefined;
     }
     throw error;
@@ -79,6 +80,37 @@ const heldBy = (proc: string) => {
     ...tmpdirs.map((entry) => tmpdirId(proc, entry.slice("TMPDIR=".length))),
   ].filter((id) => id !== undefined);
 };
+
+// The parent of a process that has not ended. EPERM: a /proc mounted hidepid=1
+// refuses another user's.
+const parentOf = (proc: string, pid: number) => {
+  const stat = look(() => readFileSync(`${proc}/${pid}/stat`, "latin1"), /^(ENOENT|ESRCH|EACCES|EPERM)$/);
+  return stat && field(stat, 3) !== "Z" ? Number(field(stat, 4)) : undefined;
+};
+
+const runningIn = (proc: string): ReadonlyArray<Running> =>
+  readdirSync(proc)
+    .filter((name) => /^[1-9][0-9]*$/.test(name))
+    .map(Number)
+    .sort((a, b) => a - b)
+    .flatMap((pid) => {
+      const parent = parentOf(proc, pid);
+      if (parent === undefined) {
+        return [];
+      }
+      return {
+        pid,
+        parent,
+        at: Effect.sync(() =>
+          look(() => {
+            const cwd = `${proc}/${pid}/cwd`;
+            return lstatSync(cwd).uid === process.geteuid?.()
+              ? { folder: readlinkSync(cwd, "latin1"), name: readFileSync(`${proc}/${pid}/comm`) }
+              : undefined;
+          }),
+        ),
+      };
+    });
 
 export const ProcessesLinux = Layer.effect(
   Processes,
@@ -193,6 +225,20 @@ export const ProcessesLinux = Layer.effect(
         },
         catch: (error) => new HeldUnknown({ message: reason(error) }),
       }),
+      // BERCAIL_PROC_DIR is a test's own /proc.
+      running: Config.String("BERCAIL_PROC_DIR").pipe(
+        Config.withDefault("/proc"),
+        Effect.orDie,
+        Effect.map((dir) => {
+          const proc = dir || "/proc";
+          const all = runningIn(proc);
+          // The mount point alone can be an empty folder. Only a fixture can omit us.
+          if (proc === "/proc" && !all.some(({ pid }) => pid === process.pid)) {
+            throw new Error("/proc does not show cleanup itself");
+          }
+          return all;
+        }),
+      ),
       alive,
     });
   }),

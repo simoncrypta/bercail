@@ -4,6 +4,7 @@ import { Argument, Command } from "effect/cli";
 import { archiveRefusal, isMisread, MISREAD, questionRefusal, worktreeRefusal } from "../cleanup.ts";
 import type { TwoSpaces, Unread } from "../cleanupLook.ts";
 import { firstLook, laterLook, Look, worktreeSpace } from "../cleanupLook.ts";
+import { wouldStop } from "../cleanupStop.ts";
 import { compact } from "../json.ts";
 import { ExitWith } from "./failed.ts";
 
@@ -65,17 +66,26 @@ const questions = Command.make("check-questions", onWorktree, ({ worktree: wt })
 );
 
 // What it could not read is its answer, with exit 2: cleanup says what it had ended by then.
-const later = Command.make("look-again", onWorktree, ({ worktree: wt }) =>
-  Effect.gen(function* () {
-    yield* Console.log(compact(yield* laterLook(wt, yield* firstAnswer)));
-  }).pipe(
-    Effect.catchTag("Unread", ({ message }) =>
-      Console.log(message).pipe(Effect.andThen(Effect.fail(new ExitWith({ code: 2 })))),
+const again = <A, R>(name: string, look: (wt: string, first: typeof Look.Type) => Effect.Effect<A, Unread, R>) =>
+  Command.make(name, onWorktree, ({ worktree: wt }) =>
+    Effect.gen(function* () {
+      yield* Console.log(compact(yield* look(wt, yield* firstAnswer)));
+    }).pipe(
+      Effect.catchTag("Unread", ({ message }) =>
+        Console.log(message).pipe(Effect.andThen(Effect.fail(new ExitWith({ code: 2 })))),
+      ),
     ),
-  ),
-);
+  );
 
 export const cleanupCommand = Command.make("cleanup").pipe(
   Command.withDescription("What cleanup checks and reads before each change it makes"),
-  Command.withSubcommands([worktree, archive, space, first, questions, later]),
+  Command.withSubcommands([
+    worktree,
+    archive,
+    space,
+    first,
+    questions,
+    again("would-stop", wouldStop),
+    again("look-again", laterLook),
+  ]),
 );

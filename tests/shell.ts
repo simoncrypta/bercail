@@ -37,7 +37,7 @@ export function isolate() {
     }
   }
   onTestFinished(finish);
-  for (const sub of ["home", "bin", "run", "tmp", "system-tmp"]) mkdirSync(join(dir, sub), { mode: 0o700 });
+  for (const sub of ["home", "bin", "run", "tmp", "system-tmp", "proc"]) mkdirSync(join(dir, sub), { mode: 0o700 });
 
   const path = (process.env.PATH ?? "")
     .split(":")

@@ -400,6 +400,43 @@ it("cleanup ends nothing and exits 2 when its look before the first kill does no
     done`);
 });
 
+it("cleanup --check exits 2 when its list of what runs in the worktree does not run, says nothing or is killed", async (ctx) => {
+  const { direct, localOut } = await fixture(ctx);
+  await localOut("child");
+  await direct(String.raw`declare rc status
+    desk_space alpha
+    sed -i '2i case "$*" in *"cleanup would-stop "*) exit "$STATUS" ;; esac' "$FAKE_BIN/node"
+    for status in 0 1 130 137; do
+      rc=0
+      out="$(STATUS="$status" "$BERCAIL" cleanup --check "$WORK/widgets.alpha" 2>&1)" || rc=$?
+      assert_eq 2 "$rc" "--check whose list exits $status: $out"
+      assert_has "$out" "cleanup's would-stop did not finish; nothing was removed" "the error"
+    done
+    git -C "$WORK/widgets" worktree add -q -b bravo "$WORK/widgets.bravo" master
+    rc=0
+    out="$(STATUS=130 "$BERCAIL" cleanup --check "$WORK/widgets.bravo" 2>&1)" || rc=$?
+    assert_eq 2 "$rc" "interrupted second look without a space: $out"
+    assert_has "$out" "its look at what Herdr shows did not finish; nothing was removed" "the error"`);
+});
+
+it("cleanup --check prints process names by byte in C and by character in UTF-8, unless the kernel cut one short", async (ctx) => {
+  const { direct, localOut } = await fixture(ctx);
+  await localOut("child");
+  await direct(String.raw`declare wt="$WORK/widgets.alpha" proc="$BERCAIL_PROC_DIR/123456"
+    desk_space alpha
+    mkdir "$proc"
+    ln -s "$wt" "$proc/cwd"
+    printf '123456 (test) S 1 1 1 %s42 0\n' "$(printf '0 %.0s' {1..15})" >"$proc/stat"
+    printf 'café\n' >"$proc/comm"
+    out="$(LC_ALL=C "$BERCAIL" cleanup --check "$wt")"
+    assert_has "$out" "process 123456 (caf??)" "C"
+    out="$(LC_ALL=C.UTF-8 "$BERCAIL" cleanup --check "$wt")"
+    assert_has "$out" "process 123456 (café)" "UTF-8"
+    printf 'aaaaaaaaaaaaa\342\202\n' >"$proc/comm"
+    out="$(LC_ALL=C.UTF-8 "$BERCAIL" cleanup --check "$wt")"
+    assert_has "$out" "process 123456 (aaaaaaaaaaaaa??)" "cut name"`);
+});
+
 it("cleanup refuses a path that is not UTF-8, and does not check the folder it would be read as", async (ctx) => {
   const { check, direct, localOut } = await fixture(ctx);
   await localOut("child");
@@ -729,7 +766,7 @@ it("cleanup --check passes a worktree cleanup takes, says what it would do, and 
 it("cleanup stops a dev server still writing in the worktree, which no terminal holds, and what the window's shell runs, names them but not their argv, and spares the shell and another space's desk", async (ctx) => {
   const { check, direct, localOut } = await fixture(ctx);
   await localOut("child");
-  await direct(String.raw`declare wt writer deaf shell job foreign leaf mine left
+  await direct(String.raw`declare wt writer deaf odd beside shell job foreign leaf mine left
     desk_space alpha
     desk_space bravo
     wt="$WORK/widgets.alpha"
@@ -740,14 +777,20 @@ it("cleanup stops a dev server still writing in the worktree, which no terminal 
       dev "tok-s3cr3t"$'\n'"1 1 init")"
     # One deaf to TERM gets KILL.
     deaf="$(in_worktree "$wt" timeout -s KILL 30 bash -c 'trap "" TERM; exec sleep 30')"
+    # One's name would make a line of its own; one is in a folder that starts as the worktree's does.
+    printf '#!/bin/bash\nsleep 30\n:\n' >"$BATS_TEST_TMPDIR/x"$'\n'"1 init"
+    chmod +x "$BATS_TEST_TMPDIR/x"$'\n'"1 init"
+    odd="$(in_worktree "$wt" "$BATS_TEST_TMPDIR/x"$'\n'"1 init")"
+    mkdir "$wt-2"
+    beside="$(in_worktree "$wt-2" sleep 30)"
     # The window's shell runs a job there; another space's desk, from elsewhere,
     # runs one there two levels down.
     shell="$(in_worktree "$wt" bash -c 'sleep 30 & echo $! >"$1"; wait; exec sleep 30' sh "$BATS_TEST_TMPDIR/job.pid")"
     set_term s-sp-alpha "{pid: $shell}"
     foreign="$(in_worktree "$BATS_TEST_TMPDIR" bash -c '( (cd "$1" && exec sleep 30) & echo $! >"$2"; wait ); :' desk "$wt" "$BATS_TEST_TMPDIR/leaf.pid")"
     set_term d-bravo "{pid: $foreign, status: {app: \"pi\", state: \"working\"}}"
-    # The desk cleanup ends runs one there that outlives it, as a detached one does.
-    mine="$(in_worktree "$BATS_TEST_TMPDIR" bash -c '( (cd "$1" && exec sleep 30) & echo $! >"$2"; wait ); :' desk "$wt" "$BATS_TEST_TMPDIR/left.pid")"
+    # The desk cleanup ends, in the worktree, runs one there that outlives it, as a detached one does.
+    mine="$(in_worktree "$wt" bash -c '( sleep 30 & echo $! >"$1"; wait ); :' desk "$BATS_TEST_TMPDIR/left.pid")"
     set_term d-alpha "{pid: $mine}"
     job="$(pid_of job)"
     leaf="$(pid_of leaf)"
@@ -756,9 +799,11 @@ it("cleanup stops a dev server still writing in the worktree, which no terminal 
   await check('[[ -e "$wt/.vite/deps/x" ]] || fail "the dev server never wrote"');
   await check('out="$("$BERCAIL" cleanup --check "$wt" 2>&1)" || fail "--check: $out"');
   await direct('assert_has "$out" "process $writer (timeout)" "--check names what it would stop"');
+  await direct('assert_has "$out" "process $odd (x?1?init)" "--check shows no newline"');
   await check('[[ "$out" != *s3cr3t* ]] || fail "--check shows no argv: $out"');
   await check(String.raw`[[ "$out" == *"process $job "* && "$out" == *"process $left "* && "$out" != *"process $mine "* \
-      && "$out" != *"process $foreign "* && "$out" != *"process $leaf "* ]] \
+      && "$out" != *"process $foreign "* && "$out" != *"process $leaf "* \
+      && "$out" != *"process $beside "* ]] \
       || fail "--check names what the sweep stops, and spares what it spares: $out"`);
   await check('running "$writer" || fail "--check stops nothing"');
   await check('out="$("$BERCAIL" cleanup "$wt" 2>&1)" || fail "cleanup: $out"');
@@ -777,7 +822,7 @@ it("cleanup stops a dev server still writing in the worktree, which no terminal 
     String.raw`if running "$job" || running "$left"; then fail "what the window's shell runs there, and what outlived the desk, are stopped"; fi`,
   );
   await check(
-    String.raw`running "$foreign" && running "$leaf" || fail "another space's working desk and what it runs are not cleanup's to stop"`,
+    String.raw`running "$foreign" && running "$leaf" && running "$beside" || fail "another space's working desk, what it runs and what runs beside the worktree are not cleanup's to stop"`,
   );
   await check(
     String.raw`jq -e 'all(.spaces[]; .id != "sp-alpha")' "$STATE/herdr.json" >/dev/null || fail "the space closes"`,

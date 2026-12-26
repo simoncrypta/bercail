@@ -179,6 +179,15 @@ export class Env extends Context.Service<
 // What processes hold could not be read whole: MESSAGE names the process and the path.
 export class HeldUnknown extends Schema.TaggedError<HeldUnknown>()("HeldUnknown", { message: Schema.String }) {}
 
+// A process as one read of the kernel's list had it.
+export interface Running {
+  readonly pid: number;
+  readonly parent: number;
+  // The folder it works in now, a character a byte, and the name the kernel has for
+  // it. None when it is gone or not this user's.
+  readonly at: Effect.Effect<{ readonly folder: string; readonly name: Uint8Array } | undefined>;
+}
+
 // Other processes, as the kernel describes them: dispatch tells a live desk
 // from a reused pid by its start time, and walks the parents of a foreground.
 export class Processes extends Context.Service<
@@ -202,6 +211,9 @@ export class Processes extends Context.Service<
     // Not paths: a hard link or a bind mount gives a file another one. Fails when
     // a read does, but for a process that ended or that this one may not read.
     readonly held: Effect.Effect<ReadonlySet<string>, HeldUnknown | Unsupported>;
+    // Every process, any user's, that has not ended (a zombie has). None on macOS and
+    // Windows, which have no /proc. One it cannot read is a defect, never an empty list.
+    readonly running: Effect.Effect<ReadonlyArray<Running>>;
     // kill -0 PID's verdict: this process may signal it.
     alive(pid: number): Effect.Effect<boolean, Unsupported>;
   }

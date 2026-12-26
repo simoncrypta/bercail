@@ -321,6 +321,7 @@ const host = () => {
       inEnvironment: () => Effect.succeed(false),
       tmpdirs: () => Effect.succeed(new Set<string>()),
       held: Effect.succeed(new Set<string>()),
+      running: Effect.succeed([]),
       alive: () => Effect.succeed(false),
     }),
   );

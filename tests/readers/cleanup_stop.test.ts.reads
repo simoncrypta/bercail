@@ -1,0 +1,1 @@
+lib/slots.sh package.json skills/handoff/scripts/toml.sh src/platform/capabilities.ts src/platform/linux/processes.ts src/platform/posix/alive.ts src/tsconfig.json tests/cleanup_stop.test.ts tests/setup.ts tsconfig.json vite.config.ts
