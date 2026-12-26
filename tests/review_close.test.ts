@@ -28,7 +28,28 @@ savedStack(() => {
   };
 
   describe("close", () => {
-    const close = (dir: string) => run(["close", "", "", dir, "0"], home);
+    const close = (dir: string) => run(["close", "--stack", dir], home);
+
+    it("a URL beats the number and stack, keeping the exact digits of the requested run", () => {
+      const plain = review("origin.cursor.com/acme/widgets/stack-7", [7]);
+      const padded = review("origin.cursor.com/acme/widgets/stack-007", [7]);
+      const other = review("github.com/acme/widgets/stack-8", [8]);
+      const url = "https://review.cursor.com/pr/acme/widgets/007?tab=files";
+      expect(run(["close", url, "--stack", other, "8"], home)).toEqual(ok(`→ removed run dir ${padded}`));
+      expect([plain, padded, other].map(existsSync)).toEqual([true, false, true]);
+    });
+
+    it("uses --stack before the environment and the environment before the checkout's marker", () => {
+      const local = review("github.com/acme/widgets/stack-7", [7]);
+      const env = review("github.com/acme/widgets/stack-8", [8]);
+      const named = review("github.com/acme/widgets/stack-9", [9]);
+      execFileSync(join(tools, "git"), ["init", "-q", home]);
+      writeFileSync(join(home, ".git/bercail-review-stack"), `${local}\n`);
+      expect(run(["close", "--stack", named], home, env)).toEqual(ok(`→ removed run dir ${named}`));
+      expect(run(["close"], home, env)).toEqual(ok(`→ removed run dir ${env}`));
+      expect(run(["close"], home)).toEqual(ok(`→ removed run dir ${local}`));
+    });
+
     it("checks for live work before reading stack.json and releases its lock on either refusal", () => {
       const dir = review("github.com/acme/widgets/stack-7", "{");
       writeFileSync(join(dir, "stack.md"), "saved review");

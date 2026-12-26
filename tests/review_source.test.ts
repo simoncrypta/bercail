@@ -1,9 +1,39 @@
 // The checkout bercail review-pr makes its worktree beside (src/reviewSource.ts):
 // one on disk, from the caller's folder, a Herdr space or ~/Work, else a clone.
+import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
-import { isolate } from "./shell.ts";
+import { isolate, isolateCli, ROOT } from "./shell.ts";
+
+it("Ctrl-C during branch lookup stops the calling script, but a backend exit of 130 does not", async (ctx) => {
+  const { dir, stub, run, start, needCompiled } = isolateCli(ctx);
+  needCompiled(ctx);
+  expect(run(["git", "init", "-q"]).status).toBe(0);
+  const caller = ["bash", "-c", '"$@"; echo "continued $?"', "caller", `${ROOT}/bin/bercail`, "review-pr", "topic"];
+  stub("gh", 'echo "$*" >"$LOG"; while [ -d "$HOME" ]; do sleep 0.05; done');
+  const child = start(caller);
+  const ended = once(child, "exit");
+  await expect.poll(() => readFileSync(join(dir, "log"), "utf8"), { timeout: 10000 }).toMatch(/^pr list --head topic /);
+  process.kill(-child.pid!, "SIGINT");
+  expect(await ended).toEqual([null, "SIGINT"]);
+
+  expect(run(["git", "remote", "add", "origin", "https://origin.cursor.com/acme/widgets.git"]).status).toBe(0);
+  stub("gh", "exit 1");
+  stub("origin", "exit 130");
+  expect(run(caller)).toEqual({ status: 0, output: "continued 130\n" });
+});
+
+it("a numeric reply is not a fractional count of open PRs", (ctx) => {
+  const { stub, run, needCompiled } = isolateCli(ctx);
+  needCompiled(ctx);
+  expect(run(["git", "init", "-q"]).status).toBe(0);
+  stub("gh", "echo 1.5");
+  expect(run([`${ROOT}/bin/bercail`, "review-pr", "topic"])).toEqual({
+    status: 1,
+    output: "error: no open PR for branch topic\n",
+  });
+});
 
 const setup = (ctx: TestContext) => {
   const { run, dir, home, env, stub, need, needCompiled } = isolate();

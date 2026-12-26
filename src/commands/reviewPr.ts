@@ -22,7 +22,8 @@ import { deskSession } from "../reviewSession.ts";
 import { openSpace, showStack } from "../reviewSpace.ts";
 import { spawnSummary, summarize } from "../reviewSummary.ts";
 import { stoppable } from "../reviewTurn.ts";
-import { closeReview, localStack } from "../reviewClose.ts";
+import { localStack } from "../reviewClose.ts";
+import { closeArgs, reviewEntry } from "../reviewEntry.ts";
 import { cloneSource, findSource } from "../reviewSource.ts";
 import { die } from "./config.ts";
 import { ExitWith, Failed } from "./failed.ts";
@@ -308,15 +309,16 @@ const clone = Command.make(
     Effect.flatMap(cloneSource(host, owner, repo, backend, seconds), (main) => Console.log(main)),
 );
 
-const close = Command.make(
-  "close",
-  {
-    slug: Argument.String("slug"),
-    number: Argument.String("pr"),
-    stack: Argument.String("stack"),
-    force: Argument.Int("force"),
-  },
-  ({ slug, number, stack, force }) => stoppable(closeReview(slug, number, stack, force === 1)),
+const words = Argument.String("word").pipe(Argument.variadic());
+const close = Command.make("close", { words }, (a) => stoppable(closeArgs(a.words)));
+
+// One NUL record for the rest of the gather in lib/review.sh.
+const entry = Command.make("entry", { seconds: Argument.Int("seconds"), words }, ({ seconds, words }) =>
+  Effect.gen(function* () {
+    const { url, backend, host, owner, repo, n, run } = yield* reviewEntry(words, seconds);
+    const fields = [url, backend, host, owner, repo, n, run ? "1" : "0"];
+    yield* write(Buffer.from(`${fields.join("\0")}\0`)).pipe(Effect.mapError(() => new Failed()));
+  }),
 );
 
 const orSay = <A, E, R>(effect: Effect.Effect<A, E | ReviewerError, R>) =>
@@ -420,6 +422,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     place,
     find,
     clone,
+    entry,
     close,
     session,
     open,

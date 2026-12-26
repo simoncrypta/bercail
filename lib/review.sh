@@ -32,12 +32,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/review-desk.sh"
 REVIEW_GH_TIMEOUT=60
 REVIEW_GH_TRANSFER_TIMEOUT=300
 
-# Catalog reads should be quick; a clone can transfer a whole repo. Neither may
-# hold a review open forever.
-_review_gh() {
-  _git_backend_bounded "$REVIEW_GH_TIMEOUT" gh "$@"
-}
-
 # SLUG ENTRY SOURCE SYNC BACKEND: the PR's stack, root first, as {via, trunk,
 # numbers} (src/reviewStack.ts). SOURCE may be empty: the GitHub walk only.
 _review_discover() {
@@ -142,7 +136,7 @@ _review_load() {
   [[ ${#fields[@]} -eq 10 ]] || die "incomplete review context; run review-pr <url> again"
   R_STACK="${fields[0]}" R_N="${fields[1]}" R_SHA="${fields[2]}"
   R_WT="${fields[3]}" R_BACKEND="${fields[4]}" R_COUNT="${fields[5]}"
-  R_OWNER="${fields[6]}" R_REPO="${fields[7]}" R_SOURCE="${fields[8]}" R_ROOT_URL="${fields[9]}"
+  R_SOURCE="${fields[8]}" R_ROOT_URL="${fields[9]}"
 }
 
 # Detach the decisions pass from whoever asked (Shep's shell, the Stack tab).
@@ -173,25 +167,6 @@ _review_space() {
 
 # --- bercail review-pr <url-or-branch> ------------------------------------------
 
-_review_parse_url() {
-  local url="$1"
-  if [[ "$url" =~ ^https?://review\.cursor\.com/pr/([^/]+)/([^/]+)/([0-9]+) ]]; then
-    R_HOST=origin.cursor.com R_OWNER="${BASH_REMATCH[1]}" R_REPO="${BASH_REMATCH[2]}" R_WANT="${BASH_REMATCH[3]}"
-    R_BACKEND=origin
-    return
-  elif [[ "$url" =~ ^https?://cursor\.com/codebase/([^/]+)/([^/]+)/pull/([0-9]+) ]]; then
-    R_HOST=origin.cursor.com R_OWNER="${BASH_REMATCH[1]}" R_REPO="${BASH_REMATCH[2]}" R_WANT="${BASH_REMATCH[3]}"
-    R_BACKEND=origin
-    return
-  fi
-  [[ "$url" =~ ^https?://([^/]+)/([^/]+)/([^/]+)/pull/([0-9]+) ]] \
-    || die "not a pull request URL: ${url:-(none)} (https://github.com/OWNER/REPO/pull/N)"
-  R_HOST="${BASH_REMATCH[1]}"
-  R_OWNER="${BASH_REMATCH[2]}"
-  R_REPO="${BASH_REMATCH[3]}"
-  R_WANT="${BASH_REMATCH[4]}"
-}
-
 # Refuse to gather again, but print the stack already there, so the caller
 # still learns where it is and how its passes stand.
 _review_busy() {
@@ -206,46 +181,22 @@ _review_eligible() {
 }
 
 review_start() {
-  local url="" branch="" run=1 arg host owner repo n slug t0 tmp order
+  local url run arg host owner repo n slug t0 tmp order
   local source="" root sha main sibling space="" gather dir desk_ready=0
-  local -a numbers=() jobs=() heads=() started_dirs=()
-  for arg in "$@"; do
-    case "$arg" in
-      --no-run) run=0 ;;
-      http://*|https://*) url="$arg" ;;
-      -*) usage "error: usage: bercail review-pr <PR url or branch> [--no-run]" ;;
-      *) branch="$arg" ;;
-    esac
-  done
-  [[ -n "$url" || -n "$branch" ]] || usage "error: usage: bercail review-pr <PR url or branch> [--no-run]"
-  _review_need jq git
-  R_BACKEND=gh
+  local -a fields numbers=() jobs=() heads=() started_dirs=()
   t0="$(_review_now)"
   tmp="$(mktemp -d)"
   # shellcheck disable=SC2064
   trap "rm -rf $(printf '%q' "$tmp")" EXIT
 
-  if [[ -n "$branch" ]]; then
-    git rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-      || die "pass a PR url, or run review-pr from a checkout of the repo"
-    local listed count
-    R_BACKEND="$(git_backend "$PWD")"
-    [[ "$R_BACKEND" != entire ]] || die "review-pr reviews GitHub and Origin PRs; a repo hosted on Entire has trails (entire trail show)"
-    local pr_cli=_review_gh
-    [[ "$R_BACKEND" != origin ]] || pr_cli=origin
-    listed="$("$pr_cli" pr list --head "$branch" --state open --limit 20 --json number,url)" \
-      || die "gh pr list --head $branch failed"
-    count="$(jq 'length' <<<"$listed")"
-    if [[ "$count" -gt 1 ]]; then
-      die "ambiguous: $count open PRs have head $branch; pass the PR url"
-    fi
-    [[ "$count" -eq 1 ]] || die "no open PR for branch $branch"
-    url="$(jq -r '.[0].url' <<<"$listed")"
-  fi
-  _review_parse_url "$url"
-  host="$R_HOST" owner="$R_OWNER" repo="$R_REPO" n="$R_WANT"
-  # The forge and discovery name their scratch files by the numeric PR.
-  if [[ "$n" =~ ^0+([0-9]+)$ ]]; then n="${BASH_REMATCH[1]}"; fi
+  # Only a real Ctrl-C should stop the calling script. A backend can also exit 130.
+  trap 'trap - INT; kill -INT "$BASHPID"' INT
+  run_compiled review-pr entry -- "$REVIEW_GH_TIMEOUT" "$@" >"$tmp/entry"
+  trap - INT
+  mapfile -d '' -t fields <"$tmp/entry"
+  [[ ${#fields[@]} -eq 7 ]] || die "incomplete review entry; run review-pr <url> again"
+  url="${fields[0]}" R_BACKEND="${fields[1]}" host="${fields[2]}" owner="${fields[3]}"
+  repo="${fields[4]}" n="${fields[5]}" run="${fields[6]}"
   slug="$host/$owner/$repo"
 
   source="$(run_compiled review-pr find-source -- "$host" "$owner" "$repo")"
@@ -421,27 +372,6 @@ review_rereview() {
   _review_take_over rereview "$R_STACK" "$R_WT" "$(_review_self)" "$R_N" "$R_SOURCE" "$R_ROOT_URL"
 }
 
-# --- close: the worktree, the run dir, and the space -------------------------
-
-# Close takes the same PR urls as the gather.
-review_close() {
-  local force=0 n="" url="" stack="${BERCAIL_REVIEW_STACK:-}" slug=""
-  local usage="usage: bercail review-pr close [<PR url> | N] [--stack DIR] [--force]"
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --force) force=1; shift ;;
-      --stack) [[ -n "${2:-}" ]] || usage "error: $usage"; stack="$2"; shift 2 ;;
-      http://*|https://*) url="$1"; shift ;;
-      *) [[ "$1" =~ ^[0-9]+$ ]] || usage "error: $usage"; n="$1"; shift ;;
-    esac
-  done
-  if [[ -n "$url" ]]; then
-    _review_parse_url "$url"
-    n="$R_WANT" slug="$R_HOST/$R_OWNER/$R_REPO"
-  fi
-  exec_compiled review-pr close -- "$slug" "$n" "$stack" "$force"
-}
-
 review_usage() {
   cat <<'EOF'
 Usage: bercail review-pr <command>
@@ -488,7 +418,7 @@ cmd_review_pr() {
     summarize) shift; review_summarize "$@" ;;
     select | checkout | open) exec_compiled review-pr "$@" ;;
     rereview) shift; review_rereview "$@" ;;
-    close) shift; review_close "$@" ;;
+    close) shift; exec_compiled review-pr close -- "$@" ;;
     *) review_start "$@" ;;
   esac
 }

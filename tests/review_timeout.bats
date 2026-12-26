@@ -74,9 +74,21 @@ review_call() {
   done
 }
 
-@test "bounded review gh keeps stdout, stderr, and a nonzero command status" {
+@test "a branch lookup stops a hung gh and reports which branch failed" {
+  need_compiled
+  git init -q "$BATS_TEST_TMPDIR/repo"
+  cd "$BATS_TEST_TMPDIR/repo"
+  export GH_HANG=1
+  run review_call run_compiled review-pr entry -- 1 --no-run topic
+  [[ "$status" == 1 && "$output" == 'error: gh pr list --head topic failed' ]] || fail "$status $output"
+  grep -qx 'pr list --head topic --state open --limit 20 --json number,url' "$GH_LOG" || fail "wrong lookup"
+  [[ "$(cat "$REVIEW_RESULT")" == 1 ]] || fail "only the emergency timeout ended the read"
+  if kill -0 "$(cat "$GH_PID")" 2>/dev/null; then fail "gh survived its deadline"; fi
+}
+
+@test "bounded gh keeps stdout, stderr, and a nonzero command status" {
   export GH_EXIT=17
-  run --separate-stderr review_call _review_gh pr view 7
+  run --separate-stderr review_call _git_backend_bounded 1 gh pr view 7
   [[ "$status" == 17 && "$output" == stdout && "$stderr" == stderr ]] \
     || fail "bounded gh changed its result: $status / $output / $stderr"
   [[ "$(cat "$REVIEW_RESULT")" == 17 ]] || fail "the command did not finish normally"
