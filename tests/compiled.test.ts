@@ -4020,7 +4020,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       const { lines, passed } = yield* resumeRun(home);
       const todos = [
         '  unknown  todos alpha: no todo target "alpha"; the targets are: alpha, mid, zeta (bercail todo target list)',
-        '  unknown  todos mid: todo target "mid" names backend "trello", which bercail does not have (it has: basecamp fizzy)',
+        '  unknown  todos mid: todo target "mid" names backend "trello", which bercail does not have (it has: fizzy)',
         todoOk("zeta"),
       ];
       expect([lines.slice(-3), passed]).toEqual([todos, true]);

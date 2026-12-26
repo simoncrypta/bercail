@@ -7,8 +7,6 @@ export { json, writeJson } from "./shell.ts";
 export const cli = [join(ROOT, "bin/bercail"), "todo"];
 export const LIBS = ["common", "config", "todo"].map((lib) => `source "$ROOT/lib/${lib}.sh"`).join("; ");
 export const url = "https://3.basecamp.com/1/buckets/2/todos";
-export const homeList = "https://3.basecamp.com/111/buckets/222/todolists/334";
-export const lesentiel = "https://app.basecamp.com/1234567/buckets/7654321/todolists/1111111";
 export const read = (file: string) => readFileSync(file, "utf8");
 export const fizzyBoard = "https://app.fizzy.do/6102600/boards/03fboard1";
 export const productBoard = "https://app.fizzy.do/6102600/boards/03fboard2";
@@ -18,8 +16,6 @@ export function todo(ctx: TestContext) {
   const shell = isolateCli(ctx);
   shell.needCompiled(ctx);
   const { dir, home, env, run, stub, log } = shell;
-  const bc = join(dir, "bc");
-  const todos = join(bc, "todos.json");
   const configDir = join(home, ".config/bercail");
   const config = join(configDir, "config.toml");
   const targets = join(configDir, "todo.json");
@@ -27,7 +23,6 @@ export function todo(ctx: TestContext) {
   const ledger = join(state, "todos.jsonl");
   for (const path of [configDir, join(state, "shep"), join(home, "Work")]) mkdirSync(path, { recursive: true });
   const work = realpathSync(join(home, "Work"));
-  env.BC_DATA = bc;
 
   function checked(argv: string[], status = 0, cwd = dir) {
     const result = run(argv, { cwd });
@@ -48,26 +43,6 @@ export function todo(ctx: TestContext) {
     expect(existsSync(ledger)).toBe(false);
   }
 
-  function basecamp() {
-    mkdirSync(bc);
-    writeJson(todos, []);
-    writeJson(join(bc, "lists.json"), [
-      {
-        id: 333,
-        title: "bercail",
-        bucket: { id: 222, name: "Home" },
-        app_url: "https://3.basecamp.com/111/buckets/222/todolists/333",
-      },
-      { id: 334, title: "Errands", bucket: { id: 222, name: "Home" }, app_url: homeList },
-      {
-        id: 1111111,
-        title: "Lesentiel",
-        bucket: { id: 7654321, name: "Show the vision" },
-        app_url: "https://3.basecamp.com/1234567/buckets/7654321/todolists/1111111",
-      },
-    ]);
-    stub("basecamp", 'exec bash "$ROOT/tests/fixtures/basecamp.sh" "$@"');
-  }
   // fizzy's stand-in, logged in, with the bercail board and another.
   function fizzy() {
     const fz = join(dir, "fz");
@@ -147,7 +122,6 @@ board = "03fboard1"
   return {
     ...shell,
     board,
-    bc,
     config,
     targets,
     state,
@@ -159,7 +133,6 @@ board = "03fboard1"
     calls,
     entries,
     nothingAdded,
-    basecamp,
     fizzy,
     bercailBoard,
     legacy,

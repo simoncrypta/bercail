@@ -1,8 +1,8 @@
-import { appendFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
-import { cli, fizzyBoard, fizzyCard, homeList, json, lesentiel, productBoard, read, todo, writeJson } from "./todo.ts";
+import { cli, fizzyBoard, fizzyCard, json, productBoard, read, todo, writeJson } from "./todo.ts";
 
 it('an old [todo.fizzy] in config.toml is the default target "config": add, list, show and done reach its list', (ctx) => {
   const { fizzy, legacy, config, calls, ledger, entries, ok, fail } = todo(ctx);
@@ -89,75 +89,6 @@ no default: a todo with no route needs --target (bercail todo route --default <t
   expect(fail("target", "show", "home")).toBe('bercail todo: no todo target "home" (bercail todo target list)');
 });
 
-it("todo target add rejects --create and project or todoset URLs without calling Basecamp or saving a target", (ctx) => {
-  const { basecamp, targets, log, fail, usage } = todo(ctx);
-  basecamp();
-  const todoset = "https://app.basecamp.com/1234567/buckets/7654321/todosets/77";
-  const message = "bercail todo: --create is no longer supported: pass the URL of an existing list or board";
-  expect(usage("target", "add", "work", todoset, "--create", "New")).toBe(message);
-  expect(usage("target", "add", "home", homeList, "--create=")).toBe(message);
-  for (const url of [todoset, "https://3.basecamp.com/111/projects/999"]) {
-    expect(fail("target", "add", "work", url)).toContain(
-      `${url} is not a Basecamp to-do list: open the list and copy its URL`,
-    );
-  }
-  expect(read(log)).not.toContain("basecamp");
-  expect(existsSync(targets)).toBe(false);
-});
-
-it("todo target add saves no target for an unreadable Basecamp list or a single todo", (ctx) => {
-  const { basecamp, targets, fail } = todo(ctx);
-  basecamp();
-  const reject = (...args: string[]) => fail("target", "add", ...args);
-  expect(reject("home", "https://3.basecamp.com/111/buckets/222/todolists/999")).toBe(
-    "bercail todo: basecamp todolists show failed: Todolist not found",
-  );
-  expect(
-    reject("home", "https://3.basecamp.com/111/buckets/222/todos/5").startsWith(
-      "bercail todo: https://3.basecamp.com/111/buckets/222/todos/5 is not a Basecamp to-do list: open the list and copy its URL",
-    ),
-  ).toBe(true);
-  expect(existsSync(targets)).toBe(false);
-});
-
-it("a Basecamp target is a list on either host; add gives the title on stdin, supersede comments why, then trashes the todo, list asks for all, and done completes one", (ctx) => {
-  const { basecamp, targets, bc, calls, log, entries, ok, fail } = todo(ctx);
-  basecamp();
-  expect(ok("target", "add", "home", homeList)).toBe(
-    `added home: basecamp, to-do list "Errands" in Home · ${homeList}`,
-  );
-  expect(calls()).toContain("basecamp todolists show 334 --in 222 --account 111 --json");
-  expect(ok("target", "add", "lesentiel", `${lesentiel}?tab=open#top`)).toMatch(/^added lesentiel: basecamp, /);
-  expect(json(targets).targets.lesentiel).toMatchObject({
-    backend: "basecamp",
-    account: "1234567",
-    project: "7654321",
-    todolist: "1111111",
-  });
-  ok("route", "--default", "home");
-  expect(fail("add", "Do it", "--notes", "-")).toBe("bercail todo: --notes cannot be just -");
-  ok("add", "--notes", "why", "--due", "2026-11-20", "--", "--create it");
-  const added = "basecamp todos create - --in 222 --list 334 --description=why --due=2026-11-20 --account 111 --json";
-  expect(calls()).toContain(added);
-  expect(calls()).toContain("stdin --create it");
-
-  writeFileSync(join(bc, "fail-trash"), "");
-  expect(fail("supersede", "900", "--reason", "Not needed")).toBe(
-    "bercail todo: basecamp todos trash failed: Forbidden",
-  );
-  expect(entries()).toHaveLength(1);
-  rmSync(join(bc, "fail-trash"));
-  ok("supersede", "900", "--reason", "Not needed");
-  const comment = "basecamp comments create 900 bercail: superseded, not done. Not needed --account 111 --json";
-  expect(calls().slice(-3)).toEqual([comment, "basecamp todos trash 900 --account 111 --json", ""]);
-  expect(read(log)).not.toContain("todos complete");
-  ok("add", "Finish it");
-  ok("list", "--target", "home");
-  expect(calls()).toContain("basecamp todos list --in 222 --list 334 --all --account 111 --json");
-  ok("done", "901");
-  expect(calls()).toContain("basecamp todos complete 901 --account 111 --json");
-});
-
 it("todo add goes to --target, else the route of the job's repo or the issue's, else the default; with none it says what to run", (ctx) => {
   const { twoTargets, repoWithIssue, git, log, calls, entries, checked, ok, fail } = todo(ctx);
   twoTargets();
@@ -218,9 +149,7 @@ it("no target, an unknown backend, an incomplete config and a broken todo.json f
   expect(fail("list")).toBe(none);
   expect(fail("add", "Do it")).toBe(none);
   writeFileSync(config, '[todo]\nbackend = "linear"\n');
-  expect(fail("add", "Do it")).toBe(
-    `bercail todo: unknown [todo] backend "linear" in ${config}; bercail has: basecamp fizzy`,
-  );
+  expect(fail("add", "Do it")).toBe(`bercail todo: unknown [todo] backend "linear" in ${config}; bercail has: fizzy`);
   writeFileSync(config, '[todo]\nbackend = "../todo"\n');
   expect(fail("list")).toContain('unknown [todo] backend "../todo"');
   writeFileSync(config, '[todo]\nbackend = "fizzy"\n[todo.fizzy]\naccount = "111"\n');
@@ -283,9 +212,10 @@ it("doctor has a line per target, whether its list answers, and a hint to move c
   writeFileSync(config, '[todo]\nbackend = "linear"\n');
   const unknown = doctor();
   expect(unknown).toContain(
-    `  unknown  todos config: unknown [todo] backend "linear" in ${config}; bercail has: basecamp fizzy`,
+    `  unknown  todos config: unknown [todo] backend "linear" in ${config}; bercail has: fizzy`,
   );
   expect(unknown.join("\n")).not.toContain("unknown  [todo");
+  expect(unknown.join("\n")).not.toContain("hint  todos:");
   writeFileSync(targets, "not json");
   expect(doctor()).toContain(
     `  broken  todos: ${targets} is not the JSON bercail todo writes; fix it, or move it away and add the targets again`,

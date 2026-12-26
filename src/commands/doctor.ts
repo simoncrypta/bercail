@@ -203,11 +203,8 @@ const parseVersion = (output: string) =>
 
 // lib/todo/*.sh, the backends `bercail todo` has, as _todo_backends lists
 // them. tests/doctor_compiled.test.ts fails when the two lists differ.
-const TODO_BACKENDS = ["basecamp", "fizzy"];
-// _todo_basecamp's envelope, its error, and the line for a list that answers.
+const TODO_BACKENDS = ["fizzy"];
 const TODO_ENVELOPE = 'type == "object" and .ok != false and has("data")';
-const TODO_ERROR = ".error.message? // .error? // .message? // .summary? // empty | strings";
-const TODO_LIST = String.raw`.data | "ok\tlogged in; to-do list \"\(.title // .name // $l)\" in \(.bucket.name // "its project")"`;
 // _todo_fizzy's error, and the line for a board that answers.
 const TODO_FIZZY_ERROR = '[.error.message? // .error?, .hint?] | map(strings | select(. != "")) | join(". ")';
 const TODO_BOARD = String.raw`.data | "ok\tlogged in; board \"\(.name // $b)\""`;
@@ -1344,40 +1341,6 @@ const sections = Effect.gen(function* () {
         })
         .pipe(Effect.catchTag("ProcError", () => Effect.succeed({ exitCode: 126, stdout: "", stderr: "" })));
     });
-  // A Basecamp target's check on TARGET's fields, kept in FROM: its "STATUS<TAB>TEXT"
-  // line. The CLI there, the three numbers, a login (local), then a read of
-  // the list. Each program's group is killed when its run ends; basecamp's
-  // answers go to jq on stdin, and only what jq picks is shown.
-  const basecampCheck = Effect.fn(function* (jq: string, target: string, from: string) {
-    const bin = yield* found((yield* variable("BASECAMP_BIN")) ?? "basecamp");
-    if (bin === undefined) {
-      return "missing\tthe basecamp CLI is not installed (https://github.com/basecamp/basecamp-cli)";
-    }
-    // _todo_basecamp_conf's three reads in one: none of the numbers holds a slash.
-    const numbers = yield* jqOn(jq, ["-r", '[.account, .project, .todolist | . // "" | tostring] | join("/")'], target);
-    const [account = "", project = "", list = "", ...more] = numbers.out.split("/").map(captured);
-    if (more.length > 0 || [account, project, list].some((number) => !/^[0-9]+$/.test(number))) {
-      return `incomplete\taccount, project and todolist are not all numbers (${from}; docs/config.md#todos)`;
-    }
-    const basecamp = todoCli(bin);
-    const auth = yield* basecamp("auth", "status", "--json");
-    const login = heard(auth.exitCode === 0 ? auth.stdout : "");
-    if (!(yield* jqOn(jq, ["-e", ".data.authenticated == true"], login)).ok) {
-      return "--\tnot logged in (you run: basecamp auth login --device-code)";
-    }
-    // _todo_basecamp: the envelope's data, else its error, what stderr said, or its status.
-    const show = yield* basecamp("todolists", "show", list, "--in", project, "--account", account, "--json");
-    const answer = heard(show.stdout);
-    if (show.exitCode === 0 && (yield* jqOn(jq, ["-e", TODO_ENVELOPE], answer)).ok) {
-      return (yield* jqOn(jq, ["-r", "--arg", "l", list, TODO_LIST], answer)).out;
-    }
-    const said = yield* jqOn(jq, ["-r", TODO_ERROR], answer);
-    const why =
-      (said.ok ? Buffer.from(said.out).toString("latin1") : "") || captured(show.stderr) || `exit ${show.exitCode}`;
-    // head -c 300 | tr '\n' ' ', then the line's last spaces dropped.
-    const failed = `basecamp todolists show failed: ${why.slice(0, 300).replaceAll("\n", " ")}`.replace(/ *$/, "");
-    return Buffer.from(`unreachable\tlogged in, but to-do list ${list} does not answer: ${failed}`, "latin1");
-  });
 
   // A Fizzy target's check on TARGET's fields, kept in FROM: the CLI there, the
   // account and board, a token for the account (local), then a read of the board.
@@ -1460,8 +1423,7 @@ const sections = Effect.gen(function* () {
       }
       // The whole check, jq's runs too, gets TODO_WAIT.
       // Past it, or failing, it did not answer.
-      const check = backend.out === "fizzy" ? fizzyCheck : basecampCheck;
-      const said = yield* check(jq, target.out, old ? `[todo.${backend.out}] in ${user.file}` : file).pipe(
+      const said = yield* fizzyCheck(jq, target.out, old ? `[todo.${backend.out}] in ${user.file}` : file).pipe(
         Effect.timeoutOrElse({ duration: TODO_WAIT * 1000, orElse: () => Effect.fail("timeout") }),
         Effect.orElseSucceed(() => `--\tdid not answer within ${TODO_WAIT}s`),
       );
@@ -1473,7 +1435,7 @@ const sections = Effect.gen(function* () {
     }
     const moved = yield* ask("-r", '.targets.config | select(.from == "config.toml") | .backend');
     // Bash's || legacy="": what a failing jq printed is no hint.
-    if (moved.ok && moved.out !== "") {
+    if (moved.ok && TODO_BACKENDS.includes(moved.out)) {
       yield* log(
         `  hint  todos: "config" is [todo] in config.toml; move it: bercail todo target add <name> <its URL>, bercail todo route --default <name>, then delete [todo] and [todo.${moved.out}] from config.toml`,
       );
