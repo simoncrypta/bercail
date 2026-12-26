@@ -16,6 +16,7 @@ import { routineMistakes } from "../routineMistakes.ts";
 import { routineRules } from "../routineRules.ts";
 import { routineRun } from "../routineRun.ts";
 import { out, routineBoard, routineList } from "../routineList.ts";
+import { routineRestart, routineStart } from "../routineLoop.ts";
 import { routineSchedule } from "../routineSchedule.ts";
 import { routineShow } from "../routineShow.ts";
 import { routineAsk, routinePause } from "../routineWrite.ts";
@@ -238,8 +239,23 @@ const scheduler = (verb: "tick" | "loop") =>
     }),
   );
 
+// start, and the restart bercail update makes, given the command the loop's
+// terminal runs (lib/routine.sh's ROUTINE_LOOP_RUN).
+const command = Argument.String("command");
+const start = Command.make("start", { command }, ({ command }) =>
+  Effect.gen(function* () {
+    const code = yield* routineStart(command);
+    if (code !== 0) {
+      return yield* new ExitWith({ code });
+    }
+  }),
+);
+const restart = Command.make("restart", { command }, ({ command }) => routineRestart(command));
+
 export const routineCommand = Command.make("routine", {}, () => usage).pipe(
-  Command.withDescription("bercail's routines: run, tick, loop, list, show, pause, resume, ask, enable and disable"),
+  Command.withDescription(
+    "bercail's routines: run, tick, loop, start, list, show, pause, resume, ask, enable and disable",
+  ),
   Command.withSubcommands([
     list,
     Command.make("board", {}, () => routineBoard),
@@ -254,5 +270,7 @@ export const routineCommand = Command.make("routine", {}, () => usage).pipe(
     run,
     scheduler("tick"),
     scheduler("loop"),
+    start,
+    restart,
   ]),
 );

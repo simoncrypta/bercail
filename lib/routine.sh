@@ -20,7 +20,6 @@
 # shellcheck source=lib/toml.sh
 source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
 
-ROUTINE_LOOP=bercail-routines
 # As the desk mod starts it: hc's login shell may not have bercail on PATH.
 # shellcheck disable=SC2016 # expanded by that shell
 ROUTINE_LOOP_RUN='command -v bercail >/dev/null || PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"; exec bercail routine loop'
@@ -155,55 +154,9 @@ routine_run() {
 # For Shep's board: one line when a routine failed or is paused, else nothing.
 routine_board_line() { run_compiled routine board; }
 
-_routine_backend() { toml_value "$BERCAIL_USER_CONFIG" herdr backend "" 2>/dev/null || true; }
-
-# The address of the loop's live terminal on MACHINE ("" for this one), or
-# status 1.
-_routine_loop_address() {
-  "${HC_BIN:-hc}" ls --json 2>/dev/null </dev/null | jq -er --arg n "$ROUTINE_LOOP" --arg m "$1" '
-    [.terminals[]? | select(.name == $n and .state == "live"
-      and (if $m == "" then (.address | contains("/") | not) else (.address | startswith($m + "/")) end))
-    ][0].address // empty' 2>/dev/null
-}
-
-# bercail routine start: the loop as the hidden hc terminal bercail-routines,
-# on [herdr] backend when set, unless one is live there. Kept where that core
-# resumes it (herdr-core 0.1.23 and later), so Herdr brings it back after a
-# reboot; an older core would bring back a bare shell under its name, which
-# every start takes for the loop. The desk mod does the same every minute; an
-# update calls this.
-routine_start_loop() {
-  local backend
-  local -a on=() keep_flag=()
-  backend="$(_routine_backend)"
-  [[ -z "$backend" ]] || on=(--on "$backend")
-  ! _routine_loop_address "$backend" >/dev/null || return 0
-  # shellcheck source=/dev/null # not followed: its globals would shadow the routine scripts' own
-  declare -F _desk_core_resumes >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/desk.sh"
-  [[ "$(_desk_core_resumes "$backend")" != yes ]] || keep_flag=(--keep)
-  "${HC_BIN:-hc}" run --bg --no-parent --no-notify --rm "${keep_flag[@]}" "${on[@]}" --name "$ROUTINE_LOOP" \
-    --label bercail.role=routines bash -lc "$ROUTINE_LOOP_RUN" </dev/null >/dev/null
-}
-
-# A live loop keeps running the bercail it started with. After an update, end
-# it and start the new one; the runs it started keep going. None live: none
-# starts, as with the notify follower.
-routine_restart_loop() {
-  local backend address i
-  backend="$(_routine_backend)"
-  address="$(_routine_loop_address "$backend")" || return 0
-  "${HC_BIN:-hc}" kill "$address" >/dev/null 2>&1 </dev/null || true
-  for ((i = 0; i < 25; i++)); do
-    _routine_loop_address "$backend" >/dev/null || break
-    sleep 0.2
-  done
-  if _routine_loop_address "$backend" >/dev/null || ! routine_start_loop; then
-    printf 'could not restart the routine loop; run: hc kill %s, then bercail routine start\n' "$address" >&2
-  else
-    printf 'restarted the routine loop (hc terminal %s)\n' "$ROUTINE_LOOP"
-  fi
-  return 0
-}
+# After an update, end a live loop and start the new one (src/routineLoop.ts).
+# It says what went wrong itself, and never stops the update.
+routine_restart_loop() { run_compiled routine restart -- "$ROUTINE_LOOP_RUN" || true; }
 
 # enable and disable are compiled (src/commands/routine.ts); bin/bercail sends
 # them there, and the usage below still lists them for bercail help. list,
@@ -231,7 +184,7 @@ cmd_routine() {
         exec_compiled routine tick -- "${BASH_SOURCE[0]%/*}/routine"
       fi
       ;;
-    start) [[ $# -eq 1 ]] || usage "error: $usage"; routine_start_loop; log "the routine loop runs as hc terminal $ROUTINE_LOOP" ;;
+    start) [[ $# -eq 1 ]] || usage "error: $usage"; run_compiled routine start -- "$ROUTINE_LOOP_RUN" ;;
     *) usage "error: $usage" ;;
   esac
 }

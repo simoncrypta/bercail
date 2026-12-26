@@ -3,8 +3,7 @@
 # Desks come back after a reboot. A lost hc terminal keeps its address and labels
 # but gets a bare shell; bercail-desk-agent leaves a record per terminal saying
 # which session ran there, and bercail desk restore (src/commands/desk.ts)
-# resumes it in place. What stays here: whether the core resumes desks itself,
-# desk agent, and the install part.
+# resumes it in place. What stays here: desk agent and the install part.
 #
 # Record: desk-sessions/<address>.json {address, session, cwd, harness, pi, issue,
 # issue_title, space, role, args, pid}. Its mtime is a heartbeat while the agent lives.
@@ -13,30 +12,8 @@
 
 # shellcheck source=lib/git-backend.sh
 source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
-# shellcheck source=lib/deps.sh
-source "$(dirname "${BASH_SOURCE[0]}")/deps.sh"
-
-# The first herdr-core that resumes a kept program by itself, here through the
-# wrapper's OSC 7577 report: with an older one, desks come back only by hand.
-DESK_HERDR_RESUME_MIN=0.1.23
 
 _desk_hc() { "${HC_BIN:-hc}" "$@"; }
-
-# Whether the running core, here or on MACHINE, resumes kept programs itself:
-# yes, no, or nothing when it cannot be told. hc server status names this
-# core's version, which may be older than this hc's; hc machine ls the one
-# MACHINE's core said when it connected.
-_desk_core_resumes() {
-  local v
-  if [[ -n "${1:-}" ]]; then
-    v="$(_desk_hc machine ls --json 2>/dev/null </dev/null | jq -r --arg m "$1" \
-      '.machines[]? | select(.name == $m and .state == "connected") | .version // empty' 2>/dev/null)" || return 0
-  else
-    v="$(_desk_hc server status --json 2>/dev/null </dev/null | jq -r '.version // empty' 2>/dev/null)" || return 0
-  fi
-  v="$(parse_version "$v")" || return 0
-  if version_at_least "$v" "$DESK_HERDR_RESUME_MIN"; then printf yes; else printf no; fi
-}
 
 # bercail desk agent: a desk's program, picked on the desk's machine, for the
 # desk mod: bercail-desk-agent, else plain Pi.

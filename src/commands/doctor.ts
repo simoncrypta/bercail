@@ -22,6 +22,7 @@ import {
 import type { Catalog, Provider } from "../bstack.ts";
 import { BRIDGE, catalog, known, newest as newestOf, providers, releases, shepModel, variant } from "../bstack.ts";
 import { octal, searchAccount, secretProblem, secretRows } from "../deskSecret.ts";
+import { HERDR_RESUME_MIN } from "../herdr.ts";
 import { at, compact } from "../json.ts";
 import { entireCapture, physical, tilde } from "../repo.ts";
 import { routineLoopStatus } from "../routineList.ts";
@@ -29,6 +30,7 @@ import { routineEntries } from "../routines.ts";
 import { bounded, runtimeOfInstall } from "../runtime.ts";
 import { skillIds, skillLink } from "../skills.ts";
 import { todoState } from "../todo.ts";
+import { atLeast, versionIn, XYZ } from "../versions.ts";
 
 // Exit 1 with what doctor printed and nothing more.
 class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}) {
@@ -198,12 +200,6 @@ const parseVersion = (output: string) =>
     .map((word) => word.replace(/^v/, ""))
     .find((word) => /^\d+\.\d+\.\d+$/.test(word));
 
-const XYZ = /^(\d+)\.(\d+)\.(\d+)$/;
-
-// lib/desk.sh's DESK_HERDR_RESUME_MIN: the first herdr-core that resumes desks
-// by itself. A feature's threshold, not lib/deps.json's pin.
-const DESK_HERDR_RESUME_MIN = "0.1.23";
-
 // lib/todo/*.sh, the backends `bercail todo` has, as _todo_backends lists
 // them. tests/doctor_compiled.test.ts fails when the two lists differ.
 const TODO_BACKENDS = ["basecamp", "fizzy"];
@@ -244,25 +240,6 @@ const utf8 = (bytes: string) => Buffer.from(bytes, "latin1").toString();
 const captured = (stdout: string) => stdout.replaceAll("\0", "").replace(/\n+$/, "");
 // A todo CLI's latin1 stdout as $(...) keeps it, a newline after, for jq's stdin.
 const heard = (stdout: string) => Buffer.from(`${captured(stdout)}\n`, "latin1");
-
-// parse_version on the bytes $(... --version) leaves, NULs dropped: words split
-// on IFS's ASCII space, tab, CR and LF alone, where parseVersion's \s splits on more.
-const versionIn = (stdout: string) =>
-  stdout
-    .replaceAll("\0", "")
-    .split(/[ \t\r\n]+/)
-    .map((word) => word.replace(/^v/, ""))
-    .find((word) => XYZ.test(word));
-
-// An x.y.z's parts as Bash's signed 64-bit arithmetic wraps them.
-const wrapped = (version: string) => version.split(".").map((part) => BigInt.asIntN(64, BigInt(part)));
-
-// version_at_least VERSION MIN, both x.y.z.
-const atLeast = (version: string, min: string) => {
-  const [have, need] = [wrapped(version), wrapped(min)];
-  const at = have.findIndex((part, i) => part !== need[i]);
-  return at < 0 || (have[at] ?? 0n) > (need[at] ?? 0n);
-};
 
 // _desk_pi_version_unfit: why a Pi whose --version exited OK or not and
 // printed OUT cannot run a desk's lead, or nothing.
@@ -1320,9 +1297,9 @@ const sections = Effect.gen(function* () {
     const options = { timeout: 5000, maxBuffer: 2 ** 20, killGroup: true, keepOutputOnSignal: true };
     const ran = yield* Effect.option(proc.run(hc, ["--version"], { ...options, stdoutEncoding: "latin1" }));
     const version = Option.isSome(ran) ? versionIn(ran.value.stdout) : undefined;
-    if (version !== undefined && !atLeast(version, DESK_HERDR_RESUME_MIN)) {
+    if (version !== undefined && !atLeast(version, HERDR_RESUME_MIN)) {
       yield* log(
-        `  warning  installed hc ${version} predates Herdr's own resume: desks come back after a reboot by themselves only on herdr-core ${DESK_HERDR_RESUME_MIN} or newer (else bercail desk restore)`,
+        `  warning  installed hc ${version} predates Herdr's own resume: desks come back after a reboot by themselves only on herdr-core ${HERDR_RESUME_MIN} or newer (else bercail desk restore)`,
       );
     }
   });

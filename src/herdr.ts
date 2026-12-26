@@ -8,6 +8,7 @@ import { at, jsonOf } from "./json.ts";
 import { Env, Paths, Proc } from "./platform/capabilities.ts";
 import { variable } from "./platform/env.ts";
 import { isFile } from "./repo.ts";
+import { atLeast, versionIn } from "./versions.ts";
 
 const list = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
 const text = (value: unknown) => (typeof value === "string" ? value : "");
@@ -28,6 +29,26 @@ const ask =
     });
 export const hc = ask("HC_BIN", "hc", false);
 export const hcQuiet = ask("HC_BIN", "hc", true);
+
+// The first herdr-core that resumes a kept program by itself: desks and the routine
+// loop. A feature's threshold, not lib/deps.json's pin.
+export const HERDR_RESUME_MIN = "0.1.23";
+
+// Whether the running core, here ("") or on MACHINE, resumes kept programs itself:
+// no when its version cannot be told. hc server status names this core's version,
+// which may be older than this hc's; hc machine ls the one MACHINE's core said when
+// it connected.
+export const coreResumes = (machine: string) =>
+  Effect.gen(function* () {
+    const said = yield* hcQuiet(machine === "" ? ["server", "status", "--json"] : ["machine", "ls", "--json"]);
+    const json = said.exitCode === 0 ? yield* jsonOf(said.stdout) : undefined;
+    const core =
+      machine === ""
+        ? json
+        : list(at(json, "machines")).find((m) => at(m, "name") === machine && at(m, "state") === "connected");
+    const version = versionIn(text(at(core, "version")));
+    return version !== undefined && atLeast(version, HERDR_RESUME_MIN);
+  });
 
 // Whether bercail's Herdr helper is installed. Bash asks the app nothing without it.
 export const hasHelper = Effect.gen(function* () {

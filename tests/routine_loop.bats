@@ -491,37 +491,32 @@ monday() { "$REAL_DATE" -d '2026-11-23 07:30:00' +%s; }
 }
 
 @test "the loop starts as the hidden terminal bercail-routines once, on the backend when there is one, kept where that core resumes it" {
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/routine.sh"
   echo 0.1.23 >"$CORE"
-  routine_start_loop
-  routine_start_loop_called="$(grep -c '^run ' "$HC_LOG")"
-  [[ "$routine_start_loop_called" == 1 ]] || fail "$(cat "$HC_LOG")"
+  bercail routine start
+  [[ "$(grep -c '^run ' "$HC_LOG")" == 1 ]] || fail "$(cat "$HC_LOG")"
   grep -q -- '^run --bg --no-parent --no-notify --rm --keep --name bercail-routines --label bercail.role=routines bash -lc .*exec bercail routine loop$' "$HC_LOG" \
     || fail "$(cat "$HC_LOG")"
   echo '[{"address":"t9","name":"bercail-routines","state":"live"}]' >"$HC_TERMS"
   : >"$HC_LOG"
-  routine_start_loop
+  bercail routine start
   ! grep -q '^run ' "$HC_LOG" || fail "started a second: $(cat "$HC_LOG")"
   # An older core would bring a bare shell back under the loop's name: not kept.
   echo '[]' >"$HC_TERMS"
   echo 0.1.22 >"$CORE"
-  routine_start_loop
+  bercail routine start
   grep -q -- '^run --bg --no-parent --no-notify --rm --name bercail-routines ' "$HC_LOG" || fail "$(cat "$HC_LOG")"
   # A client: the backend's loop is the one, and one here does not count. Its core decides.
   printf '[herdr]\nbackend = "box"\n' >"$CONFIG"
   echo 0.1.23 >"$CORE"
   echo 0.1.22 >"$CORE.box"
-  routine_start_loop
+  bercail routine start
   grep -q -- '^run --bg --no-parent --no-notify --rm --on box --name bercail-routines ' "$HC_LOG" || fail "$(cat "$HC_LOG")"
   echo 0.1.23 >"$CORE.box"
-  routine_start_loop
+  bercail routine start
   grep -q -- '^run --bg --no-parent --no-notify --rm --keep --on box --name bercail-routines ' "$HC_LOG" || fail "$(cat "$HC_LOG")"
   echo '[{"address":"box/t9","name":"bercail-routines","state":"live"}]' >"$HC_TERMS"
   : >"$HC_LOG"
-  routine_start_loop
+  bercail routine start
   ! grep -q '^run ' "$HC_LOG" || fail "box's loop is live: $(cat "$HC_LOG")"
 }
 
@@ -536,4 +531,14 @@ monday() { "$REAL_DATE" -d '2026-11-23 07:30:00' +%s; }
   out="$(routine_restart_loop 2>&1)" || fail "$out"
   [[ "$(grep -E '^(kill|run) ' "$HC_LOG" | cut -d' ' -f1-2 | xargs)" == "kill t9 run --bg" ]] || fail "$(cat "$HC_LOG")"
   [[ "$out" == "restarted the routine loop (hc terminal bercail-routines)" ]] || fail "$out"
+}
+
+@test "an update goes on when it has no compiled bercail to restart the loop with, and says so" {
+  mkdir -p "$BATS_TEST_TMPDIR/tree/lib"
+  cp "$ROOT"/lib/{common,routine,toml}.sh "$BATS_TEST_TMPDIR/tree/lib/"
+  echo '[{"address":"t9","name":"bercail-routines","state":"live"}]' >"$HC_TERMS"
+  out="$(bash -euc 'source "$1/common.sh"; source "$1/routine.sh"; routine_restart_loop; echo went on' _ \
+    "$BATS_TEST_TMPDIR/tree/lib" 2>&1)" || fail "$out"
+  [[ "$out" == *"needs the compiled bercail"*"went on" ]] || fail "$out"
+  ! grep -q '^kill ' "$HC_LOG" 2>/dev/null || fail "ended a loop it cannot start again: $(cat "$HC_LOG")"
 }
