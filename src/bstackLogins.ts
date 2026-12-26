@@ -40,9 +40,18 @@ export const claudeReady = Effect.gen(function* () {
 export const piReady = (pi: string, provider: Provider) =>
   says(pi, ["auth", "check", "--provider", provider, "--no-refresh", "--json"], PI_READY);
 
-// _bstack_pi_bridge_pinned: DIR is Pi's own folder.
+// DIR is Pi's own folder, not the profile deployed by bercail.
 export const bridgeDeclared = (dir: string) =>
   jq(["--arg", "pin", BRIDGE, BRIDGE_SETTINGS, `${dir}/settings.json`]).pipe(Effect.orElseSucceed(() => false));
+
+// Pi shares one npm folder between -e packages, separate from `pi install`.
+// Its name is the first eight hex digits of sha256("npm-").
+export const bridgeCached = (dir: string) => {
+  const file = `${dir}/tmp/extensions/npm/f35b2129/node_modules/pi-claude-bridge/package.json`;
+  return jq(["--arg", "v", BRIDGE.slice(BRIDGE.lastIndexOf("@") + 1), ".version == $v", file]).pipe(
+    Effect.orElseSucceed(() => false),
+  );
+};
 
 // _bstack_pi_load_models: a signal keeps the rows, as $(...) does. GPT-only
 // loads no bridge, and takes no rows from a failed run.

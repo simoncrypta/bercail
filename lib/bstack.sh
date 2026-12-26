@@ -185,20 +185,6 @@ _bstack_pick_model() {
 
 # --- pi -----------------------------------------------------------------------
 
-_bstack_pi_version_ok() {
-  local v min
-  v="$(pi --version 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)"
-  min="$(dep_min pi)"
-  [[ -n "$v" && -n "$min" && "$(printf '%s\n' "$min" "$v" | sort -V | head -1)" == "$min" ]]
-}
-
-# Do Pi's user settings, where pi install writes, hold the exact pin? Settings
-# that are not an object are left to Pi.
-_bstack_pi_bridge_pinned() {
-  jq -e --arg pin "$BSTACK_PI_BRIDGE" 'type != "object" or any(.packages[]?; (.source? // .) == $pin)' \
-    "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json" >/dev/null 2>&1
-}
-
 # The bridge's dummy key and Claude Code's API-key auth are not plan logins.
 _bstack_pi_claude_ready() {
   dep_present claude || return 1
@@ -634,34 +620,13 @@ _bstack_remove_pi_keys() {
   run rm -f "$record"
 }
 
-# Install Pi and the Claude bridge.
+# mise must update PATH in this shell: the rest of deploy calls Pi too.
 _bstack_install_pi() {
+  local -a flags=()
   dep_present pi || { ! deps_asked && maybe_mise_install pi pi; } || return 1
-  _bstack_pi_version_ok || { warn "bstack needs Pi >=$(dep_min pi)"; return 1; }
-  # The pin alone: the -e cache its models are listed from is filled after this.
-  _bstack_gpt_only || _bstack_pi_bridge_pinned || run pi install "$BSTACK_PI_BRIDGE"
-}
-
-# Roles load the bridge with -e, from the one npm folder Pi shares between all
-# -e packages, apart from `pi install`'s. Pis that start together while it holds
-# another version each run npm install there, and one can start without the
-# bridge. One that finds the exact pin there skips installing it, so put it there.
-_bstack_pi_cache_bridge() {
-  _bstack_pi_bridge_cached && return 0
-  [[ "$DRY_RUN" -ne 1 ]] || { info "[dry-run] pi -ne -e $BSTACK_PI_BRIDGE --list-models"; return 0; }
-  # Pi exits 0 when the install fails.
-  pi -ne -e "$BSTACK_PI_BRIDGE" --list-models >/dev/null 2>&1 || true
-  _bstack_pi_bridge_cached \
-    || warn "could not install $BSTACK_PI_BRIDGE for -e; Pis started together may each install it and one start without it (retry: pi -ne -e $BSTACK_PI_BRIDGE --list-models)"
-}
-
-# Does Pi's -e cache hold the exact pin? Pi names the folder by the first 8 hex
-# digits of sha256("npm-").
-_bstack_pi_bridge_cached() {
-  local hash
-  hash="$(printf 'npm-' | sha256sum | cut -c1-8)"
-  jq -e --arg v "${BSTACK_PI_BRIDGE##*@}" '.version == $v' \
-    "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/tmp/extensions/npm/$hash/node_modules/pi-claude-bridge/package.json" >/dev/null 2>&1
+  _bstack_gpt_only && flags+=(--gpt-only)
+  [[ "$DRY_RUN" -ne 1 ]] || flags+=(--dry-run)
+  run_compiled bstack prepare-pi "$(dep_min pi)" "${flags[@]}"
 }
 
 bstack_status() { run_compiled bstack status; }
@@ -670,7 +635,7 @@ bstack_status() { run_compiled bstack status; }
 # automatically (auto); a model set in config.toml stays.
 bstack_setup() {
   deploy_bstack || return 1
-  # The profile is deployed: a checkout with no compiled bercail still gets the next step.
+  # A failed status report does not undo a successful deploy.
   bstack_status || true
   [[ $BSTACK_GPT_ONLY == 0 ]] || return 0
   log ""
@@ -740,7 +705,6 @@ deploy_bstack() {
     bstack_warn_old_config
   fi
   _bstack_install_pi || { rm -rf "$work"; return 1; }
-  _bstack_gpt_only || _bstack_pi_cache_bridge
   if ! cp -R "$(install_src_dir)/bstack" "$work/src"; then
     warn "could not read bstack/ from $(install_src_dir)"
     rm -rf "$work"

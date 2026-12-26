@@ -185,6 +185,7 @@ names_xai() {
 }
 
 write_pi_config() {
+  need_compiled
   write_config <<'EOF'
 [bstack]
 EOF
@@ -294,7 +295,6 @@ EOF
 }
 
 @test "an old grok or fallback in config is ignored with a warning, not refused" {
-  need_compiled
   reset_home
   write_pi_config
   set_bstack grok '"xai/grok-4.7"'
@@ -372,7 +372,6 @@ shep_launch_model() {
 }
 
 @test "a new release reaches Shep without a bercail change; a pin stays" {
-  need_compiled
   reset_home
   tool_path "$FAKE_BIN" hc mise
   local tool
@@ -429,6 +428,7 @@ shep_launch_model() {
 }
 
 @test "GPT-only takes the newest Astra and Sol of one login, and needs both" {
+  need_compiled
   reset_home
   export FAKE_PI_READY=openai FAKE_GPT_MODELS="gpt-6.3-astra gpt-6.10-astra gpt-7-astra-fast gpt-6.2-sol gpt-6.4-sol"
   write_config <<<$'[bstack]\ngpt_only = true'
@@ -936,6 +936,7 @@ EOF
 }
 
 @test "turning GPT-only off restores mixed dispatch on the next deploy" {
+  need_compiled
   export FAKE_PI_READY='openai claude-bridge'
   write_config <<<'[bstack]
 gpt_only = true'
@@ -965,6 +966,7 @@ gpt_only = true'
 }
 
 @test "GPT-only publishes readiness last even when rollback cannot clear the new lead" {
+  need_compiled
   export FAKE_PI_READY=openai FAKE_PI_LAUNCH_LOG="$HOME/launched"
   write_config <<<'[bstack]
 gpt_only = true'
@@ -1007,6 +1009,7 @@ SH
 }
 
 @test "GPT-only keeps roles disabled when the sibling model listener cannot be installed" {
+  need_compiled
   export FAKE_PI_READY=openai
   write_config <<<'[bstack]
 gpt_only = true'
@@ -1041,7 +1044,6 @@ gpt_only = true'
 }
 
 @test "status reports roles, missing logins and a pin Pi cannot run" {
-  need_compiled
   reset_home
   write_pi_config
   export FAKE_PI_READY="claude-bridge xai"
@@ -1069,16 +1071,16 @@ gpt_only = true'
 }
 
 @test "setup on Pi deploys and prints the logins to run; on and off are not commands" {
-  need_compiled
   reset_home
   write_pi_config
   FAKE_PI_READY="claude-bridge" bstack_setup >"$BATS_TEST_TMPDIR/setup.log" 2>&1 || fail "setup: $(cat "$BATS_TEST_TMPDIR/setup.log")"
   [[ -f "$(PI_DIR)/instructions.md" ]] || fail "setup deploys"
   grep -q '/login openai' "$BATS_TEST_TMPDIR/setup.log" || fail "setup hints: $(cat "$BATS_TEST_TMPDIR/setup.log")"
   if names_xai <"$BATS_TEST_TMPDIR/setup.log"; then fail "setup names no xAI: $(cat "$BATS_TEST_TMPDIR/setup.log")"; fi
-  # Under set -e, as bin/bercail runs it, with no compiled bercail to report status.
-  (run_compiled() { return 1; }; FAKE_PI_READY="claude-bridge"; export FAKE_PI_READY; bstack_setup) >"$BATS_TEST_TMPDIR/setup.log" 2>&1
+  # Under set -e, a failed status still leaves the next step. Preparation is required.
+  (bstack_status() { return 1; }; export FAKE_PI_READY="claude-bridge"; bstack_setup) >"$BATS_TEST_TMPDIR/setup.log" 2>&1
   grep -q '^next: ' "$BATS_TEST_TMPDIR/setup.log" || fail "setup without status: $(cat "$BATS_TEST_TMPDIR/setup.log")"
+  if (run_compiled() { return 1; }; bstack_setup); then fail "setup without Pi preparation"; fi
   local sub out
   for sub in on off; do
     if out="$(cmd_bstack "$sub" 2>&1)"; then fail "bstack $sub ran: $out"; fi
@@ -1318,6 +1320,53 @@ PI
   no_git_editor_opened "$(export GIT_MERGE_AUTOEDIT=yes; bstack_pi_command builder ''; "${BSTACK_PI_COMMAND[@]}")"
 }
 
+@test "Pi preparation previews only the missing installs in the selected agent folder" {
+  need_compiled
+  export PI_CODING_AGENT_DIR="$HOME/other agent"
+  local out cache="$PI_CODING_AGENT_DIR/tmp/extensions/npm/f35b2129/node_modules/pi-claude-bridge"
+  mkdir -p "$cache"
+  out="$(run_compiled bstack prepare-pi 1.5.1 --dry-run)" || fail "preview: $out"
+  assert_eq $'→ [dry-run] pi install npm:pi-claude-bridge@0.13.4\n→ [dry-run] pi -ne -e npm:pi-claude-bridge@0.13.4 --list-models' "$out"
+  printf '{"packages":[{"source":"npm:pi-claude-bridge@0.13.4"}]}\n' >"$PI_CODING_AGENT_DIR/settings.json"
+  out="$(run_compiled bstack prepare-pi 1.5.1 --dry-run)" || fail "preview: $out"
+  assert_eq '→ [dry-run] pi -ne -e npm:pi-claude-bridge@0.13.4 --list-models' "$out"
+  printf '{"version":"0.13.4"}\n' >"$cache/package.json"
+  out="$(run_compiled bstack prepare-pi 1.5.1 --dry-run)" || fail "preview: $out"
+  assert_eq '' "$out"
+  [[ ! -e "$HOME/.pi" ]] || fail "preview ran Pi's installer or filled the cache"
+}
+
+@test "Pi preparation refuses a folder whose name Node cannot pass to Pi intact" {
+  need_compiled
+  local out rc=0
+  out="$(PI_CODING_AGENT_DIR="$HOME/"$'agent\xff' run_compiled bstack prepare-pi 1.5.1 2>&1)" || rc=$?
+  assert_eq 1 "$rc"
+  [[ "$out" == *'PI_CODING_AGENT_DIR'* ]] || fail "no folder warning: $out"
+  [[ ! -e "$HOME/.pi" ]] || fail "installed in the wrong folder"
+}
+
+@test "Pi preparation accepts a version line followed by non-UTF-8 output" {
+  need_compiled
+  cat >"$FAKE_BIN/pi" <<'SH'
+#!/bin/sh
+[ "$1" = --version ] || exit 2
+printf 'Pi 1.5.2\n\377\n'
+SH
+  local out
+  out="$(run_compiled bstack prepare-pi 1.5.1 --gpt-only 2>&1)" || fail "version check: $out"
+  assert_eq '' "$out"
+}
+
+@test "GPT-only preparation checks the first version in Pi's banner but never installs the bridge" {
+  need_compiled
+  local out rc=0
+  FAKE_PI_VERSION='Pi 1.5.1 (node 22.1)' run_compiled bstack prepare-pi 1.5.1 --gpt-only
+  out="$(FAKE_PI_VERSION='Pi 1.5.0 (node 22.1)' run_compiled bstack prepare-pi 1.5.1 --gpt-only 2>&1)" || rc=$?
+  assert_eq 1 "$rc"
+  assert_eq 'warning: bstack needs Pi >=1.5.1' "$out"
+  [[ ! -e "$HOME/.pi" ]] || fail "GPT-only installed the bridge or filled the cache"
+}
+
 @test "deploy installs the pinned bridge in Pi's -e cache, and only warns when it cannot" {
   reset_home
   write_pi_config
@@ -1337,7 +1386,6 @@ PI
 }
 
 @test "deploy upgrades an older installed bridge to the pin, once, keeping other settings" {
-  need_compiled
   reset_home
   write_pi_config
   export FAKE_PI_READY="claude-bridge openai"
@@ -1356,7 +1404,6 @@ PI
 }
 
 @test "Pi bridge install is required and idempotent; status verifies the actual bridge and Claude Code auth, and deploy the minimum Pi version" {
-  need_compiled
   reset_home
   write_pi_config
   export FAKE_PI_READY="claude-bridge openai"
