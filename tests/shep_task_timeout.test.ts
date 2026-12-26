@@ -1,7 +1,7 @@
 // shep task dispatch on a busy machine: bd gets more time as the load per core
 // grows, and a bd call that still runs out says to retry the identical request.
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
@@ -107,6 +107,33 @@ it("bd's time limit grows with the load per core, from 10 seconds to a minute", 
   expect(patience(32, 16)).toBe(20_000);
   expect(patience(300, 16)).toBe(60_000);
 });
+
+const largeList = () => {
+  const metadata = { notes: "x".repeat(4 * 1024 * 1024) };
+  writeFileSync(join(dir, "app-2.json"), JSON.stringify({ id: "app-2", metadata }));
+};
+
+it.live("dispatch finds a conflicting owner past 4 MiB of issue metadata and refuses to launch", () =>
+  Effect.gen(function* () {
+    largeList();
+    const metadata = { bercail_task: { repo: realpathSync(repo), target: request().target } };
+    writeFileSync(join(dir, "app-3.json"), JSON.stringify({ id: "app-3", metadata }));
+    const error = yield* dispatch(() => null);
+    expect(error.message).toContain("logical target already owned by app-3");
+    expect(issue().metadata).toBeUndefined();
+    expect(existsSync(join(dir, "spawned"))).toBe(false);
+  }),
+);
+
+it.live("dispatch can start an unowned target with more than 4 MiB of issue metadata", () =>
+  Effect.gen(function* () {
+    largeList();
+    const answer = yield* taskCommand(request(), { waitReady: false, dryRun: true }).pipe(
+      Effect.provide(host(() => null)),
+    );
+    expect(answer.status).toBe("would-start");
+  }),
+);
 
 it.live("dispatch reports bd's JSON failure on a read", () =>
   Effect.gen(function* () {

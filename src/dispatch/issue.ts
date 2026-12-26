@@ -150,7 +150,7 @@ export const allIssues = (repo: string, id: string) =>
     if (isTrail(id)) {
       return [];
     }
-    const all = yield* bd(repo, "list", "--all", "--json", "--limit", "0");
+    const all = yield* bd(repo, "list", "--all", "--json", "--limit", "0", "--brief");
     if (!Array.isArray(all)) {
       return yield* fail("bd ownership lookup unavailable; no launch occurred");
     }

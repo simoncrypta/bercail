@@ -56,15 +56,12 @@ export function patience(load: number, cores = availableParallelism()): number {
   return Math.round(Math.min(60_000, 10_000 * Math.max(1, load / cores)));
 }
 
-// execFileSync gave dispatch 4 MiB of output. Inherited store and git
-// addressing goes; BEADS_ACTOR, who writes the handoff note, stays.
-const exec = (extra = {}) =>
-  runner(
-    /^(BD_|BEADS_(?!ACTOR$)|GIT_)/,
-    { GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", ...extra },
-    4 * 1024 * 1024,
-  );
+// Inherited store and git addressing goes; BEADS_ACTOR, who writes the handoff note, stays.
+const exec = (extra = {}, maxBuffer = 4 * 1024 * 1024) =>
+  runner(/^(BD_|BEADS_(?!ACTOR$)|GIT_)/, { GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", ...extra }, maxBuffer);
 const normal = exec();
+// Ownership needs the whole tracker, so give bd list the same room as bd export.
+const list = exec(readEnv, 256 * 1024 * 1024);
 const read = exec(readEnv);
 const write = exec(bdEnv);
 export const run = (command: string, args: ReadonlyArray<string>, cwd: string | undefined, timeout = 3000) =>
@@ -85,7 +82,8 @@ export const bd = (repo: string, ...args: ReadonlyArray<string>) =>
     const load = yield* Effect.sync(() => loadavg()[0]);
     const limit = patience(load, yield* Effect.sync(availableParallelism));
     const command = (yield* variable("HANDOFF_BD_BIN")) || (yield* bin("bd"));
-    const out = yield* (isBdRead(args) ? read : write)(command, args, repo, limit).pipe(
+    const invoke = args[0] === "list" ? list : isBdRead(args) ? read : write;
+    const out = yield* invoke(command, args, repo, limit).pipe(
       retryBdRead(args),
       Effect.catchIf(
         (error) => isBdRead(args) && error.status === 1 && !!error.stdout,
