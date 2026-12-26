@@ -174,6 +174,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 pushes the desk's branch, links it, waits for the trail's gates and merges it.
                 --tag v<version> (not a trail): once it lands, the same pick makes that
                 annotated tag of the landed commit and pushes it, for a release
+                land stack WORKTREE..., bottom first, lands several desks' low-stakes
+                changes as one chain on the trunk's tip, with CI on its two ends only
                 land sweep [--dry-run] CHECKOUT deletes the bercail-land CI refs on the
                 checkout's origin whose commit, or the same change, the trunk there has,
                 and says why each other one stays (a land still in CI does). --dry-run

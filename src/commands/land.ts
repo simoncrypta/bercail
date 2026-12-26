@@ -5,6 +5,7 @@ import { Console, Effect } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { branchOk, landRun } from "../land.ts";
 import { landAsk, landChain, RELEASE_TAG } from "../landCard.ts";
+import { landStack } from "../landStack.ts";
 import { landWait } from "../landWait.ts";
 import { messageOf } from "../json.ts";
 import { variable } from "../platform/env.ts";
@@ -39,6 +40,9 @@ const tag = Flag.String("tag").pipe(
 const ask = Command.make("ask", { dir, tag }, ({ dir, tag }) => asShep(landAsk(dir, tag))).pipe(
   Command.withDescription("Put one land card on the panel"),
 );
+const stack = Command.make("stack", { dirs: dir.pipe(Argument.atLeast(1)) }, ({ dirs }) =>
+  asShep(landStack(dirs)),
+).pipe(Command.withDescription("Land several desks' changes as one stack, bottom first"));
 const isCardToken = (value: string) => /^Q[1-9][0-9]*@[1-9][0-9]*$/.test(value);
 const token = Argument.String("token").pipe(Argument.filter(isCardToken, () => "a card's Qn@rev token"));
 const run = Command.make("run", { token }, ({ token }) => asShep(landChain(token))).pipe(Command.unlisted);
@@ -101,5 +105,5 @@ export const landCommand = Command.make("land", options, ({ dir, reviewer, sha, 
   }).pipe(asShep),
 ).pipe(
   Command.withDescription("land WORKTREE commits a desk's described change; land ask WORKTREE puts it on a card"),
-  Command.withSubcommands([ask, run]),
+  Command.withSubcommands([ask, stack, run]),
 );

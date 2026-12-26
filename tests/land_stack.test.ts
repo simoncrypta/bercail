@@ -1,6 +1,7 @@
 // land --wait --stack TOP: the wait on the bottom or top commit of several desks' changes
 // copied into one chain. Its event lists the jobs that commit would land, from the stack's
 // record, so that Shep closes each job with the commit that really landed it.
+// land stack DESK...: the command that builds that chain on the trunk's tip.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "@effect/vitest";
@@ -10,12 +11,16 @@ import {
   dir,
   event,
   head,
+  hcLine,
   inbox,
+  land,
   posixOnly,
+  repo,
   said,
   sh,
   short,
   SLOW,
+  started,
   waitOn,
   waitRefused,
 } from "./land_fixture.ts";
@@ -126,3 +131,115 @@ posixOnly(
   },
   SLOW,
 );
+
+// A commit from elsewhere on origin's main, fetched.
+const moveTrunk = (file: string) =>
+  sh(`printf 'on\\n' >${file}; git add ${file}; git commit -qm "trunk moves"; git push -q ../origin.git main
+git fetch -q origin; git remote set-head origin main`);
+// Desks d1, d2, ... cut from main, each with the job app-N and a described change to its file
+// in FILES, behind a trunk that has moved since; green CI. PUSH is origin's push URL.
+const desks = (files: ReadonlyArray<string>, push = "../origin.git") => {
+  sh(`direct; git checkout -qB main; mkdir -p .github/workflows
+printf 'on: push\\n' >.github/workflows/ci.yml; git add -A; git commit -qm ci; runs CI:completed:success:ci.yml
+git init -q --bare ../origin.git; git remote add origin ../origin.git; git remote set-url --push origin ${push}
+n=0; for file in ${files.join(" ")}; do
+  n=$((n + 1)); git worktree add -q -b "d$n" "../d$n" main; cd "../d$n"
+  jq -nc --arg n "$n" --arg p "$PWD" '{path: $p, issue: "app-\\($n)"}' >>"$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  printf '%s\\n' "$n" >>"$file"; described "d$n: add it" "$file"; cd ../repo
+done
+printf 'high_stakes = "high.txt"\\n' >>.bercail/policy.toml; git add -u`);
+  moveTrunk("trunk.txt");
+  return files.map((_, i) => join(dir, `d${i + 1}`));
+};
+// The stack in what land printed: the commits above the trunk, bottom first.
+const built = (all: string[]) => {
+  const ran = land("stack", ...all);
+  expect(ran.status, ran.stderr).toBe(0);
+  const top = /stack\/([0-9a-f]{40})'\n$/.exec(ran.stdout)?.[1];
+  const chain = sh(`git rev-list --reverse origin/main..${top}`).split("\n");
+  expect(chain).toHaveLength(all.length);
+  const ends = new Set([chain[0], chain.at(-1)]);
+  const refs = [...ends].map((sha) => `'${sha}^{commit}:refs/heads/bercail-land/stack/${sha}'`);
+  expect(ran.stdout.split("\n").at(-2)).toBe(`next: git -C ${repo} push origin ${refs.join(" ")}`);
+  return chain;
+};
+const ended = (...shas: ReadonlyArray<string>) => shas.map((sha) => `hc kill land-${short(sha)}`);
+const hcCalls = () => started().filter((line) => line.startsWith("hc "));
+
+posixOnly("land stack copies each patch and replaces outstanding waits on a rebuild", () => {
+  const all = desks(["a.txt", "b.txt", "c.txt"]);
+  const cut = sh("git rev-parse main~1");
+  const chain = built(all);
+  const [bottom = "", , top = ""] = chain;
+  const told = "git log --no-walk=unsorted -p --format='%an %ad %cd %B'";
+  expect(sh(`${told} ${chain.join(" ")}`), "the desks' own changes and words").toBe(sh(`${told} d1 d2 d3`));
+  expect(sh("git rev-parse d1^ d2^ d3^"), "the desks stay on their base").toBe(`${cut}\n${cut}\n${cut}`);
+  const waits = [bottom, top].map((sha) =>
+    hcLine(sha, "--branch", "stack", "--ci-branch", `bercail-land/stack/${sha}`, "--stack", top),
+  );
+  expect(hcCalls()).toEqual(waits);
+  const own = sh("git rev-parse d1 d2 d3").split("\n");
+  const jobs = chain.map((sha, i) => ({ ...jobOf(sha, i), worktree: all[i], own: own[i] }));
+  expect(waited(bottom, top).land.jobs).toEqual(jobs.slice(0, 1));
+  expect(waited(top, top).land.jobs).toEqual(jobs);
+
+  expect(built(all), "a rerun").toEqual(chain);
+  expect(hcCalls().slice(-4), "its old waits make way").toEqual([...ended(top, bottom), ...waits]);
+
+  sh(`git merge -q --ff-only ${bottom}`);
+  moveTrunk("later.txt");
+  const before = hcCalls().length;
+  built(all.slice(1));
+  expect(hcCalls().slice(before, -2), "not the landed bottom's").toEqual(ended(top));
+});
+
+posixOnly("a conflict, changed patch, high stakes or unlanded parent stops the stack before any commit", () => {
+  const [one = "", two = "", high = ""] = desks(["a.txt", "a.txt", "high.txt"]);
+  const heads = "git rev-parse d1 d2 d3; git -C ../d1 write-tree";
+  const before = sh(heads);
+  const refused = (why: string, ...words: ReadonlyArray<string>) => {
+    const ran = land("stack", ...words);
+    expect([ran.status, ran.stdout, ran.stderr.split("\n").at(-2)]).toEqual([1, "", expect.stringContaining(why)]);
+  };
+  refused(`${two} does not go onto the changes below it: it conflicts in a.txt. Leave it out`, one, two);
+  refused(`${high} needs the person's review (high.txt): land it alone`, one, high);
+  sh("cp ../d1/a.txt .; git add a.txt");
+  moveTrunk("same.txt");
+  refused("its patch would change", one);
+  // app-1 was cut from app-0's branch, which the trunk does not have.
+  sh(`jq -n --arg h "$(git commit-tree -p main -m parent "$(git -C ../d1 write-tree)")" \
+      '[{id: "app-1", metadata: {bercail_task: {stack: {parents: [{task: "task:app-0", head: $h}]}}}}]' >"$BD/app-1.json"`);
+  refused(`${one} cannot join: app-1 is stacked on app-0, which cannot be shown landed`, one);
+  expect(sh(heads)).toBe(before);
+  expect(hcCalls()).toEqual([]);
+});
+
+posixOnly("a branch switch during the first commit leaves the second desk untouched", () => {
+  const all = desks(["a.txt", "b.txt"]);
+  sh(`printf '#!/bin/sh\\nunset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE; git -C ../d2 checkout -qb other\\n' >.git/hooks/post-commit
+chmod +x .git/hooks/post-commit`);
+  expect(land("stack", ...all).status).toBe(1);
+  expect(sh("git rev-parse other d2")).toBe(sh("git rev-parse d1^ d1^"));
+  sh("chmod -x .git/hooks/post-commit; git -C ../d2 checkout -q d2");
+  built(all);
+});
+
+posixOnly("a bottom without push CI cannot join even if the top restores it", () => {
+  const all = desks(["a.txt", "b.txt"]);
+  sh(`cd ../d1; f=.github/workflows/ci.yml; git rm -q "$f"; mkdir -p "$f"; touch "$f/README"; git add "$f"; retree
+cd ../d2; printf 'on: push\\n' >.github/workflows/test.yml; described enable .github/workflows/test.yml`);
+  expect(land("stack", ...all).stderr).toContain("no workflow");
+  expect(hcCalls()).toEqual([]);
+  expect(sh("git rev-parse d1 d2")).toBe(sh("git rev-parse main^ main^"));
+});
+
+posixOnly("in bercail's own direct repo, land stack waits for ci.yml on the stack's land refs", () => {
+  const all = desks(["a.txt", "b.txt"], "https://github.com/simoncrypta/bercail.git");
+  const chain = built(all);
+  const top = chain[1] ?? "";
+  expect(hcCalls().slice(-2)).toEqual(chain.map((sha) => hcLine(sha, "--full", "stack", "--stack", top)));
+  clearInbox();
+  waitOn(top, "--full", "stack", "--stack", top);
+  expect(event().land).toMatchObject({ status: "ready", jobs: [{ issue: "app-1" }, { issue: "app-2" }] });
+  expect(started().at(-1)).toContain(`ci.yml --commit ${top} --branch bercail-land/stack/${top} --event push`);
+});

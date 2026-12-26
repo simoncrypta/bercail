@@ -33,10 +33,10 @@ const D = "$";
 const PRELUDE = String.raw`
 set -euo pipefail
 fail() { printf 'FAIL: %s\n' "$*" >&2; return 1; }
-# A staged change with evidence and a stamped description titled $1.
+# A staged change to file $2 (file.txt) with evidence and a stamped description titled $1.
 described() {
-  printf 'new\n' >>file.txt
-  git add file.txt
+  printf 'new\n' >>"${D}{2:-file.txt}"
+  git add "${D}{2:-file.txt}"
   mkdir -p .bercail
   jq -n --arg t "$(git write-tree)" \
     '{tree: $t, checks: [{kind: "test", command: "bash tests/run.sh", exit_code: 0, evidence: "all passed"}]}' >.bercail/validate.json

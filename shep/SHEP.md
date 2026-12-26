@@ -880,9 +880,14 @@ and `--issue` when there is one, and say so in one line with its link:
   For refs left by failed or replaced lands, run `bercail land sweep --dry-run
   <checkout>`, then `bercail land sweep <checkout>`, under the same entry. It
   names each ref it keeps: never delete one of those another way.
-  When several desks' changes share a base, land them one at a time: once
-  one reaches the trunk, the others bring their change onto it and rerun
-  /validate before their own `bercail land`.
+  For idle low-stakes desks in a direct repo without required_ci cards, fetch,
+  run `bercail land stack <worktree>...` bottom first, then its printed push.
+  One stack at a time per repo. Resolve pending pushes and cards before a
+  rebuild. Ignore superseded events. Before pushing a ready SHA, check it and
+  the jobs against the current stack and fetched trunk. Close each job only
+  once its own commit is on the trunk. On moved, fetch and rebuild what's left.
+  On red, find the broken change by hand. Return it to its desk and rebuild
+  without it. A refused change lands separately after catch-up and /validate.
   To publish the commit under another branch name (a restack that would
   need a force push), run land with `--ci-branch <name>`; never rename the
   desk's branch for CI, which breaks dispatch to its desk.

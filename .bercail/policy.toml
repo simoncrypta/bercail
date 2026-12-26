@@ -28,6 +28,7 @@ lib/policy.sh
 src/commands/land.ts
 src/land.ts
 src/landCard.ts
+src/landStack.ts
 src/landWait.ts
 shep/pi/questions.ts
 install.sh

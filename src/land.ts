@@ -349,25 +349,29 @@ const utf8 = (bytes: string) => Buffer.from(bytes, "latin1").toString("utf8");
 // each pattern of its push branches that is not a ! exclusion starts, before
 // any glob character, with text that a push to REF cannot (a <sha> in REF, a
 // commit not made yet, is unknown text). A workflow it cannot read counts as one
-// that runs, and a repo with no workflow is not this check's to refuse.
-export const noPushCi = (root: string, tree: string, ref: string, trunk: string) =>
+// that runs. A stack needs a candidate workflow at each end (ci.yml for full).
+export const noPushCi = (root: string, tree: string, ref: string, trunk: string, stack?: "full" | "normal") =>
   Effect.gen(function* () {
     const at = ref.indexOf("<sha>");
     const known = Array.from(at < 0 ? ref : ref.slice(0, at));
-    const listed = yield* git(["-C", root, "ls-tree", "-z", "--name-only", tree, ".github/workflows/"], {
+    const listed = yield* git(["-C", root, "ls-tree", "-z", tree, ".github/workflows/"], {
       quiet: true,
     });
     // read -d '': each path its NUL ends.
     const paths = listed.stdout.split("\0").slice(0, -1);
     let said = "";
-    for (const path of paths) {
-      if (!path.endsWith(".yml") && !path.endsWith(".yaml")) {
+    for (const entry of paths) {
+      const path = entry.slice(entry.indexOf("\t") + 1);
+      if (stack === "full" ? path !== ".github/workflows/ci.yml" : !/\.ya?ml$/.test(path)) {
         continue;
       }
       const blob = yield* git(["-C", root, "cat-file", "blob", `${tree}:${path}`], {
         quiet: true,
         stdoutEncoding: "latin1",
       });
+      if (stack && (listed.exitCode || !entry.startsWith("100") || blob.exitCode)) {
+        continue;
+      }
       const f = mapfile(utf8(pushFilter(blob.stdout)));
       const kind = f[0] ?? "maybe";
       const name = path.slice(path.lastIndexOf("/") + 1);
@@ -398,7 +402,7 @@ export const noPushCi = (root: string, tree: string, ref: string, trunk: string)
       said += `; ${name} runs on pushes to ${patterns.join(", ")}`;
     }
     if (said === "") {
-      return "";
+      return stack ? `no workflow found for ${ref} in ${tree}: land alone` : "";
     }
     const pat = ref.includes("<sha>") ? "'bercail-land/**'" : `'${ref}'`;
     return `no workflow in .github/workflows runs on a push to ${ref}, where land's wait reads CI${said}. Add ${pat} to a push branches filter, in this change or on ${trunk} first, or land with a --ci-branch one of them takes other than ${trunk}`;
@@ -535,7 +539,7 @@ export const handoffFor = (root: string) =>
 // line is the cut. The parent is landed once that commit merges into the trunk
 // cleanly without changing its tree, or the parent task closed as "Landed on
 // <trunk> as <commit>" with that commit on the trunk. Anything it cannot prove is refused.
-const stacked = (root: string, trunk: string, branch: string) =>
+export const stacked = (root: string, trunk: string, branch: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const line = yield* handoffFor(root);
