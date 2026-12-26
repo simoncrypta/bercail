@@ -7,11 +7,11 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { Clock, Console, Effect, Option, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { gptPair, modelPins } from "../../bstack/pi/extensions/model-pin.ts";
 import { stagedTree } from "../describe.ts";
 import { bin, git, run } from "../dispatch/host.ts";
 import { entireExtension } from "../entireExtension.ts";
 import { entryAt, makeDirectory, readJson, readText, writeText } from "../files.ts";
+import { Argv, eligible, GPT_ONLY_STALE, gptOnlyReady, isGpt, modelOf, pinOf, solRole } from "../judges.ts";
 import { at, isJsonObject, parseJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
@@ -22,25 +22,6 @@ class SiblingError extends Schema.TaggedError<SiblingError>()("SiblingError", { 
 
 // The caller's labels the sibling carries too.
 const COPIED = ["bercail.space", "bercail.issue", "bercail.issue_title"];
-
-// A role's argv in roles.json: its program, then its words.
-const Argv = Schema.NonEmptyArray(Schema.String);
-
-// The judges bercail update writes for a judge on a model that did the work, in
-// the order one is taken: Sol, then Claude where Claude is allowed.
-const STAND_INS = ["bstack-judge-sol", "bstack-judge-claude"];
-
-const pinOf = (argv: ReadonlyArray<string>) => {
-  const index = argv.indexOf("--model");
-  return index < 0 ? "" : (argv[index + 1]?.split(":", 1)[0] ?? "");
-};
-
-// Astra on openai and on openai-codex, at any effort, is one model.
-const modelOf = (pin: string) => pin.slice(pin.lastIndexOf("/") + 1).split(":", 1)[0] ?? "";
-
-// A model without its version: a judge on a newer Sonnet is no second opinion on
-// an older one's work (line in bstack's fallback.ts).
-const lineOf = (model: string) => model.replaceAll(/-?\d+(?:\.\d+)*/g, "");
 
 // The label a lead, builder or autopilot sets on the lead's terminal, its own
 // address after it: the models it ran on (record in bstack's fallback.ts).
@@ -80,24 +61,19 @@ export const siblingCommand = Command.make(
         Effect.mapError(() => new SiblingError({ message: `cannot read ${file}; run bercail update` })),
       );
       const known = isJsonObject(roles) ? Object.keys(roles).join(", ") : "";
-      // Older leads still ask for the trial's Fable judge. GPT-only publishes Sol as bstack-judge.
+      // Older leads still ask for the trial's Fable judge.
       const lead = modelOf((yield* variable("PI_MODEL")) ?? "");
       const author = (yield* variable("BERCAIL_GPT_AUTHOR")) ?? "";
-      const solOnly =
-        (lead.startsWith("gpt-") || author.startsWith("gpt-")) &&
-        /^bstack-judge(?:-(sol|fable|claude))?$/.test(requested);
-      const solRole = at(roles, "bstack-judge-sol") ? "bstack-judge-sol" : "bstack-judge";
-      const role = solOnly ? solRole : requested;
+      const solOnly = (isGpt(lead) || isGpt(author)) && /^bstack-judge(?:-(sol|fable|claude))?$/.test(requested);
+      const role = solOnly ? solRole(roles) : requested;
       let argv: ReadonlyArray<string> = yield* Schema.decodeUnknownEffect(Argv)(at(roles, role)).pipe(
         Effect.mapError(() => new SiblingError({ message: `no bstack role ${role} in ${file} (it has: ${known})` })),
       );
-      // As in pi_profile_ready, the old argv can outlive a failed deploy.
       const { records } = yield* UserConfig;
       if (Option.isSome(records) && configValue(records.value, ["bstack"], "gpt_only") === "true") {
         const models = yield* readText(`${profile}/models`).pipe(Effect.orElseSucceed(() => ""));
-        const pair = gptPair(modelPins(models));
-        if (!pair || pinOf(argv) !== (role === "bstack-judge" ? pair.sol : pair.astra)) {
-          return yield* new SiblingError({ message: "GPT-only profile is not ready; run bercail reconfigure" });
+        if (!gptOnlyReady(role, argv, models)) {
+          return yield* new SiblingError({ message: GPT_ONLY_STALE });
         }
       }
       const hc = yield* bin("hc");
@@ -115,39 +91,15 @@ export const siblingCommand = Command.make(
         key.startsWith(WORKED) && typeof value === "string" ? value.split(",") : [],
       );
       const authors = new Set([lead, author, ...worked].flatMap((model) => modelOf(model) || []));
-      const lines = new Set([...authors].map(lineOf));
-      const pin = pinOf(argv);
-      const own = modelOf(pin);
-      if (solOnly) {
-        if (!isJudge || !/^openai(?:-codex)?\/gpt-\d+(?:\.\d+)*-sol$/.test(pin)) {
-          return yield* new SiblingError({
-            message: "GPT leads require an OpenAI Sol judge; check /login and run bercail reconfigure; review blocked",
-          });
-        }
-        if (lines.has(lineOf(own))) {
-          return yield* new SiblingError({
-            message: `${role} runs on ${own}, which worked on this change in this or another version; review blocked`,
-          });
-        }
-      } else if (isJudge && lines.has(lineOf(own))) {
-        const standIn = STAND_INS.flatMap((name) => {
-          const other = Schema.decodeUnknownOption(Argv)(at(roles, name));
-          if (Option.isNone(other)) {
-            return [];
-          }
-          // One with no --model would run Pi's default model, which can be one of them.
-          const model = modelOf(pinOf(other.value));
-          return model && !lines.has(lineOf(model)) ? [other.value] : [];
-        })[0];
-        if (standIn === undefined) {
-          return yield* new SiblingError({
-            message: `${role} runs on ${own}, which worked on this change in this or another version, and no judge on another model is set up; report review blocked`,
-          });
-        }
-        argv = standIn;
+      const judge = eligible(roles, role, argv, authors, solOnly);
+      if ("refused" in judge) {
+        return yield* new SiblingError({ message: judge.refused });
+      }
+      if (judge.argv !== argv) {
         yield* Console.error(
-          `bercail sibling: ${role} runs on ${own}, which worked on this change in this or another version; starting it on ${standIn[standIn.indexOf("--model") + 1]}`,
+          `bercail sibling: ${role} runs on ${modelOf(pinOf(argv))}, which worked on this change in this or another version; starting it on ${judge.argv[judge.argv.indexOf("--model") + 1]}`,
         );
+        argv = judge.argv;
       }
       const copied = COPIED.flatMap((key) => {
         const value = at(labels, key);
@@ -211,7 +163,7 @@ export const siblingCommand = Command.make(
           }
         }
         if (solOnly && !afterBlock) {
-          pins.push(`BERCAIL_SOL_JUDGE=${pin}`);
+          pins.push(`BERCAIL_SOL_JUDGE=${pinOf(argv)}`);
         }
         argv = [...argv.slice(0, after), ...pins, ...argv.slice(after)];
       }

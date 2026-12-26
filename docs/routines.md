@@ -1,6 +1,6 @@
 # routines
 
-A routine is a query that runs outside Shep's session. It reads something, prints what it found, and only what is new or changed counts. A run that found something new or changed sends Shep one event, and Shep decides what each finding becomes. This page covers the runner, its state and its locks, the event, [the scheduler](#the-scheduler) that runs each routine when it is due, the built-in [cleanup](#the-cleanup-routine), [deps](#the-deps-routine), [entire-dispatch](#the-entire-dispatch-routine), [issues](#the-issues-routine), [mistakes](#the-mistakes-routine), [night](#the-night-routine) and [rules](#the-rules-routine) routines, and [the Routines panel](#the-routines-panel) in Shep's view. `bercail routine run` runs one now, and `--dry-run` prints what a run would find, without keeping it. The plan is bercail-2qig.
+A routine is a query that runs outside Shep's session. It reads something, prints what it found, and only what is new or changed counts. A run that found something new or changed sends Shep one event, and Shep decides what each finding becomes. This page covers the runner, its state and its locks, the event, [the scheduler](#the-scheduler) that runs each routine when it is due, the built-in [cleanup](#the-cleanup-routine), [deps](#the-deps-routine), [entire-dispatch](#the-entire-dispatch-routine), [issues](#the-issues-routine), [mistakes](#the-mistakes-routine), [models](#the-models-routine), [night](#the-night-routine) and [rules](#the-rules-routine) routines, and [the Routines panel](#the-routines-panel) in Shep's view. `bercail routine run` runs one now, and `--dry-run` prints what a run would find, without keeping it. The plan is bercail-2qig.
 
 ## Declare one
 
@@ -28,7 +28,7 @@ at = "12:30"
 - Each has one of `at = "HH:MM"` (a daily local slot), `at = "Mon HH:MM"` (a weekly one; `Mon` to `Sun`), or `every = "<n>m"`, `"<n>h"` or `"<n>d"` (at least `1m`).
 - A name is letters, digits, `-` and `_`, at most 64 of them.
 
-`bercail routine enable <name>` declares a built-in at the schedule this page gives it (cleanup `07:30`, deps `08:00`, entire-dispatch `08:00`, issues every `4h`, mistakes `Mon 08:00`, night every `1h`, rules `12:30`), or keeps the one it has; `--at <when>` sets it, in place of an `every` too, and a routine that ran already keeps the next due time it has. `bercail routine disable <name>` takes a built-in's entry out of `config.toml`; its state stays, paused or not, for the next `enable`. It refuses your own command routine or command issue source, which only its entry holds: pause it, or remove it by hand. Each prints the lines it changed, and takes `--dry-run`. Shep's goes to a [guard card](shep.md#guard-asks) that shows them; anything else writes only from your terminal, as [`bercail config set`](config.md) does.
+`bercail routine enable <name>` declares a built-in at the schedule this page gives it (cleanup `07:30`, deps `08:00`, entire-dispatch `08:00`, issues every `4h`, mistakes `Mon 08:00`, models `Mon 08:00`, night every `1h`, rules `12:30`), or keeps the one it has; `--at <when>` sets it, in place of an `every` too, and a routine that ran already keeps the next due time it has. `bercail routine disable <name>` takes a built-in's entry out of `config.toml`; its state stays, paused or not, for the next `enable`. It refuses your own command routine or command issue source, which only its entry holds: pause it, or remove it by hand. Each prints the lines it changed, and takes `--dry-run`. Shep's goes to a [guard card](shep.md#guard-asks) that shows them; anything else writes only from your terminal, as [`bercail config set`](config.md) does.
 
 `bercail doctor` names a bad entry, such as `invalid  routine nowhen: no at or every`, and a key nothing reads. Neither counts as a failure. `bercail routine list` names a bad entry too, and `bercail routine run` refuses one.
 
@@ -251,6 +251,33 @@ A run with any left prints one finding, keyed `night:<date>` by the day its hour
 Its `detail` lists the group's keys and their counts. An entry's beads issue with no repo is looked up in every repo; one in a repo without beads, or that bd does not have, is not open. A trail with no repo may be open, so it holds its group back. Keys in no group are left out. [SHEP.md](../shep/SHEP.md#routine-events) has Shep file the issue the group counts against, in the repo that owns the fix, labelled `mistake:<group>` and `routine`, so the issues routine can offer it.
 
 `routines/<name>/counts.json` keeps each group's count and the run that saw it, so a group that did not grow is not found again, even once the issue that held it back has closed. A run counts from the last run the runner kept (`kept` in its `state.json`): when the runner could not write its state, the next run finds the same groups again. A source that fails fails the run, as in the cleanup routine: a bd list, or a trail Entire could not show, which may be open. A dry run reads `counts.json` and writes nothing.
+
+## The models routine
+
+`run = "models"` compares each role's model with the others Pi can run here, by [Artificial Analysis](https://artificialanalysis.ai/)'s Intelligence Index, and finds the roles another model looks better for. It only reads, and changes no role: a leaderboard score is a reason to run our own benchmark, not to switch.
+
+It needs a free API key from Artificial Analysis. Put the key in 1Password, in the vault your agents' service account reads, and set its reference, never the key:
+
+```toml
+[bstack]
+aa_key_ref = "op://Agents/artificialanalysis.ai/credential"
+
+[routine.models]
+run = "models"
+at = "Mon 08:00"
+```
+
+`bercail routine enable models` refuses while `aa_key_ref` is not an `op://` reference. The key is read with the service account in `[bstack] op_service_account` only ([web search](config.md#web-search) says how to set it up), so a run never raises a 1Password prompt: without that account it fails and says so. Each run reads the key anew and keeps it in memory. It reads the whole model list, a request a page: 5 in December 2026, of the 100 a day a free key gets.
+
+- **The roles** are Shep, the lead, the builder and the judge, at the model and effort bstack's profile gives them (Pi's `defaultThinkingLevel` where it names none), not one you switched a desk to. The judge is the one `bercail sibling` starts for that lead: Sol's for a lead on GPT, a stand-in when the lead runs the judge's own model. After them come the steps that stand in on a usage limit, `fallback-gpt`, `-claude` and `-opencode` for the lead and `fallback-sonnet` and `-glm` for the judge, at the effort of the role they stand in for. A step is left out when one of the four roles already runs its model, or when its model has no login here.
+- **The other models** are those `pi --list-models` shows, so on a login or key you have: Claude's only while Claude Code is logged in, no OpenCode model with `free` in its name, and only OpenAI's in GPT-only mode. For a step, only those of its own provider, or of one nothing else in its chain runs on: another's limit may be the one already hit.
+- **A model looks better** when it scores at least 3 points higher, or at most 1 point lower at half the cost per task or less, with costs rounded to two significant digits first (`CLEARLY` in `src/modelCompare.ts`). Both are compared at the role's effort, or at the nearest one both are listed at, and the finding names it. A model listed at no effort, or only as `Reasoning`, has one score, used at any effort but `off`, and the finding says so. Two with no effort in common are not compared. Costs are list prices per index task, not what a plan charges.
+
+Each role has at most one finding, keyed `model:<role>`, such as `lead: acme/bolt-3 looks better than zeta/comet-5`. Its detail names up to 3 models, best first, each with both scores, both costs and the effort they were compared at, and the index version. So a finding stays `same` until one of those changes.
+
+Models are matched by the whole name, case and punctuation aside: `claude-opus-5-6` is "Claude Opus 5.6". One that matches no name, matches two scores at one effort, or is another dated release is never guessed at: `models:not-compared` lists those, and the roles whose own model has no score. A model listed there with no score yet is left out without a word.
+
+The run fails when the key, Pi's list, bstack's profile or any page of the list cannot be read, when one of the four roles is on a model Pi cannot run here, such as Claude's with Claude Code logged out, when `bercail sibling` would start no judge for the lead, when Claude Code's login check breaks rather than saying logged out, or when the index version or page count changes between two pages. The scores are for your own use, with attribution: each finding names Artificial Analysis, and none of its data belongs in a public repo or issue. [SHEP.md](../shep/SHEP.md#routine-events) has Shep ask you a card with no default: run our own benchmark for that role (or, where there is none yet, file an issue for one), or skip it.
 
 ## The rules routine
 

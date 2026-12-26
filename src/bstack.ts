@@ -24,6 +24,7 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 // line, each of five or more fields split on spaces and tabs, as
 // provider/model and whether it thinks.
 export const catalog = (exitCode: number, stdout: string) => ({
+  complete: exitCode === 0,
   bridge: exitCode === 0 && /(?:^|\n)[ \t]*claude-bridge(?:[ \t\n]|$)/.test(stdout),
   rows: stdout
     .split("\n")

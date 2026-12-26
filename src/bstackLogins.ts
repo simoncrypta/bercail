@@ -8,6 +8,8 @@ import { Env, Proc, Which } from "./platform/capabilities.ts";
 const PI_READY = '.status == "ready"';
 // API-key auth and the bridge's dummy key do not count as a subscription.
 const CLAUDE_READY = '.loggedIn == true and (.authMethod == "claude.ai" or .authMethod == "oauth_token")';
+// It said there is no plan login: a logout, which exits 1, or another method, such as an API key.
+const CLAUDE_OUT = `.loggedIn == false or (.loggedIn == true and (.authMethod | type) == "string" and (${CLAUDE_READY} | not))`;
 // Settings that are not an object are left to Pi.
 const BRIDGE_SETTINGS = 'type != "object" or any(.packages[]?; (.source? // .) == $pin)';
 
@@ -18,14 +20,15 @@ const jq = Effect.fn(function* (args: ReadonlyArray<string>, stdin?: Uint8Array)
 
 // COMMAND exits 0 and jq says yes to its answer, which is private: it goes to
 // jq on stdin, never into argv or output.
-const says = (command: string, args: ReadonlyArray<string>, filter: string, env?: Readonly<Record<string, string>>) =>
+const says = (command: string, args: ReadonlyArray<string>, filter: string) =>
   Effect.gen(function* () {
-    const { exitCode, stdout } = yield* (yield* Proc).run(command, args, { env, stdoutEncoding: "latin1" });
+    const { exitCode, stdout } = yield* (yield* Proc).run(command, args, { stdoutEncoding: "latin1" });
     return exitCode === 0 && (yield* jq([filter], Buffer.from(stdout, "latin1")));
   }).pipe(Effect.orElseSucceed(() => false));
 
-// _bstack_pi_claude_ready: only this process loses the overrides.
-export const claudeReady = Effect.gen(function* () {
+// Whether Claude Code is on a plan login, or undefined when its check broke.
+// Only this process loses the overrides.
+export const claudeLogin = Effect.gen(function* () {
   const claude = yield* (yield* Which).find("claude");
   const {
     ANTHROPIC_API_KEY: _key,
@@ -33,8 +36,20 @@ export const claudeReady = Effect.gen(function* () {
     ANTHROPIC_AUTH_TOKEN: _token,
     ...env
   } = yield* (yield* Env).vars;
-  return Option.isSome(claude) && (yield* says(claude.value, ["auth", "status", "--json"], CLAUDE_READY, env));
-});
+  if (Option.isNone(claude)) {
+    return false;
+  }
+  const args = ["auth", "status", "--json"];
+  const { exitCode, stdout } = yield* (yield* Proc).run(claude.value, args, { env, stdoutEncoding: "latin1" });
+  const answer = Buffer.from(stdout, "latin1");
+  if (exitCode === 0 && (yield* jq([CLAUDE_READY], answer))) {
+    return true;
+  }
+  return exitCode <= 1 && (yield* jq([CLAUDE_OUT], answer)) ? false : undefined;
+}).pipe(Effect.orElseSucceed(() => undefined));
+
+// _bstack_pi_claude_ready.
+export const claudeReady = Effect.map(claudeLogin, (ready) => ready === true);
 
 // _bstack_pi_connected_ids, one provider. --no-refresh keeps it offline.
 export const piReady = (pi: string, provider: Provider) =>

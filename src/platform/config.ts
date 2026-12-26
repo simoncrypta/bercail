@@ -34,6 +34,7 @@ export const ConfigFile = Schema.Struct({
       statechart: key(Schema.Boolean),
       compact_at: key(Schema.Int),
       exa_key_ref: key(Schema.String),
+      aa_key_ref: key(Schema.String),
       op_service_account: key(Schema.String),
     }),
   ),

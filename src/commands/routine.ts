@@ -7,11 +7,13 @@ import { Effect } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
+import { text as configText } from "../platform/config.ts";
 import { records } from "../platform/toml.ts";
 import { routineDeps } from "../routineDeps.ts";
 import { routineEntireDispatch } from "../routineEntireDispatch.ts";
 import { routineIssues } from "../routineIssues.ts";
 import { routineMistakes } from "../routineMistakes.ts";
+import { routineModels } from "../routineModels.ts";
 import { routineNight } from "../routineNight.ts";
 import { routineRules } from "../routineRules.ts";
 import { routineRun } from "../routineRun.ts";
@@ -34,6 +36,7 @@ const BUILTIN_AT = new Map([
   ["deps", "08:00"],
   ["entire-dispatch", "08:00"],
   ["mistakes", "Mon 08:00"],
+  ["models", "Mon 08:00"],
   ["rules", "12:30"],
 ]);
 const BUILTIN_EVERY = new Map([
@@ -76,6 +79,13 @@ const enable = Command.make("enable", { ...editArgs, at }, ({ name, at: when, fl
     const set = (key: string, value: string): ConfigChange => ({ op: "set", section, key, value });
     yield* editConfigFile(flags, `[${section}]`, (text, file) => {
       const entry = entryOf(text, name);
+      const query = given(entry?.command) ? undefined : (entry?.run ?? name);
+      if (query === "models" && !configText(records(text), ["bstack"], "aa_key_ref")?.trim().startsWith("op://")) {
+        return {
+          error:
+            "models needs an Artificial Analysis key: bercail config set bstack aa_key_ref with its op:// reference (docs/routines.md#the-models-routine)",
+        };
+      }
       const changes: Array<ConfigChange> = [];
       if (!given(entry?.run) && !given(entry?.command)) {
         if (!ROUTINE_BUILTINS.includes(name)) {
@@ -148,6 +158,9 @@ const query = Command.make("query").pipe(
     ),
     Command.make("mistakes", { name: Argument.String("name") }, ({ name }) =>
       routineMistakes(name).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
+    ),
+    Command.make("models", { name: Argument.String("name") }, () =>
+      routineModels.pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
     ),
     Command.make("night", { name: Argument.String("name") }, ({ name }) =>
       routineNight(name).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),

@@ -86,10 +86,10 @@ to you while desks work.
   reports on the issue, and stops. Shep tells you in one line and goes back to you.
 - **Routines.** A [routine](routines.md) is a query you schedule in `config.toml`.
   The built-ins find worktrees and desks to retire, new versions of what bercail
-  depends on, a ready issue to offer you, mistakes that keep coming back, and
-  standing rules that may no longer apply. Only what is new or changed reaches Shep,
-  and Shep decides what each finding becomes. The Routines panel shows each
-  routine and its last findings.
+  depends on, a ready issue to offer you, mistakes that keep coming back, a
+  model that looks better for a role, and standing rules that may no longer apply.
+  Only what is new or changed reaches Shep, and Shep decides what each finding
+  becomes. The Routines panel shows each routine and its last findings.
 - **Desk events.** A desk that finishes or blocks sends Shep one
   [event](shep.md#desk-events). Shep reads the issue's brief and reports to you.
 
