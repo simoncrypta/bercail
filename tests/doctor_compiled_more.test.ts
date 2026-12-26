@@ -222,23 +222,24 @@ exit "\${FAKE_EXIT:-0}"`,
 
 function todoHost(ctx: TestContext) {
   const host = doctorHost(ctx);
-  const { config, tool, setup } = host;
+  const { config, tool } = host;
   for (const name of ["herdr-app", "hc", "git", "bd", "fzf", "pi"]) tool(name);
   const targets = join(dirname(config), "todo.json");
-  function target(backend: string, account: string) {
-    setup(
-      `jq -n --arg b "$1" --arg a "$2" '{targets: {home: {backend: $b, account: $a, project: "222", todolist: "333",
-    url: "https://3.basecamp.com/111/buckets/222/todolists/333", label: "to-do list"}}}' >"$3"`,
-      backend,
-      account,
+  const board = (id: string) =>
+    writeFileSync(
       targets,
+      JSON.stringify({ targets: { bercail: { backend: "fizzy", account: "6102600", board: id } } }),
     );
-  }
-  return { ...host, targets, target };
+  return { ...host, targets, board };
 }
 
-it("each todo target is said, whatever its list answers, and never basecamp's token", (ctx) => {
-  const { dir, bin, config, env, targets, target, script, setup, report } = todoHost(ctx);
+it("a Basecamp target checks the three numbers, login and list with BASECAMP_BIN, never printing its token", (ctx) => {
+  const { dir, env, targets, script, setup, report } = todoHost(ctx);
+  const target = (account: string | number) =>
+    writeFileSync(
+      targets,
+      JSON.stringify({ targets: { home: { backend: "basecamp", account, project: "222", todolist: "333" } } }),
+    );
   const token = `bc_canary-${setup('echo "$RANDOM$RANDOM"')}`;
   const was = 'basecamp, logged in; to-do list "bercail" in Home';
   const fake = join(dir, "basecamp");
@@ -246,14 +247,15 @@ it("each todo target is said, whatever its list answers, and never basecamp's to
   env.FAKE_BC = fake;
   mkdirSync(fake);
   writeFileSync(join(fake, "auth"), `{"ok":true,"data":{"authenticated":false,"token":"${token}"}}\n`);
-  writeFileSync(join(fake, "list"), '{"ok":true,"data":{"id":333,"title":"bercail","bucket":{"name":"Home"}}}\n');
-  const basecamp = join(dir, "basecamp.sh");
+  const list = join(fake, "list");
+  const found = `echo '{"ok":true,"data":{"id":333,"title":"bercail","bucket":{"name":"Home"}}}'`;
+  writeFileSync(list, found);
   script(
-    basecamp,
+    "basecamp",
     `printf '%s\\n' "$*" >>"$FAKE_BC/argv"
 case "$*" in
   'auth status --json') cat "$FAKE_BC/auth" ;;
-  'todolists show 333 --in 222 --account 111 --json') cat "$FAKE_BC/list" && [ ! -e "$FAKE_BC/err" ] || { cat "$FAKE_BC/err" >&2; exit 1; } ;;
+  'todolists show 333 --in 222 --account 111 --json') . "$FAKE_BC/list" ;;
   *) exit 9 ;;
 esac`,
   );
@@ -263,81 +265,64 @@ esac`,
     expect(output).not.toContain(token);
     if (beforeLogin) expect(existsSync(argv)).toBe(false);
   }
-  check("--  todos: no target (bercail todo target add <name> <to-do list URL>; docs/config.md#todos)", true);
-  writeFileSync(targets, "[]\n");
-  check(
-    `broken  todos: ${targets} is not the JSON bercail todo writes; fix it, or move it away and add the targets again`,
-    true,
-  );
-  target("trello", "111");
-  check(
-    'unknown  todos home: todo target "home" names backend "trello", which bercail does not have (it has: basecamp fizzy)',
-    true,
-  );
-  target("basecamp", "111");
+  target(111);
+  env.BASECAMP_BIN = "basecamp-none";
   check(
     "missing  todos home: basecamp, the basecamp CLI is not installed (https://github.com/basecamp/basecamp-cli)",
     true,
   );
-  target("basecamp", "1x1");
-  symlinkSync(basecamp, join(bin, "basecamp"));
-  check(
-    `incomplete  todos home: basecamp, account, project and todolist are not all numbers (${targets}; docs/config.md#todos)`,
-    true,
-  );
-  target("basecamp", "111");
+  delete env.BASECAMP_BIN;
+  for (const account of ["1x1", "\ufeff111"]) {
+    target(account);
+    check(
+      `incomplete  todos home: basecamp, account, project and todolist are not all numbers (${targets}; docs/config.md#todos)`,
+      true,
+    );
+  }
+  target(111);
   check("--  todos home: basecamp, not logged in (you run: basecamp auth login --device-code)");
   setup(`sed -i.bak 's/false/true/' "$FAKE_BC/auth"`);
   check(`ok  todos home: ${was}`);
-  writeFileSync(join(fake, "err"), "Error: no list 333\n  try again \n\n");
-  check(
-    "unreachable  todos home: basecamp, logged in, but to-do list 333 does not answer: basecamp todolists show failed: Error: no list 333   try again",
-  );
-  rmSync(targets);
-  rmSync(join(fake, "err"));
+  const auth = "auth status --json\n";
+  const show = "todolists show 333 --in 222 --account 111 --json\n";
+  expect(read(argv)).toBe(auth + auth + show);
+  env.BASECAMP_BIN = join(dir, "my basecamp");
+  script(env.BASECAMP_BIN, `echo "$1" >>"$0.argv"\nexec basecamp "$@"`);
+  check(`ok  todos home: ${was}`);
+  expect(read(`${env.BASECAMP_BIN}.argv`)).toBe("auth\ntodolists\n");
+  const failed =
+    "unreachable  todos home: basecamp, logged in, but to-do list 333 does not answer: basecamp todolists show failed";
+  writeFileSync(list, `${found}; echo 'Error: no list 333\n  try again ' >&2; exit 1`);
+  check(`${failed}: Error: no list 333   try again`);
   writeFileSync(
-    config,
-    '[todo]\nbackend = "basecamp"\n[todo.basecamp]\naccount = 111\nproject = "222"\ntodolist = 333\n',
+    list,
+    String.raw`printf '%s' '{"ok":false,"error":{"message":"gone\nfor good  "}}'; echo 'not shown' >&2`,
   );
-  check(`ok  todos config: ${was}
-  hint  todos: "config" is [todo] in config.toml; move it: bercail todo target add <name> <its URL>, bercail todo route --default <name>, then delete [todo] and [todo.basecamp] from config.toml`);
-  expect(
-    setup(
-      `echo "$(grep -cx 'auth status --json' "$1") $(grep -cx 'todolists show 333 --in 222 --account 111 --json' "$1") $(wc -l <"$1" | tr -d ' ')"`,
-      argv,
-    ),
-  ).toBe("4 3 7");
-
-  writeFileSync(config, "");
-  writeFileSync(
-    targets,
-    '{"targets":{"home":{"backend":"basecamp","account":"\\ufeff111","project":"222","todolist":"333"}}}\n',
-  );
-  expect(report().output).toContain("  incomplete  todos home: basecamp, account");
-  for (const text of ['{"targets":"abc"}', '{"targets":[{"backend":"basecamp"}]}', '{"targets":{}}\n{"targets":{}}']) {
-    writeFileSync(targets, text);
-    expect(report().output).toContain(`  broken  todos: ${targets} is not the JSON bercail todo writes`);
-  }
+  check(`${failed}: gone for good`);
+  writeFileSync(list, `echo '{"ok":true}'; echo '${"x".repeat(400)}' >&2`);
+  check(`${failed}: ${"x".repeat(300)}`);
+  writeFileSync(list, "exit 3");
+  check(`${failed}: exit 3`);
 });
 
-it("a todo list whose basecamp is killed by a signal is unreachable with 128 and the signal", (ctx) => {
-  const { target, script, report } = todoHost(ctx);
-  target("basecamp", "111");
+it("a board whose fizzy is killed by a signal is unreachable with 128 and the signal", (ctx) => {
+  const { board, script, report } = todoHost(ctx);
+  board("03fb");
   script(
-    "basecamp",
+    "fizzy",
     `case "$*" in
-  'auth status --json') echo '{"ok":true,"data":{"authenticated":true}}' ;;
-  'todolists show 333 --in 222 --account 111 --json') kill -TERM "$$" ;;
+  'auth status --profile 6102600 --json') echo '{"ok":true,"data":{"authenticated":true}}' ;;
+  'board show 03fb --profile 6102600 --json') kill -TERM "$$" ;;
   *) exit 9 ;;
 esac`,
   );
   expect(report().output).toContain(
-    "\n  unreachable  todos home: basecamp, logged in, but to-do list 333 does not answer: basecamp todolists show failed: exit 143\n",
+    "\n  unreachable  todos bercail: fizzy, logged in, but board 03fb does not answer: fizzy board show failed: exit 143\n",
   );
 });
 
 it("a Fizzy board target is said, whatever fizzy answers, and never fizzy's token", (ctx) => {
-  const { dir, bin, env, targets, script, setup, report } = todoHost(ctx);
+  const { dir, bin, config, env, targets, board, script, setup, report } = todoHost(ctx);
   const token = `fizzy_canary-${setup('echo "$RANDOM$RANDOM"')}`;
   const fake = join(dir, "fizzy");
   const argv = join(fake, "argv");
@@ -355,16 +340,24 @@ case "$*" in
   *) exit 9 ;;
 esac`,
   );
-  const board = (id: string) =>
-    writeFileSync(
-      targets,
-      JSON.stringify({ targets: { bercail: { backend: "fizzy", account: "6102600", board: id } } }),
-    );
   function check(line: string, beforeLogin = false) {
     const { output } = report();
     expect(output).toContain(`\n  ${line}\n\nScratch (`);
     expect(output).not.toContain(token);
     if (beforeLogin) expect(existsSync(argv)).toBe(false);
+  }
+  check("--  todos: no target (bercail todo target add <name> <to-do list URL>; docs/config.md#todos)", true);
+  for (const text of [
+    "[]",
+    '{"targets":"abc"}',
+    '{"targets":[{"backend":"fizzy"}]}',
+    '{"targets":{}}\n{"targets":{}}',
+  ]) {
+    writeFileSync(targets, text);
+    check(
+      `broken  todos: ${targets} is not the JSON bercail todo writes; fix it, or move it away and add the targets again`,
+      true,
+    );
   }
   board("03fb");
   check("missing  todos bercail: fizzy, the fizzy CLI is not installed (https://github.com/basecamp/fizzy-cli)", true);
@@ -377,6 +370,12 @@ esac`,
   board("03fb");
   check("--  todos bercail: fizzy, not logged in to account 6102600 (you run: fizzy setup)");
   setup(`sed -i.bak 's/false/true/' "$FAKE_FZ/auth"`);
+  rmSync(targets);
+  writeFileSync(config, '[todo]\nbackend = "fizzy"\n[todo.fizzy]\naccount = 6102600\nboard = "03fb"\n');
+  check(`ok  todos config: fizzy, logged in; board "bercail"
+  hint  todos: "config" is [todo] in config.toml; move it: bercail todo target add <name> <its URL>, bercail todo route --default <name>, then delete [todo] and [todo.fizzy] from config.toml`);
+  writeFileSync(config, "");
+  board("03fb");
   check('ok  todos bercail: fizzy, logged in; board "bercail"');
   writeFileSync(join(fake, "board"), '{"ok":false,"error":"Board not found","hint":"Check the board ID"}\n');
   writeFileSync(join(fake, "err"), "");
