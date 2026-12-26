@@ -1,9 +1,9 @@
 // How many new desks there is room for: the least that tokens, memory and the
 // queue for heavy work leave. Dispatch, the night and issues routines
-// (lib/routine/ready/common.sh) and Shep's board all say this number and why.
+// (src/routineReady.ts, lib/routine/ready/common.sh) and Shep's board all say this number and why.
 import { dirname } from "node:path";
 import { Clock, Effect, FileSystem, Option, Schema } from "effect";
-import { exists, readJson } from "./files.ts";
+import { readDirectory, readJson, sourceExists } from "./files.ts";
 import { waiting } from "./heavy.ts";
 import { at } from "./json.ts";
 import { Host, Paths, Which } from "./platform/capabilities.ts";
@@ -59,7 +59,7 @@ const PLANS = [
 const STALE = 35 * 60_000;
 
 const Usage = Schema.Struct({
-  limits: Schema.NonEmptyArray(
+  limits: Schema.Array(
     Schema.Struct({
       label: Schema.String,
       percent: Schema.Number,
@@ -75,8 +75,7 @@ const Usage = Schema.Struct({
 // One plan's room, its tightest window's: what is left of it, less what landing
 // JOBS takes. No clock but the reset's: a window's first minutes count like any
 // others, and one past its reset is unused.
-export const planRoom = (name: string, usage: unknown, jobs: number, now: number): Room => {
-  const read = Option.getOrUndefined(Schema.decodeUnknownOption(Usage)(usage));
+export const planRoom = (name: string, read: typeof Usage.Type | undefined, jobs: number, now: number): Room => {
   const windows = read?.limits.filter((window) => window.title === undefined) ?? [];
   if (read === undefined || read.limitsStale || now - read.limitsFetchedAt > STALE || windows.length === 0) {
     return { by: "tokens", desks: 0, why: `${name} has no fresh usage reading` };
@@ -111,16 +110,19 @@ const tightest = (rooms: ReadonlyArray<Room>): Room => {
 const tokenRoom = (jobs: number) =>
   Effect.gen(function* () {
     const dir = `${dirname((yield* Paths).state)}/omarchy/agents/usage`;
-    if (!(yield* exists(dir))) {
+    if (!(yield* sourceExists(dir))) {
       return [];
     }
+    const files = yield* readDirectory(dir);
     const now = yield* Clock.currentTimeMillis;
     const gptOnly = (yield* UserConfig).config.bstack?.gpt_only === true;
     const rooms = yield* Effect.forEach(gptOnly ? PLANS.slice(0, 1) : PLANS, ([file, name]) =>
-      readJson(`${dir}/${file}.json`).pipe(
-        Effect.orElseSucceed(() => undefined),
-        Effect.map((usage) => planRoom(name, usage, jobs, now)),
-      ),
+      Effect.gen(function* () {
+        const usage = files.includes(`${file}.json`)
+          ? yield* Schema.decodeUnknownEffect(Usage)(yield* readJson(`${dir}/${file}.json`))
+          : undefined;
+        return planRoom(name, usage, jobs, now);
+      }),
     );
     const [most] = rooms.toSorted((a, b) => b.desks - a.desks);
     return [most !== undefined && most.desks > 0 ? most : tightest(rooms)];
@@ -136,11 +138,14 @@ const LONG_WAIT = 10;
 const queueRoom = Effect.gen(function* () {
   const dir = `${(yield* Paths).state}/test-slots`;
   const flock = Option.getOrUndefined(yield* (yield* Which).find("flock"));
-  const names = yield* waiting({ dir }).pipe(Effect.orElseSucceed(() => []));
+  const names = (yield* sourceExists(dir)) ? yield* waiting({ dir }) : [];
   for (const file of flock === undefined ? [] : names.map((name) => `${dir}/${name}`)) {
     const joined = yield* FileSystem.FileSystem.use((fs) => fs.stat(file)).pipe(
       Effect.map((info) => Option.getOrUndefined(info.mtime)),
-      Effect.orElseSucceed(() => undefined),
+      Effect.catchIf(
+        (e) => e.reason._tag === "NotFound",
+        () => Effect.undefined,
+      ),
     );
     // It got its slot since the listing.
     if (joined === undefined) {
@@ -168,7 +173,7 @@ export const deskRoom = (jobs: number) =>
   Effect.gen(function* () {
     const memory = memoryRoom(yield* (yield* Host).memory);
     return tightest([...(yield* tokenRoom(jobs)), memory, ...(yield* queueRoom)]);
-  });
+  }).pipe(Effect.filterOrFail((room) => Number.isFinite(room.desks)));
 
 export const roomText = ({ desks, why }: Room) => `${desks} new desk${desks === 1 ? "" : "s"}: ${why}`;
 

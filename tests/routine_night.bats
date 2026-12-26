@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# The night routine (lib/routine/night.sh): when it wakes Shep and with which
+# The night routine (src/routineNight.ts): when it wakes Shep and with which
 # ready issues, from a stand-in bd, run as bercail routine run runs it.
 # Stand-ins for hc, bd, the clock and the memory free; real git, the real
 # runner, the real review queue and the real question ledger. Each @test is
@@ -34,6 +34,8 @@ setup() {
 #!/usr/bin/env bash
 case "$1" in
   ls)
+    [[ ! -f $HC_DATA/once || ! -f $HC_DATA/read ]] || exit 23
+    : >"$HC_DATA/read"
     want=()
     while [[ $# -gt 0 ]]; do [[ "$1" != --label ]] || want+=("$2"); shift; done
     jq --args '{terminals: [.[] | select(. as $t | $ARGS.positional
@@ -116,7 +118,8 @@ answered() {
 
 routine() { "$ROOT/bin/bercail" routine "$@"; }
 # What the query prints, run as the runner runs it: from HOME, nothing on stdin.
-query() { (cd "$HOME" && bash "$ROOT/lib/routine/night.sh" night </dev/null); }
+compiled() { (cd "$HOME" && BERCAIL_ROOT="$ROOT" node "$ROOT/src/main.ts" routine "$@" </dev/null); }
+query() { compiled query night night; }
 # finds NIGHT TITLE DETAIL [BY]: the query's one finding, its room held by BY.
 finds() {
   local out
@@ -286,6 +289,67 @@ loaded() {
   rc=0 && out="$(query 2>&1)" || rc=$?
   assert_eq 1 "$rc" "the status ($out)"
   assert_eq "error: bd listed the ready issues of $APP as something other than a JSON array of issues" "$out" "why"
+  : >"$APP/.beads/fake/issues.json"
+  fails "bd listed the ready issues of $APP as something other than a JSON array of issues" query
+}
+
+fails() {
+  bats_require_minimum_version 1.5.0
+  run --separate-stderr "${@:2}"
+  assert_eq 1 "$status" "the query's status ($output $stderr)" || return
+  assert_eq "" "$output" "its stdout" || return
+  assert_eq "error: $1" "$stderr" "its stderr"
+}
+
+@test "night refuses a malformed handoff instead of offering its issue" {
+  issue app-1 2 2026-11-01T08:00:00Z
+  echo '{"issue":"app-1","path":42}' >"$RECORDS"
+  fails "could not read $RECORDS" query
+}
+
+@test "night refuses an unreadable card or a lost ledger with a backup" {
+  local ledger="the question ledger could not be read (bercail shep questions --json --all)"
+  issue app-1 2 2026-11-01T08:00:00Z
+  answered "$(card app-1 routine:issues)" "Not now" 2026-11-24
+  fails "$ledger" query
+  mv -f "$STATE/questions.json" "$STATE/questions.json.1"
+  fails "$ledger" query
+  ln -s missing "$STATE/questions.json"
+  fails "$ledger" query
+}
+
+@test "night needs a fresh desk list for the review queue even with an advisory budget" {
+  issue app-1 2 2026-11-01T08:00:00Z
+  printf 'review_budget_mode = "advisory"\n' >>"$CONFIG"
+  touch "$HC_DATA/once"
+  fails "the review queue of $APP could not be read (bercail shep queue --repo $APP --json)" query
+  fails "hc did not list the desks" query
+}
+
+@test "night checks the card's git directory before load" {
+  memory 0
+  printf '#!/bin/sh\ncase "$*" in *--git-common-dir) echo "$HOME/gone";; *) exec "%s" "$@";; esac\n' \
+    "$(command -v git)" >"$BATS_TEST_TMPDIR/bin/git"
+  chmod +x "$BATS_TEST_TMPDIR/bin/git"
+  fails "git could not name the git dir of $APP" query
+}
+
+@test "night never takes a broken link to the usage folder for free room" {
+  issue app-1 2 2026-11-01T08:00:00Z
+  mkdir -p "$XDG_STATE_HOME/omarchy"
+  ln -s gone "$XDG_STATE_HOME/omarchy/agents"
+  fails "could not read the room for another desk" query
+}
+
+@test "room refuses malformed memory and usage instead of printing a count" {
+  local usage="$XDG_STATE_HOME/omarchy/agents/usage" why="could not read the room for another desk"
+  memory bad
+  fails "$why" compiled room 0
+  memory 6291456
+  mkdir -p "$usage"
+  echo '{"limits":"broken"}' >"$usage/claude.json"
+  fails "$why" compiled room 0
+  fails "$why" query
 }
 
 @test "each hour with work and room sends one event; a second run that hour is quiet, and a run under load is skipped" {

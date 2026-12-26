@@ -53,16 +53,22 @@ export const routineLock = (flock: string | undefined) =>
         ),
       );
 
-export const routineRun = (lib: string, name: string, when: number | "--dry-run" | undefined) =>
+export const validEntry = (name: string) =>
   Effect.gen(function* () {
-    const dry = when === "--dry-run";
-    const slot = typeof when === "number" ? when : null;
     const { entry, file } = yield* entryOf(name);
     if (entry.errors.length > 0) {
       return yield* failed(
         `routine ${routineLabel(name)}: ${entry.errors.join("; ")}; fix [routine.${name}] in ${file}`,
       );
     }
+    return { entry, file };
+  });
+
+export const routineRun = (lib: string, name: string, when: number | "--dry-run" | undefined) =>
+  Effect.gen(function* () {
+    const dry = when === "--dry-run";
+    const slot = typeof when === "number" ? when : null;
+    const { entry } = yield* validEntry(name);
     const files = yield* routineFiles();
     const lock = yield* routineLock(files.flock);
     const limit = (yield* variable("BERCAIL_ROUTINE_TIMEOUT")) || "600";

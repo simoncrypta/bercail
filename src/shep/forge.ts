@@ -38,6 +38,9 @@ const pullRequests = (repos: ReadonlyArray<Repo>, records: Records) =>
       ({ path: repo }) =>
         Effect.gen(function* () {
           const remote = yield* gitOut(["-C", repo, "remote", "-v"], { quiet: true });
+          if (!remote.ok) {
+            return yield* Effect.fail(`could not list the remotes of ${repo}`);
+          }
           if (!/github\.com[:/]/.test(remote.out)) {
             return [];
           }

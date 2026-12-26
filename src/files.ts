@@ -1,5 +1,6 @@
 // The file reads and writes of the old bercail, through Effect's FileSystem,
 // failing with the message Node's own call gave.
+import { dirname } from "node:path";
 import { Effect, FileSystem, Predicate, Schema } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { parseJson } from "./json.ts";
@@ -57,3 +58,14 @@ export const readDirectory = (path: string) => attempt(fs.use((f) => f.readDirec
 export const directoryEntries = (path: string) => attempt(fs.use((f) => f.readDirectoryEntries(path)));
 
 export const realPath = (path: string) => attempt(fs.use((f) => f.realPath(path)));
+
+// An optional source can be absent, but not behind a broken link. Both give ENOENT.
+export const sourceExists = (path: string) =>
+  Effect.gen(function* () {
+    let at = path;
+    while (!(yield* entryAt(at))) {
+      at = dirname(at);
+    }
+    yield* realPath(at);
+    return at === path;
+  });

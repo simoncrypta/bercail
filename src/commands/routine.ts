@@ -13,6 +13,7 @@ import { records } from "../platform/toml.ts";
 import { routineDeps } from "../routineDeps.ts";
 import { routineEntireDispatch } from "../routineEntireDispatch.ts";
 import { routineMistakes } from "../routineMistakes.ts";
+import { routineNight } from "../routineNight.ts";
 import { routineRules } from "../routineRules.ts";
 import { routineRun } from "../routineRun.ts";
 import { out, routineBoard, routineList } from "../routineList.ts";
@@ -138,7 +139,7 @@ const list = Command.make("list", { words }, ({ words }) =>
 // stderr.
 const room = Command.make("room", { jobs: Argument.Int("jobs") }, ({ jobs }) =>
   Effect.gen(function* () {
-    const found = yield* deskRoom(jobs);
+    const found = yield* deskRoom(jobs).pipe(Effect.catchCause(() => die("could not read the room for another desk")));
     if (found.desks === 0) {
       yield* Console.error(roomText(found));
       return yield* new ExitWith({ code: 75 });
@@ -159,6 +160,9 @@ const query = Command.make("query").pipe(
     ),
     Command.make("mistakes", { name: Argument.String("name") }, ({ name }) =>
       routineMistakes(name).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
+    ),
+    Command.make("night", { name: Argument.String("name") }, ({ name }) =>
+      routineNight(name).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
     ),
     Command.make("rules", { name: Argument.String("name") }, () =>
       routineRules.pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
