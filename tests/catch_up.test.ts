@@ -1088,10 +1088,13 @@ it("refuses unstaged edits and a branch with its own commits", (ctx) => {
 });
 
 it("does not move the index if Git cannot advance the branch", (ctx) => {
-  const { sh, stage, refused } = desk(ctx);
+  const fixture = desk(ctx);
+  const { sh, stage, refused } = fixture;
   stage();
   sh("touch trunk/.git/refs/heads/topic.lock");
-  refused("restored the original patch");
+  meddle(fixture, "read-tree", "touch ../checked-out");
+  refused("could not fast-forward the branch");
+  sh("test ! -e checked-out");
   expect(sh("cd desk; git diff --quiet; git show :mine; test ! -e other")).toBe("mine\n");
 });
 
@@ -1162,6 +1165,53 @@ it("does not move the branch over a commit made during the checkout", (ctx) => {
   expect(fixture.sh("cd desk; git log -1 --format=%s; git show HEAD:mine")).toBe("meanwhile\nmine\n");
 });
 
+it("keeps the index in sync with a commit that holds the branch lock until catch-up exits", (ctx) => {
+  const fixture = desk(ctx);
+  fixture.stage();
+  meddle(
+    fixture,
+    "update-ref",
+    'git commit-tree -p HEAD -m meanwhile "$(git write-tree)" >../trunk/.git/refs/heads/topic.lock',
+  );
+  const { status, output } = fixture.catchUp();
+  expect(status, output).toBe(1);
+  fixture.sh("mv trunk/.git/refs/heads/topic.lock trunk/.git/refs/heads/topic");
+  expect(fixture.sh("cd desk; git show HEAD:mine; git diff --cached --name-status")).toBe("mine\n");
+});
+
+for (const [writer, run] of [
+  ["a second catch-up", 'PATH="${0%/*}:$PATH" "$ROOT/bin/bercail" catch-up .'],
+  ["a commit", "git commit -qm meanwhile"],
+] as const) {
+  it(`keeps ${writer} out during checkout and leaves only the desk patch staged`, (ctx) => {
+    const fixture = desk(ctx);
+    fixture.stage();
+    meddle(fixture, "read-tree", `if [ ! -e ../second ]; then ${run} >../second 2>&1; echo $? >../status; fi`);
+    const { status, output } = fixture.catchUp();
+    expect(fixture.sh("cat status"), fixture.sh("cat second")).not.toBe("0\n");
+    expect(status, output).toBe(0);
+    expect(fixture.sh("git -C desk rev-parse HEAD")).toBe(fixture.sh("git -C trunk rev-parse HEAD"));
+    expect(fixture.sh("git -C desk diff --cached --name-status")).toBe("A\tmine\n");
+  });
+}
+
+for (const [what, action] of [
+  ["the index loses a trunk file", "git update-index --force-remove other"],
+  ["another commit moves HEAD", "git commit -qm meanwhile"],
+] as const) {
+  it(`does not report success when ${what} just after the fast-forward`, (ctx) => {
+    const fixture = desk(ctx);
+    const { sh, stage, catchUp } = fixture;
+    stage();
+    const original = sh("cd desk; echo $(git rev-parse HEAD) $(git write-tree)").trim();
+    meddle(fixture, "update-ref", `git "$@" && ${action}; exit $?`);
+    const { status, output } = catchUp();
+    expect(status, output).toBe(1);
+    expect(output.match(/git diff --binary .*$/m)?.[0]).toContain(original);
+    expect(sh("git -C desk show :mine")).toBe("mine\n");
+  });
+}
+
 it("moves the branch HEAD is on when somebody switches during the checkout", (ctx) => {
   const fixture = desk(ctx);
   fixture.stage();
@@ -1196,9 +1246,28 @@ it("keeps the patch on the new tip when the retrace fails", (ctx) => {
     echo 'exit 3' >trunk/tests/trace.sh; touch trunk/tests/readers/other.bats.reads desk/tests/new.bats`);
   const { status, output } = catchUp();
   expect(status, output).toBe(1);
-  expect(output).toContain("the patch is on the new tip, but retracing failed");
+  expect(output).toContain("retracing failed after the fast-forward");
   expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse HEAD"));
   expect(sh("git -C desk diff --cached --name-only")).toBe("mine\ntests/new.bats\n");
+});
+
+it("gives an applicable patch despite diff settings when a commit interrupts retracing", (ctx) => {
+  const { sh, stage, catchUp } = desk(ctx);
+  stage(`git -C trunk remote add origin https://github.com/simoncrypta/bercail.git
+    mkdir -p trunk/tests/readers desk/tests
+    printf '%s\\n' 'git commit -qm meanwhile' 'exit 1' >trunk/tests/trace.sh
+    touch trunk/tests/readers/other.bats.reads desk/tests/new.bats`);
+  sh(`git -C desk config diff.external false
+    git -C desk config diff.noprefix true
+    git -C desk config color.ui always
+    git -C desk worktree add -q --detach ../base HEAD`);
+  const original = sh("git -C desk write-tree");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(1);
+  expect(sh("git -C desk log -1 --format=%s")).toBe("meanwhile\n");
+  const diff = output.match(/git diff --binary [a-zA-Z0-9 =-]+$/m)?.[0];
+  expect(diff, output).toBeDefined();
+  expect(sh(`cd base; ${diff} >../patch; git apply --index ../patch; git write-tree`)).toBe(original);
 });
 
 it("does not run another repo's tests/trace.sh", (ctx) => {
@@ -1228,6 +1297,18 @@ it("retraces changed bercail tests before reporting whether the patch changed", 
   expect(status, output).toBe(0);
   expect(output).toContain("added and removed lines: changed");
   expect(sh("cd desk; git diff --quiet; git show :tests/readers/new.test.ts.reads")).toBe("tests/new.test.ts\n");
+});
+
+it("refuses a staged trunk deletion during a successful retrace", (ctx) => {
+  const { sh, stage, catchUp } = desk(ctx);
+  stage(`git -C trunk remote add origin https://github.com/simoncrypta/bercail.git
+    mkdir -p trunk/tests/readers desk/tests
+    echo 'git update-index --force-remove other' >trunk/tests/trace.sh
+    touch trunk/tests/readers/other.bats.reads desk/tests/new.test.ts`);
+  const { status, output } = catchUp();
+  expect(status, output).toBe(1);
+  expect(output).toContain("HEAD or index changed");
+  expect(sh("git -C desk show :mine")).toBe("mine\n");
 });
 
 it("allows tracked file and directory replacements on trunk", (ctx) => {

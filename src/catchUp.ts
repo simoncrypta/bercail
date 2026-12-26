@@ -7,6 +7,7 @@ import { exists } from "./files.ts";
 import { childEnv, git, gitOk, gitOut, heedSigint } from "./git.ts";
 import { UPSTREAM } from "./land.ts";
 import { Proc } from "./platform/capabilities.ts";
+import { updateHead } from "./platform/gitTransaction.ts";
 import { isDirectory, isFile, originUrl, trunk as trunkOf } from "./repo.ts";
 
 // How the checks read history: textual, a path per file, no context lines.
@@ -610,12 +611,12 @@ const retrace = Effect.gen(function* () {
   const github = UPSTREAM.replace("https://github.com/", "");
   const ours = [UPSTREAM, `git@github.com:${github}`, `ssh://git@github.com/${github}`].includes(url);
   if (!ours || !(yield* isDirectory("tests/readers")) || !(yield* isFile("tests/trace.sh"))) {
-    return;
+    return false;
   }
   const globs = [":(glob)tests/*.test.ts", ":(glob)tests/*.bats"];
   const tests = yield* must("diff", "--cached", "--name-only", "--diff-filter=ACMR", "--", ...globs);
   if (tests === "") {
-    return;
+    return false;
   }
   const options = { env: yield* childEnv, inheritOutput: true, keepOutputOnSignal: true };
   const traced = yield* (yield* Proc).run("bash", ["tests/trace.sh", ...tests.split("\n")], options).pipe(
@@ -624,13 +625,10 @@ const retrace = Effect.gen(function* () {
     Effect.orElseSucceed(() => false),
   );
   if (!traced || !(yield* gitOk(["add", "--", "tests/readers/*.reads"]))) {
-    return yield* refuse("the patch is on the new tip, but retracing failed; check tests/readers/ before /validate");
+    return yield* refuse("retracing failed after the fast-forward; check tests/readers/");
   }
+  return true;
 });
-
-// A git that writes is let finish when bercail is told to stop: killed halfway, it
-// leaves some files old and some new. A terminal's Ctrl-C still reaches git itself.
-const write = (...args: ReadonlyArray<string>) => Effect.uninterruptible(gitOk(args));
 
 // Moves the desk at DIR to trunk's tip, its staged patch replayed on top.
 export const catchUp = (dir: string) =>
@@ -727,26 +725,48 @@ export const catchUp = (dir: string) =>
     ) {
       return yield* refuse("the branch, index or trunk changed; inspect and retry");
     }
-    // Two-tree checkout protects local files. Install trunk's work *before* advancing HEAD.
-    if (!(yield* write("read-tree", "-m", "-u", staged, merged))) {
-      return yield* refuse("checkout failed; inspect git status for partially updated paths before retrying");
-    }
-    if ((yield* gitOut(["write-tree"])).out !== merged) {
-      return yield* refuse(`index changed during checkout; inspect git status (original tree: ${staged})`);
-    }
-    // HEAD, not the branch by name: after a switch meanwhile, that would move the
-    // branch and leave the index on the old commit.
-    if (!(yield* write("update-ref", "-m", `catch-up: fast-forward to ${ref}`, "HEAD", tip, head))) {
-      const stayed = (yield* gitOut(["rev-parse", "HEAD"])).out === head;
-      if (!stayed || !(yield* write("read-tree", "-m", "-u", merged, staged))) {
-        return yield* refuse(`check git status; original staged tree: ${staged}`);
+    const patch = `git diff --binary --no-ext-diff --no-textconv --default-prefix --no-color -U3 --ignore-submodules=none --submodule=short ${head} ${staged}`;
+    const recover = `check git status; original staged tree: ${staged}. Recover the patch with ${patch}`;
+    // Reserve HEAD before touching the index. Rolling back a checkout after losing
+    // the lock can undo trunk files a concurrent commit has already picked up.
+    const checkout = Effect.gen(function* () {
+      // Let read-tree finish on interruption: it writes the files before the index.
+      if (!(yield* Effect.uninterruptible(gitOk(["read-tree", "-m", "-u", staged, merged])))) {
+        return yield* refuse(`checkout failed; ${recover}`);
       }
-      return yield* refuse("could not fast-forward the branch; restored the original patch");
+      if ((yield* gitOut(["write-tree"])).out !== merged) {
+        return yield* refuse(`index changed during checkout; ${recover}`);
+      }
+    });
+    const moved = yield* updateHead(head, tip, `catch-up: fast-forward to ${ref}`, checkout).pipe(
+      Effect.catchTag("PlatformError", () => Effect.succeed(false)),
+    );
+    if (!moved) {
+      return yield* refuse(`could not fast-forward the branch; ${recover}`);
     }
-    yield* retrace;
-    const after = yield* changedLines(tip, yield* must("write-tree"));
+    const changedDesk = refuse(`HEAD or index changed after checkout; ${recover}`);
+    const current = (...args: ReadonlyArray<string>) => must(...args).pipe(Effect.catch(() => changedDesk));
+    const verify = (expected: string) =>
+      Effect.gen(function* () {
+        if ((yield* current("rev-parse", "HEAD")) !== tip || (yield* current("write-tree")) !== expected) {
+          return yield* changedDesk;
+        }
+      });
+    yield* verify(merged);
+    const traced = yield* retrace.pipe(Effect.catch((error) => refuse(`${error.message}; ${recover}`)));
+    const tree = traced ? yield* current("write-tree") : merged;
+    // Retracing can take minutes. Only its recordings may have changed.
+    const exceptReaders = ["--", ":(exclude)tests/readers/*.reads"];
+    if (
+      tree !== merged &&
+      !(yield* gitOk(["diff", "--quiet", "--ignore-submodules=none", merged, tree, ...exceptReaders]))
+    ) {
+      return yield* changedDesk;
+    }
+    const after = yield* changedLines(tip, tree);
     const changed = before === after ? "unchanged" : "changed";
     const now = (yield* gitOut(["symbolic-ref", "-q", "HEAD"])).out || "HEAD";
+    yield* verify(tree);
     const on = `${short(now)} on ${short(ref)} (${tip.slice(0, 12)})`;
     yield* Console.log(`catch-up: ${on}; added and removed lines: ${changed}`);
   });
