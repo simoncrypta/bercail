@@ -1,9 +1,12 @@
-import { Console, Effect } from "effect";
+import { Buffer } from "node:buffer";
+import { Console, Effect, FileSystem } from "effect";
 import { Argument, Command } from "effect/cli";
+import { childEnv, git, gitOut, heedSigint } from "../git.ts";
 import { compact, pretty } from "../json.ts";
+import { Proc } from "../platform/capabilities.ts";
 import type { PolicyJson } from "../policy.ts";
-import { POLICY_FILE, policyJson } from "../policy.ts";
-import { Failed, usage } from "./failed.ts";
+import { POLICY_FILE, policyCheckout, policyHash, policyJson, policyTrust, regularText } from "../policy.ts";
+import { ExitWith, Failed, usage } from "./failed.ts";
 
 const ruleLines = (rules: string) => {
   const text = rules.replace(/\n+$/, "");
@@ -118,4 +121,110 @@ const show = Command.make("show", { words: Argument.String("word").pipe(Argument
   }),
 );
 
-export const policyCommand = Command.make("policy").pipe(Command.withSubcommands([show]));
+// Trust records only a hash. Find the newest matching blob on this checkout's HEAD.
+const trustedBlob = (root: string, hash: string) =>
+  Effect.gen(function* () {
+    const history = yield* gitOut(["-C", root, "rev-list", "HEAD", "--", POLICY_FILE], { quiet: true });
+    for (const commit of history.out.split("\n").filter(Boolean)) {
+      const blob = yield* git(["-C", root, "cat-file", "blob", `${commit}:${POLICY_FILE}`], {
+        quiet: true,
+        stdoutEncoding: "latin1",
+      });
+      if (blob.exitCode === 0) {
+        const bytes = Buffer.from(blob.stdout, "latin1");
+        if (policyHash(bytes) === hash) {
+          return { commit, bytes };
+        }
+      }
+    }
+    return undefined;
+  });
+
+const refuse = (message: string) => Console.error(`bercail policy: ${message}`).pipe(Effect.andThen(new Failed()));
+
+// $(jq -r '... // empty')
+const field = (value: unknown) =>
+  value === undefined || value === null || value === false
+    ? ""
+    : typeof value === "string"
+      ? value.replaceAll("\0", "").replace(/\n+$/, "")
+      : pretty(value);
+
+const preview = Command.make("preview", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+  Effect.gen(function* () {
+    const checkout = yield* policyCheckout(words[0] || ".", "preview");
+    if ("error" in checkout) {
+      yield* Console.error(checkout.error);
+      return yield* new Failed();
+    }
+    const { root, main } = checkout;
+    if (/[\t\n]/.test(main + root)) {
+      return yield* refuse(`${root} is under a path with a tab or newline; nothing to show`);
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const file = `${root}/${POLICY_FILE}`;
+    const linked = Effect.gen(function* () {
+      return (yield* Effect.isSuccess(fs.readLink(`${root}/.bercail`))) || (yield* Effect.isSuccess(fs.readLink(file)));
+    });
+    if (yield* linked) {
+      return yield* refuse(`${file} is a link, so its text may be outside the checkout; nothing to show`);
+    }
+    const read = yield* regularText(file);
+    if (!read) {
+      return yield* refuse(`${file} does not exist; nothing to trust`);
+    }
+    if ("error" in read) {
+      // Preserve the old cat diagnostic, including quotes around paths with spaces.
+      const name = /[ !"$&'()*;<>?[\\\]`{|}]/.test(file) ? `'${file.replaceAll("'", String.raw`'\''`)}'` : file;
+      yield* Console.error(`cat: ${name}: ${read.error}`);
+      return yield* new Failed();
+    }
+    if (yield* linked) {
+      return yield* refuse(`${file} became a link; nothing to show`);
+    }
+    // The guard pins the first two lines. Diff the very bytes we hash, even if the file changes.
+    const hash = policyHash(read.bytes);
+    const { entry, code } = yield* policyTrust(main);
+    if (code !== undefined) {
+      return yield* new ExitWith({ code });
+    }
+    const last = field(entry?.sha256);
+    const at = field(entry?.trusted_at);
+    yield* Console.log(`sha256: ${hash}\nrepo:   ${main}\nfile:   ${file}`);
+    if (last === hash) {
+      return yield* Console.log(`It is trusted already, as this sha256 (${at}); trusting it again changes nothing.`);
+    }
+    let old = "/dev/null";
+    if (!last) {
+      yield* Console.log("No version of it was trusted before; the whole file:");
+    } else {
+      const blob = yield* trustedBlob(root, last);
+      if (blob) {
+        yield* Console.log(
+          `Its diff against the version last trusted (sha256 ${last}, ${at}, in commit ${blob.commit.slice(0, 12)}):`,
+        );
+        old = yield* fs.makeTempFileScoped();
+        yield* fs.writeFile(old, blob.bytes);
+      } else {
+        yield* Console.log(`The version last trusted (sha256 ${last}, ${at}) is in no commit on HEAD; the whole file:`);
+      }
+    }
+    // Never decode the diff or let a binary stub hide bytes from the guard.
+    const result = yield* (yield* Proc)
+      .run("diff", ["-a", "-u", "-L", "trusted", "-L", POLICY_FILE, old, "-"], {
+        env: yield* childEnv,
+        stdin: read.bytes,
+        inheritOutput: true,
+        keepOutputOnSignal: true,
+      })
+      .pipe(
+        Effect.flatMap(heedSigint),
+        Effect.orElseSucceed(() => ({ exitCode: 127 })),
+      );
+    if (result.exitCode > 1) {
+      return yield* refuse(`diff failed (exit ${result.exitCode}); nothing to show`);
+    }
+  }).pipe(Effect.scoped),
+);
+
+export const policyCommand = Command.make("policy").pipe(Command.withSubcommands([show, preview]));

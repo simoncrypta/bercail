@@ -1,5 +1,6 @@
 // Repo policy, local overrides, trust and the guard decisions they produce.
-import { writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext, vi } from "vite-plus/test";
 import { shellChild } from "./shell_child.ts";
@@ -388,6 +389,54 @@ it("preview shows the sha256, the repo, the file and the diff against the versio
   await check(`[[ "$out" == *"is in no commit on HEAD; the whole file:"*"+push = 'main'"* ]]`, "uncommitted: $out");
   await direct('policy trust "$REPO" >/dev/null');
   await check('[[ "$(policy preview "$REPO")" == *"It is trusted already, as this sha256"* ]]');
+});
+
+it("preview pins and diffs one worktree snapshot against the trusted bytes without jq", async (ctx) => {
+  const { direct, run, guards } = await fixture(ctx);
+  const [git, repo, wt, card] = (
+    await direct(String.raw`declare REPO WT; commit_policy
+    cd "$WT"
+    printf 'old\000\377\n' >.bercail/policy.toml
+    git commit -qam binary
+    policy trust "$WT" >/dev/null
+    printf 'new\000\376\n' >.bercail/policy.toml
+    printf -v _sc_out '%s\n%s\n%s\n%s' "$(command -v git)" "$REPO" "$WT" "$BATS_TEST_TMPDIR/card"`)
+  ).split("\n");
+  writeFileSync(join(guards, "jq"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+  writeFileSync(
+    join(guards, "git"),
+    `#!/bin/sh\nif [ "$3" = rev-list ]; then echo changed >.bercail/policy.toml; fi\nexec '${git}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  const result = await run('policy preview "$WT" --version >"$BATS_TEST_TMPDIR/card"');
+  expect(result).toEqual({ status: 0, output: "" });
+  const text = readFileSync(card!, "latin1");
+  const hash = createHash("sha256").update("new\0\xfe\n", "latin1").digest("hex");
+  expect(text.split("\n").slice(0, 3)).toEqual([
+    `sha256: ${hash}`,
+    `repo:   ${repo}`,
+    `file:   ${wt}/.bercail/policy.toml`,
+  ]);
+  expect(text).toContain("\n-old\0\xff\n+new\0\xfe\n");
+  expect(readFileSync(`${wt}/.bercail/policy.toml`, "utf8")).toBe("changed\n");
+});
+
+it("preview finds the trusted empty blob rather than the commit that deleted it", async (ctx) => {
+  const { direct, run } = await fixture(ctx);
+  const empty = await direct(String.raw`declare REPO WT; init_repo
+    cd "$REPO"
+    review_policy ''
+    git add .bercail/policy.toml
+    git commit -qm empty
+    policy trust >/dev/null
+    _sc_out=$(git rev-parse HEAD)
+    git rm -q .bercail/policy.toml
+    git commit -qm deleted
+    review_policy 'push = "branch"\n'`);
+  const preview = await run("policy preview");
+  expect(preview.status, preview.output).toBe(0);
+  expect(preview.output).toContain(`in commit ${empty.slice(0, 12)}):`);
+  expect(preview.output).toContain('\n+push = "branch"');
 });
 
 it("preview shows no text from a linked policy file or folder", async (ctx) => {

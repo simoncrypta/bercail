@@ -50,9 +50,9 @@ const presenter: CliOutput.Presenter = {
 };
 
 const parserArgs = (args: ReadonlyArray<string>) => {
-  // policy show parses its own options: even --version must not answer a policy read.
-  if (args[0] === "policy" && args[1] === "show") {
-    return ["policy", "show", "--", ...args.slice(2)];
+  // Even --version must not answer a policy read. Preview takes its first word literally.
+  if (args[0] === "policy" && (args[1] === "show" || args[1] === "preview")) {
+    return ["policy", args[1], "--", ...args.slice(2)];
   }
   // The guard takes one literal word after --reason, even "--version". Join
   // it only for Effect; desk answer checks the original argv from Stdio.

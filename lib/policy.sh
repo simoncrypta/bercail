@@ -184,74 +184,6 @@ policy_trust_hash() {
     '.[$m] = {file: $f, sha256: $h, trusted_at: $at}' "$trust" >"$tmp" && mv "$tmp" "$trust"
 }
 
-# The newest commit on ROOT's HEAD whose policy file has sha256 HASH: where the
-# version last trusted is, since the trust records only its hash.
-_policy_commit_of() {
-  local root="$1" hash="$2" commit
-  while IFS= read -r commit; do
-    [[ "$(git -C "$root" cat-file blob "$commit:$POLICY_FILE" 2>/dev/null | _policy_hash)" != "$hash" ]] || {
-      printf '%s\n' "$commit"
-      return 0
-    }
-  done < <(git -C "$root" rev-list HEAD -- "$POLICY_FILE" 2>/dev/null)
-  return 1
-}
-
-# Whether ROOT's policy file or its folder is a link, whose text may be outside the checkout.
-_policy_linked() {
-  [[ -L "$1/.bercail" || -L "$1/$POLICY_FILE" ]]
-}
-
-# bercail policy preview [repo]: what bercail policy trust would trust there, for a
-# guard card to show. Its first line is the sha256, its second the main checkout
-# the trust is kept under; then the file and its diff against the version last
-# trusted (the whole file when there is none, or no commit holds it). All of it is
-# read from one copy of the file, so an edit meanwhile cannot show one version's
-# text beside another's hash. It refuses a linked file or folder, before and after
-# the copy. It writes nothing, and is its own verb so that an older bercail, whose
-# trust ignores extra words, refuses it.
-_policy_preview() {
-  local dir="${1:-.}" root main file snap hash trust last="" at="" commit="" old=/dev/null rc=0
-  root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || { _policy_err "$dir is not a git checkout"; return 1; }
-  root="$(_git_backend_realpath "$root")"
-  main="$(git_backend_main "$root")" || main="$root"
-  file="$root/$POLICY_FILE"
-  # The header is one path a line, read back by the guard.
-  [[ "$main$root" != *[$'\t\n']* ]] || { _policy_err "$root is under a path with a tab or newline; nothing to show"; return 1; }
-  ! _policy_linked "$root" || { _policy_err "$file is a link, so its text may be outside the checkout; nothing to show"; return 1; }
-  [[ -f "$file" ]] || { _policy_err "$file does not exist; nothing to trust"; return 1; }
-  snap="$(mktemp)"
-  cat "$file" >"$snap"
-  ! _policy_linked "$root" || { rm -f "$snap"; _policy_err "$file became a link; nothing to show"; return 1; }
-  hash="$(_policy_hash "$snap")"
-  trust="$(policy_trust_file)"
-  if [[ -f "$trust" ]]; then
-    last="$(jq -r --arg m "$main" '.[$m].sha256 // empty' "$trust" 2>/dev/null)"
-    at="$(jq -r --arg m "$main" '.[$m].trusted_at // empty' "$trust" 2>/dev/null)"
-  fi
-  printf 'sha256: %s\nrepo:   %s\nfile:   %s\n' "$hash" "$main" "$file"
-  if [[ "$last" == "$hash" ]]; then
-    printf 'It is trusted already, as this sha256 (%s); trusting it again changes nothing.\n' "$at"
-    rm -f "$snap"
-    return 0
-  fi
-  if [[ -z "$last" ]]; then
-    printf 'No version of it was trusted before; the whole file:\n'
-  elif commit="$(_policy_commit_of "$root" "$last")"; then
-    printf 'Its diff against the version last trusted (sha256 %s, %s, in commit %s):\n' "$last" "$at" "${commit:0:12}"
-    old="$(mktemp)"
-    git -C "$root" cat-file blob "$commit:$POLICY_FILE" >"$old"
-  else
-    printf 'The version last trusted (sha256 %s, %s) is in no commit on HEAD; the whole file:\n' "$last" "$at"
-  fi
-  # As text even when it is not, so a card's check sees every byte, never a "Binary
-  # files differ" in their place. 1 means they differ; more is trouble, which must not make a card.
-  diff -a -u -L "trusted" -L "$POLICY_FILE" "$old" "$snap" || rc=$?
-  rm -f "$snap"
-  [[ "$old" == /dev/null ]] || rm -f "$old"
-  ((rc <= 1)) || { _policy_err "diff failed (exit $rc); nothing to show"; return 1; }
-}
-
 # Trust DIR's policy file; with EXPECT and MAIN, only while its sha256 and the main
 # checkout its trust is kept under are still those.
 _policy_trust_apply() {
@@ -307,12 +239,11 @@ cmd_policy() {
   shift || true
   case "$sub" in
     # Keep dispatch with the libs: an update can replace them before the launcher.
-    show) run_compiled policy show "$@" ;;
+    show | preview) run_compiled policy "$sub" "$@" ;;
     init)
       # shellcheck source=lib/policy-init.sh
       source "$(dirname "${BASH_SOURCE[0]}")/policy-init.sh"
       _policy_init "$@" ;;
-    preview) _policy_preview "$@" ;;
     trust) _policy_trust "$@" ;;
     trust-pinned) _policy_trust_pinned "$@" ;;
     untrust) _policy_untrust "$@" ;;
