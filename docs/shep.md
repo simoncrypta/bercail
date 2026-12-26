@@ -501,6 +501,8 @@ It prints `{address, name, cwd, issue, issue_title}`. The worker is one hc termi
 
 On its final `agent_settled`, the worker writes a [desk event](#desk-events) saying `Background Shep <address> finished.` (`agent.role` `shep-bg`) to Shep's inbox. The event id is `shep-bg-<Pi session id>`, also the file name before `.json`. A repeat settle reuses that id; another run on the same job gets a new one. If a wait was cancelled, the worker first gets its turn to report. The event survives even if the terminal is gone before the follower restarts.
 
+When a turn ends so Pi can reload a changed guard, the worker saves its finish for the end of the wait. If the guard can't load, Pi exits, or the new guard hasn't resumed the worker within a minute, the worker reports an interruption instead. It stops a late restart before the wait can resume.
+
 Its labels are `bercail.role=agent`, `bercail.shep=bg`, `bercail.issue` and `bercail.issue_title`. It starts with `--no-notify`, `--outlive-parent` and `--rm`; `hc kill <name>` ends it once reported. Its first prompt only names the issue. A step that needs a person comes back in its report with its target, blocker and next action, never as an unwatched prompt, and a finished wait does not complete what it waited for. Shep ends a finished worker; a blocked one stays until its step is settled. The worker never runs the follow-up: a trail merge, for instance, stays in Shep's session after your yes or a standing rule, where the guard hands it to a [guard card](#guard-asks).
 
 ## Guard asks

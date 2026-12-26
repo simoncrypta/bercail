@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -47,9 +48,15 @@ function start() {
     appendEntry: (type: string, data: unknown) => entries.push([type, data]),
     sendUserMessage: (text: string) => sent.push(text),
   } as any);
-  const settle = (aborted: boolean, session = "run-1") =>
-    handlers.agent_settled({ aborted }, { sessionManager: { getSessionId: () => session } });
-  return { handlers, tools, entries, sent, settle };
+  const abort = vi.fn();
+  const context = (session = "run-1") => ({ abort, sessionManager: { getSessionId: () => session } });
+  const settle = (aborted: boolean, session?: string) => handlers.agent_settled({ aborted }, context(session));
+  const resume = (session?: string) =>
+    handlers.before_agent_start?.(
+      { messageType: "custom", message: { customType: "bercail-guard" } },
+      context(session),
+    );
+  return { handlers, tools, entries, sent, settle, resume, abort };
 }
 
 // `entire trail show --json` for change lesentiel/31: its head, whether it is
@@ -295,6 +302,69 @@ test("a finish is private and unique to the worker session, even when the issue 
     desk: { issue: "bc-1", issue_title: "Wait for CI", stage: null, result: null },
     text: "bc-1: Wait for CI. Background Shep t20 finished.",
   });
+});
+
+// Pi emits tool_execution_end even for a blocked call, without an execution time.
+function guardChange(name = "staleGuard") {
+  vi.useFakeTimers();
+  const worker = start();
+  const guard = readFileSync(new URL("../bstack/pi/extensions/guard.ts", import.meta.url), "utf8");
+  const text = new RegExp(`^const ${name} =\\n  "(.*)";$`, "m").exec(guard)?.[1];
+  if (!text) throw new Error(`No refusal for ${name}`);
+  worker.handlers.tool_execution_end?.({ isError: true, result: { content: [{ type: "text", text }] } });
+  return worker;
+}
+
+test("a guard change holds the finish through reload and a long wait, then delivers it once", () => {
+  const inbox = join(dir, "inbox");
+  const name = "shep-bg-run-1.json";
+  const worker = guardChange();
+  worker.settle(false);
+  expect(worker.sent).toEqual([]);
+  expect(readdirSync(inbox)).toEqual([]);
+  // Reload replaces the extension but keeps the process and session.
+  const fresh = start();
+  fresh.resume();
+  expect(fresh.abort).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(3600000);
+  expect(readdirSync(inbox)).toEqual([]);
+  fresh.settle(false);
+  expect(readdirSync(inbox)).toEqual([name]);
+  expect(JSON.parse(readFileSync(join(inbox, name), "utf8")).text).toBe(
+    "bc-1: Wait for CI. Background Shep t20 finished.",
+  );
+  mkdirSync(join(dir, "delivered"));
+  renameSync(join(inbox, name), join(dir, "delivered", name));
+  fresh.settle(false);
+  expect(readdirSync(inbox)).toEqual([]);
+});
+
+test("when the guard never restarts the worker, Shep hears once that it was interrupted", () => {
+  const worker = guardChange();
+  worker.settle(false, "timeout");
+  vi.advanceTimersByTime(59999);
+  expect(readdirSync(join(dir, "inbox"))).toEqual([]);
+  vi.advanceTimersByTime(1);
+  const file = join(dir, "inbox/shep-bg-timeout.json");
+  const notice = readFileSync(file, "utf8");
+  expect(JSON.parse(notice)).toMatchObject({
+    kind: "finished",
+    text: expect.stringMatching(/Background Shep t20 .*interrupted.*guard/),
+  });
+  const late = start();
+  late.resume("timeout");
+  expect(late.abort).toHaveBeenCalledOnce();
+  late.settle(true, "timeout");
+  expect(readFileSync(file, "utf8")).toBe(notice);
+  expect(worker.sent).toEqual([]);
+});
+
+test.each(["guardGone", "guardBroken"])("%s stops without reloading and reports interruption immediately", (name) => {
+  const worker = guardChange(name);
+  worker.settle(false, name);
+  const file = join(dir, `inbox/shep-bg-${name}.json`);
+  expect(JSON.parse(readFileSync(file, "utf8")).text).toMatch(/interrupted.*guard/);
+  expect(worker.sent).toEqual([]);
 });
 
 // bercail-uomd: a stop key mid-wait cancels every wait and ends the run; the

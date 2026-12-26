@@ -1,1 +1,1 @@
-package.json shep/pi/background.ts tests/setup.ts tests/shep_background.test.ts tsconfig.json vite.config.ts
+bstack/pi/extensions/guard.ts lib/slots.sh package.json shep/pi/background.ts skills/handoff/scripts/toml.sh tests/setup.ts tests/shep_background.test.ts tsconfig.json vite.config.ts

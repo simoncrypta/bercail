@@ -66,6 +66,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 the last receipt, the routine loop and live background Sheps.
                 Each ISSUE or ID below is a beads id, or trail:N in an Entire repo (bercail job).
                 bg --issue ID [--cwd DIR] (waits and reports its finish directly to Shep's inbox;
+                  reports interruption if the guard can't load or takes over a minute to resume;
                   bash under the guard, no commit, push or edit) |
                 task dispatch [--wait-ready] [--dry-run] (JSON stdin; a first visible desk, or a follow-up into the original desk's session,
                   shown at its next turn even while it works, including on another branch of its checkout;

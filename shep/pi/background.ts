@@ -11,6 +11,10 @@ import { Type } from "typebox";
 // Between two reads of a trail's gates or a CI run's status.
 const POLL_MS = 30000;
 
+// The same refusal and grace period as the desk follower (src/notify).
+const GUARD_RELOADS = "bercail's guard changed on disk after this Pi loaded it (";
+const RELOAD_WAIT = 60000;
+
 type Gate = { gate_key?: string; blocking?: boolean; status?: string; outcome?: string | null };
 type Change = {
   repository?: string;
@@ -169,7 +173,7 @@ export default function (pi: ExtensionAPI) {
   });
   // The terminal can disappear while the follower is down. One Pi session
   // owns one finish, even if the issue or the terminal address is used again.
-  const finish = (session: string) => {
+  const finish = (session: string, outcome = "finished") => {
     const {
       BERCAIL_SHEP_STATE: state,
       HC_TERMINAL_ID: address,
@@ -192,24 +196,71 @@ export default function (pi: ExtensionAPI) {
       agent: { address, app: "pi", status: "done", previous_status: "working", title: null, role: "shep-bg" },
       space: { id: null, name: null, repo: basename(main), checkout_path: cwd, linked: main !== cwd },
       desk: { branch: null, issue, issue_title: title, stage: null, harness: "pi", result: null },
-      text: `${job}${job.endsWith("…") ? "" : "."} Background Shep ${address} finished.`,
+      text: `${job}${job.endsWith("…") ? "" : "."} Background Shep ${address} ${outcome}.`,
     };
     mkdirSync(inbox, { recursive: true, mode: 0o700 });
     const tmp = join(inbox, `.${name}.${process.pid}.tmp`);
     writeFileSync(tmp, `${JSON.stringify(event)}\n`, { mode: 0o600, flush: true });
     renameSync(tmp, join(inbox, name));
   };
+  // Pi skips tool_result for a refusal. An executed tool (even one printing
+  // the refusal) has a duration; the guard's block doesn't.
+  let refusal: "reload" | "unavailable" | undefined;
+  pi.on("tool_execution_end", (event) => {
+    if (!event.isError || event.durationMs !== undefined) return;
+    const reason = event.result.content[0]?.text;
+    if (typeof reason !== "string") return;
+    if (reason.startsWith(GUARD_RELOADS)) refusal = "reload";
+    else if (/^bercail's guard (cannot read its own file|changed on disk)/.test(reason)) refusal = "unavailable";
+  });
+
+  // Reload replaces this extension, not the process. Only the new guard's
+  // continuation cancels the fallback: a reload can fail or even exit Pi.
+  const reloads = globalThis as Record<symbol, (() => void) | "interrupted" | undefined>;
+  const key = (session: string) => Symbol.for(`bercail.shep-bg.reload.${session}`);
+  const hold = (session: string) => {
+    const clear = () => {
+      clearTimeout(timer);
+      process.off("exit", interrupted);
+      delete reloads[key(session)];
+    };
+    const interrupted = () => {
+      clear();
+      reloads[key(session)] = "interrupted";
+      finish(session, "was interrupted waiting for the guard to reload");
+    };
+    const timer = setTimeout(interrupted, RELOAD_WAIT).unref();
+    process.once("exit", interrupted);
+    reloads[key(session)] = clear;
+  };
+  pi.on("before_agent_start", (event, ctx) => {
+    if (event.messageType !== "custom" || event.message.customType !== "bercail-guard") return;
+    const reload = reloads[key(ctx.sessionManager.getSessionId())];
+    // Pi can compact before this hook. A turn that missed the deadline must
+    // not resume a wait whose only finish has already gone to Shep.
+    if (reload === "interrupted") ctx.abort();
+    else reload?.();
+  });
+
   // A stop key mid-wait cancels every wait. Ask once for the report before
   // sending the finish; a second stop ends it.
   let asked = false;
   pi.on("agent_settled", (event, ctx) => {
     asked = event.aborted && cancelled && !asked;
     cancelled = false;
-    if (asked)
+    const session = ctx.sessionManager.getSessionId();
+    const guard = refusal;
+    refusal = undefined;
+    if (asked) {
       pi.sendUserMessage(
         "Your run was stopped before it finished, so its waits were cancelled. Do not wait again. Write your report on the issue now: what you saw, what was cancelled with its exact targets, and the next action for Shep. Then stop.",
       );
-    else finish(ctx.sessionManager.getSessionId());
+      return;
+    }
+    if (reloads[key(session)]) return;
+    if (guard === "reload" && !event.aborted) hold(session);
+    else if (guard === "unavailable") finish(session, "was interrupted because the guard could not load");
+    else finish(session);
   });
   pi.on("session_start", () => {
     if (!issue) throw new Error("BERCAIL_ISSUE is unset; start the background Shep with bercail shep bg --issue ID");
