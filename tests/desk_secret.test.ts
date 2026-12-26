@@ -1,6 +1,6 @@
 // Policy, doctor and the desk's op shim use a dummy token. Keep captures and
 // comparisons in Bash: even a failed assertion must not print the token.
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, type TestContext, vi } from "vite-plus/test";
 import { DOCTOR, shellChild } from "./shell_child.ts";
@@ -8,7 +8,8 @@ import { DOCTOR, shellChild } from "./shell_child.ts";
 vi.setConfig({ testTimeout: 300_000 });
 
 async function fixture(ctx: TestContext) {
-  const { dir, env, need, source } = shellChild();
+  const { dir, bin, env, need, source } = shellChild();
+  writeFileSync(join(bin, "node"), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$@"\n`);
   need(ctx, "git", "jq");
   env.BATS_TEST_TMPDIR = dir;
   delete env.OP_SERVICE_ACCOUNT_TOKEN;
@@ -87,12 +88,26 @@ it("policy show --json names the desk secret of a repo, and of its linked worktr
   expect(await predicate('[[ "$(secret_json "$BATS_TEST_TMPDIR/work/other")" == null ]]')).toBe(true);
 });
 
-it("a desk secret whose mode stat cannot read is refused, not taken for 0600", async (ctx) => {
+it("the Bash policy reader refuses a desk secret when stat cannot read its mode", async (ctx) => {
   const { direct, predicate } = await fixture(ctx);
-  await direct(String.raw`mkdir -p "$BIN"
+  await direct(String.raw`source "$ROOT/lib/policy.sh"
     printf '#!/bin/sh\nexit 1\n' >"$BIN/stat"
     chmod +x "$BIN/stat"`);
-  expect(await predicate('[[ "$(problem)" == "$SECRET is readable by others; chmod 600 it" ]]')).toBe(true);
+  expect(
+    await predicate(
+      `[[ "$(policy_json "$REPO" | jq -r .desk_secret.problem)" == "$SECRET is readable by others; chmod 600 it" ]]`,
+    ),
+  ).toBe(true);
+});
+
+it.skipIf(process.getuid?.() === 0)("compiled policy show refuses a desk secret it cannot stat", async (ctx) => {
+  const { direct, predicate } = await fixture(ctx);
+  await direct('chmod 000 "$SECRETS"');
+  const refused = await predicate(
+    `[[ "$(node "$ROOT/src/main.ts" policy show --json "$REPO" | jq -r .desk_secret.problem)" == "$SECRET does not exist" ]]`,
+  );
+  await direct('chmod 700 "$SECRETS"');
+  expect(refused).toBe(true);
 });
 
 it("a desk secret that is loose, empty, a link, in an open folder or in a repo is refused", async (ctx) => {

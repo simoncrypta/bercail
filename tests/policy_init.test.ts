@@ -8,6 +8,7 @@ vi.setConfig({ testTimeout: 300_000 });
 
 async function fixture() {
   const { dir, bin, env, source } = shellChild();
+  writeFileSync(join(bin, "node"), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$@"\n`);
   env.BATS_TEST_TMPDIR = dir;
   env.GIT_ALLOW_PROTOCOL = "file";
   for (const tool of ["mise", "wget"]) {

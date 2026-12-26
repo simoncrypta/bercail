@@ -11,6 +11,7 @@ import { install } from "./commands/install.ts";
 import { jobCommand } from "./commands/job.ts";
 import { landCommand } from "./commands/land.ts";
 import { notifyCommand } from "./commands/notify.ts";
+import { policyCommand } from "./commands/policy.ts";
 import { reviewPrCommand } from "./commands/reviewPr.ts";
 import { rootCommand } from "./commands/root.ts";
 import { routineCommand } from "./commands/routine.ts";
@@ -38,6 +39,7 @@ export const bercail = Command.make("bercail").pipe(
     jobCommand,
     landCommand,
     notifyCommand,
+    policyCommand,
     reviewPrCommand,
     rootCommand,
     routineCommand,

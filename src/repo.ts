@@ -6,7 +6,7 @@ import { Console, Effect, FileSystem, Option } from "effect";
 import { Paths, Proc, Which } from "./platform/capabilities.ts";
 import { boundMs, variable } from "./platform/env.ts";
 import { records as tomlRecords } from "./platform/toml.ts";
-import { childEnv, gitOk, gitOut } from "./git.ts";
+import { childEnv, git, gitOk, gitOut } from "./git.ts";
 import { isJsonObject, jsonOf } from "./json.ts";
 
 // ~/ at the start of PATH is HOME, as bash expands it in config.toml's keys.
@@ -39,13 +39,18 @@ export const configFile = Effect.gen(function* () {
   return (yield* variable("BERCAIL_CONFIG")) ?? `${xdg}/bercail/config.toml`;
 });
 
-// git_backend_main: the first worktree git lists, made physical, or none when
-// it is no folder. Config keys use this path.
-export const mainCheckout = (root: string) =>
+// Show checks the whole name, even bytes after a newline. Keep Bash's first-line
+// lookup for the trust key until the writers and readers can move together.
+export const mainCheckoutPaths = (root: string, nul: boolean) =>
   Effect.gen(function* () {
-    const listed = yield* gitOut(["-C", root, "worktree", "list", "--porcelain"], { quiet: true });
-    const line = listed.out.split("\n").find((l) => l.startsWith("worktree "));
-    const path = line?.slice("worktree ".length) ?? "";
+    const args = ["-C", root, "worktree", "list", "--porcelain"];
+    const listed = yield* git(nul ? [...args, "-z"] : args, { quiet: true });
+    if (nul && (listed.exitCode !== 0 || !listed.stdout.includes("\0"))) {
+      return { listed: "", main: undefined };
+    }
+    const field = listed.stdout.split(nul ? "\0" : "\n").find((l) => l.startsWith("worktree "));
+    const name = field?.slice("worktree ".length) ?? "";
+    const path = name.split("\n", 1)[0] ?? "";
     const fs = yield* FileSystem.FileSystem;
     const folder =
       path !== "" &&
@@ -53,8 +58,13 @@ export const mainCheckout = (root: string) =>
         Effect.map((info) => info.type === "Directory"),
         Effect.orElseSucceed(() => false),
       ));
-    return folder ? yield* fs.realPath(path).pipe(Effect.orElseSucceed(() => undefined)) : undefined;
+    const main = folder ? yield* fs.realPath(path).pipe(Effect.orElseSucceed(() => undefined)) : undefined;
+    return { listed: name, main };
   });
+
+// git_backend_main: the first worktree git lists, made physical, or none when
+// it is no folder. Config keys use this path.
+export const mainCheckout = (root: string) => mainCheckoutPaths(root, false).pipe(Effect.map(({ main }) => main));
 
 // git_backend_trunk: origin/HEAD, else init.defaultBranch when it is a branch, master, main.
 export const trunk = (root: string) =>
