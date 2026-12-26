@@ -1,7 +1,9 @@
+import { once } from "node:events";
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { expect, it, type TestContext } from "vite-plus/test";
+import { dirname, join } from "node:path";
+import { expect, it, type TestContext, vi } from "vite-plus/test";
 import { cli, read, shep } from "./shep.ts";
+import { ROOT } from "./shell.ts";
 
 it("question commands use Shep's scratch state and never infer an answer", (ctx) => {
   const { state, command, checked } = shep(ctx);
@@ -103,6 +105,60 @@ it("[shep] decision_timeout sets a reversible question's deadline, in the helper
   });
   timeout("45");
   expect(launch("run").lines).toContain("pi timeout=45");
+});
+
+function savedBranch(ctx: TestContext) {
+  const shell = cards(ctx);
+  const { state, create } = shell;
+  expect(create("r1").status).toBe(0);
+  const dir = join(state, "discuss");
+  mkdirSync(dir, { recursive: true });
+  const session = join(dir, "saved branch.jsonl");
+  writeFileSync(session, "");
+  writeFileSync(join(dir, "Q1-1.json"), JSON.stringify({ session, cwd: join(dir, "gone") }));
+  return shell;
+}
+
+for (const [signal, phase] of [
+  ["SIGTERM", "during catalog lookup"],
+  ["SIGHUP", "during Pi"],
+  ["SIGTERM", "during Pi"],
+  ["SIGTERM", "at Enter"],
+] as const) {
+  it(`Discuss exits on ${signal} ${phase}`, async (ctx) => {
+    const { pi, start, stub, log } = savedBranch(ctx);
+    const stuck = `trap '' HUP TERM; echo "$1" > "$LOG"; exec sleep 30`;
+    if (phase === "during catalog lookup") stub("pi", stuck);
+    else pi(phase === "at Enter" ? "exit 17" : stuck);
+    const child = start([...cli, "discuss", "Q1@1"], "pipe");
+    const deadline = { signal: AbortSignal.timeout(15_000) };
+    if (phase === "at Enter") {
+      const [prompt] = await once(child.stdout!, "data", deadline);
+      expect(String(prompt)).toContain("Press Enter to close.");
+    } else {
+      const arg = phase === "during Pi" ? "--model" : "--offline";
+      await vi.waitFor(() => expect(read(log).trim()).toBe(arg), { timeout: 15_000 });
+    }
+    const ended = once(child, "exit", deadline);
+    child.kill(signal);
+    expect(await ended).toEqual([null, signal]);
+    child.stdin!.end();
+  });
+}
+
+it("compiled Discuss keeps the deployed GPT-only pin, gives Pi stdin and shows its exit before closing", (ctx) => {
+  const { home, config, lead, run, pi } = savedBranch(ctx);
+  writeFileSync(config, '[shep]\nmodel = "fake/other"\n');
+  writeFileSync(join(dirname(lead), "models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra#high\n");
+  pi('read -r line; echo "$PWD $1 $2 $line"; exit 17');
+  const result = run(["node", join(ROOT, "src/main.ts"), "shep", "context", "--", "discuss", "Q1@1"], {
+    env: { BERCAIL_ROOT: ROOT, BERCAIL_SELF: cli[0] },
+    input: "hello\n\n",
+  });
+  expect(result).toEqual({
+    status: 0,
+    output: `${home} --model openai/gpt-6.3-astra:high hello\n\nShep (pi) exited with code 17. Press Enter to close.\n`,
+  });
 });
 
 it("Discuss runs a read-only Pi on a branch of Shep's session at the question, and reopens on it", (ctx) => {

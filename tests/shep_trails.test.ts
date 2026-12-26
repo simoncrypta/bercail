@@ -85,6 +85,17 @@ function trailFixture(ctx: TestContext, shell = shepContext(ctx)) {
   return { ...shell, kvm, fix, file, list, seven, reset, queue, unknown };
 }
 
+it("shep brief distinguishes a failed trail read from a missing trail", (ctx) => {
+  const { kvm, stub, fail } = trailFixture(ctx);
+  const brief = () => fail("brief", "trail:7", "--repo", kvm);
+  stub("entire", "echo offline >&2; exit 1");
+  const offline = brief();
+  expect(offline).toContain("offline");
+  expect(offline).not.toContain("Entire has no trail:7");
+  stub("entire", "echo 'project trail #7 not found' >&2; exit 1");
+  expect(brief()).toContain(`Entire has no trail:7 for ${kvm}`);
+});
+
 it("shep queue and board: an Entire repo's trail changes in review, with their open findings, gates and trail links", (ctx) => {
   const { kvm, fix, queue, ok, log } = trailFixture(ctx);
   expect(ok("queue", "--repo", kvm)).toBe(`Review queue: 0 lines in 2 changes

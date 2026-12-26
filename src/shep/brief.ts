@@ -2,10 +2,9 @@
 import { Buffer } from "node:buffer";
 import { Console, Effect, Predicate, Schema } from "effect";
 import { bdProblem } from "../bd.ts";
-import { ExitWith, failAs } from "../commands/failed.ts";
+import { ExitWith } from "../commands/failed.ts";
 import { changeLine, descChange, policyAt } from "../describe.ts";
 import { gitOk, gitOut } from "../git.ts";
-import { job } from "../jobs/show.ts";
 import { isTrail } from "../jobs/trails.ts";
 import { compact, isJsonObject, jsonOf, nullable } from "../json.ts";
 import { Env, Paths, Proc } from "../platform/capabilities.ts";
@@ -26,6 +25,7 @@ import {
   quiet,
   self,
   short,
+  trailJob,
   validId,
   who,
 } from "./context.ts";
@@ -142,11 +142,7 @@ const readJob = ({ id, main, found, desk }: Located) =>
   Effect.gen(function* () {
     if (isTrail(id)) {
       const more = `bercail job show ${id} --repo ${main}`;
-      const issue = yield* job(main, id).pipe(
-        failAs("bercail job"),
-        Effect.timeout(20_000),
-        Effect.catch(() => problem(`Entire has no ${id} for ${main} (${more}); pass its checkout with --repo`)),
-      );
+      const issue = yield* trailJob(main, id, main, "pass its checkout with --repo");
       return {
         issue,
         more,

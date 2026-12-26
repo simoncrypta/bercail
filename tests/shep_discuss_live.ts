@@ -1,5 +1,5 @@
 // Discuss, live: the installed Pi on a branch of a scratch Shep session, run with the
-// argv `bercail shep discuss` builds (shep_discuss_argv) and a fake model. The model
+// argv `bercail shep discuss` builds and a fake model. The model
 // gets only the read-only tools and the conversation up to the question; its bash
 // call (hc send) is refused and runs nothing; Shep's session is only read.
 // With --argv-only, as CI runs it with no Pi, it stops once the argv loads the lead's guard.
@@ -109,18 +109,20 @@ try {
     },
   }));
 
-  // The branch, and the argv bercail shep discuss runs on it.
-  const libs = ["common", "bstack", "shep"].map((l) => `source '${ROOT}/lib/${l}.sh'`).join("; ");
-  const built = spawnSync(
-    "bash",
-    [
-      "-c",
-      `${libs}; lead="$(_shep_lead)" || exit 1; out="$(shep_question discuss Q1@1)" || exit 1; shep_discuss_argv Q1@1 "$(jq -r .session <<<"$out")" "$lead"; printf '%s\\0' "\${SHEP_DISCUSS_ARGV[@]}"`,
-    ],
-    { env, encoding: "utf8" },
+  // Capture the actual launch before giving the same arguments and environment to Pi.
+  writeFileSync(
+    join(bin, "pi"),
+    `#!/usr/bin/env node
+console.log(JSON.stringify({argv: process.argv.slice(2), env: process.env, cwd: process.cwd()}));
+`,
+    { mode: 0o755 },
   );
-  if (built.status !== 0) fail(`argv: ${built.stderr}`);
-  const argv = built.stdout.split("\0").slice(0, -1);
+  const built = spawnSync(join(ROOT, "bin/bercail"), ["shep", "discuss", "Q1@1"], { env, encoding: "utf8" });
+  if (built.status !== 0 || !built.stdout) fail(`argv: ${built.stderr}`);
+  const launch = JSON.parse(built.stdout);
+  const argv: string[] = launch.argv;
+  eq(launch.env.BERCAIL_ROLE, "discuss", "Discuss role");
+  eq(launch.cwd, join(state, "workspace"), "Discuss workspace");
   eq(argv[argv.indexOf("--model") + 1], "fake-discuss/model", "Discuss model");
   if (argv[argv.indexOf(join(ROOT, "bstack/pi/extensions/guard.ts")) - 1] !== "-e")
     fail(`the argv does not load the guard: ${argv.join(" ")}`);
@@ -130,9 +132,9 @@ try {
     process.exit(0);
   }
   const branch = argv[argv.indexOf("--session") + 1]!;
-  const run = spawnSync(argv[0]!, [...argv.slice(1), "-p", "Why A?"], {
-    env,
-    cwd: join(state, "workspace"),
+  const run = spawnSync(PI, [...argv, "-p", "Why A?"], {
+    env: launch.env,
+    cwd: launch.cwd,
     encoding: "utf8",
     timeout: 60000,
   });

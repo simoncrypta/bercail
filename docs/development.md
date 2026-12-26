@@ -107,7 +107,7 @@ bercail is moving from bash to one TypeScript program on [Effect](https://effect
 
 The compiled Shep board runs two of its inputs in a separate process so it can time them out, and starts each through `bin/bercail`. `stale-code` lists the live Pis that [may run stale code](shep.md#stale-code) as JSON; `bercail update` ends with its `--report`. `board-routines` runs the compiled routine reader.
 
-`shep bg` calls back into Bash for `lead`, the path to the lead's `lead.json`. Bash checks its guard first, as it does for `shep run` and `shep discuss`.
+`shep bg` and `shep discuss` call back into Bash for `lead`, the path to the lead's `lead.json`. Bash checks its guard first, as it does for `shep run`. Discuss uses Shep's model and runs Pi in the foreground on the question's branch.
 
 `bercail catch-up` (`src/catchUp.ts`) runs compiled. `checkHistory` replays the patch from every older checkout in the two reflogs. Where one conflicts, it asks whether the patch only goes on with what the commit at HEAD did, then which trunk line, file, version or mode a described patch undoes. The checkout comes before the branch moves, so a run killed in between leaves trunk's work staged beside the patch on the old commit, never missing from the index.
 

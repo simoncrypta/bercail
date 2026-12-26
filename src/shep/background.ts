@@ -1,22 +1,30 @@
 // bercail shep bg: a background Shep, for one job that waits and reports.
 import { createHash } from "node:crypto";
 import { basename, isAbsolute } from "node:path";
-import { Console, Effect, FileSystem, Option, Schema } from "effect";
+import { Console, Effect, FileSystem, Option } from "effect";
 import { ExitWith } from "../commands/failed.ts";
-import { readJson, readText } from "../files.ts";
 import { hc, hcQuiet } from "../herdr.ts";
-import { job } from "../jobs/show.ts";
 import { isTrail, mainOf as jobMain } from "../jobs/trails.ts";
 import { at, jsonOf } from "../json.ts";
-import { Paths, Proc, Which } from "../platform/capabilities.ts";
+import { Paths, Which } from "../platform/capabilities.ts";
 import { physical } from "../repo.ts";
-import { badUsage, bdIssue, cut, directory, flat, mainOf, problem, self, stateDir, validId } from "./context.ts";
+import {
+  badUsage,
+  bdIssue,
+  cut,
+  directory,
+  flat,
+  leadProfile,
+  mainOf,
+  problem,
+  stateDir,
+  trailJob,
+  validId,
+} from "./context.ts";
 
 const USAGE = "usage: bercail shep bg --issue ID [--cwd DIR]";
 // Past this, a label title is cut and ends in "…", as handoff-spawn's are.
 const TITLE_MAX = 60;
-// Seconds Entire has to give a trail.
-const JOB_WAIT = 20;
 const ELSEWHERE = "run it from the job's repo or pass --cwd";
 
 const options = (args: ReadonlyArray<string>) =>
@@ -40,16 +48,6 @@ const options = (args: ReadonlyArray<string>) =>
     return issue ? { issue, cwd } : yield* badUsage(USAGE);
   });
 
-// Entire may start helpers: at the deadline or on Ctrl-C they all end, KILL a
-// second after TERM.
-const bounded = Effect.updateService(Proc, (proc) =>
-  Proc.of({
-    ...proc,
-    run: (command, args, options) =>
-      proc.run(command, args, { ...options, killGroup: true, killAfter: 1000, boundChild: true }),
-  }),
-);
-
 // The main checkout as `bercail job` finds it: from DIR alone, whatever GIT_DIR names.
 const trailMain = (dir: string) =>
   jobMain(dir).pipe(
@@ -64,28 +62,14 @@ const trailMain = (dir: string) =>
 const titleOf = (cwd: string, main: string, issue: string) =>
   Effect.gen(function* () {
     const trail = isTrail(issue);
-    const unknown = problem(
-      trail
-        ? `Entire has no ${issue} for ${cwd} (bercail job show ${issue} --repo ${cwd}); ${ELSEWHERE}`
-        : `bd does not know ${issue} in ${cwd}; ${ELSEWHERE}`,
-    );
     const read = trail
-      ? job(main, issue).pipe(
-          bounded,
-          Effect.timeout(JOB_WAIT * 1000),
-          Effect.catchTags({
-            JobError: (error) => (error.unknown ? unknown : problem(error.message)),
-            TimeoutError: () => problem(`Entire gave no answer for ${issue} in ${cwd} within ${JOB_WAIT} seconds`),
-          }),
-          Effect.catchIf(
-            (error) => error._tag !== "ExitWith",
-            (error) => problem(error.message),
-          ),
-        )
+      ? trailJob(main, issue, cwd, ELSEWHERE)
       : bdIssue(cwd, issue).pipe(Effect.mapError(() => new ExitWith({ code: 1 })));
     const title = (yield* read)?.title;
     if (typeof title !== "string") {
-      return yield* trail ? problem(`Entire gave ${issue} a title that is not text`) : unknown;
+      return yield* problem(
+        trail ? `Entire gave ${issue} a title that is not text` : `bd does not know ${issue} in ${cwd}; ${ELSEWHERE}`,
+      );
     }
     return cut(flat(title), TITLE_MAX);
   });
@@ -112,31 +96,14 @@ const readable = (path: string) =>
     Effect.orElseSucceed(() => false),
   );
 
-// The lead's model pin and extensions. Bash still owns the check that its
-// guard is there (_shep_lead), and prints what is wrong.
-const leadProfile = Effect.gen(function* () {
-  const found = yield* (yield* Proc).run(yield* self, ["shep", "lead"], { stderrFd: 2 });
-  if (found.exitCode !== 0) {
-    return yield* new ExitWith({ code: 1 });
-  }
-  const argv = yield* readJson(found.stdout).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.String))),
-  );
-  const models = yield* readText(`${found.stdout.slice(0, found.stdout.lastIndexOf("/"))}/models`).pipe(
-    Effect.orElseSucceed(() => ""),
-  );
+const workerProfile = Effect.gen(function* () {
+  const { argv, models, extensions } = yield* leadProfile;
   // A desk may leave the model to Pi, but a worker needs a known route.
   const pin = (family: string) => new RegExp(`^${family}=(.+)$`, "m").exec(models)?.[1].replace("#", ":");
   const index = argv.indexOf("--model");
   const model = pin("gpt") ?? pin("fable") ?? (index < 0 ? undefined : argv[index + 1]);
-  const extensions = argv.filter((word, i) => argv[i - 1] === "-e" && word && !word.endsWith("review.ts"));
-  return { model, extensions };
-}).pipe(
-  Effect.catchIf(
-    (error) => error._tag !== "ExitWith",
-    (error) => problem(`could not read bstack's lead: ${error.message}`),
-  ),
-);
+  return { model, extensions: extensions.filter((path) => !path.endsWith("review.ts")) };
+});
 
 // Pi on the lead's setup (guard and repo policy included) in a background hc
 // terminal with no space, so nothing in the app moves. Its labels let the
@@ -171,7 +138,7 @@ export const startBackground = (args: ReadonlyArray<string>) =>
     const { data, home } = yield* Paths;
     const brief = `${data}/shep/BACKGROUND.md`;
     const extension = `${data}/shep/pi/background.ts`;
-    const { model, extensions } = yield* leadProfile;
+    const { model, extensions } = yield* workerProfile;
     if (!(yield* readable(brief)) || !(yield* readable(extension))) {
       return yield* problem("background profile is missing; run bercail update");
     }

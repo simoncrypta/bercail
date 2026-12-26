@@ -1,9 +1,11 @@
 import { dirname } from "node:path";
-import { Console, Effect, FileSystem } from "effect";
+import { Console, Effect, FileSystem, Schema } from "effect";
 import { bdEnv, isBdRead, readEnv, retryBdRead } from "../bd.ts";
 import { ExitWith, usage } from "../commands/failed.ts";
 import { descState } from "../describe.ts";
 import { RunError } from "../exec.ts";
+import { readJson, readText } from "../files.ts";
+import { job } from "../jobs/show.ts";
 import { isTrail } from "../jobs/trails.ts";
 import { isJsonObject, jsonOf } from "../json.ts";
 import { writeWhole } from "../notify/inbox.ts";
@@ -119,6 +121,48 @@ export const validId = (id: string) =>
   /^[A-Za-z0-9._-]+$/.test(id) || isTrail(id)
     ? Effect.void
     : problem(`issue id '${id}' is neither a beads id nor a trail (trail:N)`);
+
+// Bash still owns the guard check (_shep_lead), and prints what is wrong.
+export const leadProfile = Effect.gen(function* () {
+  const found = yield* (yield* Proc).run(yield* self, ["shep", "lead"], { stderrFd: 2 });
+  if (found.exitCode !== 0) {
+    return yield* new ExitWith({ code: 1 });
+  }
+  const argv = yield* readJson(found.stdout).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.String))),
+  );
+  const models = yield* readText(`${dirname(found.stdout)}/models`).pipe(Effect.orElseSucceed(() => ""));
+  const extensions = argv.filter((word, i) => argv[i - 1] === "-e" && word);
+  return { argv, models, extensions };
+}).pipe(
+  Effect.catchIf(
+    (error) => error._tag !== "ExitWith",
+    (error) => problem(`could not read bstack's lead: ${error.message}`),
+  ),
+);
+
+// Entire may start helpers: at the deadline or on Ctrl-C they all end, KILL a
+// second after TERM. Only an explicit negative answer means no such trail.
+const JOB_WAIT = 20;
+export const trailJob = (main: string, id: string, cwd: string, hint: string) =>
+  job(main, id).pipe(
+    Effect.updateService(Proc, (proc) =>
+      Proc.of({
+        ...proc,
+        run: (command, args, options) =>
+          proc.run(command, args, { ...options, killGroup: true, killAfter: 1000, boundChild: true }),
+      }),
+    ),
+    Effect.timeout(JOB_WAIT * 1000),
+    Effect.catch((error) => {
+      if (error._tag === "TimeoutError") {
+        return problem(`Entire gave no answer for ${id} in ${cwd} within ${JOB_WAIT} seconds`);
+      }
+      return error._tag === "JobError" && error.unknown
+        ? problem(`Entire has no ${id} for ${cwd} (bercail job show ${id} --repo ${cwd}); ${hint}`)
+        : problem(error.message);
+    }),
+  );
 
 export const directory = (path: string) =>
   FileSystem.FileSystem.use((fs) => fs.stat(path)).pipe(

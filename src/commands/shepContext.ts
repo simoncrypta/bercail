@@ -10,6 +10,7 @@ import { variable } from "../platform/env.ts";
 import { startBackground } from "../shep/background.ts";
 import { brief } from "../shep/brief.ts";
 import { atomic, badUsage, bd, bdIssue, mainOf, problem, queueWait, run, self, stateDir } from "../shep/context.ts";
+import { discuss } from "../shep/discuss.ts";
 import { queue, queueText } from "../shep/queue.ts";
 import { settings } from "../shep/settings.ts";
 import { backendOf, desks, handoffs, recordsOf, repoList, repos } from "../shep/sources.ts";
@@ -185,6 +186,8 @@ const context = (verb: string, args: ReadonlyArray<string>) =>
         return yield* startBackground(args);
       case "brief":
         return yield* brief(args);
+      case "discuss":
+        return yield* discuss(args[0] ?? "");
       case "repos":
         return yield* showRepos(args[0]);
       case "board":

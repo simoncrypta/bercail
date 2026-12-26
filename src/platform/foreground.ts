@@ -52,20 +52,39 @@ export const watchScope = (program: string, args: ReadonlyArray<string>, systemc
 // Runs ARGV on this process's own stdin, stdout and stderr, in its process
 // group, and gives its status as bash's $? has it. TERM and HUP go on to it,
 // and this process stays until it ends; Ctrl-C in a terminal reaches both.
-export const foreground = (argv: readonly [string, ...Array<string>], env: Readonly<Record<string, string>>) =>
+// With reraise, the launcher takes TERM and HUP itself without waiting.
+export const foreground = (
+  argv: readonly [string, ...Array<string>],
+  env: Readonly<Record<string, string>>,
+  options?: { readonly cwd: string; readonly reraise: boolean },
+) =>
   Effect.gen(function* () {
     let child: ReturnType<typeof spawn> | undefined;
+    let interrupted = false;
     yield* trapSignals((signal) => {
       if (signal !== "SIGINT") {
         child?.kill(signal);
+      } else if (options?.reraise) {
+        interrupted = true;
       }
     });
-    return yield* Effect.callback<number, ForegroundFailed>((resume) => {
+    if (options?.reraise) {
+      process.removeAllListeners("SIGHUP");
+      process.removeAllListeners("SIGTERM");
+    }
+    const status = yield* Effect.callback<number, ForegroundFailed>((resume) => {
       const [command, ...args] = argv;
-      child = spawn(command, args, { env, stdio: "inherit" });
+      child = spawn(command, args, { cwd: options?.cwd, env, stdio: "inherit" });
       child.once("error", (cause) => resume(Effect.fail(new ForegroundFailed({ message: cause.message }))));
       child.once("exit", (code, signal) =>
         resume(Effect.succeed(code ?? 128 + (signal === null ? 0 : constants.signals[signal]))),
       );
     });
+    // Ctrl-C reaches both. Bash exits only if the child died of it too.
+    if (interrupted && child?.signalCode === "SIGINT") {
+      process.removeAllListeners("SIGINT");
+      process.kill(process.pid, "SIGINT");
+      return yield* Effect.never;
+    }
+    return status;
   }).pipe(Effect.scoped);

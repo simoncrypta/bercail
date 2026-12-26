@@ -122,43 +122,6 @@ shep_pi_argv() {
   return 0
 }
 
-# Pi's argv for a Discuss branch, into SHEP_DISCUSS_ARGV: Shep's model,
-# the shared extensions (the guard among them), read-only tools and
-# nothing discovered, so the branch can read but not run, edit, spawn, send,
-# commit or remember. The guard blocks the rest under BERCAIL_ROLE=discuss.
-# SESSION is the branch.
-shep_discuss_argv() {
-  local token="$1" session="$2"
-  _shep_profile "$3" || return 1
-  SHEP_DISCUSS_ARGV=(env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u BERCAIL_SHEP_INBOX
-    BERCAIL_ROLE=discuss "BERCAIL_SHEP_STATE=$(shep_state_dir)" "BERCAIL_SHEP_BIN=${BERCAIL_SELF:-bercail}"
-    "BERCAIL_DISCUSS_TOKEN=$token" pi --model "$SHEP_MODEL" "${SHEP_EXTENSIONS[@]}")
-  SHEP_DISCUSS_ARGV+=(-e "$(shep_share_dir)/pi/discuss.ts" --tools "read,grep,find,ls" --no-extensions --no-mcp
-    --no-skills --no-prompt-templates --no-context-files --session "$session")
-}
-
-# What the Discuss modal's terminal runs: Pi on the question's branch, made on the
-# first open and continued after.
-shep_discuss() {
-  local token="${1:-}" out session cwd lead code=0
-  [[ "$token" =~ ^Q[1-9][0-9]*@[1-9][0-9]*$ ]] \
-    || usage "bercail shep: usage: bercail shep discuss Qn@rev (a question token from bercail shep questions)"
-  if ! lead="$(_shep_lead)"; then
-    _shep_ended 1
-    return 0
-  fi
-  if ! out="$(shep_question discuss "$token")"; then
-    _shep_ended 1
-    return 0
-  fi
-  session="$(jq -r .session <<<"$out")"
-  cwd="$(jq -r .cwd <<<"$out")"
-  [[ -d "$cwd" ]] || cwd="$HOME"
-  shep_discuss_argv "$token" "$session" "$lead" || { _shep_ended 1; return 0; }
-  (cd "$cwd" && "${SHEP_DISCUSS_ARGV[@]}") || code=$?
-  _shep_ended "$code"
-}
-
 # Pi that fails leaves its message on screen until Enter.
 _shep_ended() {
   local code="$1"
@@ -337,7 +300,8 @@ cmd_shep() {
       run_compiled shep task "$@" ;;
     runtime) run_compiled shep runtime ;;
     outcomes) shift; run_compiled shep outcomes "$@" ;;
-    discuss) shift; shep_discuss "$@" ;;
+    # Keep Pi a direct child of the terminal's process.
+    discuss) exec_compiled shep context -- "$@" ;;
     bg | repos | brief | board | board-snapshot | queue | queue-snapshot | remember | forget | list | mistake)
       _shep_context "$@" ;;
     lead) _shep_lead ;;
