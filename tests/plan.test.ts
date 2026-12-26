@@ -341,14 +341,18 @@ it("a retrace runs the planner's tests and the test files whose rows it added or
     || fail "$(plan --affected base)"`);
 });
 
-it("a path no row lists, a removed test, the npm packages, CI's files or no table runs everything", async (ctx) => {
+it("a path no row lists, the npm packages, CI's files or no table runs everything", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
   local path
   traced
   # vp test runs no .test.ts file below tests/.
-  mkdir -p "$tree/tests/sub" "$tree/.github"
-  for path in lib/help.sh tests/test_helper.bash tests/sub/x.test.ts package.json package-lock.json .github/ci.yml; do
+  mkdir -p "$tree/tests/sub" "$tree/tests/fixtures" "$tree/.github"
+  # A test that names a fixture may not be its only reader: others list the folder.
+  printf '# fixtures/x.sh\n' >"$tree/tests/d.bats"
+  git -C "$tree" commit -qam names
+  git -C "$tree" branch -qf base
+  for path in lib/help.sh tests/test_helper.bash tests/fixtures/x.sh tests/sub/x.test.ts package.json package-lock.json .github/ci.yml; do
     printf 'more\n' >>"$tree/$path"
     run --separate-stderr plan --affected base
     [[ "$output" == "$(plan)" ]] || fail "$path did not run everything"
@@ -357,10 +361,6 @@ it("a path no row lists, a removed test, the npm packages, CI's files or no tabl
     rm "$tree/$path"
     git -C "$tree" restore .
   done
-  rm "$tree/tests/a.bats"
-  run --separate-stderr plan --affected base
-  [[ "$output" == "$(plan)" && "$stderr" == *"tests/a.bats is gone"* ]] || fail "a removed test: $stderr"
-  git -C "$tree" restore .
   rm "$tree"/tests/readers/*.reads
   run --separate-stderr plan --affected base
   [[ "$status" -eq 0 && "$output" == "$(plan)" && "$stderr" == *"no tests/readers"* ]] || fail "no table: $output $stderr"
@@ -424,21 +424,94 @@ it("locally, a new file that nothing but a doc names runs the readers of its fol
   [[ "$output" == $'tests/a.bats\ntests/b.bats\ntests/c.bats\ntests/suite.bats' ]] || fail "$output"`);
 });
 
-it("locally, a changed test helper no row lists runs the tests that import it, through another helper too", async (ctx) => {
+it("a changed test helper no row lists runs the tests that name it, through another helper too, here and in CI", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
   traced
-  # The two helpers name each other, as a comment may.
+  # The two helpers name each other, as a comment may; Bats loads cases.bash
+  # without its extension.
   printf '// for outer.ts\n' >"$tree/tests/inner.ts"
   printf 'import "./inner.ts";\n' >"$tree/tests/outer.ts"
   printf 'import "./outer.ts";\n' >"$tree/tests/helped.test.ts"
   printf 'tests/helped.test.ts\n' >"$tree/tests/readers/helped.test.ts.reads"
+  printf 'x\n' >"$tree/tests/cases.bash"
+  printf '  load cases\n' >"$tree/tests/desk.bats"
+  printf '  load "cases"\n' >"$tree/tests/spaces.bats"
+  printf '  load "$(dirname "$BATS_TEST_FILENAME")/cases"\n' >"$tree/tests/review_pr.bats"
   git -C "$tree" add -A
   git -C "$tree" commit -qm helpers
   git -C "$tree" branch -qf base
-  printf 'more\n' >>"$tree/tests/inner.ts"
-  run --separate-stderr plan --affected base --local
-  [[ "$output" == $'tests/c.bats\ntests/helped.test.ts\ntests/suite.bats' ]] || fail "$output"`);
+  local where
+  for where in "" --local; do
+    printf 'more\n' >>"$tree/tests/inner.ts"
+    run plan --affected base $where
+    [[ "$output" == $'tests/c.bats\ntests/helped.test.ts\ntests/suite.bats' ]] || fail "changed $where: $output"
+    rm "$tree/tests/inner.ts"
+    run plan --affected base $where
+    [[ "$output" == $'tests/c.bats\ntests/helped.test.ts\ntests/suite.bats' ]] || fail "removed $where: $output"
+    git -C "$tree" restore .
+    # Each walk of the names passes the other changed helper.
+    printf 'more\n' | tee -a "$tree/tests/inner.ts" >>"$tree/tests/outer.ts"
+    run plan --affected base $where
+    [[ "$output" == $'tests/c.bats\ntests/helped.test.ts\ntests/suite.bats' ]] || fail "both $where: $output"
+    git -C "$tree" restore .
+    printf 'more\n' >>"$tree/tests/cases.bash"
+    run plan --affected base $where
+    [[ "$output" == $'tests/c.bats\ntests/desk.bats\ntests/review_pr.bats\ntests/spaces.bats\ntests/suite.bats' ]] || fail "loaded $where: $output"
+    git -C "$tree" restore .
+  done`);
+});
+
+it("a test helper whose readers a search by name cannot settle runs everything", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  # one.ts and two.ts name only each other. A test names mixed.ts, and so does
+  # a script no row lists, whose readers nobody knows.
+  printf '// two.ts\n' >"$tree/tests/one.ts"
+  printf '// one.ts\n' >"$tree/tests/two.ts"
+  printf 'x\n' >"$tree/tests/mixed.ts"
+  printf '# mixed.ts\n' | tee "$tree/tests/d.bats" >"$tree/lib/unlisted.sh"
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm helpers
+  git -C "$tree" branch -qf base
+  local path why
+  while read -r path why; do
+    printf 'more\n' >>"$tree/$path"
+    run --separate-stderr plan --affected base
+    [[ "$output" == "$(plan)" && "$stderr" == *": $why "* ]] || fail "$path: $output $stderr"
+    run --separate-stderr plan --affected base --local
+    [[ "$stderr" == *"full CI plan: $why "* ]] || fail "$path locally: $output $stderr"
+    git -C "$tree" restore .
+  done <<<$'tests/one.ts tests/one.ts\ntests/mixed.ts lib/unlisted.sh'
+  # Beside paths that do have readers, whichever is walked first.
+  for path in lib/land.sh docs/config.md tests/plan.sh tests/weights.tsv tests/one.ts; do printf '# more\n' >>"$tree/$path"; done
+  run --separate-stderr plan --affected base
+  [[ "$output" == "$(plan)" ]] || fail "hidden by the others: $output"`);
+});
+
+it("a removed test runs the tests that opened it, and what was removed with it still runs its readers", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  printf 'x\n' >"$tree/tests/helper.bash"
+  printf 'tests/a.bats tests/helper.bash\n' >"$tree/tests/readers/a.bats.reads"
+  printf 'tests/desk.bats tests/helper.bash\n' >"$tree/tests/readers/desk.bats.reads"
+  printf 'tests/a.bats tests/d.bats\n' >"$tree/tests/readers/d.bats.reads"
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm helper
+  git -C "$tree" branch -qf base
+  rm "$tree/tests/b.bats" "$tree/tests/readers/b.bats.reads"
+  [[ "$(plan --affected base)" == $'tests/plan.test.ts\ntests/suite.bats' ]] || fail "nobody opened b: $(plan --affected base)"
+  rm "$tree/tests/a.bats" "$tree/tests/readers/a.bats.reads"
+  [[ "$(plan --affected base)" == $'tests/d.bats\ntests/plan.test.ts\ntests/suite.bats' ]] || fail "d opened a: $(plan --affected base)"
+  rm "$tree/tests/helper.bash"
+  [[ "$(plan --affected base)" == $'tests/c.bats\ntests/d.bats\ntests/desk.bats\ntests/plan.test.ts\ntests/suite.bats' ]] \
+    || fail "desk read the helper: $(plan --affected base)"
+  # Only the removed test read heavy.sh: nobody can say who else does.
+  git -C "$tree" restore .
+  rm "$tree/tests/e.bats" "$tree/tests/readers/e.bats.reads" "$tree/lib/heavy.sh"
+  [[ "$(plan --affected base)" == "$(plan)" ]] || fail "a removed source: $(plan --affected base)"`);
 });
 
 it("locally, a selection over a quarter of the weights runs its lightest files and names the others", async (ctx) => {
@@ -462,15 +535,11 @@ it("locally, a selection over a quarter of the weights runs its lightest files a
   [[ "$stderr" == *'too heavy to run here: tests/c.bats tests/b.bats tests/a.bats' ]] || fail "changed: $stderr"`);
 });
 
-it("locally, a removed test or a package.json change does not drop the other files' readers", async (ctx) => {
+it("locally, a package.json change does not drop the other files' readers", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
   traced
   printf 'more\n' >>"$tree/docs/config.md"
-  rm "$tree/tests/desk.bats"
-  run --separate-stderr plan --affected base --local
-  [[ "$output" == $'tests/b.bats\ntests/d.bats\ntests/suite.bats' && "$stderr" == *'full suite on GitHub'* ]] || fail "removed: $output $stderr"
-  git -C "$tree" restore tests/desk.bats
   printf 'more\n' >>"$tree/package.json"
   run --separate-stderr plan --affected base --local
   [[ "$output" == $'tests/b.bats\ntests/c.bats\ntests/d.bats\ntests/suite.bats' && "$stderr" == *'full suite on GitHub'* ]] || fail "package.json: $output $stderr"`);

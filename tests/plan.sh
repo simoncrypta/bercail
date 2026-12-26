@@ -88,19 +88,23 @@ affected() {
 # everything, with why on stderr. A retrace runs tests/plan.test.ts and the
 # test whose recording changed. A path's readers are the rows that list it,
 # and the rows marked `*`, which copy the whole tree and read the copy.
-# Everything for a path no row lists, a removed test file, and what a
-# trace cannot follow: the npm
-# packages (node_modules is not watched) and CI's own files. A doc, AGENTS.md
+# Everything for a path no row lists, and what a trace cannot follow: the npm
+# packages (node_modules is not watched) and CI's own files. A helper directly
+# in tests/ that no row lists (a retrace adds no path) has the readers of the
+# files that name it, through other such helpers; everything when that finds no
+# test, or a file in no row. Not one in a folder of tests/: tests list those
+# without naming their files. A doc, AGENTS.md
 # and LICENSE count only their listed readers: the copiers' use of them is
-# not a test of them. A test file runs itself, and one with no row (added
-# since the recording) runs every time. A selection heavier than a quarter of
+# not a test of them. A test file runs itself, a removed one only the tests
+# that opened it, and one with no row (added since the recording) runs every
+# time. A selection heavier than a quarter of
 # tests/weights.tsv (a file it lacks weighs the mean) is everything too: CI's
 # check job runs a selection alone, and a quarter is what each of its four
 # shards takes.
 # With --local, a full plan is GitHub's, and the same quarter is what runs
 # here: the tests every plan runs, then the change's other readers, lightest
-# first, and stderr names those left out. A path no row lists has the readers
-# of the files that name it, or, when none does, of the files in its folder.
+# first, and stderr names those left out. There, any path no row lists has the
+# readers of the files that name it, or, when none does, of those in its folder.
 traced() {
   awk -F'\t' -v local_only="$local_only" -v tests="$(compgen -G 'tests/*.bats' | paste -sd' ' || true) $(compgen -G 'tests/*.test.ts' | paste -sd' ' || true)" '
     FILENAME == "tests/weights.tsv" { if ($0 !~ /^#/ && NF == 2) { weight[$1] = $2; total += $2; weighed++ } next }
@@ -119,22 +123,27 @@ traced() {
     }
     function is_doc(path) { return path ~ /^docs\/.*\.md$/ || path == "AGENTS.md" || path == "LICENSE" }
     function cost(file) { return (file in weight) ? weight[file] : weighed ? total / weighed : 0 }
-    # Adds the test files that read path to reads.
+    # Adds the test files that read path to reads, and counts them in found.
     function find_readers(path,   name, dir, cmd, line, named, n, i, r) {
       if (path in seen) return
       seen[path] = 1
-      if (path in exists) { reads[path] = 1; return }
+      if (path in exists) { reads[path] = 1; found++; return }
       if (path in readers || is_doc(path)) {
-        n = split(readers[path], r, " "); for (i = 1; i <= n; i++) reads[r[i]] = 1
+        n = split(readers[path], r, " "); for (i = 1; i <= n; i++) { reads[r[i]] = 1; found++ }
         return
       }
+      if (path !~ /^tests\/[^\/]+$/) everything(path " is in no row of tests/readers.tsv")
       dir = name = path; sub(/[^\/]*$/, "", dir); sub(/.*\//, "", name)
       gsub(/\047/, "\047\\\047\047", name)
       cmd = "git grep --no-color --untracked -lwF -e \047" name "\047 -- . \047:!tests/readers\047"
+      # Bats loads x.bash as x: load x, load "x" or load "$DIR/x".
+      if (sub(/\.bash$/, "", name))
+        cmd = cmd "; git grep --no-color --untracked -lwE \047load[[:space:]]+(.*/|[^[:alnum:][:space:]_/])?" name "\047"
       while ((cmd | getline line) > 0) if (line != path && !is_doc(line)) named[++n] = line
       close(cmd)
       for (i = 1; i <= n; i++) find_readers(named[i])
       if (n || dir == "") return
+      everything(path " is in no row of tests/readers.tsv, and no file names it")
       for (line in readers) if (index(line, dir) == 1) find_readers(line)
     }
     END {
@@ -144,7 +153,7 @@ traced() {
       for (path in changed) {
         if (path ~ /^(package(-lock)?\.json$|\.github\/)/) everything(path " changed, which a trace cannot follow")
         if (path ~ /^tests\/[^\/]+\.(bats|test\.ts)$/) {
-          if (path in exists) pick[path] = 1; else everything(path " is gone")
+          if (path in exists) pick[path] = 1; else if (path in readers) find_readers(path)
           continue
         }
         if (path ~ /^tests\/readers\/[^\/]+\.(bats|test\.ts)\.reads$/) {
@@ -153,9 +162,12 @@ traced() {
           pick[file] = 1
           continue
         }
-        if (!(path in readers) && !is_doc(path)) everything(path " is in no row of tests/readers.tsv")
+        if (is_doc(path)) { find_readers(path); continue }
+        # Another path may have walked these files: count this one alone.
+        split("", seen); found = 0
         find_readers(path)
-        if (!is_doc(path)) for (c in copier) reads[c] = 1
+        if (!found) everything(path " is in no row of tests/readers.tsv, and no test names it")
+        for (c in copier) reads[c] = 1
       }
       for (f in pick) if (f in exists) { picked++; sum += cost(f) } else delete pick[f]
       for (f in reads) if (f in pick || !(f in exists)) delete reads[f]; else { rest++; left += cost(f) }
