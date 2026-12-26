@@ -25,6 +25,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 calls reach a core of its own, never yours (bercail refuses a scratch HOME that kept your runtime dir)
   heavy         [--name WHAT] -- CMD: run CMD (a test suite, a build) when its turn comes in this machine's queue for
                 heavy work: [tests] slots jobs at once, 2 by default, each limited to its share of the cores.
+                When the outer job ends, so do processes left in its systemd scope.
                 Exits with CMD's status, or 75 when it got no slot in time and ran nothing
   config        A config.toml value as bercail reads it: config get <section> <key> (TOML table name, literal key) |
                 set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run] (print the diff;

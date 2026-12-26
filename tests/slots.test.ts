@@ -108,11 +108,24 @@ systemd_run() {
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$MEET/systemd-run"
 [[ -z "${"${NO_MANAGER:-}"}" ]] || { echo "Failed to connect to user scope bus" >&2; exit 1; }
-while [[ "$1" != -- ]]; do shift; done
+while [[ "$1" != -- ]]; do
+  if [[ "$1" == --unit ]]; then export UNIT="$2.scope"; fi
+  shift
+done
 shift
-exec "$@"
+if [[ "$UNIT" == bercail-watch-* ]]; then
+  echo "$UNIT" >"$MEET/watcher"
+  [[ -z "$NO_WATCHER" ]] || exit 1
+fi
+exec -- "$@"
 STANDIN
-  chmod +x "$BATS_TEST_TMPDIR/bin/systemd-run"
+  cat >"$BATS_TEST_TMPDIR/bin/systemctl" <<'STANDIN'
+#!/usr/bin/env bash
+[[ "$1 $2" == '--user stop' && $# == 3 ]] || exit 1
+if [[ -f "$MEET/$3" ]]; then kill -KILL "$(cat "$MEET/$3")"; fi
+touch "$MEET/stopped.$3"
+STANDIN
+  chmod +x "$BATS_TEST_TMPDIR/bin/"{systemd-run,systemctl}
 }
 setup
 }`);
@@ -248,10 +261,60 @@ it("a run goes in a systemd user scope of its own, out of the Herdr holder's cgr
   RUN=scoped run bash "$tree/tests/run.sh"
   [[ "$status" -eq 0 ]] || fail "status $status: $output"
   [[ -e "$MEET/started.scoped" ]] || fail "the run did not run: $output"
-  words="--user --scope --quiet --collect --expand-environment=no --property CPUQuota=${cpus().length * 50}%"
+  words="--user --scope --quiet --collect --expand-environment=no --property CPUQuota=${cpus().length * 50}% --property TimeoutStopSec=1s"
   grep -qx -- "$words -- true" "$MEET/systemd-run" || fail "no probe: $(cat "$MEET/systemd-run")"
-  grep -qE -- "^$words --unit bercail-heavy-[0-9]+ --description tests/run.sh in $tree -- bash $tree/tests/run.sh\$" \
+  watcher=$(cat "$MEET/watcher")
+  grep -qE -- "^$words --property BindsTo=$watcher --property After=$watcher --unit bercail-heavy-[0-9]+-[0-9a-f-]+ --description tests/run.sh in $tree -- bash $tree/tests/run.sh\$" \
     "$MEET/systemd-run" || fail "not scoped: $(cat "$MEET/systemd-run")"`);
+});
+
+it("a job never starts if its watcher cannot enter its scope", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  systemd_run
+  NO_WATCHER=1 run "$tree/bin/bercail" heavy -- touch "$MEET/ran"
+  [[ $status == 75 && $output == *"could not start the watcher"* && ! -e "$MEET/ran" ]] || fail "status $status: $output"`);
+});
+
+it("a scoped job runs the named executable even when its name looks like a shell option", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  systemd_run
+  printf '#!/bin/sh\necho "ran $*"\n' >"$BATS_TEST_TMPDIR/bin/-a"
+  chmod +x "$BATS_TEST_TMPDIR/bin/-a"
+  run "$tree/bin/bercail" heavy -- -a arg /bin/true
+  [[ $status == 0 && $output == 'ran arg /bin/true' ]] || fail "status $status: $output"`);
+});
+
+it.for([
+  ["pass", "exit 0", 0],
+  ["fail", "exit 7", 7],
+  ["timeout", "exec timeout 0.1 sleep 60", 124],
+  ["kill command", "kill -KILL $$", 137],
+  ["kill runner", 'wait "$!"', 137],
+] as const)("stops the job's scope after %s", async ([how, end, expected], ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  systemd_run
+  "$tree/bin/bercail" heavy -- bash -c '
+    sleep 60 </dev/null >/dev/null 2>&1 &
+    echo $! >"$MEET/$UNIT"
+    echo "$UNIT" >"$MEET/ready"
+    mv "$MEET/ready" "$MEET/unit"
+    ${end}
+  ' &
+  runner=$!
+  await "$MEET/unit"
+  unit=$(cat "$MEET/unit")
+  child=$(cat "$MEET/$unit")
+  if [[ '${how}' == 'kill runner' ]]; then kill -9 "$runner"; fi
+  wait "$runner" && status=0 || status=$?
+  [[ $status == ${expected} ]] || fail "status $status, expected ${expected}"
+  if [[ '${how}' == 'kill runner' ]]; then await "$MEET/stopped.$unit"; fi
+  [[ -f "$MEET/stopped.$unit" ]] || fail "$unit still running when heavy returned"
+  running() { kill -0 "$child" 2>/dev/null && [[ $(ps -o stat= -p "$child") != Z* ]]; }
+  for _ in $(seq 100); do running || break; sleep 0.05; done
+  ! running || fail "left a process in $unit"`);
 });
 
 it("with no user manager, a run goes on in its slot without a scope, and keeps its status", async (ctx) => {

@@ -19,11 +19,11 @@
    Older checkouts from before the tickets (bercail-d85tp.3) take any free
    slot without a file: the old runs here, at most MaxOld of them.
 
-   Left out: a paused runner, which holds up the line; what a killed command had
-   started itself, a job inside it included, which goes on in its systemd scope,
-   under its CPU limit, where the model ends it with the command: NoneOutside
-   says nothing of those; doctor's shared probes, which can only make one poll find a slot
-   busy; and a machine without flock, where nothing waits.
+   Left out: a paused runner, which holds up the line; the time it takes the
+   watcher to stop a killed runner's systemd scope, and descendants that can
+   survive where there is no scope; doctor's shared probes, which can only
+   make one poll find a slot busy; and a machine without flock, where nothing
+   waits.
 
    Planted bugs, each off in the real configs: BugNoFolderLock, a runner joins
    without the folder's lock; BugSkipLine, a waiter tries for a slot without
@@ -150,8 +150,7 @@ Finish(j) ==
   /\ UNCHANGED <<outer, stray, folder, read, ticket, had, came, arrivals, jumped, olds>>
 
 (* kill -9 on the runner. Its locks go, its wait file stays. The command it had
-   started is told to end with it. The jobs inside that one end here too, which
-   the code does not see to (left out, above). *)
+   started and the jobs inside it end in the same step here. *)
 Kill(j) ==
   /\ Crashes /\ pc[j] \in {"asked", "reading", "made", "waiting", "running"}
   /\ LET cut == IF pc[j] = "running" /\ BugOrphan THEN "orphan" ELSE "killed" IN

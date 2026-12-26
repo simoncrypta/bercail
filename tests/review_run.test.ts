@@ -67,7 +67,15 @@ it("runs a pass for each PR that waits for one, all at once, and prints theirs i
   const { dir, all, passes, row, prs, card, log, starts, env } = setup(ctx);
   prs(row(3), row(1), row(2, { thin: ["empty_body"] }), row(4));
   // The first waits for the last, prints more than a pipe holds, and has no input to read.
-  passes(`[ "$(readlink /proc/self/fd/0)$BERCAIL_ROOT" = /dev/null ] || exit 1; echo lost >&2; [ "$3" != 3 ] || while ! grep -q "end 4" "${dir}/log"; do sleep 0.05; done
+  passes(`[ "$(readlink /proc/self/fd/0)$BERCAIL_ROOT" = /dev/null ] || exit 1; echo lost >&2
+    if [ "$3" = 3 ]; then
+      i=0
+      until grep -qx "end 4" "${dir}/log"; do
+        [ -f "${dir}/log" ] && [ "$i" -lt 200 ] || exit 1
+        sleep 0.05
+        i=$((i+1))
+      done
+    fi
     echo "{\\"n\\": $3, \\"seconds\\": 2.0, \\"long\\": \\"$(head -c 100000 /dev/zero | tr '\\0' x)\\"}"; echo "end $3" >>"${dir}/log"`);
   const { status, output } = all();
   const said = JSON.parse(output);

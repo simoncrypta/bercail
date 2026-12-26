@@ -7,12 +7,13 @@
 // a lock on its own file, wait.TICKET.PID; only the first in line tries for a
 // slot. The kernel drops the locks of a process that dies. Older checkouts
 // queue on the same files from bash, so their names and locks must not change.
+import { randomUUID } from "node:crypto";
 import { cpus } from "node:os";
 import { Clock, Console, Effect, Exit, FileSystem, Option, Schema, Scope } from "effect";
 import { Env, Paths, Processes, Proc, Which } from "./platform/capabilities.ts";
 import { configValue, UserConfig } from "./platform/config.ts";
 import { holdFlock, lockFd, openLock } from "./platform/flock.ts";
-import { foreground } from "./platform/foreground.ts";
+import { foreground, watchScope } from "./platform/foreground.ts";
 
 class HeavyError extends Schema.TaggedError<HeavyError>()("HeavyError", { message: Schema.String }) {}
 
@@ -173,7 +174,7 @@ const holders = (q: Queue, count: number) =>
   });
 
 // The words that start a job in a systemd user scope of its own with PERCENT of
-// a core for its whole process tree, or none where there is no user manager
+// a core for its whole process tree, or just setpriv without a user manager
 // (CI, macOS). Left in the cgroup that holds every Herdr terminal, a job adds
 // to it, and when systemd-oomd ends that cgroup, Shep and every desk go with it
 // (bercail-fcaz). No ManagedOOMPreference: for swap kills oomd ignores it on a
@@ -184,16 +185,28 @@ const scopeWords = (who: string, percent: number) =>
   Effect.gen(function* () {
     const program = Option.getOrUndefined(yield* (yield* Which).find("systemd-run"));
     const words = ["--user", "--scope", "--quiet", "--collect", "--expand-environment=no"];
-    const limited = [...words, "--property", `CPUQuota=${percent}%`];
+    const limited = [...words, "--property", `CPUQuota=${percent}%`, "--property", "TimeoutStopSec=1s"];
     if (program === undefined || !(yield* works(program, [...limited, "--", "true"]))) {
-      return [];
+      return yield* deathWords;
     }
-    return [program, ...limited, "--unit", `bercail-heavy-${process.pid}`, "--description", who, "--"];
+    const systemctl = yield* (yield* Which).find("systemctl");
+    if (Option.isNone(systemctl)) {
+      return yield* new HeavyError({ message: "cannot stop a job's scope without systemctl; put it on PATH" });
+    }
+    // Never stop another run's scope, even if this pid has been used before.
+    const id = `${process.pid}-${randomUUID()}`;
+    const unit = `bercail-heavy-${id}`;
+    const watcher = `bercail-watch-${id}`;
+    yield* watchScope(program, [...words, "--unit", watcher, "--"], systemctl.value, `${unit}.scope`);
+    // BindsTo with After makes systemd refuse a late start if the watcher
+    // already ended, and stop the job if the watcher itself is killed.
+    const bound = ["--property", `BindsTo=${watcher}.scope`, "--property", `After=${watcher}.scope`];
+    return [program, ...limited, ...bound, "--unit", unit, "--description", who, "--"];
   });
 
 // The words that have the kernel send the job TERM when this process dies, so
-// that a kill -9 here, which frees the slot, does not leave it running. Only the
-// job's own process: what it started goes on, in the scope and within its limit.
+// that a kill -9 here, which frees the slot, ends at least the command itself
+// where there is no scope to stop.
 const deathWords = Effect.gen(function* () {
   const program = Option.getOrUndefined(yield* (yield* Which).find("setpriv"));
   const words = ["--pdeathsig", "TERM", "--"];
@@ -260,7 +273,7 @@ export const heavy = (argv: readonly [string, ...Array<string>], name: string | 
       if (seen.slot !== undefined) {
         // The machine's cores: availableParallelism is only a job's share inside one.
         const share = Math.max(1, Math.floor((cpus().length * 100) / count));
-        const words = [...(yield* deathWords), ...(yield* scopeWords(who, share)), ...argv];
+        const words = [...(yield* scopeWords(who, share)), ...argv];
         const [program = "", ...args] = words;
         return yield* foreground([program, ...args], { ...env, BERCAIL_TEST_SLOT: seen.slot });
       }
