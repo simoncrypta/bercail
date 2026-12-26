@@ -1,6 +1,6 @@
 // The one project extension bercail's launchers load: Entire's, with -e beside
-// --no-extensions. -e skips Pi's trust check, so pi_entire_extension makes it.
-import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+// --no-extensions. -e skips Pi's trust check, so src/entireExtension.ts makes it.
+import { cpSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
 import { isolate, ROOT, writeJson } from "./shell.ts";
@@ -10,8 +10,10 @@ const REL = ".pi/extensions/entire/index.ts";
 // A repo with Entire on, its extension committed, in a folder Pi trusts.
 function project(ctx: TestContext) {
   const shell = isolate();
-  const { dir, home, env, run, need, stub } = shell;
+  const { dir, home, env, run, need, needCompiled, stub } = shell;
   need(ctx, "git", "jq");
+  needCompiled(ctx);
+  stub("bercail", 'exec "$ROOT/bin/bercail" "$@"');
   const repo = join(dir, "work/repo");
   const agent = join(home, ".pi/agent");
   const trust = join(agent, "trust.json");
@@ -32,16 +34,9 @@ function project(ctx: TestContext) {
   git("commit", "-qm", "entire");
   writeJson(trust, { [join(dir, "work")]: true });
   const extension = (at = repo, agentDir = "") => {
-    const { status, output } = run([
-      "bash",
-      "-euc",
-      'source "$ROOT/lib/pi-log.sh"; pi_entire_extension "$@"',
-      "x",
-      at,
-      agentDir,
-    ]);
+    const { status, output } = run([join(ROOT, "bin/bercail"), "job", "entire-extension", "--", at, agentDir]);
     expect(status, output).toBe(0);
-    return output;
+    return output.trimEnd();
   };
   return { ...shell, env, repo, agent, trust, git, extension, stub, file: join(repo, REL) };
 }
@@ -76,13 +71,97 @@ it("a folder Pi does not trust gives none: the closest saved decision counts, th
   expect(extension(), "Pi would ask").toBe("");
 });
 
+it("a trust.json Pi would refuse, or that bercail cannot read, is a no even where Pi's default is yes", (ctx) => {
+  const { dir, repo, agent, trust, extension, file } = project(ctx);
+  writeJson(join(agent, "settings.json"), { defaultProjectTrust: "always" });
+  writeJson(trust, {});
+  expect(extension(), "no decision, always trusted").toBe(file);
+  for (const text of [
+    "",
+    "[]",
+    "null",
+    `{"${repo}": "yes"}`,
+    `{"${repo}": true, "/x": 1}`,
+    `{"${repo}": true, "/x": 1e999}`,
+    `\uFEFF\uFEFF{"${repo}": true}`,
+    '{"work": true}',
+  ]) {
+    writeFileSync(trust, text);
+    expect(extension(), text).toBe("");
+  }
+  for (const spellings of [
+    { [repo]: true, [`${repo}/`]: false },
+    { [`${repo}/`]: false, [repo]: true },
+  ]) {
+    writeJson(trust, spellings);
+    expect(extension(), "two spellings of one folder: the no").toBe("");
+  }
+  rmSync(trust);
+  symlinkSync(join(dir, "gone.json"), trust);
+  expect(extension(), "a dangling link").toBe("");
+  rmSync(trust);
+  mkdirSync(trust);
+  expect(extension(), "a folder").toBe("");
+});
+
+it("Entire's settings that bercail cannot read, or whose enabled is no boolean, are off", (ctx) => {
+  const { repo, extension, file } = project(ctx);
+  const settings = join(repo, ".entire/settings.json");
+  const local = join(repo, ".entire/settings.local.json");
+  const bad = ["", "{ broken", "null", "[]", '{"enabled": null}', '{"enabled": "false"}'];
+  for (const text of bad) {
+    writeFileSync(local, text);
+    expect(extension(), `local ${text}`).toBe("");
+  }
+  writeFileSync(local, "{}");
+  expect(extension(), "a local file that does not say").toBe(file);
+  rmSync(local);
+  for (const text of [...bad, '{"enabled": false}']) {
+    writeFileSync(settings, text);
+    expect(extension(), text).toBe("");
+  }
+  rmSync(settings);
+  expect(extension(), "no settings").toBe("");
+});
+
+it("git that fails, or a GIT_DIR of another repo, is no yes", (ctx) => {
+  const { dir, env, repo, git, stub, extension, file } = project(ctx);
+  git("rm", "-q", "--cached", REL);
+  git("commit", "-qm", "untrack");
+  const other = join(dir, "other");
+  mkdirSync(dirname(join(other, REL)), { recursive: true });
+  writeFileSync(join(other, REL), "");
+  git("init", "-q", other);
+  git("-C", other, "add", ".");
+  git("-C", other, "commit", "-qm", "entire");
+  env.GIT_DIR = join(other, ".git");
+  expect(extension(), "another repo's HEAD has it").toBe("");
+  delete env.GIT_DIR;
+  git("add", REL);
+  expect(extension(), "staged only").toBe("");
+  git("commit", "-qm", "entire again");
+  expect(extension(repo)).toBe(file);
+  stub("git", "exit 1");
+  expect(extension()).toBe("");
+});
+
 it("another Pi agent folder's trust decides for a Pi that runs on it", (ctx) => {
-  const { dir, repo, extension, file } = project(ctx);
+  const { dir, home, repo, extension, file } = project(ctx);
   const other = join(dir, "other-agent");
   mkdirSync(other);
   expect(extension(repo, other)).toBe("");
   writeJson(join(other, "trust.json"), { [repo]: true });
   expect(extension(repo, other)).toBe(file);
+  // As Pi reads the folder's name: ~ is HOME, never a folder of the repo, and so is ~/.
+  for (const name of ["~", "file:", `file:${other}`]) {
+    mkdirSync(join(repo, name), { recursive: true });
+    writeJson(join(repo, name, "trust.json"), { [repo]: true });
+    expect(extension(repo, name), name).toBe("");
+  }
+  expect(extension(repo, `file://${other}`), "a URL is not read").toBe("");
+  writeJson(join(home, "trust.json"), { [repo]: true });
+  expect(extension(repo, "~")).toBe(file);
+  expect(extension(repo, "~/.pi/agent")).toBe(file);
 });
 
 it("a review worktree gives none, whatever Pi trusts, by its own path or a link to it", (ctx) => {
@@ -98,12 +177,15 @@ it("a review worktree gives none, whatever Pi trusts, by its own path or a link 
 });
 
 it("Entire off, an uncommitted extension, a subfolder and a missing folder give none", (ctx) => {
-  const { repo, git, extension } = project(ctx);
+  const { repo, git, extension, file } = project(ctx);
   expect(extension(join(repo, "sub")), "Pi loads .pi from its own folder only").toBe("");
   expect(extension(join(repo, "gone"))).toBe("");
   writeJson(join(repo, ".entire/settings.local.json"), { enabled: false });
   expect(extension(), "off on this machine").toBe("");
   rmSync(join(repo, ".entire/settings.local.json"));
+  rmSync(file);
+  expect(extension(), "committed, gone from disk").toBe("");
+  writeFileSync(file, "");
   git("rm", "-q", "--cached", REL);
   git("commit", "-qm", "untrack");
   expect(extension(), "on disk, not committed").toBe("");
@@ -124,7 +206,22 @@ function desk(ctx: TestContext) {
     expect(status, output).toBe(0);
     return output.trimEnd().split("\n");
   };
-  return { ...fixture, guard, profile, start };
+  // The argv of a headless stage in WORKTREE.
+  const headless = (worktree: string) => {
+    const { status, output } = run([
+      "bash",
+      "-euc",
+      `source "$ROOT/skills/handoff/scripts/handoff-stages.sh"
+       handoff_build_pi_argv pi id "Go." bstack "$1/lead.json" "" "$2"
+       printf '%s\\n' "\${HANDOFF_START_ARGV[@]}"`,
+      "x",
+      profile,
+      worktree,
+    ]);
+    expect(status, output).toBe(0);
+    return output.trimEnd().split("\n");
+  };
+  return { ...fixture, guard, profile, start, headless };
 }
 
 it("a desk loads Entire's extension after its own, and runs with --no-extensions once", (ctx) => {
@@ -153,26 +250,39 @@ it("a desk loads no Entire extension with --no-approve, in a review worktree, or
   expect(words).toContain("--no-extensions");
 });
 
-it("a headless stage loads Entire's extension from its worktree, not in a review worktree", (ctx) => {
-  const { repo, file, run, profile, guard } = desk(ctx);
-  const argv = (worktree: string) => {
-    const { status, output } = run([
-      "bash",
-      "-euc",
-      `source "$ROOT/skills/handoff/scripts/handoff-stages.sh"
-       handoff_build_pi_argv pi id "Go." bstack "$1/lead.json" "" "$2"
-       printf '%s\\n' "\${HANDOFF_START_ARGV[@]}"`,
-      "x",
-      profile,
-      worktree,
-    ]);
+it("a check that cannot run leaves a desk and a headless stage without the extension, and both still start", (ctx) => {
+  const { dir, file, repo, run, stub, start, headless } = desk(ctx);
+  const entire = (words: Array<string>) => words.filter((word) => word.endsWith(REL));
+  expect(entire(start(repo, "pi"))).toHaveLength(1);
+  // An install with no compiled program, then one that prints the path and fails.
+  const install = join(dir, "install");
+  cpSync(join(ROOT, "bin"), join(install, "bin"), { recursive: true });
+  cpSync(join(ROOT, "lib"), join(install, "lib"), { recursive: true, dereference: true });
+  const installed = () => {
+    const { status, output } = run([join(install, "bin/bercail-desk-agent"), "pi", "Go."], { cwd: repo });
     expect(status, output).toBe(0);
-    return output.trimEnd().split("\n");
+    expect(output).toContain("cannot check the Entire extension");
+    const words = output.trimEnd().split("\n");
+    expect(words.at(-1), "Pi started").toBe("Go.");
+    return entire(words);
   };
-  const words = argv(repo);
+  expect(installed()).toEqual([]);
+  mkdirSync(join(install, "libexec"));
+  writeFileSync(join(install, "libexec/bercail"), `#!/bin/sh\necho '${file}'\nexit 1\n`, { mode: 0o755 });
+  expect(installed()).toEqual([]);
+  expect(entire(headless(repo))).toHaveLength(1);
+  stub("bercail", `echo '${file}'; exit 1`);
+  const words = headless(repo);
+  expect(entire(words)).toEqual([]);
+  expect(words.at(-1)).toBe("Go.");
+});
+
+it("a headless stage loads Entire's extension from its worktree, not in a review worktree", (ctx) => {
+  const { repo, file, guard, headless } = desk(ctx);
+  const words = headless(repo);
   expect(words).toContain("--no-extensions");
   expect(words.indexOf(file)).toBeGreaterThan(words.indexOf(guard));
   expect(words.indexOf(file)).toBeLessThan(words.indexOf("--"));
   renameSync(repo, `${repo}.review-7`);
-  expect(argv(`${repo}.review-7`).filter((word) => word.endsWith(REL))).toEqual([]);
+  expect(headless(`${repo}.review-7`).filter((word) => word.endsWith(REL))).toEqual([]);
 });

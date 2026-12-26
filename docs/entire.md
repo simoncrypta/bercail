@@ -34,7 +34,9 @@ it, so anything desks need goes in `settings.json`.
 bercail's roles start Pi with `--no-extensions`, and Entire's is the one project
 extension their launchers add back (`-e`). They add it only when Entire is on,
 the file is committed, Pi trusts the folder (`/trust`, or
-`~/.pi/agent/trust.json`) and it is not a review worktree. Then run `bercail doctor` from the checkout. Its
+`~/.pi/agent/trust.json`) and it is not a review worktree. The compiled bercail
+checks all four. Whatever it cannot read is a no. When the check cannot run, a
+desk still starts, without the extension. Then run `bercail doctor` from the checkout. Its
 Entire section checks:
 
 - the CLI, the hooks, and that the extension is committed,

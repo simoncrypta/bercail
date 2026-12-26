@@ -4,7 +4,7 @@
 // get, answers `get` with the caller's labels or the sibling's next state, and
 // `run` with what hc prints. No shell, so it runs on Windows too.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
@@ -25,21 +25,18 @@ let calls: Array<{ command: string; args: ReadonlyArray<string> }> = [];
 let self = "{}";
 // What hc get says of the sibling, one state a call, text as it is; the last one stays.
 let states: Array<object | string> = [];
-// The check for Entire's extension runs in bash. This checkout has one, so it is
-// asked here too: no extension, unless a test runs the real one.
-const noEntire = () => ({ exitCode: 0, stdout: "", stderr: "" });
-let shell: (args: ReadonlyArray<string>) => ReturnType<typeof noEntire> = noEntire;
 const working = { state: "live", turn: 0, status: { app: "pi", state: "working" } };
 beforeEach(() => {
   calls = [];
   self = "{}";
   states = [working];
-  shell = noEntire;
   vi.stubEnv("HC_BIN", "hc-stand-in");
   vi.stubEnv("HC_TERMINAL_ID", "t657");
   // The Pi running these tests sets its own model in its shell.
   vi.stubEnv("PI_MODEL", "");
   vi.stubEnv("BERCAIL_GPT_AUTHOR", undefined);
+  // Nor may the trust store of that Pi answer for this checkout.
+  vi.stubEnv("PI_CODING_AGENT_DIR", undefined);
   mkdirSync(`${process.env.HOME}/.local/share/bercail/pi`, { recursive: true });
   writeFileSync(ROLES, JSON.stringify({ "bstack-builder": BUILDER, "bstack-judge": ["pi"] }));
 });
@@ -57,10 +54,12 @@ const hc = Layer.succeed(
   Proc,
   Proc.of({
     lines: () => Stream.empty,
-    run: (command, args) =>
+    run: (command, args, options) =>
       Effect.sync(() => {
-        if (command === "bash") {
-          return shell(args);
+        // The check for Entire's extension asks git what HEAD has.
+        if (command === "git") {
+          const ran = spawnSync("git", args, { cwd: options?.cwd, encoding: "utf8" });
+          return { exitCode: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr };
         }
         calls.push({ command, args });
         const sibling = () => {
@@ -132,7 +131,7 @@ it.effect("runs the role's argv with the caller's space and issue labels, and th
   }),
 );
 
-// The real shell check, in a repo Pi trusts and then does not.
+// The real check, in a repo Pi trusts and then does not.
 it.effect.skipIf(process.platform === "win32")(
   "in a repo with Entire on, the role loads its extension after bercail's, only while Pi trusts the folder",
   () =>
@@ -148,7 +147,6 @@ it.effect.skipIf(process.platform === "win32")(
         join(home, ".local/share/bercail/pi"),
       ])
         mkdirSync(dir, { recursive: true });
-      symlinkSync(join(import.meta.dirname, "../lib"), join(home, ".local/share/bercail/lib"));
       writeFileSync(join(home, ".local/share/bercail/pi/roles.json"), JSON.stringify({ "bstack-builder": BUILDER }));
       writeFileSync(file, "");
       writeFileSync(join(repo, ".entire/settings.json"), "{}");
@@ -162,10 +160,6 @@ it.effect.skipIf(process.platform === "win32")(
       vi.stubEnv("HOME", home);
       vi.stubEnv("XDG_DATA_HOME", join(home, ".local/share"));
       vi.stubEnv("PI_CODING_AGENT_DIR", join(home, "agent"));
-      shell = (args) => {
-        const ran = spawnSync("bash", args, { encoding: "utf8" });
-        return { exitCode: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr };
-      };
       const launched = (trusted: boolean) =>
         Effect.gen(function* () {
           calls = [];

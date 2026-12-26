@@ -22,6 +22,7 @@ import {
 import type { Catalog, Provider } from "../bstack.ts";
 import { BRIDGE, catalog, known, newest as newestOf, providers, releases, shepModel, variant } from "../bstack.ts";
 import { octal, searchAccount, secretProblem, secretRows } from "../deskSecret.ts";
+import { projectTrust } from "../entireExtension.ts";
 import { HERDR_RESUME_MIN } from "../herdr.ts";
 import { at, compact } from "../json.ts";
 import { entireCapture, physical, tilde } from "../repo.ts";
@@ -215,10 +216,6 @@ const TODO_WAIT = 15;
 
 // The git hooks `entire configure` writes, in report order.
 const ENTIRE_HOOKS = ["prepare-commit-msg", "commit-msg", "post-commit", "post-rewrite", "pre-push"];
-// pi_project_trust's closest saved decision for the folder $d.
-const PI_TRUST = `[to_entries[] | select(.value | type == "boolean")
-  | .key |= sub("/+$"; "") | select(.key as $k | ($d + "/") | startswith($k + "/"))]
-  | max_by(.key | length) // empty | .value`;
 // _git_backend_bounded 10: past it the program's group is killed, and it failed.
 const BOUNDED = { timeout: 10_000, killGroup: true };
 // grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 on a version banner.
@@ -1639,15 +1636,7 @@ const sections = Effect.gen(function* () {
           ? `  warning  ${extension} is not committed: desks in new worktrees go uncaptured`
           : "  missing  Entire's Pi extension: desks go uncaptured (you run: entire agent add pi, then commit it)",
     );
-    // pi_project_trust: the closest saved decision, unknown when trust.json
-    // cannot be read, else Pi's default, then Bash's "ask" after whatever a
-    // failing jq printed.
-    const saved = yield* read("-r", "--arg", "d", top, PI_TRUST, `${agent}/trust.json`);
-    let trust = saved.ok ? saved.out : (yield* fs.exists(`${agent}/trust.json`)) ? "unknown" : "";
-    if (trust === "") {
-      const fallback = yield* read("-r", '.defaultProjectTrust // "ask"', `${agent}/settings.json`);
-      trust = captured(`${fallback.stdout}${fallback.ok ? "" : "ask"}`);
-    }
+    const trust = yield* projectTrust(top, agent);
     yield* log(
       ["true", "always"].includes(trust)
         ? `  ok  Pi trusts ${top}, so desks load the extension`

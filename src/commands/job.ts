@@ -9,6 +9,7 @@
 import { resolve } from "node:path";
 import { Console, Effect, Option, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
+import { entireExtension } from "../entireExtension.ts";
 import { mergeJob, supersedeJob } from "../jobs/merge.ts";
 import { addComment } from "../jobs/records.ts";
 import { job, list, listText, showText } from "../jobs/show.ts";
@@ -120,6 +121,16 @@ const log = Command.make("log", { file: Argument.String("file") }, ({ file }) =>
   ),
 ).pipe(Command.unlisted);
 
+// Private, for the launchers still in Bash: Entire's extension for a Pi that starts in DIR, or nothing.
+const extension = Command.make(
+  "entire-extension",
+  { dir: Argument.String("dir"), agent: Argument.String("agent-dir").pipe(Argument.optional) },
+  ({ dir, agent }) =>
+    entireExtension(dir, Option.getOrUndefined(agent)).pipe(
+      Effect.flatMap((file) => (file === undefined ? Effect.void : Console.log(file))),
+    ),
+).pipe(Command.unlisted);
+
 const USAGE =
   "usage: bercail job show trail:<n> [--repo DIR] [--json] | comment trail:<n> [--repo DIR] (text on stdin) | list [--repo DIR] [--json] | id trail:<n> [--repo DIR] | merge trail:<n> [--change REPO/N] [--repo DIR] | supersede trail:<n> --with trail:<m>|COMMIT [--repo DIR]";
 
@@ -128,5 +139,5 @@ export const jobCommand = Command.make("job", {}, () =>
   repoOf(Option.none()).pipe(report, Effect.andThen(usage(`bercail job: ${USAGE}`))),
 ).pipe(
   Command.withDescription("A trail job in an Entire repo"),
-  Command.withSubcommands([show, comment, listCommand, id, merge, supersede, log]),
+  Command.withSubcommands([show, comment, listCommand, id, merge, supersede, log, extension]),
 );

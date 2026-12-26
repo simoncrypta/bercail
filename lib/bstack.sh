@@ -319,7 +319,7 @@ _shep_model() {
 }
 
 # --no-extensions: only the -e files here load, none of the person's or a repo's.
-# The launchers add Entire's where a repo has it on (pi_entire_extension).
+# The launchers add Entire's where a repo has it on (src/entireExtension.ts).
 _bstack_pi_model_argv() {
   BSTACK_PI_ARGV=(pi)
   [[ -z "$1" ]] || BSTACK_PI_ARGV+=(--model "$(_bstack_pi_model_id "$1")")

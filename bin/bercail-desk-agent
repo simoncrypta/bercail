@@ -6,7 +6,7 @@
 # A Pi command that loads neither the guard nor the read-only reviewer's gate
 # gets the guard; when the gate it would load is missing, it does not start.
 # Pi loads no extension but the ones its command names, bercail's, and Entire's
-# where a repo has it on (pi_entire_extension in lib/pi-log.sh).
+# where a repo has it on (src/entireExtension.ts).
 # --model runs that Pi command on MODEL (provider/id[:thinking]) and changes
 # nothing else in it. --role autopilot runs it as bstack's autopilot.
 # --resume, which Herdr runs when it brings a kept desk back, starts the desk
@@ -462,10 +462,16 @@ if [[ "$(basename "${argv[0]}")" == pi ]]; then
   fi
   # Entire's extension last, as Pi loaded it: the guard reads a command before
   # Entire adds to it. After the record: each start asks again.
-  # shellcheck source=lib/pi-log.sh
-  if ! source "$lib/pi-log.sh" 2>/dev/null; then
-    printf 'bercail-desk-agent: %s is missing, so Entire records nothing here; run bercail update\n' "$lib/pi-log.sh" >&2
-  elif [[ -z "$NO_PROJECT" ]] && entire="$(pi_entire_extension "$PWD" "$PI_AGENT_DIR_ARG")" && [[ -n "$entire" ]]; then
+  entire=""
+  if [[ -z "$NO_PROJECT" && -f .pi/extensions/entire/index.ts ]]; then
+    # A no when the check fails too. The subshell holds an exit in common.sh: the desk still starts.
+    # shellcheck source=lib/common.sh
+    entire="$(source "$lib/common.sh" && exec_compiled job entire-extension -- "$PWD" "$PI_AGENT_DIR_ARG" </dev/null)" || {
+      entire=""
+      printf 'bercail-desk-agent: cannot check the Entire extension, so Entire records nothing here; run bercail update\n' >&2
+    }
+  fi
+  if [[ -n "$entire" ]]; then
     last=0
     for ((i = 1; i < ${#argv[@]}; i++)); do
       case "${argv[i]}" in

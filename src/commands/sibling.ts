@@ -3,10 +3,11 @@
 // labels. hc runs the role's argv from roles.json, which bercail update writes,
 // with no shell, and the brief goes to Pi as its first message. In a repo with
 // Entire on, the argv also loads Entire's extension.
-import { join, resolve } from "node:path";
-import { Clock, Console, Effect, FileSystem, Option, Schema } from "effect";
+import { resolve } from "node:path";
+import { Clock, Console, Effect, Option, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { bin, run } from "../dispatch/host.ts";
+import { entireExtension } from "../entireExtension.ts";
 import { readJson, readText } from "../files.ts";
 import { at, isJsonObject, parseJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
@@ -41,9 +42,6 @@ const lineOf = (model: string) => model.replaceAll(/-?\d+(?:\.\d+)*/g, "");
 // The label a lead, builder or autopilot sets on the lead's terminal, its own
 // address after it: the models it ran on (record in bstack's fallback.ts).
 const WORKED = "bercail.worked.";
-
-// The launchers' one check for Entire's extension in the folder $2 (pi-log.sh).
-const ENTIRE = 'source "$1/pi-log.sh" && pi_entire_extension "$2"';
 
 // hc's own words when it said any, on one line.
 const hcError = (error: { readonly message: string; readonly stderr?: string | undefined }) =>
@@ -159,11 +157,9 @@ export const siblingCommand = Command.make(
         return typeof value === "string" && value ? ["--label", `${key}=${value}`] : [];
       });
       const dir = resolve(Option.getOrElse(cwd, () => process.cwd()));
-      if (yield* (yield* FileSystem.FileSystem).exists(join(dir, ".pi/extensions/entire/index.ts"))) {
-        const entire = yield* run("bash", ["-c", ENTIRE, "sibling", `${data}/lib`, dir], undefined, 30_000);
-        // Last, as Pi loaded it: the guard reads a command before Entire adds to it.
-        argv = entire ? [...argv, "-e", entire] : argv;
-      }
+      const entire = yield* entireExtension(dir);
+      // Last, as Pi loaded it: the guard reads a command before Entire adds to it.
+      argv = entire ? [...argv, "-e", entire] : argv;
       const task = [
         `You are ${role}. Your rules are in your system prompt. Work only the task below.`,
         brief,

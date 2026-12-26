@@ -420,8 +420,11 @@ handoff_build_pi_argv() {
   if [[ ${#replaced[@]} -gt 0 ]]; then
     HANDOFF_START_ARGV+=("${replaced[@]}")
   fi
-  entire="$(pi_entire_extension "$worktree")"
-  [[ -z "$entire" ]] || HANDOFF_START_ARGV+=(-e "$entire")
+  # A no when the check fails too, as with a bercail that does not have it.
+  if [[ -f "$worktree/.pi/extensions/entire/index.ts" ]] \
+    && entire="$(handoff_job entire-extension -- "$worktree" </dev/null)" && [[ -n "$entire" ]]; then
+    HANDOFF_START_ARGV+=(-e "$entire")
+  fi
   HANDOFF_START_ARGV+=(--append-system-prompt "$(handoff_pi_profile)/agents/bstack-headless.md")
   [[ "$stage" == autopilot ]] && HANDOFF_START_ARGV+=(--append-system-prompt "$(handoff_pi_profile)/agents/bstack-autopilot.md")
   HANDOFF_START_ARGV+=(-- "$prompt")
