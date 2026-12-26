@@ -195,9 +195,12 @@ EOF
   flock -n "$XDG_STATE_HOME/bercail/test-slots/slot.1" true || fail "slot still held"
   kill -KILL "$runner"
   wait "$runner" || [[ $? == 137 ]]
-  running() { kill -0 "$child" 2>/dev/null && [[ $(ps -o stat= -p "$child") != Z* ]]; }
-  for _ in $(seq 100); do running || break; sleep 0.05; done
-  ! running || { kill -KILL "$child"; fail "recorder survived the runner"; }`);
+  for _ in $(seq 100); do
+    [[ $(ps -o stat= -p "$child") == Z* ]] && return 0
+    kill -0 "$child" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  fail "recorder survived the runner"`);
 });
 
 it("without flock simultaneous finishers leave a full log in place", async (ctx) => {
