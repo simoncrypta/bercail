@@ -5,6 +5,7 @@
 // bin/bercail-desk-agent --resume and the cleanup routine ask for them through
 // bercail desk resume-plan and desk transcript. tests/desk_restart.test.ts
 // holds them to what bash gave, kept in tests/fixtures.
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, open } from "node:fs/promises";
 import { posix } from "node:path";
@@ -347,12 +348,13 @@ const firstLine = (path: string) =>
     }
   }).pipe(Effect.orElseSucceed(() => undefined));
 
-// Whether the transcript FILE opens SESSION, by its header.
-const opensSession = (file: string, session: string) =>
+// The session a transcript opens, by its header.
+const headerId = (file: string) =>
   Effect.map(firstLine(file), (head) => {
     const opened = head === undefined ? undefined : jqRead(head)?.value;
-    return at(opened, "type") === "session" && at(opened, "id") === session;
+    return at(opened, "type") === "session" ? at(opened, "id") : undefined;
   });
+const opensSession = (file: string, session: string) => Effect.map(headerId(file), (id) => id === session);
 
 // A word of a resume line that holds a NUL, which no argument can carry.
 const nul = (word: unknown) => typeof word === "string" && word.includes("\0");
@@ -546,12 +548,144 @@ export const piPick = (cwd: string, want: string, none = "its record names no pi
   });
 
 // The desk's record in ADDRESS.json, or undefined when it cannot be read as one JSON text.
-const deskRecord = (address: string) =>
+const deskRecord = (address: string, read = true) =>
   Effect.gen(function* () {
     const paths = yield* Paths;
     const path = `${paths.bstackState ?? paths.state}/desk-sessions/${address}.json`;
-    const body = yield* readText(path).pipe(Effect.orElseSucceed(() => ""));
+    // A stale FIFO here must not hold up the next launch.
+    const body = read && (yield* isFile(path)) ? yield* readText(path).pipe(Effect.orElseSucceed(() => "")) : "";
     return { path, record: jqRead(body)?.value };
+  });
+
+const takesValue = new Set(
+  `--provider --model --api-key --system-prompt --append-system-prompt --mode --session --session-id --fork --export
+   --session-dir --name -n --models --tools -t --exclude-tools -xt --thinking --extension -e --skill --prompt-template
+   --theme --use-theme --tui-mode --agent-dir`.split(/\s+/),
+);
+
+// A flag's value is never an extension or a theme switch, even when it starts with '-'.
+function* options(args: ReadonlyArray<string>) {
+  for (let i = 0; i < args.length && args[i] !== "--"; i++) {
+    const arg = args[i];
+    yield [arg, takesValue.has(arg) ? (args[++i] ?? "") : ""] as const;
+  }
+}
+
+export const deskGate = (args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const { data, piAgent } = yield* Paths;
+    const ext = `${data}/pi/extensions`;
+    const original = new Map(options(args));
+    const ownTheme = original.has("--use-theme") || original.has("--no-themes");
+    const theme = ownTheme ? "" : (original.get("--agent-dir") ?? piAgent ?? "");
+    // Pi removes --agent-dir and its word before parsing the other flags.
+    let agent = "";
+    const rest: Array<string> = [];
+    let i = 0;
+    for (; i < args.length && args[i] !== "--"; i++) {
+      if (args[i] === "--agent-dir") {
+        agent = args[++i] ?? "";
+      } else {
+        rest.push(args[i]);
+      }
+    }
+    const flags = [...options(rest.concat(args.slice(i)))];
+    const loaded = flags.flatMap(([arg, value]) => (EXTENSION.has(arg) ? [value] : []));
+    const gate = loaded.find((path) => path === `${ext}/guard.ts` || path === `${ext}/review.ts`);
+    const fallback = loaded.includes(`${ext}/fallback.ts`) ? "1" : "";
+    const has = (long: string, short: string) => (flags.some(([arg]) => arg === long || arg === short) ? "1" : "");
+    const [key, value] = flags.findLast(([arg]) => arg === "--model" || arg.startsWith("--model=")) ?? ["", ""];
+    const model = key === "--model" ? value : key.slice(8);
+    return [gate ?? "", model, fallback, has("--no-extensions", "-ne"), has("--no-approve", "-na"), agent, theme];
+  });
+
+// Only replay flags beside an explicit session. Unlike Pi's gate scan, the
+// record never swallows another flag as a value, except for session selectors.
+export const rememberDesk = ([address, pid, cwd, pi, role, prompt, hc, ...argv]: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    if (!address || address.includes("/") || !/^[1-9]\d*$/.test(pid) || hc === undefined) {
+      return [];
+    }
+    const args: Array<string> = [];
+    let session = "";
+    let byFile = false;
+    let resumable = true;
+    for (let i = 0; i < argv.length && argv[i] !== "--"; i++) {
+      const arg = argv[i];
+      const name = arg.split("=", 1)[0];
+      if (!arg.startsWith("-") || ["--continue", "-c", "--resume", "-r"].includes(name)) {
+        continue;
+      }
+      if (name === "-p" || name === "--print") {
+        return [];
+      }
+      if (name === "--session" || name === "--session-id" || name === "--fork") {
+        const value = name === arg ? (argv[++i] ?? "") : arg.slice(name.length + 1);
+        if (name !== "--fork") {
+          byFile = name === "--session";
+          session = value;
+        }
+        continue;
+      }
+      resumable &&= name !== "--no-session" && name !== "--api-key";
+      args.push(arg);
+      const next = argv[i + 1];
+      if (takesValue.has(arg) && next && !next.startsWith("-")) {
+        args.push(argv[++i]);
+      }
+    }
+    const { home } = yield* Paths;
+    let session_file: string | undefined;
+    // A --session prefix is not an id. Wait for Pi unless we have the transcript itself.
+    if (byFile) {
+      const name = session.replace(/^~\//, () => `${home}/`);
+      const file = name.startsWith("/") ? name : `${cwd}/${name}`;
+      const path = name.includes("/") || name.endsWith(".jsonl");
+      session = path && (yield* isFile(file)) ? text(yield* headerId(file)).toWellFormed() : "";
+      session_file = session ? file : undefined;
+    }
+    const terminal = jqRead(hc || (yield* getTerminal(address)))?.value;
+    const labels = at(terminal, "labels");
+    const space = text(at(labels, "bercail.space"));
+    if (!space || at(labels, "bercail.role") !== "agent") {
+      return [];
+    }
+    const given =
+      /^Your job is (trail:[1-9]\d*)/.exec(prompt)?.[1] ??
+      /beads issue ([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)/.exec(prompt)?.[1];
+    const label = at(labels, "bercail.issue");
+    const { path, record } = yield* deskRecord(address, !given || given !== label);
+    const issue = given ?? text(at(record, "issue"));
+    const saved = at(record, "issue") === issue ? at(record, "issue_title") : "";
+    const title = label === issue ? at(labels, "bercail.issue_title") : saved;
+    const desk = { address, session, cwd, harness: "pi", pi, issue, issue_title: issue && text(title), space, role };
+    const entry = { ...desk, args, pid: Number(pid), session_file };
+    const fs = yield* FileSystem.FileSystem;
+    const dir = posix.dirname(path);
+    yield* fs.makeDirectory(posix.dirname(dir), { recursive: true });
+    // Override even a restrictive owner mask, only on the new leaf and file.
+    const created = yield* fs.makeDirectory(dir, { mode: 0o700 }).pipe(Effect.isSuccess);
+    if (created) {
+      yield* fs.chmod(dir, 0o700);
+    }
+    const tmp = `${dir}/.${address}.json.${randomUUID()}`;
+    const file = yield* fs.open(tmp, { flag: "wx", mode: 0o600 });
+    yield* fs.chmod(tmp, 0o600).pipe(
+      Effect.andThen(file.writeAll(Buffer.from(`${JSON.stringify(entry, null, 2)}\n`))),
+      Effect.andThen(fs.rename(tmp, path)),
+      Effect.onError(() => fs.remove(tmp).pipe(Effect.ignore)),
+    );
+    return [path, resumable && at(terminal, "keep") === true ? "1" : ""];
+  }).pipe(
+    Effect.scoped,
+    Effect.orElseSucceed(() => []),
+  );
+
+const getTerminal = (address: string) =>
+  Effect.gen(function* () {
+    const env = yield* (yield* Env).vars;
+    const got = yield* (yield* Proc).run("hc", ["get", address, "--json"], { env }).pipe(Effect.option);
+    return Option.isSome(got) && got.value.exitCode === 0 ? raw(got.value.stdout) : "";
   });
 
 // What bercail-desk-agent --resume starts when Herdr resumes the kept desk in
@@ -560,9 +694,7 @@ const deskRecord = (address: string) =>
 // that fails gives: never a desk with no session, whose Pi would open a new one.
 export const nativeResume = (address: string) =>
   Effect.gen(function* () {
-    const env = yield* (yield* Env).vars;
-    const got = yield* (yield* Proc).run("hc", ["get", address, "--json"], { env }).pipe(Effect.option);
-    const hc = Option.isSome(got) && got.value.exitCode === 0 ? raw(got.value.stdout) : "";
+    const hc = yield* getTerminal(address);
     const terminal = jqRead(hc)?.value;
     const labels = at(terminal, "labels");
     const space = alt(at(labels, "bercail.space"));

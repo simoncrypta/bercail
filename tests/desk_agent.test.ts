@@ -51,6 +51,8 @@ setup() {
   hash -r
   # A key in the environment would show up as key=none failing. Tests that want one set it inline.
   unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
+  need node
+  ln -s "$ROOT/lib" "$BATS_TEST_TMPDIR/lib"
   fake_pi
   # The guard, as bercail update puts it: a Pi command that does not load it gets it.
   GUARD="$HOME/.local/share/bercail/pi/extensions/guard.ts"
@@ -100,7 +102,6 @@ AGENT
 # watcher: it sees its agent go and closes the stream. It notes its pid to be checked.
 # Its sweeps ask the compiled bercail which folders may go.
 arrange_record() {
-  need node
   export HC_TERMINAL_ID=t9
   RECORDS="$XDG_STATE_HOME/bercail/desk-sessions"
   EVENTS="$BATS_TEST_TMPDIR/events"
@@ -580,11 +581,48 @@ it("a multiline flag value is one argument", async () => {
     "multiline flag values remain one argument"`);
 });
 
+it("a failed gate reader cannot start Pi even if it printed a complete answer", async () => {
+  await deskCase(String.raw`
+  arrange_record
+  printf '%s\n' '#!/bin/sh' 'printf "\0\0\0\0\0\0\0"' 'exit 1' >"$BATS_TEST_TMPDIR/bin/node"
+  local out
+  if out="$(desk pi --verbose 2>&1)"; then fail "started: $out"; fi
+  expect "$out" "bercail-desk-agent: cannot read Pi flags; run bercail update" "gate read failed"
+  [[ ! -e "$RECORDS/t9.json" ]] || fail "a desk that did not start left a record"`);
+});
+
+it("a private Pi flag stays off the gate and record helpers' command lines", async () => {
+  await deskCase(String.raw`
+  arrange_record
+  cd "$BATS_TEST_TMPDIR"
+  local tool
+  for tool in node jq; do
+    cp "$(type -P "$tool")" "bin/$tool.real"
+    printf '#!/bin/sh\ncase "$*" in *sk-canary*) touch "$BATS_TEST_TMPDIR/leaked";; esac\nexec "$0.real" "$@"\n' >"bin/$tool"
+    chmod +x "bin/$tool"
+  done
+  desk pi --api-key sk-canary >/dev/null
+  expect "$(record .args)" '["--api-key","sk-canary"]' 'private flags'
+  [[ ! -e leaked ]] || fail "a helper received the key on argv"`);
+});
+
+it("a stale FIFO cannot hold up a desk's record writer", async () => {
+  await deskCase(String.raw`
+  arrange_record
+  mkdir -p "$RECORDS"
+  mkfifo "$RECORDS/t9.json"
+  printf '%s\0' t9 "$$" "$PWD" pi '' '' '' --session-id fresh |
+    timeout --foreground -k 1 10 node "$ROOT/src/main.ts" desk remember >/dev/null || fail 'writer blocked'
+  [[ -f "$RECORDS/t9.json" ]] || fail 'FIFO not replaced'
+  expect "$(record .session)" '"fresh"' 'fresh record'`);
+});
+
 it("records are private, and an existing dir is left as it was", async () => {
   await deskCase(String.raw`
   arrange_record
   rm -rf "$RECORDS"
-  (umask 022; desk pi --verbose >/dev/null)
+  mkdir -p "$XDG_STATE_HOME/bercail"
+  (umask 0600; desk pi --verbose >/dev/null)
   expect "$(stat -c %a "$RECORDS")" 700 "a new desk-sessions dir is private"
   expect "$(stat -c %a "$RECORDS/t9.json")" 600 "the record is private"
   chmod 755 "$RECORDS"

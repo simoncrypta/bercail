@@ -112,6 +112,7 @@ beforeEach(() => {
   for (const path of [bin(), terms(), records(), join(dir, "home/.local/share/bercail/pi")]) {
     mkdirSync(path, { recursive: true });
   }
+  symlinkSync(join(ROOT, "lib"), join(dir, "lib"));
   mkdirSync(join(dir, "run"), { mode: 0o700 });
   writeFileSync(join(dir, "home/.local/share/bercail/pi/lead.json"), '["pi"]\n');
   // The desk agent starts no Pi without the guard bercail update puts here.

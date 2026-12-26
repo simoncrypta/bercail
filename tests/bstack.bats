@@ -191,6 +191,7 @@ EOF
 }
 
 @test "reconfigure refreshes the Pi profile and skills and prepares tuicr even with a custom review command" {
+  need node
   reset_home
   write_config <<'EOF'
 [layout]

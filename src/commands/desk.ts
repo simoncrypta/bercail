@@ -28,6 +28,7 @@ import {
   alt,
   apiKey,
   atShell,
+  deskGate,
   deskTranscript,
   hostedSessions,
   isFile,
@@ -42,6 +43,7 @@ import {
   plainPid,
   quoted,
   raw,
+  rememberDesk,
   restorePlan,
   resumeCommand,
   runs,
@@ -1686,6 +1688,16 @@ const words = (all: ReadonlyArray<string>) =>
     Stream.run(Stream.make(Buffer.from(all.map((word) => `${word}\0`).join(""))), stdio.stdout({ endOnDone: false })),
   );
 
+// Pi flags may contain a key: pass words on stdin, not the helper's command line.
+const input = Stdio.Stdio.use((stdio) => Stream.runCollect(stdio.stdin)).pipe(
+  Effect.map((chunks) => Buffer.concat(chunks).toString()),
+  Effect.flatMap((body) =>
+    body.endsWith("\0") ? Effect.succeed(body.slice(0, -1).split("\0")) : Effect.fail(new Failed()),
+  ),
+);
+const gate = Command.make("gate", {}, () => input.pipe(Effect.flatMap(deskGate), Effect.flatMap(words)));
+const remember = Command.make("remember", {}, () => input.pipe(Effect.flatMap(rememberDesk), Effect.flatMap(words)));
+
 // For bin/bercail-desk-agent --resume: what it starts, or, on exit 1, why it
 // starts nothing and the folder for its shell: the desk's, once it got there.
 const resumePlan = Command.make("resume-plan", { desk: deskArg }, ({ desk }) =>
@@ -1712,5 +1724,5 @@ export const deskCommand = Command.make("desk", {}, () =>
   ),
 ).pipe(
   Command.withDescription("bercail's desks: restart, restore, model, prompt, answer"),
-  Command.withSubcommands([restart, restore, model, prompt, answer, resumePlan, transcript]),
+  Command.withSubcommands([restart, restore, model, prompt, answer, resumePlan, transcript, gate, remember]),
 );

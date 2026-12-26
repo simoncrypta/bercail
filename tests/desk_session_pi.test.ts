@@ -176,7 +176,8 @@ describe("the files", () => {
 });
 
 it("the first-prompt proof's desk starts Pi with the guard", (ctx) => {
-  const { dir, home, log, run, stub } = isolateCli(ctx);
+  const { dir, home, log, run, stub, needNode } = isolateCli(ctx);
+  needNode();
   stub(
     "pi",
     `printf '%s\\n' "$@" >"$LOG"
