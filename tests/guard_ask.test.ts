@@ -2,43 +2,60 @@
 // Shep's session (docs/plans/shep-free-guard.md). The worker tests use the guard's
 // tickets, a real ledger (bercail shep question), a checkout and a bare remote.
 // Stand-ins for notify-send and entire; a temp HOME.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
-import { it, onTestFinished, type TestContext, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, type TestContext, vi } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
 import { shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
 
-// Kills each process whose environment has this case's folder, whole, as its BATS_TEST_TMPDIR. A few rounds,
-// as one may just have started another, and no more: one the kernel holds may not go.
-async function endStrays(dir: string) {
-  for (let round = 0, found = true; found && round < 20; round++) {
-    found = false;
-    for (const pid of readdirSync("/proc").map(Number)) {
-      if (!pid || pid === process.pid || pid === process.ppid) continue;
-      try {
-        if (statSync(`/proc/${pid}`).uid !== process.getuid!()) continue;
-        if (!readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`BATS_TEST_TMPDIR=${dir}`)) continue;
-        process.kill(pid, "SIGKILL");
-        found = true;
-      } catch {} // It ended.
-    }
-    if (found) await sleep(50);
-  }
-}
+// A Linux subreaper adopts even a worker's detached push. Bash may reap a job
+// before wait, so neither $! nor the shell's old process group is a cleanup handle.
+const supervise = `
+import ctypes, os, select, signal, sys
+from pathlib import Path
+
+children = Path('/proc/thread-self/children')
+if not children.exists() or ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+    sys.exit('guard ask tests need Linux child subreaping and /proc/thread-self/children')
+signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+shell = os.fork()
+if not shell:
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+    os.execlp('bash', 'bash', '-e', sys.argv[1])
+
+# Reap orphans throughout the case: a zombie still answers kill -0.
+# EOF on stdin means Vitest timed out or the runner went away.
+code = 124
+while True:
+    pid, status = os.waitpid(-1, os.WNOHANG)
+    if pid == shell:
+        code = os.waitstatus_to_exitcode(status)
+        break
+    if not pid and select.select([0], [], [], 0.02)[0]:
+        break
+
+# Only this thread can reap these children. From the nonblocking wait to
+# SIGKILL even an exiting child's PID stays reserved. Repeat for new adoptees.
+while pids := children.read_text().split():
+    for pid in map(int, pids):
+        if not os.waitpid(pid, os.WNOHANG)[0]:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+sys.exit(code if code >= 0 else 128 - code)
+`;
 
 async function askCase(ctx: TestContext, body: string) {
-  const { dir, env, source } = shellChild();
-  // Runs after the case's process group is killed. The worker's git push is in a group of its own: a worker told to
-  // stop ends it, but not one killed with the case's shell or once its time ran out.
-  onTestFinished(({ task }) => (task.result?.state === "fail" ? endStrays(dir) : undefined));
+  const { dir, env, need } = shellChild();
+  need(ctx, "python3");
   env.BATS_TEST_TMPDIR = dir;
   env.BATS_TEST_DIRNAME = join(ROOT, "tests");
   // Where need node finds the real one, as test_helper's isolate notes it in Bats.
   env.TEST_REAL_PATH = dirname(process.execPath);
-  const { direct } = await source(String.raw`{
+  const script = String.raw`
 source "$BATS_TEST_DIRNAME/test_helper.bash"
 
 # Bats' skip: the case ends, teardown runs, and it reports skipped with this reason.
@@ -73,13 +90,6 @@ setup() {
   git -C "$REPO" remote add origin "$ORIGIN"
 }
 
-# Only the workers: bats's timeout watchdog is a background job of this shell too.
-teardown() {
-  local pid
-  # A stopped one ends only once it runs again.
-  for pid in "${"${WORKERS[@]}"}"; do kill "$pid" 2>/dev/null && kill -CONT "$pid" 2>/dev/null || true; done
-}
-
 bercail() { "$ROOT/bin/bercail" "$@"; }
 
 # A ticket for Shep's command $1, written by the guard's own writeTicket: its id.
@@ -96,11 +106,9 @@ ticket() {
 }
 
 # The worker for ticket $1, in the background; its output in $BATS_TEST_TMPDIR/worker-$1.$2.
-WORKERS=()
 worker() {
-  # The script, not the function: $! is then the worker itself, which teardown can end.
+  # Run the script directly so $! names the worker itself.
   "$ROOT/bin/bercail" guard ask "$1" >"$BATS_TEST_TMPDIR/worker-$1.${"${2:-1}"}" 2>&1 &
-  WORKERS+=("$!")
 }
 
 # bercail as the worker runs it, each call's argv logged.
@@ -299,16 +307,65 @@ fake_hc() {
 # Ticket $1's worker, started as the guard starts it: hc knows it by its name.
 hc_worker() {
   worker "$1"
-  printf '%s' "${"${WORKERS[-1]}"}" >"$HCDIR/guard-ask-$1"
+  printf '%s' "$!" >"$HCDIR/guard-ask-$1"
 }
 # Shep's timer must succeed and report exactly these actions (none for a quiet sweep).
 sweep() { bercail shep question expire | jq -se --args '. == [$ARGS.positional]' "$@" >/dev/null; }
-}`);
-  // setup, the case and teardown share one subshell, as in Bats: teardown sees the workers the case started.
-  await direct(`ask_case() {${body}\n}\n(trap teardown EXIT; setup; ask_case)`);
+
+ask_case() {${body}
+}
+setup
+ask_case
+`;
+  const file = join(dir, "case.bash");
+  writeFileSync(file, script);
+  const diagnostics = join(dir, "diagnostics");
+  const log = openSync(diagnostics, "a");
+  const child = spawn("python3", ["-I", "-c", supervise, file], {
+    cwd: ROOT,
+    detached: true,
+    env,
+    stdio: ["pipe", log, log],
+  });
+  closeSync(log);
+  const exited = once(child, "exit");
+  onTestFinished(async () => {
+    child.stdin!.end();
+    await exited;
+  });
+  const [code, signal] = await exited;
+  if (code !== 0)
+    throw new Error(`guard ask case exited with ${signal ?? code}:\n${readFileSync(diagnostics, "utf8").slice(-4096)}`);
   const skipped = join(dir, "skipped");
   if (existsSync(skipped)) ctx.skip(readFileSync(skipped, "utf8"));
+  return dir;
 }
+
+it("guard ask teardown never signals a worker after wait", async (ctx) => {
+  const dir = await askCase(
+    ctx,
+    String.raw`
+  kill() { echo "$*" >>"$LOG"; }
+  ln -s /bin/true "$BATS_TEST_TMPDIR/bin/bercail"
+  ROOT="$BATS_TEST_TMPDIR" worker finished
+  wait "$!"`,
+  );
+  expect(readFileSync(join(dir, "log"), "utf8")).toBe("");
+});
+
+it("guard ask teardown reaps a detached grandchild before returning", async (ctx) => {
+  const dir = await askCase(
+    ctx,
+    String.raw`
+  need setsid
+  # The substitution returns once the detached process has reported its own PID and closed stdout.
+  detached="$(setsid bash -c 'echo $$; exec sleep 30 >/dev/null' &)"
+  [[ -d /proc/$detached ]]
+  printf %s "$detached" >"$BATS_TEST_TMPDIR/detached"`,
+  );
+  const pid = readFileSync(join(dir, "detached"), "utf8");
+  expect(existsSync(`/proc/${pid}`)).toBe(false);
+});
 
 it("on the person's Allow the worker pushes the pinned commit to the pinned URL once, and a restart runs nothing", async (ctx) => {
   await askCase(
@@ -694,11 +751,11 @@ it("an Allow runs no bare trail merge when its base advances on origin before th
   id="$(ticket "cd $REPO && entire trail merge 41")"
   worker "$id"
   token="$(card "$id")"
-  kill -STOP "${"${WORKERS[-1]}"}"
+  kill -STOP "$!"
   pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
   tip="$(git -C "$ORIGIN" commit-tree 'main^{tree}' -p main -m next)"
   git -C "$ORIGIN" update-ref refs/heads/main "$tip"
-  kill -CONT "${"${WORKERS[-1]}"}"
+  kill -CONT "$!"
   ev="$(event "$id")"
   jq -e '.outcome == "changed" and (.why | contains("behind main"))' <<<"$ev" >/dev/null || fail "event: $ev"
   if grep -qF '|trail merge' "$LOG"; then fail "merged: $(cat "$LOG")"; fi`,
@@ -715,7 +772,7 @@ it("a worker stopped while it runs ends what it started and says the outcome is 
   pick "$(card "$id")" Allow >/dev/null
   for _ in $(seq 100); do [[ -s "$BATS_TEST_TMPDIR/child.pid" ]] && break; sleep 0.1; done
   child="$(cat "$BATS_TEST_TMPDIR/child.pid")"
-  kill -TERM "${"${WORKERS[-1]}"}"
+  kill -TERM "$!"
   jq -e '.outcome == "unknown"' <<<"$(event "$id")" >/dev/null || fail "outcome: $(cat "$INBOX/guard-$id.json")"
   for _ in $(seq 50); do kill -0 "$child" 2>/dev/null || break; sleep 0.1; done
   ! kill -0 "$child" 2>/dev/null || fail "its merge runs on unwatched"`,
@@ -747,12 +804,13 @@ it("two workers on one ticket run it once", async (ctx) => {
     String.raw`
   id="$(ticket "git -C $REPO push origin feature")"
   worker "$id" 1
+  first=$!
   worker "$id" 2
   token="$(card "$id")"
   sleep 0.5
   pick "$token" Allow >/dev/null
   jq -e '.outcome == "ran"' <<<"$(event "$id")" >/dev/null || fail "ran"
-  wait "${"${WORKERS[@]}"}"
+  wait "$first" "$!"
   [[ "$(pushes)" -eq 1 ]] || fail "pushed $(pushes) times"
   grep -qsF "not run: its Allow was already claimed" "$BATS_TEST_TMPDIR/worker-$id.1" "$BATS_TEST_TMPDIR/worker-$id.2" \
     || fail "both claimed: $(cat "$BATS_TEST_TMPDIR"/worker-"$id".*)"
@@ -840,10 +898,10 @@ it("a trail job merge card stays up while entire shows its change with no merge 
   id="$(ticket "bercail job merge trail:41 --repo $REPO")"
   worker "$id"
   token="$(card "$id")"
-  kill -STOP "${"${WORKERS[-1]}"}"
+  kill -STOP "$!"
   pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
   show '.changes[0].mergeability = null'
-  kill -CONT "${"${WORKERS[-1]}"}"
+  kill -CONT "$!"
   ev="$(event "$id")"
   jq -e --arg log "$ASKS/$id.log" '.outcome == "failed" and .log == $log
     and (.why | test("could not check the change.s head: .*so it ran nothing"))' <<<"$ev" >/dev/null || fail "event: $ev"
@@ -1590,8 +1648,8 @@ it("a worker killed while its card waits leaves nothing to default, and Shep's s
   hc_worker "$id"
   token="$(card "$id")"
   sweep || fail "the sweep took a card from a live worker"
-  kill -9 "${"${WORKERS[-1]}"}"
-  wait "${"${WORKERS[-1]}"}" || true
+  kill -9 "$!"
+  wait "$!" || true
   # Nine hours on, as on 2026-12-04: nothing defaulted, and the card still waits.
   before "$id" -32400
   ledger "$id" | jq -e '.status == "pending"' >/dev/null || fail "ledger: $(ledger "$id")"
@@ -1625,7 +1683,7 @@ it("a sweep tells Shep only of a withdrawal the ledger holds, and one whose even
   id="$(ticket "git -C $REPO push origin feature")"
   hc_worker "$id"
   token="$(card "$id")"
-  kill -9 "${"${WORKERS[-1]}"}"
+  kill -9 "$!"
   # The ledger cannot be written, though the inbox can: nothing is withdrawn, so nothing is told.
   mkdir -p "$INBOX"
   chmod 500 "$XDG_STATE_HOME/bercail/shep"
@@ -1649,7 +1707,7 @@ it("a sweep tells Shep only of a withdrawal the ledger holds, and one whose even
   id="$(ticket "git -C $REPO push origin feature")"
   hc_worker "$id"
   token="$(card "$id")"
-  kill -9 "${"${WORKERS[-1]}"}"
+  kill -9 "$!"
   printf '{"written":"before"}\n' >"$INBOX/guard-$id.json"
   sweep "$token orphaned" "$token told" || fail "not swept"
   [[ "$(cat "$INBOX/guard-$id.json")" == '{"written":"before"}' ]] || fail "a second event: $(cat "$INBOX/guard-$id.json")"`,
@@ -1664,7 +1722,7 @@ it("a worker hc lost track of leaves the telling to the sweep that withdrew its 
   id="$(ticket "git -C $REPO push origin feature")"
   hc_worker "$id"
   token="$(card "$id")"
-  pid="${"${WORKERS[-1]}"}"
+  pid=$!
   kill -STOP "$pid"
   rm "$HCDIR/guard-ask-$id"
   sweep "$token orphaned" "$token told" || fail "not swept"
@@ -1689,11 +1747,11 @@ it("a worker killed after the person's Allow leaves it unrun, and Shep's sweep m
   id="$(ticket "git -C $REPO push origin feature")"
   hc_worker "$id"
   token="$(card "$id")"
-  kill -STOP "${"${WORKERS[-1]}"}"
+  kill -STOP "$!"
   pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
   sweep || fail "the sweep took a card from a live worker"
-  kill -9 "${"${WORKERS[-1]}"}"
-  wait "${"${WORKERS[-1]}"}" || true
+  kill -9 "$!"
+  wait "$!" || true
   touch "$HCDIR/down"
   sweep || fail "swept with no answer from hc"
   rm "$HCDIR/down"
@@ -1724,7 +1782,7 @@ it("a worker hc lost track of after the Allow cannot claim it once the sweep tol
   id="$(ticket "git -C $REPO push origin feature")"
   hc_worker "$id"
   token="$(card "$id")"
-  pid="${"${WORKERS[-1]}"}"
+  pid=$!
   kill -STOP "$pid"
   pick "$token" Allow >/dev/null
   rm "$HCDIR/guard-ask-$id"
@@ -1748,9 +1806,9 @@ it("the sweep leaves a Deny whose worker is gone: it ran nothing, and Shep had t
   id="$(ticket "git -C $REPO push origin feature")"
   hc_worker "$id"
   token="$(card "$id")"
-  kill -STOP "${"${WORKERS[-1]}"}"
+  kill -STOP "$!"
   pick "$token" Deny | jq -e '.accepted' >/dev/null || fail "pick refused"
-  kill -9 "${"${WORKERS[-1]}"}"
+  kill -9 "$!"
   jq -e --arg t "$token" --arg id "$id" '.kind == "decision" and .question.token == $t and .choice == "Deny"
     and .guard.worker == "guard-ask-\($id)"' "$INBOX/decision-${"${token/@/-}"}.json" >/dev/null || fail "no Deny event for $token"
   sweep && [[ ! -e "$INBOX/guard-$id.json" ]] || fail "swept a Deny"
@@ -1769,7 +1827,7 @@ it("a loss the sweep could not tell is told on a later sweep, even one past the 
   id="$(ticket "git -C $REPO push origin feature")"
   hc_worker "$id"
   token="$(card "$id")"
-  kill -9 "${"${WORKERS[-1]}"}"
+  kill -9 "$!"
   pick "$token" Allow >/dev/null
   mkdir -p "$INBOX"
   chmod 500 "$INBOX"
@@ -1793,8 +1851,8 @@ it("a worker killed after it claimed the Allow is left to its worker: the sweep 
   hc_worker "$id"
   pick "$(card "$id")" Allow >/dev/null
   for _ in $(seq 100); do [[ -s "$BATS_TEST_TMPDIR/child.pid" ]] && break; sleep 0.1; done
-  kill -9 "${"${WORKERS[-1]}"}"
-  kill "$(cat "$BATS_TEST_TMPDIR/child.pid")"
+  [[ -s "$BATS_TEST_TMPDIR/child.pid" ]] || fail "the merge never started"
+  kill -9 "$!"
   sweep && [[ ! -e "$INBOX/guard-$id.json" ]] || fail "swept a claimed card"
   ledger "$id" | jq -e '.guardClaim and (has("guardLost") | not)' >/dev/null || fail "ledger: $(ledger "$id")"`,
   );
@@ -1809,9 +1867,9 @@ it("the sweep leaves an Allow nobody claimed whose guard event Shep has, and one
   id="$(ticket "git -C $REPO push origin feature")"
   hc_worker "$id"
   token="$(card "$id")"
-  kill -STOP "${"${WORKERS[-1]}"}"
+  kill -STOP "$!"
   pick "$token" Allow >/dev/null
-  kill -9 "${"${WORKERS[-1]}"}"
+  kill -9 "$!"
   # Its event came before the worker ended, and Shep read it.
   mkdir -p "$INBOX/../delivered"
   printf '{"written":"before"}\n' >"$INBOX/../delivered/guard-$id.json"
@@ -1821,7 +1879,7 @@ it("the sweep leaves an Allow nobody claimed whose guard event Shep has, and one
   id="$(ticket "git -C $REPO push origin feature")"
   hc_worker "$id"
   token="$(card "$id")"
-  kill -9 "${"${WORKERS[-1]}"}"
+  kill -9 "$!"
   pick "$token" Allow >/dev/null
   printf %s $((31 * 86400 * 1000)) >"$CLOCK"
   sweep && [[ ! -e "$INBOX/guard-$id.json" ]] || fail "swept an answer past what delivered/ keeps"`,
