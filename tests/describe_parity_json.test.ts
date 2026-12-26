@@ -1,11 +1,9 @@
-// src/describe.ts against lib/describe.sh (tests/describe_parity_fixture.ts): validate.json
-// and package.json read as jq reads them, and a 12 MB string in validate.json.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "@effect/vitest";
 import type { Fixture } from "./parity_harness.ts";
 import { compiledDescribe, sh } from "./parity_harness.ts";
-import { compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
+import { fixture, posixOnly } from "./describe_parity_fixture.ts";
 
 let f: Fixture;
 
@@ -18,7 +16,6 @@ const jqReadsEvidence = async (edits: ReadonlyArray<readonly [string, (good: str
   const good = readFileSync(evidence, "utf8");
   for (const [what, edit] of edits) {
     writeFileSync(evidence, edit(good));
-    await compare(f.repo);
     const status = what.startsWith("a lone high escape") || what.startsWith("a malformed") ? 1 : 0;
     expect((await compiledDescribe("body", f.repo)).status, what).toBe(status);
     expect((await compiledDescribe("stamp", f.repo)).status, what).toBe(status);
@@ -60,7 +57,6 @@ posixOnly(
     // Two values: no package file at all, so no commitlint, in both.
     sh(`printf '{}\n{"commitlint":{}}\n' >package.json; git add package.json; git commit -qm pkg`, f.repo);
     sh("change; evidence; plain_body | description 'subject'; stamp", f.repo);
-    await compare(f.repo);
     expect((await compiledDescribe("body", f.repo)).status, "not Conventional Commits").toBe(0);
     // One value, with commitlint and a member 3,000 arrays deep: Conventional Commits, so 'subject' fails.
     const deep = `${"[".repeat(3000)}0${"]".repeat(3000)}`;
@@ -69,7 +65,6 @@ posixOnly(
       "git add package.json; git commit -qm deep; change again; evidence; plain_body | description 'subject'; stamp",
       f.repo,
     );
-    await compare(f.repo);
     expect((await compiledDescribe("commit", f.repo)).status, "Conventional Commits").toBe(1);
     // The same member in validate.json is no reason to refuse it.
     const evidence = join(f.repo, ".bercail/validate.json");
@@ -79,7 +74,6 @@ posixOnly(
       f.repo,
     );
     writeFileSync(evidence, readFileSync(evidence, "utf8").replace(/}\s*$/, `,"more":${deep}}\n`));
-    await compare(f.repo);
     expect((await compiledDescribe("commit", f.repo)).status, "deep evidence").toBe(0);
     expect((await compiledDescribe("stamp", f.repo)).status, "deep evidence").toBe(0);
   },

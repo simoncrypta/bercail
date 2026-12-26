@@ -1,8 +1,4 @@
-// For the tests that hold a TypeScript port to its bash twin while both exist
-// (tests/policy_native.test.ts, tests/describe_parity*.test.ts): a temp HOME per
-// case, fixture repos built with real git in bash, a bash function run as a
-// child process, and the port run in this process, both with
-// GIT_OPTIONAL_LOCKS=0 as bercail describe runs them.
+// A temp HOME per case, real Git repos, and compiled commands run in this process.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -91,16 +87,6 @@ export const sh = (script: string, cwd: string) => {
     throw new Error(`${script}\nexited ${ran.status}: ${ran.stderr}`);
   }
   return ran.stdout;
-};
-
-// FN ARGS... from bash's lib/describe.sh (which sources policy.sh), as describe runs it: under pipefail, which $(...) keeps.
-export const bash = (fn: string, ...args: Array<string>) => {
-  const ran = spawnSync(
-    "bash",
-    ["-c", 'set -o pipefail; source "$0/lib/describe.sh"; export GIT_OPTIONAL_LOCKS=0; "$@"', ROOT, fn, ...args],
-    { env: process.env, encoding: "utf8" },
-  );
-  return { stdout: ran.stdout, stderr: ran.stderr, status: ran.status ?? 1 };
 };
 
 // The port's EFFECT in this process, with this case's environment and VARS over

@@ -4,13 +4,14 @@
 // main checkout is elsewhere. Then the rule the guard relies on: a value from
 // an untrusted repo file that would loosen it falls back to the default, for
 // every key of looser, and a tighter one applies.
+import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "@effect/vitest";
 import type { PolicyJson } from "../src/policy.ts";
 import { DEFAULTS, looser, POLICY_DEFAULTS, policyJson } from "../src/policy.ts";
 import type { Fixture } from "./parity_harness.ts";
-import { bash, cleanup, fixture, native, sh } from "./parity_harness.ts";
+import { cleanup, fixture, native, ROOT, sh } from "./parity_harness.ts";
 
 const posixOnly = it.skipIf(process.platform === "win32");
 
@@ -24,7 +25,10 @@ afterEach(() => {
 
 // policy_json's and policyJson's answer for DIR: the same JSON and the same warnings.
 const same = async (dir: string) => {
-  const sh_ = bash("policy_json", dir);
+  const sh_ = spawnSync("bash", ["-o", "pipefail", "-c", 'source "$0/lib/policy.sh"; policy_json "$1"', ROOT, dir], {
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    encoding: "utf8",
+  });
   const ts = await native(policyJson(dir));
   if ("error" in ts) {
     expect({ status: sh_.status, stderr: sh_.stderr }).toEqual({ status: 1, stderr: `${ts.error}\n` });

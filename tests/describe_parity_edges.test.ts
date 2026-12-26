@@ -1,7 +1,3 @@
-// src/describe.ts against lib/describe.sh (tests/describe_parity_fixture.ts): the body's
-// sections, the policy file's own edits, worktrees and desk records, locales, and stamp's
-// refusals. JSON read as jq reads it is in tests/describe_parity_json.test.ts, the other
-// reads in tests/describe_parity_reads.test.ts.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -9,7 +5,7 @@ import { expect, vi } from "@effect/vitest";
 import { descState } from "../src/describe.ts";
 import type { Fixture } from "./parity_harness.ts";
 import { compiledDescribe, native, sh } from "./parity_harness.ts";
-import { checked, compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
+import { checked, expectChange, expectTemplate, fixture, policyEdit, posixOnly } from "./describe_parity_fixture.ts";
 
 let f: Fixture;
 
@@ -79,7 +75,8 @@ posixOnly(
       [titles[6], [long, unstamped, ...comment], [ticket]],
       [titles[7], [quoted, unstamped, ...order], [ticket]],
     ];
-    await compare(f.repo);
+    await expectChange(f.repo, {});
+    await expectTemplate(f.repo, ".github/pull_request_template.md");
     // Each body and each title at least once, two by two.
     for (let i = 0; i < Math.max(bodies.length, titles.length); i++) {
       mkdirSync(join(f.repo, ".bercail"), { recursive: true });
@@ -109,10 +106,12 @@ const policyEdits = [
 posixOnly("parity: the policy file's own edits, written, excluded and staged", async () => {
   f = fixture();
   sh(stamped, f.repo);
-  for (const edit of policyEdits) {
-    sh(edit, f.repo);
-    await compare(f.repo);
-  }
+  sh(policyEdits[0], f.repo);
+  await expectChange(f.repo, policyEdit);
+  sh(policyEdits[1], f.repo);
+  await expectChange(f.repo, {});
+  sh(policyEdits[2], f.repo);
+  await expectChange(f.repo, { ...policyEdit, files: 2, lines: 2 });
 });
 
 posixOnly("parity: runtime files staged, and changes outside the index", async () => {
@@ -121,9 +120,9 @@ posixOnly("parity: runtime files staged, and changes outside the index", async (
     sh(step, f.repo);
   }
   sh("git add -f .bercail/description.md && printf 'x\\n' >>file.txt && printf 'u\\n' >new.txt", f.repo);
-  await compare(f.repo);
+  await expectChange(f.repo, { ...policyEdit, files: 3, lines: 12 });
   sh("git add new.txt && chmod +x new.txt", f.repo);
-  await compare(f.repo);
+  await expectChange(f.repo, { ...policyEdit, files: 4, lines: 13 });
   expect((await checked(f.repo, 1)).warns).toEqual([
     "changes outside the index are not in the described tree: git add them, or keep them out of the change",
   ]);
@@ -156,7 +155,7 @@ const worktreeWithRecords = () => {
 posixOnly("stamp: use the main checkout's policy and the worktree's newest matching desk", async () => {
   f = fixture();
   const { worktree, record } = worktreeWithRecords();
-  await compare(worktree);
+  await expectChange(worktree, { review: "required" });
   const file = join(worktree, ".bercail/description.md");
   const exclude = join(f.repo, ".git/info/exclude");
   const before = readFileSync(exclude, "utf8");
@@ -215,7 +214,6 @@ posixOnly("parity: a double-quoted title with a surrogate escape reads as jq rea
     [String.raw`"subject \ud83d\ude00"`, "subject 😀"],
   ]) {
     sh(`change; evidence; plain_body | description '${title}'; stamp`, f.repo);
-    await compare(f.repo);
     const fails = title === high ? [quoted] : [];
     expect(await checked(f.repo, title === high ? 1 : 0)).toMatchObject({ title: decoded, fails });
   }
@@ -236,7 +234,6 @@ posixOnly("parity: a Conventional Commits type is ASCII letters, in the C locale
     vi.stubEnv("LC_ALL", locale);
     for (const title of ["révision: corriger le libellé", "fix: corriger le libellé"]) {
       sh(`printf '{}' >.commitlintrc.json; change; evidence; plain_body | description '${title}'; stamp`, f.repo);
-      await compare(f.repo);
       const error = "this repo uses Conventional Commits (commitlint): the title must read type(scope): subject";
       const fails = title.startsWith("fix") ? [] : [error];
       expect((await checked(f.repo, fails.length ? 1 : 0)).fails, `${locale}: ${title}`).toEqual(fails);
@@ -250,7 +247,7 @@ posixOnly("parity: only .bercail/policy.toml itself may be staged under .bercail
     "mkdir -p .bercail; printf 'x\\n' >.bercail/policy-toml; git add -f .bercail/policy-toml; change; evidence; plain_body | description 'file: add'; stamp",
     f.repo,
   );
-  await compare(f.repo);
+  await expectChange(f.repo, { files: 2, lines: 2 });
   const state = await native(descState(f.repo));
   expect("state" in state ? state.state.fails : state).toEqual([
     ".bercail/ runtime files are staged: git rm --cached them; only .bercail/policy.toml is versioned",
@@ -268,7 +265,7 @@ posixOnly("parity: a policy trusted by bercail policy trust in a folder whose na
       change; evidence; plain_body | description 'file: add'; stamp`,
     repo,
   );
-  await compare(repo);
+  await expectChange(repo, { stakes: "high", high_stakes: ["file.txt"] });
   const state = await native(descState(repo));
   // Trusted, review = "none" applies: the high-stakes change needs no review.
   expect("state" in state ? [state.state.change.stakes, state.state.change.review] : state).toEqual([
@@ -296,7 +293,6 @@ posixOnly("parity: a local override keyed through a link and .. names the checko
   for (const side of [left, right]) {
     const repo = join(side, "repo");
     sh("change; evidence; plain_body | description 'file: add'", repo);
-    await compare(repo);
     const state = await native(descState(repo));
     styles.push("state" in state ? state.state.style : state);
   }
@@ -376,8 +372,13 @@ posixOnly(
     expect(readFileSync(exclude, "utf8")).toBe(`${before}.bercail/*\n!.bercail/policy.toml\n`);
     if (process.getuid?.() !== 0) {
       sh("evidence; chmod 000 .git/index", f.repo);
-      await compare(f.repo);
       const gitError = sh("git check-ignore -q .bercail/description.md 2>&1 || :", f.repo);
+      expect(await compiledDescribe("template", "--json", f.repo)).toEqual({
+        status: 128,
+        stdout: '{"template":null,"choices":[]}\n',
+        stderr: gitError,
+      });
+      await expectChange(f.repo, { files: 0, lines: 0 }, "", gitError.repeat(2));
       await refuses(`cannot write the index's tree in ${f.repo} (a merge in progress?)`, gitError);
     }
   },

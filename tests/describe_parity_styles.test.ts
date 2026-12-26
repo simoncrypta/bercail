@@ -1,10 +1,8 @@
-// src/describe.ts against lib/describe.sh (tests/describe_parity_fixture.ts): commit and
-// PR styles, templates, and Conventional Commits.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "@effect/vitest";
 import { compiledDescribe, sh } from "./parity_harness.ts";
-import { checked, compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
+import { checked, expectChange, expectTemplate, fixture, policyEdit, posixOnly } from "./describe_parity_fixture.ts";
 
 // Each case replays the earlier edits to the same pending change.
 const templates = `mkdir -p .github/PULL_REQUEST_TEMPLATE docs
@@ -47,10 +45,11 @@ posixOnly("stamp: use the PR template unless the frontmatter names another; drop
   expect(readFileSync(file, "utf8")).not.toMatch(/^template:/m);
 });
 
+const options = [".github/PULL_REQUEST_TEMPLATE/bug.md", ".github/PULL_REQUEST_TEMPLATE/feature.md"];
 const unstamped = "not stamped: run bercail describe stamp";
 posixOnly("parity: PR templates in docs and .github, and the frontmatter choice", async () => {
   const { repo } = fixture();
-  const choices = ".github/PULL_REQUEST_TEMPLATE/bug.md, .github/PULL_REQUEST_TEMPLATE/feature.md";
+  const choices = options.join(", ");
   const expected = [
     ["docs/PULL_REQUEST_TEMPLATE.md", 'the template section "Root" is missing'],
     [null, `pick a template: template: <one of ${choices}> in the frontmatter`],
@@ -59,7 +58,8 @@ posixOnly("parity: PR templates in docs and .github, and the frontmatter choice"
   ];
   for (const [i, step] of templateSteps.entries()) {
     sh(step, repo);
-    await compare(repo);
+    await expectTemplate(repo, i === 0 ? "docs/PULL_REQUEST_TEMPLATE.md" : null, options);
+    await expectChange(repo, i === 0 ? {} : { files: 2, lines: 2 });
     const [template, ...errors] = expected[i];
     expect(await checked(repo, 1)).toMatchObject({ template, fails: [unstamped, ...errors] });
   }
@@ -73,17 +73,22 @@ posixOnly("parity: PR template overrides and direct integration in policy", asyn
   const invalid = "the template docs/other.md is not this repo's: ";
   for (const step of policySteps) {
     sh(step, repo);
-    await compare(repo);
+    await expectChange(repo, { ...policyEdit, files: 2, lines: 2 });
     if (step === policySteps[0]) {
+      await expectTemplate(repo, "docs/pr.md");
       const state = await checked(repo, 1);
       expect(state.fails).toEqual([unstamped, invalid + "docs/pr.md", 'the template section "Ours" is missing']);
       expect(state.warns).toContain('the template line "Notes:" was dropped');
     } else if (step === policySteps[1]) {
       const stderr = `bercail describe: the policy's pr_template docs/none.md is not a file in ${repo}\n`;
+      expect(await compiledDescribe("template", "--json", repo)).toEqual({ status: 1, stdout: "", stderr });
       expect(await compiledDescribe("check", "--json", repo)).toEqual({ status: 1, stdout: "", stderr });
       expect(await compiledDescribe("stamp", repo)).toEqual({ status: 1, stdout: "", stderr });
     } else if (step === policySteps[2]) {
+      await expectTemplate(repo, null);
       expect((await checked(repo, 1)).fails).toEqual([unstamped, invalid + "it has none"]);
+    } else {
+      await expectTemplate(repo, null, options);
     }
   }
   expect((await checked(repo, 1)).fails).toEqual([unstamped]);

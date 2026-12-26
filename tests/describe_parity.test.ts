@@ -1,20 +1,18 @@
-// src/describe.ts against lib/describe.sh (tests/describe_parity_fixture.ts): no
-// description, a stamped one, what a change holds, and the evidence in validate.json.
-// The trunk merges, the styles and the edge cases are in tests/describe_parity_*.test.ts.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect } from "@effect/vitest";
+import { expect, vi } from "@effect/vitest";
 import type { Fixture } from "./parity_harness.ts";
 import { compiledDescribe, sh } from "./parity_harness.ts";
-import { checked, compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
+import { checked, expectChange, expectTemplate, fixture, posixOnly } from "./describe_parity_fixture.ts";
 
 let f: Fixture;
 
 posixOnly("parity: no description, with and without a staged change, and a folder outside the repo", async () => {
   f = fixture();
-  await compare(f.repo);
+  await expectTemplate(f.repo, null);
+  await expectChange(f.repo, { files: 0, lines: 0 });
   sh("change; printf 'scratch\\n' >untracked.txt", f.repo);
-  await compare(f.repo);
+  await expectChange(f.repo, {});
   const fails = [`no ${f.repo}/.bercail/description.md: run /validate`];
   expect(await checked(f.repo, 1)).toMatchObject({ stale: true, tree: null, fails, warns: [] });
   expect(await compiledDescribe("check", f.dir)).toEqual({
@@ -27,13 +25,12 @@ posixOnly("parity: no description, with and without a staged change, and a folde
 posixOnly("parity: a stamped description, fresh, stale, and with no title, tree or body", async () => {
   f = fixture();
   sh("change; evidence; plain_body | description 'file: add a line'; stamp", f.repo);
-  await compare(f.repo);
+  expect((await checked(f.repo, 0)).stale).toBe(false);
   sh("change again", f.repo);
-  await compare(f.repo);
+  expect(await checked(f.repo, 1)).toMatchObject({ stale: true, change: { lines: 2 } });
   sh("printf -- '---\\ntree: abc\\n---\\n\\n\\n' >.bercail/description.md", f.repo);
-  await compare(f.repo);
+  expect((await checked(f.repo, 1)).fails).toContain("the body is empty");
   sh("printf 'no frontmatter\\n\\nbody\\n' >.bercail/description.md", f.repo);
-  await compare(f.repo);
   expect((await checked(f.repo, 1)).fails).toEqual([
     "no title: put title: <intent, 72 characters or fewer> in the frontmatter",
     unstamped,
@@ -43,12 +40,12 @@ posixOnly("parity: a stamped description, fresh, stale, and with no title, tree 
     "printf -- '---\\ntitle:   spaced: colon  \\ntitle: second\\n---\\n\\n\\nbody\\n---\\nmore' >.bercail/description.md",
     f.repo,
   );
-  await compare(f.repo);
   expect((await checked(f.repo, 1)).title).toBe("spaced: colon");
 });
 
 posixOnly("parity: lockfiles, linguist-generated and binary files, a rename, and high_stakes hits", async () => {
   f = fixture();
+  vi.stubEnv("LC_ALL", "C");
   sh(
     String.raw`committed_policy 'high_stakes = """\nlib/**\n*.sh\n# not a glob\n"""\ndiff_budget = 5\n'
       printf 'gen.js linguist-generated\nother.js -linguist-generated\nmore.js linguist-generated=true\n' >.gitattributes
@@ -66,9 +63,26 @@ posixOnly("parity: lockfiles, linguist-generated and binary files, a rename, and
       "the change: 11 lines in 7 files (5 more left out: lockfiles, generated or binary), stakes high: " +
       '"lib/\\303\\251 b.sh", lib/a.sh, run.sh; the person reviews it before it is committed or merged\n',
   );
-  await compare(f.repo, ["HEAD", "HEAD~1", "nonsense"]);
+  const policy = ".bercail/policy.toml";
+  const high = { stakes: "high", review: "required", diff_budget: 5 } as const;
+  const staged = {
+    ...high,
+    files: 12,
+    lines: 11,
+    left_out: { files: 5, lines: 193 },
+    high_stakes: ['"lib/\\303\\251 b.sh"', "lib/a.sh", "run.sh"],
+    over_budget: true,
+  };
+  const both = { ...staged, files: 13, lines: 17, high_stakes: [policy, ...staged.high_stakes].sort() };
+  await expectChange(f.repo, staged);
+  await expectChange(f.repo, staged, "HEAD");
+  await expectChange(f.repo, both, "HEAD~1");
+  const errors = sh(`git diff --cached nonsense 2>&1 || :; git diff --quiet nonsense -- ${policy} 2>&1 || :`, f.repo);
+  await expectChange(f.repo, { ...high, files: 0, lines: 0, high_stakes: [policy] }, "nonsense", errors);
   sh("git commit -qm all", f.repo);
-  await compare(f.repo, ["HEAD~1", "HEAD~2"]);
+  await expectChange(f.repo, { files: 0, lines: 0, diff_budget: 5 });
+  await expectChange(f.repo, staged, "HEAD~1");
+  await expectChange(f.repo, both, "HEAD~2");
 });
 
 // A described change with no evidence yet: the evidence cases write their own.
@@ -91,7 +105,6 @@ const unstamped = "not stamped: run bercail describe stamp";
 posixOnly("parity: evidence missing, not JSON, and for another tree", async () => {
   f = fixture();
   described(f.repo);
-  await compare(f.repo);
   expect((await checked(f.repo, 1)).fails).toEqual([
     unstamped,
     `no ${f.repo}/.bercail/validate.json: /validate records its checks there`,
@@ -157,7 +170,6 @@ posixOnly("parity: evidence failing, and naming files there and gone", async () 
       check("fine", { exit_code: 2.5 }),
     ],
   });
-  await compare(f.repo);
   const missing = (path: string, command = "bash tests/run.sh") =>
     `the evidence file ${path} of \`${command}\` does not exist: rerun the check and point its evidence at the output`;
   expect(await checked(f.repo, 1)).toMatchObject({

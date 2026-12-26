@@ -1,13 +1,10 @@
-// src/describe.ts against lib/describe.sh (tests/describe_parity_fixture.ts): a long beads
-// list, a long body, high_stakes globs and lines, a pr_template's value, the latest desk
-// record, and a template's label line.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, vi } from "@effect/vitest";
 import { descState } from "../src/describe.ts";
 import type { Fixture } from "./parity_harness.ts";
 import { compiledDescribe, native, sh } from "./parity_harness.ts";
-import { compare, fixture, posixOnly } from "./describe_parity_fixture.ts";
+import { expectChange, expectTemplate, fixture, posixOnly } from "./describe_parity_fixture.ts";
 
 let f: Fixture;
 
@@ -19,7 +16,6 @@ posixOnly("parity: a long beads list is no argument", async () => {
   writeFileSync(join(f.dir, "bin/bd"), `#!/bin/sh\nseq -f 'repo-task-%05g' 0 8999 | jq -Rn '[inputs | {id: .}]'\n`, {
     mode: 0o755,
   });
-  await compare(f.repo);
   expect((await compiledDescribe("body", f.repo)).status, "a long beads list").toBe(0);
 });
 
@@ -29,7 +25,6 @@ posixOnly("parity: a body past 128 KiB is checked and printed whole", async () =
     "change; evidence; { plain_body; printf '%132000s\\n' '' | tr ' ' a; } | description 'file: add a line'; stamp",
     f.repo,
   );
-  await compare(f.repo);
   const body = await compiledDescribe("body", f.repo);
   expect(body.status).toBe(0);
   expect(body.stdout).toContain(`\n${"a".repeat(132_000)}\n`);
@@ -42,7 +37,7 @@ posixOnly("parity: a high_stakes glob holding a line break is two pathspecs, as 
       printf 'x\n' >secret.txt; git add secret.txt; evidence; plain_body | description 'secret: add'; stamp`,
     f.repo,
   );
-  await compare(f.repo);
+  await expectChange(f.repo, { stakes: "high", high_stakes: ["secret.txt"], review: "required" });
   const state = await native(descState(f.repo));
   expect("state" in state ? [state.state.change.stakes, state.state.change.review] : state).toEqual([
     "high",
@@ -60,7 +55,7 @@ posixOnly("parity: a staged name that is U+FEFF, or starts with it, is high stak
       `git reset -q; printf 'hi\\n' >"$NAME"; git add -- "$NAME"; evidence; plain_body | description 'x: add'; stamp`,
       f.repo,
     );
-    await compare(f.repo);
+    await expectChange(f.repo, { stakes: "high", high_stakes: [name], review: "required" });
     const state = await native(descState(f.repo));
     expect(
       "state" in state ? [state.state.change.high_stakes, state.state.change.review] : state,
@@ -81,7 +76,10 @@ posixOnly("parity: a high_stakes line is trimmed of jq's white space, not JavaSc
         change; evidence; plain_body | description 'file: add'; stamp`,
       f.repo,
     );
-    await compare(f.repo);
+    await expectChange(
+      f.repo,
+      stakes === "high" ? { stakes, high_stakes: ["file.txt"], review: "required" } : { lines: 2 },
+    );
     const state = await native(descState(f.repo));
     expect("state" in state ? state.state.change.stakes : state, pad).toBe(stakes);
   }
@@ -95,7 +93,7 @@ posixOnly("parity: a pr_template whose value ends in a line break names the file
       change; evidence; printf '# Summary\n\nAdds a line.\n' | description 'file: add'; stamp`,
     f.repo,
   );
-  await compare(f.repo);
+  await expectTemplate(f.repo, "tpl.md");
   expect(await compiledDescribe("check", "--json", f.repo)).toMatchObject({ status: 0 });
 });
 
@@ -112,7 +110,6 @@ posixOnly("parity: stamp names the model of the desk record written last, to the
     f.repo,
   );
   sh("change; evidence; plain_body | description 'file: add'", f.repo);
-  await compare(f.repo);
   sh("stamp", f.repo);
   expect(readFileSync(join(f.repo, ".bercail/description.md"), "utf8")).toContain("agent: Pi, new\n");
 });
@@ -126,7 +123,7 @@ posixOnly("parity: a template's label line is measured in characters, as jq meas
       printf '# Summary\n\nAdds a line.\n\nScreenshots of the desktop and mobile 🖥📱:\n' | description 'file: add'; stamp`,
     f.repo,
   );
-  await compare(f.repo);
+  await expectTemplate(f.repo, "PULL_REQUEST_TEMPLATE.md");
   const state = await native(descState(f.repo));
   expect("state" in state ? state.state.fails : state).toEqual([
     'the line "Screenshots of the desktop and mobile 🖥📱:" is empty: fill it or remove it',
