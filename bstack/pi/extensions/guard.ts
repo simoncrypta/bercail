@@ -108,6 +108,8 @@ export type GuardInput = {
    *  started, or, for a bstack sibling, its lead), "picker" for one that runs the person's
    *  terminal picker or whose program hc could not say, else "other". Missing: not looked up. */
   terminals?: Record<string, TerminalKind>;
+  /** The guard's own HC_TERMINAL_ID, not one set in the command. */
+  selfTerminal?: string;
   /** The machine hc run or exec --on starts this command on: a terminal it names is that machine's. */
   machine?: string;
   /** This command came through a runner from words with a substitution, whose output may
@@ -227,6 +229,8 @@ const trustAsk =
 const protectedFile = "This file decides what bercail's guard lets through. Ask the person to edit it.";
 const answerCommand =
   "Answering one of Shep's questions is the person's pick, on a Decisions card or in Discuss. Leave it to them.";
+const hcParentRefused =
+  "Only Shep may name another terminal as the parent of hc run. Omit --parent, use --no-parent or give your own local terminal ID literally, without substitutions.";
 const hcInputUnread =
   "The guard cannot read which terminal this hc command types into. Name it as a plain address or name, with no $( ) or backtick in the command: hc send <terminal> <text>.";
 const hcInputRefused = (target: string) =>
@@ -2791,6 +2795,7 @@ function hcChild(words: string[]): Started | undefined {
   const verb = words[1] === "--json" ? 2 : 1;
   if (!["run", "exec"].includes(words[verb])) return undefined;
   const env: string[] = [];
+  const parents: string[] = [];
   let dir: string | null | undefined;
   let on: string | undefined;
   let i = verb + 1;
@@ -2803,6 +2808,7 @@ function hcChild(words: string[]): Started | undefined {
     if (!["--name", "--cwd", "--on", "--label", "--parent", "--timeout", "--env"].includes(key)) continue;
     const value = eq === -1 ? (words[i++] ?? "") : option.slice(eq + 1);
     if (key === "--env" && /^\w+=/.test(value)) env.push(value);
+    if (key === "--parent" && words[verb] === "run") parents.push(value);
     if (key === "--on") [dir, on] = [null, value];
     if (key === "--cwd" && dir !== null) dir = value;
   }
@@ -2812,6 +2818,7 @@ function hcChild(words: string[]): Started | undefined {
     words: env.length && child.length ? ["env", ...env, ...child] : child,
     ...(dir === undefined ? {} : { dir }),
     ...(on === undefined ? {} : { on }),
+    ...(parents.length ? { hcParents: parents } : {}),
   };
 }
 
@@ -4103,7 +4110,7 @@ const runnerLost: Record<string, string> = {
 
 /** What op run or a runner starts: its words as written, the folder it moves to (null: one
  *  the guard cannot place), and whether its first word is a file (an interpreter's). */
-type Started = { words: string[]; dir?: string | null; file?: true; on?: string };
+type Started = { words: string[]; dir?: string | null; file?: true; on?: string; hcParents?: string[] };
 
 // The command that WORDS (commandWords' own) starts through op run, hc run or exec, or one
 // of the runners above, past their flags; undefined when it starts none. The caller checks
@@ -4613,6 +4620,17 @@ export function decideBash(
     if (words.length) decision = worse(decision, decideRoot(words, here, prefixed));
     // op run, npx, node and the like run the command after their flags: it is checked as its own.
     const inner = runWords(words);
+    // hc send trusts this link even for a run with no command. A substitution in the
+    // parent leaves subWord in one reading. An expansion in the child need not block it.
+    if (
+      inner?.hcParents &&
+      here.role !== "shep" &&
+      (here.machine !== undefined ||
+        inner.on !== undefined ||
+        !here.selfTerminal ||
+        inner.hcParents.some((parent) => parent !== here.selfTerminal))
+    )
+      decision = worse(decision, block(hcParentRefused));
     if (inner?.words.length) {
       const dir = inner.dir === undefined ? runDir : inner.dir === null ? undefined : placeIn(runDir, inner.dir);
       const at = {
@@ -8018,6 +8036,7 @@ export default function (pi: ExtensionAPI) {
         : undefined;
     let guardInput: GuardInput = {
       role,
+      selfTerminal: desk,
       hasUI: ctx.hasUI,
       cwd: ctx.cwd,
       home,

@@ -995,6 +995,42 @@ test("an agent but Shep types with hc send, keys or interrupt only into its own 
   expect(decided("hc send t51n hi", { ...desk, role: "shep", terminals })).toStrictEqual({ action: "allow" });
 });
 
+test("only Shep may name another terminal as the parent of hc run", () => {
+  for (const role of ["", "lead", "builder", "judge", "autopilot", "shep-bg"]) {
+    const at = { ...desk, role, selfTerminal: "t1" };
+    for (const command of [
+      "hc run --parent t9 true",
+      "hc --json run --bg --name work --parent=t9",
+      "hc run --parent $PARENT true",
+      'hc run --parent="$(cat parent)" true',
+      "hc run --parent t1$(cat suffix) true",
+      "env -C /work hc run --parent t9 true",
+      "bash -c 'hc run --parent t9 true'",
+      "hc exec hc run --parent t9 true",
+      "hc run 'hc run --parent t9 true'",
+      "hc run --on vps --parent t1 true",
+      "hc exec --on vps hc run --parent t1 true",
+    ])
+      expect(decided(command, at), `${role}: ${command}`).toMatchObject({
+        action: "block",
+        reason: expect.stringMatching(/--parent/),
+      });
+    for (const command of [
+      "hc run true",
+      "hc run --no-parent true",
+      "hc run --parent t1 true",
+      "hc run --parent=t1 true",
+      "hc run --parent t1 -- echo $GREETING",
+      'hc run --parent t1 -- echo "$(date)"',
+      "hc run -- echo --parent t9",
+      "hc run echo --parent t9",
+    ])
+      expect(decided(command, at), `${role}: ${command}`).toStrictEqual({ action: "allow" });
+  }
+  expect(decided("hc run --parent t1 true")).toMatchObject({ action: "block" });
+  expect(decided("hc run --parent t9 true", { ...desk, role: "shep" })).toStrictEqual({ action: "allow" });
+});
+
 test("a command handed to hc run or hc exec gets the answer it gets bare, for every role", () => {
   const terminals = { t2: "own", t51n: "other" } as const;
   const commands = [
@@ -1021,7 +1057,7 @@ test("a command handed to hc run or hc exec gets the answer it gets bare, for ev
     "hc exec hc run --bg",
   ];
   for (const role of ["shep", "shep-bg", "", "lead", "builder", "judge", "autopilot"]) {
-    const at = { ...desk, role, terminals };
+    const at = { ...desk, role, terminals, selfTerminal: "t2" };
     for (const command of commands) {
       const bare = decided(command, at).action;
       for (const wrapped of [...launchers.map((launcher) => `${launcher} ${command}`), `hc run --bg ${line(command)}`])
@@ -1084,6 +1120,10 @@ test("the extension asks hc whose terminal it is: its own, a child it started, o
   const refused = { block: true, reason: expect.stringMatching(/Shep's dispatch/) };
   for (const command of ["hc send t1 hi", "hc send t2 hi", "hc keys build enter"])
     expect(await call(command), command).toBeUndefined();
+  // It can type into its child, but cannot make that child the parent of a new run.
+  expect(await call("hc run --parent t1 true")).toBeUndefined();
+  expect(await call("hc run --parent t2 true")).toMatchObject({ block: true });
+  expect(await call("HC_TERMINAL_ID=t2 hc run --parent t2 true")).toMatchObject({ block: true });
   // Not its space shell or another desk. A name hc does not know, or another machine's t2,
   // may be the person's picker.
   for (const command of ["hc send t0 hi", "hc send t9 hi", "hc send t8 hi"])
