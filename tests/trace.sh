@@ -19,6 +19,8 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # As tests/run.sh: no GIT_* or BASH_ENV from the shell reaches the tests.
 unset "${!GIT_@}" BASH_ENV
+result="${BERCAIL_CATCH_UP_TREE:-}"
+unset BERCAIL_CATCH_UP_TREE
 command -v inotifywait >/dev/null 2>&1 ||
   { printf 'tests/trace.sh: inotifywait is missing; install inotify-tools\n' >&2; exit 1; }
 for file; do
@@ -135,15 +137,31 @@ done
 # Neither by a test, in the copy, nor by anyone in the checkout.
 [[ "$(state)" == "$before" ]] && cd "$checkout" && [[ "$(state)" == "$before" ]] ||
   { printf 'tests/trace.sh: the checkout changed during the recording; not written\n' >&2; exit 1; }
+# Catch-up needs the recorder's changes alone, not other writes to the desk.
+# Publish to the copy's private index and hand back its tree on success.
+if [[ -n "$result" ]]; then
+  ((${#failed[@]} == 0)) || exit 1
+  cd "$copy"
+fi
 # Only successful traces replace a sidecar. Drop those whose test is gone.
 rows=("$tmp"/*.reads)
+outputs=()
 if ((${#rows[@]})); then
+  for row in "${rows[@]}"; do outputs+=("tests/readers/${row##*/}"); done
   mkdir -p tests/readers
   mv -f "${rows[@]}" tests/readers/
 fi
 for sidecar in "${readers[@]}"; do
   name="${sidecar##*/}"
-  [[ -f "tests/${name%.reads}" ]] || rm -f "$sidecar"
+  if [[ ! -f "tests/${name%.reads}" ]]; then
+    rm -f "$sidecar"
+    outputs+=("$sidecar")
+  fi
 done
+if [[ -n "$result" ]]; then
+  git --literal-pathspecs add -- "${outputs[@]}"
+  (set -C; git write-tree >"$result")
+  exit 0
+fi
 printf 'tests/trace.sh: wrote %s sidecars to tests/readers/ in %s s\n' "${#rows[@]}" "$SECONDS"
 ((!${#failed[@]})) || { printf 'tests/trace.sh: trace again once they pass: bash tests/trace.sh %s\n' "${failed[*]}" >&2; exit 1; }

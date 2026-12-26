@@ -1411,16 +1411,220 @@ it("refuses a new file whose name is not UTF-8, as it cannot look for one in the
   expect(sh("head desk/n*")).toBe("private\n");
 });
 
+// Like trace.sh, write in place unless catch-up asks for a private tree.
+const recorder = (body: string) => `set -e
+desk=$PWD
+if [[ -n $BERCAIL_CATCH_UP_TREE ]]; then
+  export GIT_DIR="$(git rev-parse --absolute-git-dir)" GIT_INDEX_FILE="$TMPDIR/index"
+  cp "$GIT_DIR/index" "$GIT_INDEX_FILE"
+  mkdir -p "$TMPDIR/copy/tests"
+  cp -R tests/readers "$TMPDIR/copy/tests/"
+  cd "$TMPDIR/copy"
+  export GIT_WORK_TREE=$PWD
+fi
+${body}
+if [[ -n $BERCAIL_CATCH_UP_TREE ]]; then
+  git add -- tests/readers
+  git write-tree >"$BERCAIL_CATCH_UP_TREE"
+fi`;
+
 it("retraces changed bercail tests before reporting whether the patch changed", (ctx) => {
   const { sh, stage, catchUp } = desk(ctx);
   stage(`git -C trunk remote add origin https://github.com/simoncrypta/bercail.git
     mkdir -p trunk/tests/readers desk/tests
-    printf '%s\\n' 'test -f other || exit 1' 'echo "$@" >tests/readers/new.test.ts.reads' >trunk/tests/trace.sh
+    cat >trunk/tests/trace.sh <<'TRACE'
+test -f other || exit 1
+${recorder('echo "$@" >tests/readers/new.test.ts.reads')}
+TRACE
     touch trunk/tests/readers/other.bats.reads desk/tests/new.test.ts`);
   const { status, output } = catchUp();
   expect(status, output).toBe(0);
   expect(output).toContain("added and removed lines: changed");
   expect(sh("cd desk; git diff --quiet; git show :tests/readers/new.test.ts.reads")).toBe("tests/new.test.ts\n");
+});
+
+const untouched = "tests/readers/install.test.ts.reads";
+const patched = "tests/readers/policy.bats.reads";
+
+function readerDesk(ctx: TestContext, trace: string) {
+  const fixture = desk(
+    ctx,
+    `git -C trunk remote add origin https://github.com/simoncrypta/bercail.git
+    mkdir -p trunk/lib trunk/tests/readers
+    touch trunk/lib/pi-code.sh trunk/lib/retired.sh trunk/tests/install.test.ts trunk/tests/policy.bats
+    echo file lib/pi-code.sh >trunk/${untouched}
+    echo file lib/pi-code.sh lib/retired.sh >trunk/${patched}
+    git -C trunk add -A; git -C trunk commit -qm readers`,
+  );
+  const { sh, stage, describe } = fixture;
+  stage(`git -C trunk rm -q lib/pi-code.sh lib/retired.sh
+    echo edit >>desk/tests/install.test.ts; echo edit >>desk/tests/policy.bats
+    echo file lib/pi-code.sh lib/retired.sh mine >desk/${patched}
+    cat >trunk/tests/trace.sh <<'TRACE'
+[[ "$*" == 'tests/install.test.ts tests/policy.bats' ]] || exit 1
+${recorder(trace)}
+TRACE`);
+  describe();
+  const stamp = sh("cat desk/.bercail/description.md");
+  const base = sh("git -C desk rev-parse HEAD").trim();
+  const tree = sh("git -C desk write-tree").trim();
+  function replay() {
+    return sh(`git -C desk merge-tree --write-tree --merge-base=${base} main ${tree}`);
+  }
+  function checkReplay() {
+    expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse HEAD"));
+    expect.soft(sh("cd desk; git diff --name-only; git ls-files --others --exclude-standard")).toBe("");
+    expect.soft(sh("git -C desk write-tree")).toBe(replay());
+    expect(sh("cat desk/.bercail/description.md")).toBe(stamp);
+  }
+  return { ...fixture, replay, checkReplay };
+}
+
+const dropsDeleted = `echo file >${untouched}
+echo file mine >${patched}`;
+const moveTrunk = "cd trunk; echo later >later; git add later; git commit -qm later";
+
+function reported(output: string, action: string, row: string) {
+  expect(output).toContain(`catch-up: ${action} ${row}`);
+}
+
+it("reader replay keeps both untouched and patch-owned rows losing only names trunk deleted", (ctx) => {
+  const { catchUp, checkReplay } = readerDesk(ctx, dropsDeleted);
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  checkReplay();
+  expect(output).toContain("added and removed lines: unchanged");
+  reported(output, "kept", untouched);
+  reported(output, "kept", patched);
+});
+
+for (const fail of [false, true]) {
+  it(`reader replay accepts the original stamp after a ${fail ? "failed" : "successful"} trace`, (ctx) => {
+    const trace = fail ? `[[ -f "$desk/later" ]] || exit 3\n${dropsDeleted}` : dropsDeleted;
+    const { sh, catchUp, checkReplay } = readerDesk(ctx, trace);
+    const first = catchUp();
+    expect(first.status, first.output).toBe(fail ? 1 : 0);
+    if (fail) expect(first.output).toContain("retracing failed after the fast-forward");
+    checkReplay();
+    sh(moveTrunk);
+    const { status, output } = catchUp();
+    expect(status, output).toBe(0);
+    checkReplay();
+    expect(output).toContain("added and removed lines: unchanged");
+    reported(output, "kept", untouched);
+    reported(output, "kept", patched);
+  });
+}
+
+for (const [change, row, kept, reads] of [
+  ["gains mine", untouched, patched, "file mine"],
+  ["loses file", patched, untouched, "mine"],
+] as const) {
+  it(`reader replay stages a row that ${change} beside a deletion-only row`, (ctx) => {
+    const { sh, catchUp, replay } = readerDesk(ctx, `${dropsDeleted}\necho ${reads} >${row}`);
+    const { status, output } = catchUp();
+    expect(status, output).toBe(0);
+    expect(sh(`cd desk; git diff --quiet; git diff --cached --name-only ${replay().trim()}; git show :${row}`)).toBe(
+      `${row}\n${reads}\n`,
+    );
+    expect(output).toContain("added and removed lines: changed");
+    reported(output, "staged", row);
+    reported(output, "kept", kept);
+  });
+}
+
+it("reader replay leaves a concurrent row edit alone when tracing refuses to write", (ctx) => {
+  const { sh, catchUp } = readerDesk(ctx, `echo file >"$desk/${untouched}"; exit 1`);
+  const { status, output } = catchUp();
+  expect(status, output).toBe(1);
+  expect(output).toContain("retracing failed after the fast-forward");
+  expect(sh(`cd desk; git show :${untouched}; cat ${untouched}`)).toBe("file lib/pi-code.sh\nfile\n");
+});
+
+function recorderDesk(ctx: TestContext) {
+  const row = "tests/readers/a.bats.reads";
+  const fixture = desk(
+    ctx,
+    `
+    git -C trunk remote add origin https://github.com/simoncrypta/bercail.git
+    mkdir -p trunk/lib trunk/tests/readers
+    cp "$ROOT/tests/trace.sh" trunk/tests/
+    echo 'slot_enter() { :; }' >trunk/lib/slots.sh
+    touch trunk/lib/dead.sh trunk/tests/{a,b,c}.bats
+    echo lib/dead.sh tests/c.bats >trunk/tests/readers/c.bats.reads
+    echo lib/dead.sh tests/a.bats >trunk/${row}
+    echo file tests/b.bats >trunk/tests/readers/b.bats.reads
+    printf '%s\\n' 'echo "$PWD/$1" >>"$(cat "$HOME/opens")"' 'echo "$PWD/file" >>"$(cat "$HOME/opens")"' \\
+      '[[ $1 == tests/a.bats || -f later ]]' >trunk/tests/run.sh
+    git -C trunk add -A; git -C trunk commit -qm recorder`,
+  );
+  fixture.stub(
+    "inotifywait",
+    `while [ "$1" != -o ]; do shift; done
+    echo "$2" >"$HOME/opens"
+    echo 'Watches established.' >&2
+    exec sleep 300`,
+  );
+  return { ...fixture, row };
+}
+
+it("reader replay leaves a concurrent edit outside a successful recording unstaged", (ctx) => {
+  const { sh, stage, stub, catchUp, row } = recorderDesk(ctx);
+  const other = "tests/readers/c.bats.reads";
+  stage(`git -C trunk rm -q lib/dead.sh; echo edit >desk/tests/a.bats; echo "$PWD/desk" >"$HOME/desk"`);
+  stub(
+    "mv",
+    `PATH=\${PATH#*:} mv "$@" || exit 1
+    case "$*" in *a.bats.reads*) echo tests/c.bats >"$(cat "$HOME/desk")/${other}" ;; esac`,
+  );
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  reported(output, "staged", row);
+  expect(sh(`cd desk; git show :${other}; cat ${other}`)).toBe("lib/dead.sh tests/c.bats\ntests/c.bats\n");
+});
+
+it("reader replay refuses a different row staged during application without undoing it", (ctx) => {
+  const fixture = readerDesk(ctx, `echo file mine >${untouched}`);
+  meddle(fixture, "apply --index", `echo concurrent >${patched}; git add ${patched}`);
+  const { status, output } = fixture.catchUp();
+  expect(status, output).toBe(1);
+  expect(output).toContain("HEAD or index changed");
+  expect(output).not.toContain(`staged ${patched}`);
+  expect(fixture.sh(`git -C desk show :${patched}`)).toBe("concurrent\n");
+});
+
+it("reader replay publishes a new dependency only after the whole trace succeeds", (ctx) => {
+  const { sh, stage, describe, catchUp, row } = recorderDesk(ctx);
+  stage("git -C trunk rm -q lib/dead.sh; echo edit >desk/tests/a.bats; echo edit >desk/tests/b.bats");
+  describe();
+  const first = catchUp();
+  expect(first.status, first.output).toBe(1);
+  expect(first.output).toContain("tests/b.bats failed");
+  expect(sh(`cd desk; git diff --quiet; git show :${row}`)).toBe("lib/dead.sh tests/a.bats\n");
+  sh(moveTrunk);
+  const second = catchUp();
+  expect(second.status, second.output).toBe(0);
+  reported(second.output, "staged", row);
+  expect(sh(`cd desk; git diff --quiet; git show :${row}`)).toBe("file tests/a.bats\n");
+});
+
+it("reader replay stages the retrace when trunk already took part of the patch", (ctx) => {
+  const { sh, catchUp } = readerDesk(ctx, dropsDeleted);
+  sh("cd trunk; echo mine >mine; git add mine; git commit -qm overlap");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh(`cd desk; git diff --quiet; git show :${patched}`)).toBe("file mine\n");
+  expect(output).toContain("added and removed lines: changed");
+  reported(output, "staged", patched);
+});
+
+it("reader replay refuses a manual index edit after a catch-up with the original stamp", (ctx) => {
+  const { sh, catchUp, checkReplay, refused } = readerDesk(ctx, dropsDeleted);
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  checkReplay();
+  sh(`echo file lib/pi-code.sh mine >desk/${patched}; git -C desk add ${patched}; ${moveTrunk}`);
+  refused("the description does not match HEAD and the index");
 });
 
 it("refuses a staged trunk deletion during a successful retrace", (ctx) => {

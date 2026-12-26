@@ -514,13 +514,51 @@ const missedUpTo = (head: string, staged: string, branchLog: ReadonlyArray<strin
 const mayRevert = (base: string) =>
   refuse(`the index may revert trunk work; inspect the patch against ${base.slice(0, 12)}`);
 
+// Raw entries include both blob ids, both modes and the literal path, even for binary files.
+const patchEntries = (base: string, tree: string) =>
+  read(["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", base, tree, "--"]);
+
+// A retrace can stop after the fast-forward. Follow only our own uninterrupted
+// moves, and never restamp validation evidence for a tree it didn't check.
+const replayStart = (head: string, staged: string, branchLog: ReadonlyArray<string>, headLog: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const bases = [head];
+    for (const [i, move] of branchLog.entries()) {
+      const previous = idOf(branchLog[i + 1]);
+      if (!previous || move !== headLog[i] || !move.startsWith(`${bases[i]} catch-up: fast-forward to `)) {
+        break;
+      }
+      bases.push(previous);
+    }
+    if (yield* isFile(DESC_FILE)) {
+      const fs = yield* FileSystem.FileSystem;
+      const described = yield* fs.readFileString(DESC_FILE).pipe(Effect.orElseSucceed(() => ""));
+      const base = meta(described, "base");
+      const tree = meta(described, "tree");
+      const matches =
+        base === head
+          ? tree === staged
+          : bases.includes(base) &&
+            tree.length === staged.length &&
+            /^[0-9a-f]+$/.test(tree) &&
+            (yield* readerTests) !== "" &&
+            (yield* gitOut(["cat-file", "-t", tree])).out === "tree" &&
+            (yield* gitOk(["merge-base", "--is-ancestor", base, head])) &&
+            (yield* patchEntries(base, tree)) === (yield* patchEntries(head, staged));
+      if (!matches) {
+        return yield* refuse(
+          "the description does not match HEAD and the index; inspect the staged patch before /validate",
+        );
+      }
+    }
+    return bases.at(-1) ?? head;
+  });
+
 // A no-op merge overwrites ORIG_HEAD and a switch can carry the index from any
 // earlier checkout. So replaying the patch from every commit in the reflogs must
 // not restore trunk work missing from the index. Fails with why it may.
-const checkHistory = (head: string, staged: string, branch: string) =>
+const checkHistory = (head: string, staged: string, branchLog: ReadonlyArray<string>, headLog: ReadonlyArray<string>) =>
   Effect.gen(function* () {
-    const branchLog = yield* reflog(branch);
-    const headLog = yield* reflog("HEAD");
     // Git shows the branch's reflog for a HEAD one it has not or cannot read, and
     // fails to log a move in one it cannot write only after the branch has moved.
     // Reftable keeps them in no such file.
@@ -686,30 +724,75 @@ const checkInTheWay = (staged: string, merged: string) =>
     }
   });
 
-// Only bercail's own tests have reader rows. Retrace on the new base before comparing lines.
-const retrace = Effect.gen(function* () {
+const recordingDiff = ["diff", ...DIFF, "--binary", "-U3"];
+
+// A recording is one line of space-separated paths. A new read or a missing
+// live dependency must still land, even beside a deletion-only row.
+const stageReaders = (start: string, tip: string, merged: string, recorded: string) =>
+  Effect.gen(function* () {
+    const names = ["diff", "--no-renames", "--name-only", "-z"];
+    const deleted = new Set((yield* read([...names, "--diff-filter=D", start, tip, "--"])).split("\0").filter(Boolean));
+    for (const path of (yield* read([...names, tip, merged, "--"])).split("\0")) {
+      deleted.delete(path);
+    }
+    const diff = yield* read([...recordingDiff, merged, recorded, "--", "tests/readers/*.reads"]);
+    let patch = "";
+    for (const part of diff.split(/(?=^diff --git )/m)) {
+      const [file] = files(part);
+      const hunk = file?.hunks[0];
+      if (file?.regular && file.hunks.length === 1 && hunk?.cut.length === 1 && hunk.added.length === 1) {
+        const before = hunk.cut[0] ?? "";
+        const after = hunk.added[0] ?? "";
+        const live = before.split(" ").filter((name) => !deleted.has(name));
+        if (after && before !== after && live.join(" ") === after && !part.includes("\n\\ ")) {
+          yield* Console.log(`catch-up: kept ${text(file.path)} (retrace only dropped paths trunk deleted)`);
+          continue;
+        }
+      }
+      patch += part;
+    }
+    // --index requires both the row on disk and the index to match the replay.
+    if (patch) {
+      yield* read(["apply", "--index", "-p0", "--whitespace=nowarn"], patch);
+    }
+    return patch;
+  });
+
+// Only bercail's own tests have reader rows.
+const readerTests = Effect.gen(function* () {
   const url = ((yield* originUrl(".")) ?? "").replace(/\.git$/, "");
   const github = UPSTREAM.replace("https://github.com/", "");
   const ours = [UPSTREAM, `git@github.com:${github}`, `ssh://git@github.com/${github}`].includes(url);
   if (!ours || !(yield* isDirectory("tests/readers")) || !(yield* isFile("tests/trace.sh"))) {
-    return false;
+    return "";
   }
   const globs = [":(glob)tests/*.test.ts", ":(glob)tests/*.bats"];
-  const tests = yield* must("diff", "--cached", "--name-only", "--diff-filter=ACMR", "--", ...globs);
+  return yield* must("diff", "--cached", "--name-only", "--diff-filter=ACMR", "--", ...globs);
+});
+
+const retrace = Effect.gen(function* () {
+  const tests = yield* readerTests;
   if (tests === "") {
-    return false;
+    return undefined;
   }
-  const options = { env: yield* childEnv, inheritOutput: true, keepOutputOnSignal: true };
+  const fs = yield* FileSystem.FileSystem;
+  const dir = yield* fs.makeTempDirectoryScoped();
+  const result = `${dir}/tree`;
+  const env = { ...(yield* childEnv), BERCAIL_CATCH_UP_TREE: result };
+  const options = { env, inheritOutput: true, keepOutputOnSignal: true };
   const traced = yield* (yield* Proc).run("bash", ["tests/trace.sh", ...tests.split("\n")], options).pipe(
     Effect.flatMap(heedSigint),
     Effect.map((ran) => ran.exitCode === 0),
     Effect.orElseSucceed(() => false),
   );
-  if (!traced || !(yield* gitOk(["add", "--", "tests/readers/*.reads"]))) {
+  if (!traced) {
     return yield* refuse("retracing failed after the fast-forward; check tests/readers/");
   }
-  return true;
-});
+  return (yield* fs.readFileString(result).pipe(Effect.orElseSucceed(() => ""))).trim();
+}).pipe(
+  Effect.scoped,
+  Effect.catchTag("PlatformError", () => refuse("cannot make a temporary folder for the trace")),
+);
 
 // Moves the desk at DIR to trunk's tip, its staged patch replayed on top.
 export const catchUp = (dir: string) =>
@@ -771,20 +854,14 @@ export const catchUp = (dir: string) =>
     if (staged === (yield* must("rev-parse", "HEAD^{tree}"))) {
       return yield* refuse("stage the desk change first");
     }
-    if (yield* isFile(DESC_FILE)) {
-      const fs = yield* FileSystem.FileSystem;
-      const described = yield* fs.readFileString(DESC_FILE).pipe(Effect.orElseSucceed(() => ""));
-      if (meta(described, "base") !== head || meta(described, "tree") !== staged) {
-        return yield* refuse(
-          "the description does not match HEAD and the index; inspect the staged patch before /validate",
-        );
-      }
-    }
+    const branchLog = yield* reflog(branch);
+    const headLog = yield* reflog("HEAD");
+    const start = yield* replayStart(head, staged, branchLog, headLog);
     const custom = yield* git(["config", "--get-regexp", String.raw`^merge\.(default|renormalize|.*\.driver)$`]);
     if (custom.exitCode !== 1) {
       return yield* refuse("cannot verify a plain Git merge; check merge drivers and renormalization");
     }
-    yield* checkHistory(head, staged, branch);
+    yield* checkHistory(head, staged, branchLog, headLog);
 
     // Replay from the actual desk HEAD, never from the tip the index is missing.
     const replay = ["merge-tree", "--write-tree", `--merge-base=${head}`, tip, staged];
@@ -834,15 +911,25 @@ export const catchUp = (dir: string) =>
         }
       });
     yield* verify(merged);
-    const traced = yield* retrace.pipe(Effect.catch((error) => refuse(`${error.message}; ${recover}`)));
-    const tree = traced ? yield* current("write-tree") : merged;
-    // Retracing can take minutes. Only its recordings may have changed.
-    const exceptReaders = ["--", ":(exclude)tests/readers/*.reads"];
-    if (
-      tree !== merged &&
-      !(yield* gitOk(["diff", "--quiet", "--ignore-submodules=none", merged, tree, ...exceptReaders]))
-    ) {
-      return yield* changedDesk;
+    const failed = (error: Refused) => refuse(`${error.message}; ${recover}`);
+    const recorded = yield* retrace.pipe(Effect.catch(failed));
+    let tree = merged;
+    if (recorded !== undefined) {
+      // Retracing can take minutes. Check the replay before touching any rows.
+      yield* verify(merged);
+      if (recorded.length !== merged.length || !/^[0-9a-f]+$/.test(recorded)) {
+        return yield* refuse(`no reader tree from tests/trace.sh; ${recover}`);
+      }
+      const exact = (yield* patchEntries(head, staged)) === (yield* patchEntries(tip, merged));
+      const expected = yield* stageReaders(exact ? start : tip, tip, merged, recorded).pipe(Effect.catch(failed));
+      tree = yield* current("write-tree");
+      // Another writer can stage even a reader row while git applies the recordings.
+      if ((yield* read([...recordingDiff, merged, tree, "--"])) !== expected) {
+        return yield* changedDesk;
+      }
+      for (const { path } of files(expected)) {
+        yield* Console.log(`catch-up: staged ${text(path)}`);
+      }
     }
     const after = yield* changedLines(tip, tree);
     const changed = before === after ? "unchanged" : "changed";
