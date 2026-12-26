@@ -109,7 +109,7 @@ export const readyCards = (common: string) =>
   }).pipe(source(LEDGER));
 
 // The board skips bad lines. Here one could hold the issue we are about to offer.
-const handoff = Schema.decodeUnknownEffect(Schema.Struct({ path: Schema.String, issue: text, repo: text }));
+const handoff = Schema.decodeUnknownEffect(Schema.Struct({ path: Schema.NonEmptyString, issue: text, repo: text }));
 export const readyHanded = (main: string, ids: ReadonlySet<string>) =>
   Effect.flatMap(state, (dir) => {
     const file = `${dir}/handoffs.jsonl`;
@@ -118,6 +118,9 @@ export const readyHanded = (main: string, ids: ReadonlySet<string>) =>
       const rows = (yield* sourceExists(file)) ? yield* readText(file) : "";
       for (const line of rows.split("\n").filter(Boolean)) {
         const { path, issue, repo } = yield* handoff(yield* jsonOf(line));
+        if (path.includes("\0") || repo?.includes("\0") || issue?.includes("\0")) {
+          return yield* Effect.fail("invalid handoff");
+        }
         if (issue && ids.has(issue)) {
           const owner = (yield* mainOf(path, repo ?? "")) ?? repo;
           if (!owner || owner === main) {

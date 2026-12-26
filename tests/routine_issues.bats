@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# The issues routine (lib/routine/issues.sh): which issue it offers from a
+# The issues routine: which issue it offers from a
 # stand-in bd or source command, and when it offers none, run as bercail
 # routine run runs it. Stand-ins for hc, bd and the clock; real git, the real
 # runner, the real review queue and the real question ledger. Each @test is
@@ -137,7 +137,7 @@ withdrawn() {
 
 routine() { "$ROOT/bin/bercail" routine "$@"; }
 # What the query prints, run as the runner runs it: from HOME, nothing on stdin.
-query() { (cd "$HOME" && bash "$ROOT/lib/routine/issues.sh" issues </dev/null); }
+query() { (cd "$HOME" && BERCAIL_ROOT="$ROOT" node "$ROOT/src/main.ts" routine query issues issues </dev/null); }
 # offers ID [DETAIL]: the query offers ID of app, and nothing else.
 offers() {
   local out
@@ -197,6 +197,11 @@ source_command() {
   assert_eq "" "$out" "what it prints"
 }
 
+@test "issues refuses a string of labels rather than matching part of one" {
+  issue app-1 0 2026-11-01T08:00:00Z '{"labels":"not-routine"}'
+  fails "bd listed the ready issues of $APP as something other than a JSON array of issues"
+}
+
 @test "the issues routine reads the label its entry names" {
   printf 'label = "night"\n' >>"$CONFIG"
   issue app-1 1 2026-11-01T08:00:00Z
@@ -227,6 +232,16 @@ source_command() {
   jq -nc --arg p "$APP.fix" --arg gone "$APP.gone" --arg r "$APP" \
     '{v: 1, path: $p, branch: "fix", issue: "app-1"}, {v: 1, path: $gone, branch: "gone", issue: "app-2", repo: $r}' >>"$RECORDS"
   offers app-3
+}
+
+@test "issues refuses a handoff without a checkout path instead of offering its job" {
+  issue app-1 1 2026-11-01T08:00:00Z
+  echo '{"issue":"app-1"}' >"$RECORDS"
+  fails "could not read $RECORDS"
+  jq -nc --arg repo "$OTHER" '{issue:"app-1", path:"", repo:$repo}' >"$RECORDS"
+  fails "could not read $RECORDS"
+  jq -nc --arg repo "$OTHER" '{issue:"app-1", path:"/gone\u0000bad", repo:$repo}' >"$RECORDS"
+  fails "could not read $RECORDS"
 }
 
 @test "the issues routine skips an issue a dispatch recorded its task on" {
@@ -405,8 +420,12 @@ SH
   issue app-2 1 2026-11-01T08:00:00Z
   desk t1 "$APP" idle app-2
   # shellcheck disable=SC2016 # expands in the script
-  source_command 'printf "%s in %s for %s of %s\n" "$*" "$PWD" "$BERCAIL_ROUTINE_LABEL" "$BERCAIL_ROUTINE_REPO" >"$HOME/argv"
-cat "$HOME/issues.jsonl"'
+  source_command '[[ $# == 2 && $2 == "a * b" ]] || exit 3
+[[ $BERCAIL_SELF -ef $BERCAIL_ROOT/bin/bercail ]] || exit 5
+if read -r; then exit 4; fi
+printf "%s in %s for %s of %s\n" "$1" "$PWD" "$BERCAIL_ROUTINE_LABEL" "$BERCAIL_ROUTINE_REPO" >"$HOME/argv"
+cat "$HOME/issues.jsonl" >/dev/stdout'
+  sed -i.bak 's/"--ready"/"--ready", "a * b"/' "$CONFIG"
   jq -nc '{id: "app-1", title: "Issue app-1", priority: 2, url: "https://example.test/1", created: "2026-11-01T08:00:00Z"},
     {id: "app-2", title: "Issue app-2", priority: 1, url: null, created: "2026-11-01T08:00:00Z"},
     {id: "trail:7", title: "Issue trail:7", priority: null, created: null}' >"$HOME/issues.jsonl"
@@ -417,9 +436,36 @@ cat "$HOME/issues.jsonl"'
   offers trail:7 ""
 }
 
+@test "an equivalent priority spelling does not resend a previous issues offer" {
+  # shellcheck disable=SC2016 # expands in the script
+  source_command 'cat "$HOME/ready"'
+  echo '{"id":"app-1","title":"One","priority":2}' >"$HOME/ready"
+  routine run issues >/dev/null
+  echo '{"id":"app-1","title":"One","priority":2e0}' >"$HOME/ready"
+  run routine run issues --dry-run
+  [[ $status == 0 && $output == *"skipped (quiet)"*"same     issue:app-1"* ]] || fail "$output"
+}
+
+@test "issues compares priorities before rounding them to the same number" {
+  # shellcheck disable=SC2016 # expands in the script
+  source_command 'cat "$HOME/ready"'
+  echo '{"id":"app-1","title":"One","priority":9007199254740993}
+{"id":"app-2","title":"Issue app-2","priority":9007199254740992}' >"$HOME/ready"
+  offers app-2 P9007199254740992
+}
+
+@test "issues breaks ties between missing and overflowing priorities by ID" {
+  # shellcheck disable=SC2016 # expands in the script
+  source_command 'cat "$HOME/ready"'
+  echo '{"id":"app-1","title":"Issue app-1"}
+{"id":"app-2","title":"Two","priority":1e309}' >"$HOME/ready"
+  offers app-1 ""
+}
+
 @test "a source command that fails, even with status 75, fails the routine and is never load" {
   source_command 'echo "{\"id\": \"app-1\", \"title\": \"Issue app-1\"}"; echo "no token" >&2; exit 75'
   fails "the source command $HOME/bin/issues failed (status 75)"
+  assert_eq "no token" "$(head -n 1 "$ERR")" "the command's stderr"
 }
 
 @test "a source command's line that is not an issue fails the routine: no object, id, title, or a field of another kind" {
@@ -432,6 +478,7 @@ cat "$HOME/issues.jsonl"'
   done <<'EOF'
 []|line 2 is not a JSON object
 not json|line 2 is not a JSON object
+{"id":"bad","title":"Bad","extension":"\ud800"}|line 2 is not a JSON object
 {"title": "No id"}|line 2 has no id that is a beads id or trail:N
 {"id": "-rf", "title": "A flag"}|line 2 has no id that is a beads id or trail:N
 {"id": "a b", "title": "A space"}|line 2 has no id that is a beads id or trail:N

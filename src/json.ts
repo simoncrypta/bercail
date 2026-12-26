@@ -156,7 +156,7 @@ const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 // past a double's range is the largest one, not infinity. One pass, one
 // character at a time: no regular expression or walk whose stack grows with a
 // string's length or the text's nesting.
-const asJq = (text: string): string | undefined => {
+const asJq = (text: string, keepOverflow: boolean): string | undefined => {
   const out: Array<string> = [];
   let from = 0;
   let i = 0;
@@ -186,7 +186,7 @@ const asJq = (text: string): string | undefined => {
         return undefined;
       }
       i++;
-    } else if (c === "-" || (c !== undefined && c >= "0" && c <= "9")) {
+    } else if (!keepOverflow && (c === "-" || (c !== undefined && c >= "0" && c <= "9"))) {
       const start = i;
       while (i < text.length && NUMBER_CHAR.test(text[i] ?? "")) {
         i++;
@@ -210,10 +210,11 @@ const asJq = (text: string): string | undefined => {
 // its key there, and its text as written.
 const parsed = (
   text: string,
+  overflow: "clamp" | "preserve" = "clamp",
   see?: (holder: object, key: string, item: unknown, source: string | undefined) => void,
 ): Schema.Json | undefined => {
   try {
-    const rewritten = asJq(text.startsWith("\uFEFF") ? text.slice(1) : text);
+    const rewritten = asJq(text.startsWith("\uFEFF") ? text.slice(1) : text, overflow === "preserve");
     const value: unknown =
       rewritten === undefined
         ? undefined
@@ -235,9 +236,10 @@ const parsed = (
 export const jsonOf = (text: string): Effect.Effect<Schema.Json | undefined> => Effect.sync(() => parsed(text));
 
 // For files already serialized by jq that must round-trip through compact.
-export const savedJson = (text: string) =>
+// Keep overflow literals only when passing decimals back to jq for comparison.
+export const savedJson = (text: string, overflow: "clamp" | "preserve" = "clamp") =>
   Effect.sync(() =>
-    parsed(text, (holder: WithNumbers, key, item, source) => {
+    parsed(text, overflow, (holder: WithNumbers, key, item, source) => {
       if (typeof item === "number" && source !== undefined && source !== String(item)) {
         (holder[numbers] ??= new Map()).set(key, source);
       }
@@ -256,7 +258,7 @@ const WHOLE = /^(?:0|-?[1-9]\d*)$/;
 export const jsonRead = (text: string) =>
   Effect.sync(() => {
     const loose = new WeakMap<object, Set<string>>();
-    const value = parsed(text, (holder, key, item, source) => {
+    const value = parsed(text, "clamp", (holder, key, item, source) => {
       if (typeof item === "number" && !(WHOLE.test(source ?? "") && Number.isSafeInteger(item))) {
         loose.set(holder, (loose.get(holder) ?? new Set()).add(key));
       }

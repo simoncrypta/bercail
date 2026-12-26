@@ -5,18 +5,17 @@
 // (editConfigFile). The scheduler passes the slot after --.
 import { Effect } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { compact } from "../json.ts";
 import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { records } from "../platform/toml.ts";
 import { routineDeps } from "../routineDeps.ts";
 import { routineEntireDispatch } from "../routineEntireDispatch.ts";
-import { issuesContext } from "../routineIssues.ts";
+import { routineIssues } from "../routineIssues.ts";
 import { routineMistakes } from "../routineMistakes.ts";
 import { routineNight } from "../routineNight.ts";
 import { routineRules } from "../routineRules.ts";
 import { routineRun } from "../routineRun.ts";
-import { out, routineBoard, routineList } from "../routineList.ts";
+import { routineBoard, routineList } from "../routineList.ts";
 import { routineRestart, routineStart } from "../routineLoop.ts";
 import { routineSchedule } from "../routineSchedule.ts";
 import { routineShow } from "../routineShow.ts";
@@ -134,14 +133,6 @@ const list = Command.make("list", { words }, ({ words }) =>
   }),
 ).pipe(Command.withDescription("Each routine's schedule, next due, last run and pause: [--json]"));
 
-// lib/routine/issues.sh still reads the source and picks the issue.
-const issues = Command.make("issues-context", { name: Argument.String("name") }, ({ name }) =>
-  issuesContext(name).pipe(
-    Effect.flatMap((context) => out(`${compact(context)}\n`)),
-    Effect.catchTag("RoutineListError", (error) => die(error.message)),
-  ),
-);
-
 // What the runner runs for a built-in in COMPILED_QUERIES: its findings, a JSON line each.
 // NAME is the routine's, which may not be the built-in's: entire-dispatch and mistakes keep files under it.
 const query = Command.make("query").pipe(
@@ -151,6 +142,9 @@ const query = Command.make("query").pipe(
     ),
     Command.make("entire-dispatch", { name: Argument.String("name") }, ({ name }) =>
       routineEntireDispatch(name).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
+    ),
+    Command.make("issues", { name: Argument.String("name") }, ({ name }) =>
+      routineIssues(name).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
     ),
     Command.make("mistakes", { name: Argument.String("name") }, ({ name }) =>
       routineMistakes(name).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
@@ -257,7 +251,6 @@ export const routineCommand = Command.make("routine", {}, () => usage).pipe(
   Command.withSubcommands([
     list,
     Command.make("board", {}, () => routineBoard),
-    issues,
     query,
     show,
     pausing("pause"),

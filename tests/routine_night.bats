@@ -345,11 +345,11 @@ fails() {
   local usage="$XDG_STATE_HOME/omarchy/agents/usage" why="could not read the room for another desk"
   printf '[routine.offer]\nrun = "issues"\nevery = "4h"\nrepo = "~/Work/app"\n' >>"$CONFIG"
   memory bad
-  fails "$why" compiled issues-context offer
+  fails "$why" compiled query issues offer
   memory 6291456
   mkdir -p "$usage"
   echo '{"limits":"broken"}' >"$usage/claude.json"
-  fails "$why" compiled issues-context offer
+  fails "$why" compiled query issues offer
   fails "$why" query
 }
 
