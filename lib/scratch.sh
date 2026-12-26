@@ -31,7 +31,9 @@ scratch_root() {
 # Everything in the root is bercail's only while nobody else can write there: a
 # folder of this user's, not a link, with no group or other write.
 _scratch_root_ok() {
-  [[ -d "$1" && ! -L "$1" && -O "$1" && -z "$(find "$1" -maxdepth 0 -perm /022)" ]]
+  local private
+  [[ -d "$1" && ! -L "$1" && -O "$1" ]] &&
+    private="$(find "$1" -maxdepth 0 ! -perm /022 -print)" && [[ "$private" == "$1" ]]
 }
 
 # PID's folder, printed. One already there is reused, never emptied: it may
@@ -181,36 +183,26 @@ _scratch_would_remove() {
 
 SCRATCH_TMP_DAYS=2
 
-scratch_tmp_root() {
-  printf '%s' "${BERCAIL_TMP_ROOT:-/tmp}"
-}
-
 # What the last sweep of the temp dir did, for doctor.
 _scratch_tmp_record() {
   printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/bercail/tmp-sweep.json"
 }
 
-# 0 when this process has 64 file descriptors to spare. Without, bash's own
-# reads fail without a word: a glob finds nothing, and a $( ) prints nothing
-# and succeeds.
-_scratch_tmp_fds_spare() {
+# Skip an absent temp folder silently. Without 64 spare descriptors, Bash's
+# own reads can also fail silently: a glob finds nothing, and a $( ) succeeds.
+_scratch_tmp_can_scan() {
+  [[ -d "$1" && ! -L "$1" ]] || return 1
   local limit
   local -a open=(/proc/self/fd/*)
   limit="$(ulimit -Sn)" || return 1
   [[ "$limit" == unlimited ]] || { [[ "$limit" =~ ^[0-9]+$ ]] && ((limit - ${#open[@]} >= 64)); }
 }
 
-# Calls FN with each top-level entry in the temp dir that may go: the compiled
-# bercail decides, and says why when it cannot. An entry's NUL comes last, so one
-# cut short is not read. It looks at the next entry only once FN is done with this
-# one and it reads a line that says so.
+# The scanner waits for each removal to finish. An active rm inherits the
+# lock so it can finish alone even if this shell exits. A stuck look must not.
 _scratch_tmp_each_old() {
-  local fn="$1" days="$2" lock="${3:-}" root entry found answer
-  root="$(scratch_tmp_root)"
-  [[ -d "$root" && ! -L "$root" ]] || return 0
-  _scratch_tmp_fds_spare || return 0
-  # Stay in the sweep's signal group. Even a stuck read must not hold the lock
-  # once the sweep is gone.
+  local root="$1" days="$2" lock="${3:-}" entry found answer
+  _scratch_tmp_can_scan "$root" || return 0
   coproc {
     [[ -z "$lock" ]] || exec {lock}>&-
     exec_compiled scratch old "$root" "$days"
@@ -220,22 +212,11 @@ _scratch_tmp_each_old() {
   # LC_ALL=C: before 5.3, Bash takes the NUL for the rest of a character that a
   # name ends in the middle of, and then both sides wait.
   while LC_ALL=C IFS= read -r -d '' -u "$found" entry; do
-    "$fn" "$entry"
+    _scratch_tmp_remove "$entry"
     # In a subshell: once the look is gone, SIGPIPE ends that, not the sweep.
     (printf '\n' >&"$answer") 2>/dev/null || break
   done
   exec {found}<&- {answer}>&-
-}
-
-_scratch_tmp_size() {
-  numfmt --to=iec --from-unit=1024 "${1:-0}"
-}
-
-_scratch_tmp_would_remove() {
-  local kb
-  kb="$(du -sk --one-file-system -- "$1" 2>/dev/null | cut -f1)"
-  log "would remove $1 ($(_scratch_tmp_size "$kb"))"
-  SCRATCH_TMP_COUNT=$((SCRATCH_TMP_COUNT + 1))
 }
 
 _scratch_tmp_remove() {
@@ -249,22 +230,25 @@ _scratch_tmp_remove() {
 # With flock and XDG_RUNTIME_DIR, when several desks end together, one sweeps
 # and the others skip.
 _scratch_tmp_sweep() {
-  local dry="$1" days="$2" record tmp fd
+  local dry="$1" days="$2" root="${BERCAIL_TMP_ROOT:-/tmp}" record tmp fd rc=0
   SCRATCH_TMP_COUNT=0
   if [[ "$dry" -eq 1 ]]; then
-    _scratch_tmp_each_old _scratch_tmp_would_remove "$days"
-    log "would remove $SCRATCH_TMP_COUNT entries from $(scratch_tmp_root) older than $days days"
+    if _scratch_tmp_can_scan "$root"; then
+      run_compiled scratch old "$root" "$days" --dry-run || rc=$?
+      [[ "$rc" == 1 || "$rc" == 127 ]] || return "$rc"
+    fi
+    log "would remove 0 entries from $root older than $days days"
     return 0
   fi
   if [[ -n "${XDG_RUNTIME_DIR:-}" ]] && command -v flock >/dev/null 2>&1; then
     exec {fd}>"$XDG_RUNTIME_DIR/bercail-tmp-sweep.lock" || return 0
     flock -n "$fd" || return 0
   fi
-  _scratch_tmp_each_old _scratch_tmp_remove "$days" "${fd:-}"
-  [[ "$SCRATCH_TMP_COUNT" -eq 0 ]] || info "removed $SCRATCH_TMP_COUNT entries from $(scratch_tmp_root) older than $days days"
+  _scratch_tmp_each_old "$root" "$days" "${fd:-}"
+  [[ "$SCRATCH_TMP_COUNT" -eq 0 ]] || info "removed $SCRATCH_TMP_COUNT entries from $root older than $days days"
   record="$(_scratch_tmp_record)"
   mkdir -p "${record%/*}" && tmp="$(mktemp "$record.XXXXXX")" || return 0
-  jq -n --arg root "$(scratch_tmp_root)" --argjson days "$days" --argjson removed "$SCRATCH_TMP_COUNT" \
+  jq -n --arg root "$root" --argjson days "$days" --argjson removed "$SCRATCH_TMP_COUNT" \
     '{at: (now | todate), root: $root, days: $days, removed: $removed}' >"$tmp" \
     && mv "$tmp" "$record" || rm -f "$tmp"
 }

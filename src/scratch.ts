@@ -1,6 +1,6 @@
 // Which of lib/scratch.sh's leased folders are nobody's any more, and which
-// entries of the temp dir are old and unused. It only looks: Bash takes each
-// folder's lease lock, and removes the folders and entries.
+// entries of the temp dir are old and unused. Bash holds the locks and removes
+// the folders and entries.
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { Clock, Effect, FileSystem, Schema } from "effect";
 import { Host, Proc, Processes } from "./platform/capabilities.ts";
@@ -142,6 +142,17 @@ const looked = <A>(read: () => A) =>
     catch: (error) => new LookFailed({ message: error instanceof Error ? error.message : String(error) }),
   });
 
+// du reads bytes from stdin: Node's argv would change non-UTF-8 names.
+export const size = (path: string) =>
+  Effect.gen(function* () {
+    const proc = yield* Proc;
+    const du = yield* proc.run("du", ["-sk", "--one-file-system", "--files0-from=-"], {
+      stdin: Buffer.from(`${path}\0`, "latin1"),
+    });
+    const kb = du.stdout.split("\t", 1)[0] || "0";
+    return (yield* proc.run("numfmt", ["--to=iec", "--from-unit=1024", kb])).stdout.trim();
+  }).pipe(Effect.orElseSucceed(() => ""));
+
 // Calls EACH with the path, a character a byte, of each top-level entry in the
 // temp dir GIVEN that may go: this user's own, unused for DAYS days, not a kept
 // name, and touched by no mount. An entry it cannot read all of stays. EACH ends
@@ -155,14 +166,29 @@ export const eachOld = <E, R>(
   Effect.gen(function* () {
     const uid = BigInt((yield* Host).uid ?? -1);
     const cutoff = BigInt((yield* Clock.currentTimeMillis) - days * 86_400_000) * 1_000_000n;
+    const original = yield* looked(() =>
+      lstatSync(given.replace(/\/+$/, "") || "/", { bigint: true, throwIfNoEntry: false }),
+    );
+    if (!original?.isDirectory()) {
+      return;
+    }
     const root = yield* looked(() => realpathSync.native(given, "latin1"));
+    const bytes = Buffer.from(root, "latin1");
+    // A link put in the resolved root's place would redirect chmod and rm.
+    const checkRoot = looked(() => {
+      const now = lstatSync(bytes, { bigint: true });
+      if (now.dev !== original.dev || now.ino !== original.ino) {
+        throw new Error(`the temp dir changed: ${given}`);
+      }
+    });
     const mounts = looked(() => mountedNames(readFileSync("/proc/self/mountinfo", "latin1"), root));
     // Keep what a mount showed at the start, even if it goes away during a removal.
     const initial = yield* mounts;
     if (initial.has("/")) {
       return;
     }
-    for (const name of yield* looked(() => readdirSync(Buffer.from(root, "latin1"), "latin1"))) {
+    yield* checkRoot;
+    for (const name of yield* looked(() => readdirSync(bytes, "latin1"))) {
       if (initial.has(name) || KEPT.test(name)) {
         continue;
       }
@@ -171,6 +197,7 @@ export const eachOld = <E, R>(
         // Read again for each one, last: a mount can come at any time.
         const mounted = yield* mounts;
         if (!mounted.has("/") && !mounted.has(name)) {
+          yield* checkRoot;
           yield* each(path);
         }
       }

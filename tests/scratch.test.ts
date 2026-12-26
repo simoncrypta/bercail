@@ -559,6 +559,21 @@ it("doctor names each leftover scratch folder with its size, and no live one", a
   await check('[[ "$out" != *"$ROOT_DIR/$$"* && "$out" != *"ok  no leftover"* ]] || fail "only the leftover: $out"');
 });
 
+it("scratch dir and sweep both refuse a root when the permission check fails silently", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(String.raw`dead_pid
+    made "$ROOT_DIR/$DEAD"
+    chmod 0777 "$ROOT_DIR"
+    printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/find"
+    chmod +x "$BATS_TEST_TMPDIR/bin/find"
+    export PATH="$BATS_TEST_TMPDIR/bin:$PATH"`);
+  await run('scratch dir "$$"');
+  await direct('dir_status="$status"');
+  await run("scratch sweep");
+  await check('[[ "$status" == 0 && -d "$ROOT_DIR/$DEAD" && -f "$ROOT_DIR/.$DEAD" ]] || fail "sweep: $status $output"');
+  await check('[[ "$dir_status" == 1 && ! -e "$ROOT_DIR/$$" ]] || fail "dir: $dir_status"');
+});
+
 it("a scratch root others can write to is not used, swept, or called ok", async (ctx) => {
   const { check, direct } = await fixture(ctx);
   await direct(String.raw`dead_pid
@@ -713,6 +728,34 @@ NODE
   await check('[[ -e "$BATS_TEST_TMPDIR/only-sweep" ]] || fail "the sweep did not hold its lock alone"');
 });
 
+it("an active removal holds the lock after the sweep exits, until the removal ends", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(String.raw`cd "$BATS_TEST_TMPDIR"
+    : >"$BERCAIL_TMP_ROOT/old"
+    aged 3 "$BERCAIL_TMP_ROOT/old"
+    mkfifo release
+    exec 9<>release
+    cat >bin/rm <<'RM'
+#!/bin/bash
+: >ready
+read -r -t 30 _ <release || exit 1
+: >done
+RM
+    chmod +x bin/rm
+    lock="$XDG_RUNTIME_DIR/bercail-tmp-sweep.lock"
+    PATH="$PWD/bin:$PATH" "$ROOT/bin/bercail" scratch sweep >out 2>&1 &
+    sweep=$!
+    for _ in {1..300}; do [[ -e ready ]] && break; sleep .05; done
+    [[ -e ready ]] || fail "no removal: $(cat out)"
+    kill -TERM "$sweep"
+    rc=0; wait "$sweep" || rc=$?
+    busy=0; flock -n "$lock" true || busy=$?
+    echo >&9
+    for _ in {1..300}; do [[ -e done ]] && flock -n "$lock" true && break; sleep .05; done`);
+  await check('[[ "$rc" == 143 && "$busy" == 1 ]] || fail "sweep: $rc, flock during removal: $busy"');
+  await check('[[ -e done ]] && flock -n "$lock" true || fail "lock stayed after removal"');
+});
+
 it("a sweep keeps entries shown elsewhere at the start or when it reaches them", async (ctx) => {
   const { check, direct, run } = await fixture(ctx);
   await direct(`${HOOK}
@@ -807,6 +850,28 @@ NODE
   await check('[[ "$(ls -A "$BERCAIL_TMP_ROOT")" == notes ]] || fail "left: $(ls -A "$BERCAIL_TMP_ROOT")"');
 });
 
+it("a sweep stops when the temp root becomes a link during the mount check", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(`${HOOK}
+    mkdir "$BERCAIL_TMP_ROOT/old" "$BATS_TEST_TMPDIR/outside"
+    : >"$BATS_TEST_TMPDIR/outside/old"
+    aged 3 "$BERCAIL_TMP_ROOT/old" "$BATS_TEST_TMPDIR/outside/old"
+    hook 'const { readFileSync } = fs;
+      const root = process.env.BERCAIL_TMP_ROOT;
+      let reads = 0;
+      fs.readFileSync = (path, ...rest) => {
+        if (path === "/proc/self/mountinfo" && ++reads === 2) {
+          fs.renameSync(root, root + ".original");
+          fs.symlinkSync(process.env.BATS_TEST_TMPDIR + "/outside", root);
+        }
+        return readFileSync(path, ...rest);
+      };'`);
+  await run("hooked scratch sweep");
+  await check(
+    '[[ "$status" == 0 && -L "$BERCAIL_TMP_ROOT" && -f "$BATS_TEST_TMPDIR/outside/old" ]] || fail "$status: $output"',
+  );
+});
+
 it("a sweep that cannot read the mount table removes nothing, and says so", async (ctx) => {
   const { check, direct, run } = await fixture(ctx);
   await direct(`${HOOK}
@@ -848,6 +913,35 @@ it("a sweep takes names that end in the middle of a UTF-8 character, and ends", 
     aged 3 "$BERCAIL_TMP_ROOT"/*`);
   await run('LC_ALL=C.UTF-8 timeout 20 "$ROOT/bin/bercail" scratch sweep');
   await check(`[[ "$status" -eq 0 && -z "$(ls -A "$BERCAIL_TMP_ROOT")" ]] || fail "status $status: $output"`);
+});
+
+it("a missing temp root skips the scanner silently and still records zero on a live sweep", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(String.raw`export BERCAIL_TMP_ROOT="$BATS_TEST_TMPDIR/missing" PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+    cat >"$BATS_TEST_TMPDIR/bin/node" <<'NODE'
+#!/bin/sh
+case " $* " in *" scratch old "*) echo 'scanner started' >&2; exit 1 ;; esac
+NODE
+    chmod +x "$BATS_TEST_TMPDIR/bin/node"`);
+  await run("scratch sweep --dry-run");
+  await check(
+    '[[ "$status" == 0 && "$output" == "would remove 0 entries from $BERCAIL_TMP_ROOT older than 2 days" ]] || fail "$status: $output"',
+  );
+  await run("scratch sweep");
+  await check('[[ "$status" == 0 && -z "$output" ]] || fail "$status: $output"');
+  await check(`jq -e '.removed == 0' "$XDG_STATE_HOME/bercail/tmp-sweep.json" >/dev/null`);
+});
+
+it("the compiled dry run lists byte-exact names and sizes without a reader on stdin", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(String.raw`declare tmp="$BERCAIL_TMP_ROOT" name=$'caf\xe9'
+    head -c 4096 /dev/urandom >"$tmp/$name"
+    aged 3 "$tmp/$name"
+    node "$ROOT/src/main.ts" scratch old "$tmp" 2 --dry-run </dev/null >"$BATS_TEST_TMPDIR/list"`);
+  await check(
+    String.raw`[[ "$(cat "$BATS_TEST_TMPDIR/list")" =~ "would remove $tmp/$name ("[0-9.]+K")"$'\n'"would remove 1 entries from $tmp older than 2 days" ]]`,
+  );
+  await check('[[ -f "$tmp/$name" && ! -e "$XDG_STATE_HOME/bercail/tmp-sweep.json" ]]');
 });
 
 it("--days moves the cut-off, and --dry-run lists what would go and removes and records nothing", async (ctx) => {
