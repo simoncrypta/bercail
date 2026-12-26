@@ -469,6 +469,18 @@ it("missing bd or an unknown issue writes a blocked result and starts nothing", 
   );
 });
 
+it("a narrow terminal cannot clip the Dolt process name during a handoff's bd read or comment", async () => {
+  await handoff(String.raw`
+  local wt="$BATS_TEST_TMPDIR/narrow"
+  mkdir -p "$wt"
+  export COLUMNS=80 HANDOFF_BD_BIN="$wt/bd"
+  printf '%s\n' '#!/bin/sh' 'echo "$1 $COLUMNS" >>"$0.calls"' >"$HANDOFF_BD_BIN"
+  chmod +x "$HANDOFF_BD_BIN"
+  handoff_issue_exists "$wt" "$ISSUE"
+  handoff_issue_comment "$wt" "$ISSUE" "hello"
+  [[ "$(cat "$HANDOFF_BD_BIN.calls")" == $'show 32768\ncomment 32768' && "$COLUMNS" == 80 ]] || fail "$(cat "$HANDOFF_BD_BIN.calls")"`);
+});
+
 it("bd reads wait out a busy workspace gate, ten tries half a second apart; a comment is not retried", async () => {
   await handoff(String.raw`
   local wt="$BATS_TEST_TMPDIR/busy-wt" rc=0 err

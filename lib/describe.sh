@@ -282,7 +282,7 @@ _desc_tree() {
 _desc_beads_ids() {
   local root="$1"
   [[ -e "$root/.beads" ]] && command -v bd >/dev/null 2>&1 || { printf '[]'; return 0; }
-  (cd "$root" && timeout 10 bd list --all --json --limit 0 2>/dev/null) | jq -c '[.[]?.id | strings]' 2>/dev/null || printf '[]'
+  (cd "$root" && COLUMNS=32768 timeout 10 bd list --all --json --limit 0 2>/dev/null) | jq -c '[.[]?.id | strings]' 2>/dev/null || printf '[]'
 }
 
 _desc_conventional() {

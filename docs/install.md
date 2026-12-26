@@ -89,7 +89,7 @@ With many desks, even `bd show` can time out waiting for the embedded database. 
    )
    ```
 
-3. Run `bd dolt start`, then `bercail doctor`. Compare the issues and remotes with the saved results. In a linked worktree check `bd dolt status --json` for the **same data directory, PID and port**, and read a known issue. Only then resume clients. `bd dolt push` and `bd dolt pull` still use the existing remote; no sync is part of the switch.
+3. Run `bd dolt start`, then `bercail doctor`. Compare the issues and remotes with the saved results. In a linked worktree check `COLUMNS=32768 bd dolt status --json` for the **same data directory, PID and port**, and read a known issue. Only then resume clients. `bd dolt push` and `bd dolt pull` still use the existing remote; no sync is part of the switch.
 
 **Backups and sync are separate.** In server mode bd 1.4 defaults to no automatic backups. This repo sets `backup.enabled: true`, `backup.git-push: false` and `backup.git-repo: ""` to keep backups in `.beads/backup/`.
 
@@ -97,7 +97,18 @@ For private issues, use a private Git repo for Dolt, separate from the public co
 
 bd binds `dolt sql-server` to `127.0.0.1` on a free port recorded in `.beads/dolt-server.port`. Use this only on a trusted machine: other local users can reach that listener. No fixed port, shared server or systemd unit is needed. For explicit server mode, `bercail doctor` runs `BEADS_DOLT_AUTO_START=false bd dolt status --json` in the main checkout. With auto-start off, bd 1.4 pings SQL without waking the server. `bd dolt test` alone can pass on an unrelated open port. A normal bd read can auto-start the server. Once you've checked the data is in place, you can warm it with `bd dolt start`. If that fails, inspect `.beads/dolt-server.log` before retrying.
 
-**Roll back:** pause clients again. Run `bd dolt stop` and verify `bd dolt status --json` reports it stopped. With no `embeddeddolt` already there, move `.beads/dolt` back to `.beads/embeddeddolt` and restore `"dolt_mode": "embedded"` before using bd. Recheck issues and remotes. Keep the current data, not a pre-switch backup missing newer writes.
+**A live server but missing or stale pointers.** Never run managed bd commands on a host store from a private PID namespace. In bd 1.4.0 and 1.4.2, `bd dolt status` can mistake an invisible host PID for a dead server and delete both files. If the network is isolated too, even `bd list` can do this after a failed connection. A temporary HOME doesn't isolate a checkout. The verify-bercail CLI drive substitutes an offline bd for doctor and Shep.
+
+On Linux, a narrow exported `COLUMNS` can also cut `sql-server` out of `ps` output and trigger the same cleanup. bercail gives its bd reads and writes a wide `COLUMNS`. This doesn't change an agent's shell. On the host, use `COLUMNS=32768 bd …` for direct calls (omit the prefix to undo). It can't make a hidden PID visible.
+
+For the default local layout above, `bercail doctor` uses `lsof` and `ps` when available. It changes neither file. If the server is still listening, **don't start or stop a server**. Each failed start can replace the port in `dolt-server-config.yaml`.
+
+1. Pause bd clients in all worktrees. From the main checkout, run doctor again. Check `ps -ww -p PID -o args=`, `lsof -a -p PID -d cwd -Fn` and `lsof -nP -a -p PID -iTCP -sTCP:LISTEN`. Require one `dolt sql-server` using this checkout's generated config, working in its `.beads/dolt`, with one loopback listener. Stop on any ambiguity or override.
+2. Substitute that port in `BEADS_DOLT_SERVER_PORT=PORT BEADS_DOLT_AUTO_START=false bd dolt status --json`. Require `running: true` and the expected database. With the same two variables, read a known issue. This also gives temporary access without repairing the files.
+3. Keep each file that matches. Set a wrong `.pid` aside privately only after verifying that PID is gone. Set a wrong `.port` aside only after verifying nothing listens there. If uncertain, stop and use the temporary access above. Never overwrite a file or follow a symlink.
+4. With clients still paused, recheck the live PID, cwd and port. Create only absent files, one decimal number per file, mode 600: `.beads/dolt-server.port` first, then `.beads/dolt-server.pid`. Stop if anything changes. Drop the two `BEADS_` overrides and verify `bercail doctor` and `COLUMNS=32768 bd show ID` before resuming clients.
+
+**Roll back the switch to server mode:** pause clients again. Run `bd dolt stop` and verify `bd dolt status --json` reports it stopped. With no `embeddeddolt` already there, move `.beads/dolt` back to `.beads/embeddeddolt` and restore `"dolt_mode": "embedded"` before using bd. Recheck issues and remotes. Keep the current data, not a pre-switch backup missing newer writes.
 
 ## From herdr.dev
 

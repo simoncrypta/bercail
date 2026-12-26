@@ -11,7 +11,7 @@ import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import { Clock, Console, Effect, Exit, FileSystem, Fiber, Option, Schema } from "effect";
-import { bdProblem, readEnv, repeatBdRead } from "./bd.ts";
+import { bdEnv, bdProblem, readEnv, repeatBdRead } from "./bd.ts";
 import { Failed } from "./commands/failed.ts";
 import { descState, stamp, title as titleOf } from "./describe.ts";
 import { childEnv, git, gitOk, gitOut } from "./git.ts";
@@ -351,10 +351,11 @@ const landExec = (
   options?: { readonly cwd?: string; readonly lockFd?: number },
 ) =>
   Effect.gen(function* () {
+    const env = yield* childEnv;
     return yield* (yield* Proc)
       .run("timeout", ["-k", "10", String(limit), command, ...args], {
         cwd: options?.cwd,
-        env: yield* childEnv,
+        env: command === "bd" ? { ...env, ...bdEnv } : env,
         killGroup: true,
         inheritFd: options?.lockFd,
         keepOutputOnSignal: true,

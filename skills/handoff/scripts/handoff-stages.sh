@@ -53,6 +53,7 @@ handoff_report_cmd() {
   else printf 'this issue with bd comment %s' "$1"; fi
 }
 
+# As in src/bd.ts, keep a narrow COLUMNS from hiding sql-server in bd's ps output.
 # Bound bd's own 30s gate wait on each read. Never replay a write.
 handoff_bd_read() {
   local dir="$1" out err why errf rc try
@@ -60,7 +61,7 @@ handoff_bd_read() {
   errf="$(mktemp)" || return 2
   for ((try = 1; ; try++)); do
     rc=0
-    out="$(cd "$dir" && BEADS_GATE_WAIT_TIMEOUT=500ms "$(handoff_bd_bin)" "$@" 2>"$errf")" || rc=$?
+    out="$(cd "$dir" && COLUMNS=32768 BEADS_GATE_WAIT_TIMEOUT=500ms "$(handoff_bd_bin)" "$@" 2>"$errf")" || rc=$?
     ((rc)) || break
     err="$(<"$errf")"
     why="$(jq -r '.error? // empty' <<<"$out" 2>/dev/null || true)"
@@ -131,7 +132,7 @@ handoff_issue_comment() {
       || printf 'handoff: could not add the handoff comment to %s\n' "$id" >&2
     return 0
   fi
-  printf '%s' "$text" | (cd "$dir" && "$(handoff_bd_bin)" comment "$id" --stdin >/dev/null) \
+  printf '%s' "$text" | (cd "$dir" && COLUMNS=32768 "$(handoff_bd_bin)" comment "$id" --stdin >/dev/null) \
     || printf 'handoff: could not add the handoff comment to %s\n' "$id" >&2
 }
 

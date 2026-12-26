@@ -52,6 +52,11 @@ chmod +x "$box/bin/pi"
 printf '#!/bin/sh\necho "op: no 1Password in verify-bercail" >&2\nexit 1\n' >"$box/bin/op"
 chmod +x "$box/bin/op"
 
+# Doctor and Shep resolve the main checkout even in this HOME. In a private
+# PID and network namespace, even bd list can delete its live Dolt pointers.
+printf '#!/bin/sh\necho "bd: offline in verify-bercail" >&2\nexit 1\n' >"$box/bin/bd" || exit 1
+chmod +x "$box/bin/bd" || exit 1
+
 # hc: one live desk at a bare shell. Every call is logged.
 cat >"$box/bin/hc" <<'HC'
 #!/usr/bin/env bash

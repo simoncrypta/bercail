@@ -15,6 +15,7 @@ import { access, readdir } from "node:fs/promises";
 import type { Schema } from "effect";
 import { Clock, Console, Effect, FileSystem, Option, Random, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
+import { bdEnv } from "../bd.ts";
 import { makeDirectory, readText, realPath, remove, rename, writeText } from "../files.ts";
 import { isPi } from "../dispatch/owner.ts";
 import { at } from "../json.ts";
@@ -501,7 +502,7 @@ const answer = Command.make("answer", answerArgs, ({ desk, answer, id, why, dry 
       );
       return;
     }
-    const env = { ...(yield* (yield* Env).vars), PWD: main.value };
+    const env = { ...(yield* (yield* Env).vars), ...bdEnv, PWD: main.value };
     const commented = yield* (yield* Proc)
       .run("bd", ["comment", issue, line], { cwd: main.value, env, silent: true })
       .pipe(Effect.option);

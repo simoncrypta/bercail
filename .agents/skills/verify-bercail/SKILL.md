@@ -67,7 +67,12 @@ the `wait` command, its exit code, and the run's URL as its evidence.
 `HC_*` variables, writes a `config.toml` with an Astra lead and an Opus builder,
 and runs `bercail reconfigure` to deploy into that HOME.
 
-Two stand-ins. `hc` answers for one live desk at a bare shell, accepts `run`, and logs every
+The CLI drive shadows `bd` with an offline stand-in. Doctor and Shep can
+find the real main checkout through Git despite the temporary HOME. In a
+private PID and network namespace a real `bd list` can delete that checkout's
+Dolt PID and port files.
+
+`hc` answers for one live desk at a bare shell, accepts `run`, and logs every
 call; the real `hc` would start or reach a Herdr core. `pi` reports the real
 Pi's version, a catalog with Opus and Astra and no login, and installs
 nothing, so the deploy fetches no bridge from npm.

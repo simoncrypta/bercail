@@ -5,7 +5,10 @@ import type { RunError } from "./exec.ts";
 import { at, jsonOf } from "./json.ts";
 import type { ProcResult } from "./platform/capabilities.ts";
 
-export const readEnv = { BEADS_GATE_WAIT_TIMEOUT: "500ms" };
+// A narrow COLUMNS clips sql-server from ps output. bd 1.4 then mistakes
+// its live Dolt PID for a reused one and removes the pid and port files.
+export const bdEnv = { COLUMNS: "32768" };
+export const readEnv = { ...bdEnv, BEADS_GATE_WAIT_TIMEOUT: "500ms" };
 export const isBdRead = (args: ReadonlyArray<string>) =>
   ["show", "list", "blocked", "ready", "export"].includes(args[0]) || (args[0] === "comments" && args[1] !== "add");
 

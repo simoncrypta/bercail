@@ -2,7 +2,7 @@
 // folder, and the git, bd, hc and gh it calls.
 import { availableParallelism, loadavg } from "node:os";
 import { Context, Effect, Schema } from "effect";
-import { bdProblem, isBdRead, readEnv, retryBdRead } from "../bd.ts";
+import { bdEnv, bdProblem, isBdRead, readEnv, retryBdRead } from "../bd.ts";
 import { runner } from "../exec.ts";
 import { realPath } from "../files.ts";
 import { jsonOf, parseJson } from "../json.ts";
@@ -66,6 +66,7 @@ const exec = (extra = {}) =>
   );
 const normal = exec();
 const read = exec(readEnv);
+const write = exec(bdEnv);
 export const run = (command: string, args: ReadonlyArray<string>, cwd: string | undefined, timeout = 3000) =>
   normal(command, args, cwd, timeout);
 
@@ -84,7 +85,7 @@ export const bd = (repo: string, ...args: ReadonlyArray<string>) =>
     const load = yield* Effect.sync(() => loadavg()[0]);
     const limit = patience(load, yield* Effect.sync(availableParallelism));
     const command = (yield* variable("HANDOFF_BD_BIN")) || (yield* bin("bd"));
-    const out = yield* (isBdRead(args) ? read : normal)(command, args, repo, limit).pipe(
+    const out = yield* (isBdRead(args) ? read : write)(command, args, repo, limit).pipe(
       retryBdRead(args),
       Effect.catchIf(
         (error) => isBdRead(args) && error.status === 1 && !!error.stdout,

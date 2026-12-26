@@ -55,11 +55,15 @@ it("/validate's verify drive runs only affected tests locally and reports their 
   printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$LOG"' \
     'echo "tests/plan.sh: affected, but too heavy to run here: tests/big.bats"' 'exit 1' >"$tree/tests/run.sh"
   printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/mise"
+  printf '#!/bin/sh\necho "$*" >>"$BATS_TEST_TMPDIR/real-bd"\n' >"$BATS_TEST_TMPDIR/bin/bd"
+  chmod +x "$BATS_TEST_TMPDIR/bin/bd"
   # A bercail whose every command fails at once, but leaves the routine run
   # the drive waits ten seconds for.
   mkdir -p "$tree/bin"
   # shellcheck disable=SC2016 # expands in the stand-in
-  printf '%s\n' '#!/bin/sh' 'd="$XDG_STATE_HOME/bercail/routines/verify-tick"' 'mkdir -p "$d" && echo "{}" >"$d/runs.jsonl"' 'exit 1' \
+  printf '%s\n' '#!/bin/sh' \
+    'case "$1 $2" in "doctor ") bd dolt status --json ;; "shep repos"|"shep run") bd list --all --json --limit 0 ;; esac' \
+    'd="$XDG_STATE_HOME/bercail/routines/verify-tick"' 'mkdir -p "$d" && echo "{}" >"$d/runs.jsonl"' 'exit 1' \
     >"$tree/bin/bercail"
   chmod +x "$BATS_TEST_TMPDIR/bin/mise" "$tree/bin/bercail"
   run env LOG="$BATS_TEST_TMPDIR/suite.log" bash "$skill/run.sh" "$BATS_TEST_TMPDIR/evidence"
@@ -67,7 +71,8 @@ it("/validate's verify drive runs only affected tests locally and reports their 
   [[ "$status" == 1 && "$output" == *'too heavy to run here: tests/big.bats'* ]] || fail "$output"
   grep -qx $'tests\t1\tbash tests/run.sh --affected origin/master' "$BATS_TEST_TMPDIR/evidence/summary.tsv" ||
     fail "summary: $(cat "$BATS_TEST_TMPDIR/evidence/summary.tsv")"
-  grep -qx $'FAIL\ttests pass' "$BATS_TEST_TMPDIR/evidence/checks.tsv" || fail "$output"`);
+  grep -qx $'FAIL\ttests pass' "$BATS_TEST_TMPDIR/evidence/checks.tsv" || fail "$output"
+  [[ ! -e "$BATS_TEST_TMPDIR/real-bd" ]] || fail "the drive reached the host bd: $(cat "$BATS_TEST_TMPDIR/real-bd")"`);
 });
 
 it("github.sh makes a commit of the staged tree on HEAD and prints the push to a verify ref", async (ctx) => {

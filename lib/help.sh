@@ -13,7 +13,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 --client MACHINE installs only the Herdr app half, for bercail on MACHINE
   doctor        Check dependencies, integration, the shell's first pi, the optional [bstack] exa_key_ref and
                 op_service_account, leftover scratch, /tmp use, heavy work and routines;
-                in a repo, also check Entire and the Beads Dolt server when configured;
+                in a repo, also check Entire and the Beads Dolt server when configured
+                (with lsof and ps, report missing or stale local PID and port files);
                 on a client, the Herdr app half and that the backend runs this version
   bstack        bercail's Pi setup: status | setup
   scratch       Each agent's TMPDIR (/var/tmp/bercail-<uid>/<pid>, leased by .<pid>): sweep [--dry-run] [--days N]

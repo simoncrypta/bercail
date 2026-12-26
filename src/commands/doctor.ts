@@ -1699,6 +1699,55 @@ const sections = Effect.gen(function* () {
     );
   });
 
+  // A failed auto-start can replace even the generated config. Trust the actual
+  // listener, not the port in that file, and never dial a guessed endpoint.
+  const lostPointers = Effect.fn(function* (store: string, jq: string) {
+    const lsof = yield* found("lsof");
+    const ps = yield* found("ps");
+    if (!lsof || !ps) {
+      return;
+    }
+    const local = `((.dolt_server_host // "") | IN("", "localhost", "127.0.0.1")) and
+      (.dolt_server_port // 0) == 0 and (.dolt_server_socket // "") == "" and (.dolt_data_dir // "") == ""`;
+    if (!(yield* jqOn(jq, ["-e", local, `${store}/metadata.json`])).ok) {
+      return;
+    }
+    const dirs = yield* said(lsof, ["-w", "-a", "-c", "/^dolt$/", "-d", "cwd", "-Fpcn"], BOUNDED);
+    const matches = Array.from(dirs.out.matchAll(/^p([1-9]\d*)\ncdolt\nn(.+)$/gm)).filter(
+      (m) => m[2] === `${store}/dolt`,
+    );
+    const pid = matches[0]?.[1];
+    if (!dirs.ok || !pid || matches.length !== 1) {
+      return;
+    }
+    const args = yield* said(ps, ["-ww", "-p", pid, "-o", "args="], BOUNDED);
+    if (!args.ok || !args.out.endsWith(`dolt sql-server --config ${store}/dolt-server-config.yaml`)) {
+      return;
+    }
+    const tcp = yield* said(lsof, ["-w", "-nP", "-a", "-p", pid, "-iTCP", "-sTCP:LISTEN", "-Fpcn"], BOUNDED);
+    const listener = /^p(\d+)\ncdolt\nn127\.0\.0\.1:([1-9]\d{0,4})$/.exec(tcp.out);
+    const port = listener?.[2];
+    if (!tcp.ok || listener?.[1] !== pid || !port || Number(port) > 65_535) {
+      return;
+    }
+    const pointer = (ext: string) => {
+      const file = `${store}/dolt-server.${ext}`;
+      return fs.lstat(file).pipe(
+        Effect.flatMap((info) =>
+          info.type === "File" && info.size < 32n ? fs.readFileString(file) : Effect.succeed(""),
+        ),
+        Effect.map((s) => s.trim()),
+        Effect.orElseSucceed(() => ""),
+      );
+    };
+    if ((yield* pointer("pid")) !== pid || (yield* pointer("port")) !== port) {
+      return `  broken  Dolt PID ${pid} listens on 127.0.0.1:${port} in ${store}/dolt, but dolt-server.pid or dolt-server.port is missing or stale.
+  Pause bd clients. Verify PID, cwd and listener again, then run BEADS_DOLT_SERVER_PORT=${port} BEADS_DOLT_AUTO_START=false bd dolt status --json.
+  Confirm the database and a known issue. Keep matching files. Set a wrong PID aside only if gone, a wrong port only if unused. If unsure, use the overrides instead.
+  Restore only absent files (port ${port} first, PID ${pid}, mode 600). Never overwrite. See docs/install.md.`;
+    }
+  });
+
   // Probe the main checkout as Shep sees it. An ordinary bd read would start a stopped server.
   const beads = Effect.gen(function* () {
     const env = Object.fromEntries(
@@ -1731,6 +1780,10 @@ const sections = Effect.gen(function* () {
     const bd = yield* found("bd");
     if (bd === undefined) {
       return yield* fail("  missing  bd, so the Dolt server is not checked");
+    }
+    const lost = jq === undefined ? undefined : yield* lostPointers(`${main}/.beads`, jq);
+    if (lost) {
+      return yield* fail(lost);
     }
     // With auto-start off, bd 1.4 status pings SQL. bd dolt test only checks the port.
     const status = yield* said(bd, ["dolt", "status", "--json"], {

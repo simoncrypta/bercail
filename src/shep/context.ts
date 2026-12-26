@@ -1,6 +1,6 @@
 import { dirname } from "node:path";
 import { Console, Effect, FileSystem } from "effect";
-import { isBdRead, readEnv, retryBdRead } from "../bd.ts";
+import { bdEnv, isBdRead, readEnv, retryBdRead } from "../bd.ts";
 import { ExitWith, usage } from "../commands/failed.ts";
 import { descState } from "../describe.ts";
 import { RunError } from "../exec.ts";
@@ -151,7 +151,7 @@ export const run = (
             ...Object.fromEntries(
               Object.entries(vars).filter(([k]) => k === "BEADS_ACTOR" || !/^(BD_|BEADS_|GIT_)/.test(k)),
             ),
-            ...(isBdRead(args) ? readEnv : null),
+            ...(isBdRead(args) ? readEnv : bdEnv),
           }
         : vars;
     const result = yield* (yield* Proc)

@@ -636,6 +636,61 @@ exit "$FAKE_EXIT"`,
   check("  missing  bd, so the Dolt server is not checked", 1);
 });
 
+it("doctor finds a live Dolt with missing or stale pointers only for this store and leaves both files alone", (ctx) => {
+  const { dir, env, healthyHost, script, tool, report } = doctorHost(ctx);
+  healthyHost();
+  const main = join(dir, "main checkout");
+  const store = join(main, ".beads");
+  mkdirSync(join(store, "dolt"), { recursive: true });
+  const meta = join(store, "metadata.json");
+  writeFileSync(meta, '{"dolt_mode":"server"}');
+  const pid = join(store, "dolt-server.pid");
+  const port = join(store, "dolt-server.port");
+  Object.assign(env, { MAIN: main, LIVE: `${store}/dolt`, SQL: "false", LISTENER: "n127.0.0.1:42175" });
+  script("git", 'if [ "$1" = worktree ]; then echo "worktree $MAIN"; else exit 1; fi');
+  script("bd", 'touch "$MAIN/probed"\n[ "$BEADS_DOLT_AUTO_START" = false ] && printf \'{"running":%s}\\n\' "$SQL"');
+  tool("dolt");
+  script("ps", 'echo "/long/path/dolt sql-server --config $MAIN/.beads/dolt-server-config.yaml"');
+  script(
+    "lsof",
+    `case " $* " in
+      *" -d cwd "*) printf 'p123\\ncdolt\\nn/other/.beads/dolt\\np456\\ncdolt\\nn%s\\n' "$LIVE" ;;
+      *" -p 456 "*" -sTCP:LISTEN "*) printf 'p456\\ncdolt\\n%s\\n' "$LISTENER" ;;
+      *) exit 1 ;;
+    esac`,
+  );
+  const lost = () => {
+    const { output, status } = report();
+    expect(beads(output)).toContain("Dolt PID 456 listens on 127.0.0.1:42175");
+    expect(beads(output)).toContain("BEADS_DOLT_SERVER_PORT=42175 BEADS_DOLT_AUTO_START=false bd dolt status");
+    expect(beads(output)).not.toContain("bd dolt start");
+    expect(status).toBe(1);
+  };
+  lost();
+  expect(existsSync(pid) || existsSync(port)).toBe(false);
+  writeFileSync(pid, "777");
+  writeFileSync(port, "34777");
+  lost();
+  expect([read(pid), read(port)]).toEqual(["777", "34777"]);
+  expect(existsSync(join(main, "probed"))).toBe(false);
+  env.LIVE = "/wrong/.beads/dolt";
+  expect(beads(report().output)).toContain("unreachable");
+  env.LIVE = `${store}/dolt`;
+  env.LISTENER = "n127.0.0.1:42175\nn127.0.0.1:42176";
+  expect(beads(report().output)).toContain("unreachable");
+  env.LISTENER = "n127.0.0.1:42175";
+  writeFileSync(port, "42175");
+  env.SQL = "true";
+  lost(); // The right port can answer even with the wrong PID.
+  writeFileSync(pid, "456");
+  expect(beads(report().output)).toContain("ok  the Dolt server answers SQL");
+  env.SQL = "false";
+  expect(beads(report().output)).toContain("unreachable");
+  writeFileSync(meta, '{"dolt_mode":"server","dolt_server_host":"elsewhere"}');
+  rmSync(port);
+  expect(beads(report().output)).toContain("unreachable");
+});
+
 type Host = ReturnType<typeof doctorHost>;
 
 async function stop(child: ReturnType<Host["start"]>) {
