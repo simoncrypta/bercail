@@ -207,6 +207,7 @@ case "$1 $2" in
   "pr diff") cat "$FIX/pr-$3.diff" ;;
   # Pending and failing checks: gh prints the JSON and exits 8.
   "pr checks") [[ -n "${FAKE_NO_CHECKS:-}" ]] && { echo "no checks reported" >&2; exit 1; }
+    if [[ -n ${STOP_READER:-} && $(readlink "$STOP_READER") == "$PPID" ]]; then kill -HUP "$PPID"; fi
     if [[ -n "${FAKE_GH_HOLD:-}" ]]; then
       touch "$LOG/gh.held"
       while [[ -d "$LOG" && ! -f "$LOG/gh.release" ]]; do sleep 0.05; done
@@ -359,6 +360,7 @@ case "$1" in
     while [[ $# -gt 1 ]]; do a["${1#--}"]="$2"; shift 2; done
     case "$cmd" in
       space.new)
+        [[ -z ${INT_GROUP:-} ]] || kill -INT -- "-$INT_GROUP"
         jq --arg n "${a[name]}" --arg f "${a[folder]}" \
           '.spaces += [{id: "s1", name: $n, folder: $f, tabs: [{name: "Shell", terminals: [{terminal: "t-sh"}]}]}]' \
           "$st" >"$st.tmp" && mv "$st.tmp" "$st"
@@ -652,6 +654,7 @@ JS
   # A fresh acquisition must not bypass a recoverer between its stale-owner
   # check and link replacement, even when no lock link exists at that instant.
   : >"$dir/pass.lock.reap"
+  assert_has "$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 2>&1 || true)" "busy running a pass" "gather respects recovery"
   assert_has "$("$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" 2>&1 || true)" "already running" "fresh acquisitions respect recovery"
   [[ ! -L "$dir/pass.lock" ]] || fail "fresh acquisition bypassed recovery"
   rm "$dir/pass.lock.reap"
@@ -678,33 +681,48 @@ JS
   assert_eq 1 "$winners" "only one stale-lock contender ran"
 }
 
-@test "a taker in a lock's recovery keeps a second out, whatever mkdir returns" {
-  local lock="$BATS_TEST_TMPDIR/pass" gate="$BATS_TEST_TMPDIR/gate" first rc=0
-  # uutils' mkdir (Ubuntu 26.04's) returns 0 when the folder appears during its
-  # call. This one always does, so the race is lost every run here.
-  printf '#!/usr/bin/env bash\ncommand -p mkdir "$@" 2>/dev/null || [[ -d "${!#}" ]]\n' >"$FAKE_BIN/mkdir"
-  # The first readlink, the first taker's owner check inside recovery, waits for $gate.
-  cat >"$FAKE_BIN/readlink" <<'SH'
+@test "Ctrl-C before the gather execs Node stops the launcher without opening a desk" {
+  herdr_up
+  cd "$WORK"
+  kill() { builtin kill "$@" && : >"$LOG/relayed"; }
+  export -f kill
+  mv -f "$FAKE_BIN/node" "$FAKE_BIN/real-node"
+  cat >"$FAKE_BIN/node" <<'SH'
 #!/usr/bin/env bash
-if (set -C && : >"$GATE.in") 2>/dev/null; then
-  for ((i = 0; i < 600; i++)); do [[ ! -e "$GATE" ]] || break; sleep 0.05; done
+if [[ $2 == review-pr && $3 == gather ]]; then
+  builtin kill -INT "$PPID"
+  for ((i=0; i<500; i++)); do [[ ! -f $LOG/relayed ]] || break; sleep .02; done
 fi
-command -p readlink "$@"
+exec "${0%/*}/real-node" "$@"
 SH
-  chmod +x "$FAKE_BIN/mkdir" "$FAKE_BIN/readlink"
-  export GATE="$gate"
-  # setup ran mkdir before the stand-in existed; forget where bash found it.
-  hash -r
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/review.sh"
-  _review_lock "$lock" &
-  first=$!
-  wait_for "$gate.in"
-  _review_lock "$lock" || rc=$?
-  : >"$gate"
-  [[ "$rc" -ne 0 ]] || fail "a second taker got the lock during the first one's recovery"
-  wait_exit "$first" "the first taker" || fail "the first taker did not get the lock"
-  assert_eq "$first" "$(command -p readlink "$lock.lock")" "the first taker holds the lock"
+  chmod +x "$FAKE_BIN/node"
+  run "$NODE" -e 'console.log(require("node:child_process").spawnSync(process.argv[1], process.argv.slice(2)).signal)' \
+    "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7
+  assert_eq SIGINT "$output" 'Ctrl-C'
+  [[ -f $LOG/relayed && ! -s $LOG/hc && ! -e $LOG/spawned && ! -d $REVIEWS/stack-7 ]] || fail "$output"
+}
+
+@test "foreground Ctrl-C does not reach a background gather opening its space" {
+  herdr_up
+  cd "$WORK"
+  command -p setsid -w bash -c 'export INT_GROUP=$$; "$@" & job=$!; trap : INT; wait "$job" || wait "$job"' \
+    caller "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 --no-run
+  jq -e '.space == "s1"' "$REVIEWS/stack-7/stack.json"
+}
+
+@test "the gather measures elapsed time even when Bash uses a decimal comma" {
+  cd "$WORK"
+  bash -c 'unset EPOCHREALTIME; EPOCHREALTIME=1,25; source "$0"' "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 --no-run >"$LOG/report"
+  jq -se 'all(.[]; .gather_s | type == "number")' "$LOG/report" "$REVIEWS/stack-7/stack.json"
+}
+
+@test "HUP to the input reader that owns context.lock releases it without a desk or pass" {
+  herdr_up
+  cd "$WORK"
+  export STOP_READER="$REVIEWS/stack-7/context.lock"
+  run "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7
+  assert_eq 129 "$status" 'HUP'
+  [[ ! -L $STOP_READER && ! -e $STOP_READER.reap && ! -s $LOG/hc && ! -e $LOG/spawned && ! -e $REVIEWS/stack-7/stack.json ]] || fail "$output"
 }
 
 # --- a Herdr space: Review-<n>_<Repo>, its desk, a Stack tab -----------------------
@@ -1391,18 +1409,20 @@ SH
   local url=https://github.com/acme/widgets/pull/7 stack="$REVIEWS/stack-7"
   "$BERCAIL" review-pr "$url" --no-run >/dev/null
   cp -R "$stack" "$LOG/before"
-  mv -f "$FAKE_BIN/node" "$FAKE_BIN/real-node"
-  cat >"$FAKE_BIN/node" <<'SH'
+  export REAL_GIT
+  REAL_GIT="$(command -v git)"
+  cat >"$FAKE_BIN/git" <<'SH'
 #!/usr/bin/env bash
-if [[ $2 == review-pr && $5 == "$TMPDIR"/* && -f $5/base-7 ]]; then
-  base="$(<"$5/base-7")"
-  rm -f "$5/base-7" && mkfifo "$5/base-7"
+if [[ $1 == diff-tree ]]; then
+  files=("$TMPDIR"/*/base-7)
+  base="$(<"${files[0]}")"
+  rm -f "${files[0]}" && mkfifo "${files[0]}"
   # An open writer means prepare is reading the base. Stop it before sending any bytes.
-  timeout --foreground 30 bash -c 'exec 3>"$1" && kill -INT "$2" && echo "$3" >&3' writer "$5/base-7" "$$" "$base" &
+  timeout --foreground 30 bash -c 'exec 3>"$1" && kill -INT "$2" && echo "$3" >&3' writer "${files[0]}" "$PPID" "$base" </dev/null >/dev/null 2>&1 &
 fi
-exec "${0%/*}/real-node" "$@"
+exec "$REAL_GIT" "$@"
 SH
-  chmod +x "$FAKE_BIN/node"
+  chmod +x "$FAKE_BIN/git"
   run "$BERCAIL" review-pr "$url" --no-run
   assert_eq 130 "$status" 'interrupted preparation'
   [[ "$output" != *'error:'* ]] || fail "$output"
@@ -1512,7 +1532,7 @@ SH
   mv -f "$FAKE_BIN/node" "$FAKE_BIN/real-node"
   cat >"$FAKE_BIN/node" <<'SH'
 #!/usr/bin/env bash
-if [[ $2 == review-pr && $3 == publish ]]; then mkdir "$5/stack.md"; fi
+if [[ $2 == review-pr && $3 == gather ]]; then mkdir "$7/stack.md"; fi
 exec "${0%/*}/real-node" "$@"
 SH
   chmod +x "$FAKE_BIN/node"

@@ -61,8 +61,7 @@ const setup = (ctx: TestContext) => {
   const clone = (backend = "gh", host = "github.com", seconds = "60") =>
     review(dir, "clone-source", host, "acme", "widgets", backend, seconds);
   env.REVIEWS = join(env.XDG_STATE_HOME!, "bercail/reviews/github.com/acme/widgets");
-  const script = 'source "$ROOT/lib/common.sh"; run_compiled review-pr entry -- 10 30 "$TMPDIR" "$1" --no-run';
-  const entry = (url: string) => run(["bash", "-c", script, "entry", url]);
+  const entry = (url: string) => run(["node", `${ROOT}/tests/review_source_probe.ts`, "entry", url, env.TMPDIR!]);
   return { dir, home, env, stub, calls, sh, repo, find, clone, entry };
 };
 const found = (output: string) => ({ status: 0, output, error: "" });

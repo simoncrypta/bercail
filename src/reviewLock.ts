@@ -1,7 +1,8 @@
-// review-pr's lock, shared with lib/review.sh's _review_lock: PATH.lock, a
-// symlink to its owner's pid. One whose owner is gone is taken over.
+// PATH.lock points to its owner's pid. One whose owner is gone is taken over.
 import { Effect, FileSystem, Option } from "effect";
 import { die } from "./commands/config.ts";
+import type { Failed } from "./commands/failed.ts";
+import { entryAt, readDirectory } from "./files.ts";
 import { reviewLock } from "./reviewCard.ts";
 
 const drop = (path: string) => FileSystem.FileSystem.use((fs) => fs.remove(path)).pipe(Effect.ignore);
@@ -42,9 +43,11 @@ export const ifUnlocked = <A, E, R>(path: string, use: Effect.Effect<A, E, R>) =
     (got) => (got ? release(`${path}.lock`) : Effect.void),
   );
 
+type Busy<R> = string | Effect.Effect<never, Failed, R>;
+
 // USE while holding PATH.lock, tried ten times a second for SECONDS, or once for 0,
 // then BUSY.
-export const withReviewLock = <A, E, R>(path: string, seconds: number, busy: string, use: Effect.Effect<A, E, R>) =>
+export const withReviewLock = <A, E, R>(path: string, seconds: number, busy: Busy<R>, use: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     for (let tries = 1; ; tries++) {
       const done = yield* ifUnlocked(path, use);
@@ -52,8 +55,24 @@ export const withReviewLock = <A, E, R>(path: string, seconds: number, busy: str
         return done.value;
       }
       if (tries >= seconds * 10) {
-        return yield* die(busy);
+        return yield* typeof busy === "string" ? die(busy) : busy;
       }
       yield* Effect.sleep("100 millis");
     }
+  });
+
+const names = (dir: string) => readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
+// Check older heads too, even those no longer listed in stack.json.
+export const passesLive = (stack: string) =>
+  Effect.gen(function* () {
+    for (const pr of (yield* names(stack)).filter((name) => name.startsWith("pr-"))) {
+      for (const head of (yield* names(`${stack}/${pr}`)).filter((name) => !name.startsWith("."))) {
+        const lock = `${stack}/${pr}/${head}/pass.lock`;
+        const reaping = yield* entryAt(`${lock}.reap`).pipe(Effect.orElseSucceed(() => false));
+        if (reaping || (yield* reviewLock(lock)) === "live") {
+          return true;
+        }
+      }
+    }
+    return false;
   });

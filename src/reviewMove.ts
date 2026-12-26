@@ -67,7 +67,7 @@ const make = (stack: string, main: string, wt: string, sha: string) =>
   }).pipe(Effect.uninterruptible);
 
 // The gather's worktree WT, beside MAIN, at SHA: made, or moved when it is this
-// stack's and has nothing to lose. Bash holds the stack's lock.
+// stack's and has nothing to lose. The caller holds the stack's lock.
 export const placeWorktree = (stack: string, main: string, wt: string, sha: string) =>
   Effect.gen(function* () {
     const there = yield* exists(wt);

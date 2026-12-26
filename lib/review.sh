@@ -45,47 +45,6 @@ _review_need() {
   done
 }
 
-# One process at a time per PR head and job (pass): a symlink to the
-# owner's pid, made in one step. A lock whose owner is gone is taken over.
-_review_lock() {
-  local lock="$1.lock"
-  # Every acquisition participates, including fresh owners. Otherwise a
-  # recoverer could unlink an owner that acquired between its check and rm.
-  # The reap is a file made with O_EXCL (noclobber), not mkdir(1): uutils'
-  # (Ubuntu 26.04) returns 0 when the folder appears during its call.
-  (set -C && : >"$lock.reap") 2>/dev/null || return 1
-  if _review_locked "$1"; then
-    rm -f "$lock.reap"
-    return 1
-  fi
-  rm -f "$lock"
-  local rc=0
-  ln -s "${BASHPID:-$$}" "$lock" 2>/dev/null || rc=$?
-  rm -f "$lock.reap"
-  return "$rc"
-}
-
-_review_unlock() {
-  [[ "$(readlink "$1.lock" 2>/dev/null)" != "${BASHPID:-$$}" ]] || rm -f "$1.lock"
-}
-
-_review_locked() {
-  local pid
-  pid="$(readlink "$1.lock" 2>/dev/null)" || return 1
-  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
-}
-
-_review_passes_live() {
-  local lock
-  for lock in "$1"/pr-*/*/pass.lock "$1"/pr-*/*/pass.lock.reap; do
-    # pass.lock is a symlink to a pid, so -e (follows the link) is false.
-    [[ -L "$lock" || -e "$lock" ]] || continue
-    [[ "$lock" == *.reap ]] && return 0
-    _review_locked "${lock%.lock}" && return 0
-  done
-  return 1
-}
-
 # --- the stack ----------------------------------------------------------------
 
 # Use one snapshot for the command. Workers still recheck the head after locking.
@@ -95,7 +54,7 @@ _review_load() {
   wait "$!" || exit $?
   [[ ${#fields[@]} -eq 10 ]] || die "incomplete review context; run review-pr <url> again"
   R_STACK="${fields[0]}" R_N="${fields[1]}" R_SHA="${fields[2]}"
-  R_WT="${fields[3]}" R_BACKEND="${fields[4]}" R_COUNT="${fields[5]}"
+  R_WT="${fields[3]}" R_COUNT="${fields[5]}"
   R_SOURCE="${fields[8]}" R_ROOT_URL="${fields[9]}"
 }
 
@@ -112,62 +71,40 @@ _review_spawn() {
 
 # --- bercail review-pr <url-or-branch> ------------------------------------------
 
-# Refuse to gather again, but print the stack already there, so the caller
-# still learns where it is and how its passes stand.
-_review_busy() {
-  [[ ! -f "$R_STACK/stack.json" ]] || run_compiled review-pr report -- "$R_STACK" "$1" || true
-  die "the review stack is busy $2; try again when it ends ($R_STACK)"
+# $! changes at fork, before the wrapper can save the owner's PID.
+_review_stop_gather() {
+  trap '' INT TERM HUP
+  if [[ ${!:-} != "$previous" ]]; then
+    kill -"$2" -- "$group$!" 2>/dev/null || :
+    wait -f "$!" || :
+  fi
+  trap - "$1"; kill -"$1" "$BASHPID"
 }
 
 review_start() {
-  local url run host owner repo n t0 tmp
-  local main sibling dir desk_ready num head_sha i
-  local -a fields layout numbers=() started_dirs=()
-  t0="${EPOCHREALTIME:-$(date +%s)}"
+  local url tmp dir desk_ready num head_sha i rc=0 group='' previous=${!:-}
+  local -a fields started_dirs=()
   tmp="$(mktemp -d)"
   # shellcheck disable=SC2064
   trap "rm -rf $(printf '%q' "$tmp")" EXIT
 
   # Only a real Ctrl-C should stop the calling script. A backend can also exit 130.
-  trap 'trap - INT; kill -INT "$BASHPID"' INT
-  run_compiled review-pr entry -- "$REVIEW_GH_TIMEOUT" "$REVIEW_GH_TRANSFER_TIMEOUT" "$tmp" "$@" >"$tmp/entry"
-  trap - INT
-  mapfile -d '' -t fields <"$tmp/entry"
-  [[ ${#fields[@]} -ge 11 ]] || die "incomplete review entry; run review-pr <url> again"
-  url="${fields[0]}" R_BACKEND="${fields[1]}" host="${fields[2]}" owner="${fields[3]}"
-  repo="${fields[4]}" n="${fields[5]}" run="${fields[6]}"
-  R_STACK="${fields[7]}" main="${fields[8]}" sibling="${fields[9]}"
-  numbers=("${fields[@]:10}")
-
-  mkdir -p "$R_STACK"
-  _review_lock "$R_STACK/context" || _review_busy "$url" gathering
-  # shellcheck disable=SC2064
-  trap '_review_unlock "$R_STACK/context"; rm -rf '"$(printf '%q' "$tmp")" EXIT
-  if _review_passes_live "$R_STACK"; then
-    _review_busy "$url" "running a pass"
-  fi
-
-  trap 'trap - INT; kill -INT "$BASHPID"' INT
-  run_compiled review-pr forge -- "$R_BACKEND" "$host/$owner/$repo" "$tmp" "$REVIEW_GH_TIMEOUT" "$main" "$n" "${numbers[@]}"
-  # Defer a stop of just the lock owner until its foreground writer has settled.
-  trap 'trap - TERM; kill -TERM "$BASHPID"' TERM
-  trap 'trap - HUP; kill -HUP "$BASHPID"' HUP
-  run_compiled review-pr publish -- "$tmp" "$host" "$owner" "$repo" "$R_BACKEND" "$sibling" "$main" "$R_STACK" "${numbers[@]}"
-  layout=(_review_deployed run_compiled layout "$R_STACK" "$sibling" "$(_review_self)" "$run" "$t0")
-  _review_stoppable "${layout[@]}" "" >"$tmp/eligible"
-  mapfile -d '' -t fields <"$tmp/eligible"
-  # Let the owner's pending stop take effect before starting a new desk.
-  if [[ ${fields[0]} == desk ]]; then
-    _review_stoppable "${layout[@]}" "${fields[1]}" >"$tmp/eligible"
-    mapfile -d '' -t fields <"$tmp/eligible"
-  fi
+  if (builtin kill -INT "$BASHPID"); then set -m; group=-; fi
+  # An async launcher ignores INT until Node installs its signal handlers.
+  trap '_review_stop_gather INT TERM' INT
+  trap '_review_stop_gather TERM TERM' TERM
+  trap '_review_stop_gather HUP HUP' HUP
+  _review_deployed exec_compiled gather "$tmp" "$(_review_self)" "$REVIEW_GH_TIMEOUT" "$REVIEW_GH_TRANSFER_TIMEOUT" "$@" <&0 &
+  set +m
+  wait "$!" || rc=$?
   trap - INT TERM HUP
-  [[ ${fields[0]} == 0 ]] || exit "${fields[0]}"
-  desk_ready="${fields[1]}"
-  _review_unlock "$R_STACK/context"
+  [[ ! -f $tmp/stopped ]] || kill -s "$((rc-128))" "$BASHPID"
+  ((rc == 0)) || exit "$rc"
+  mapfile -d '' -t fields <"$tmp/eligible"
+  R_STACK="${fields[0]}" url="${fields[1]}" desk_ready="${fields[2]}"
 
   # Another gather can replace stack.json after unlock. Queue only the heads we prepared.
-  for ((i = 2; i < ${#fields[@]}; i += 2)); do
+  for ((i = 3; i < ${#fields[@]}; i += 2)); do
     num="${fields[i]}" head_sha="${fields[i+1]}"
     dir="$R_STACK/pr-$num/$head_sha"
     _review_need pi

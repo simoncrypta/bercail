@@ -26,7 +26,6 @@ export const gatherSpace = (stack: string, wt: string, self: string) =>
       .run("bash", args, {
         env,
         stderrFd: 2,
-        killGroup: true,
         keepOutputOnSignal: true,
       })
       .pipe(Effect.flatMap(heedSigint));
@@ -57,11 +56,9 @@ const update = (stack: string, args: ReadonlyArray<string>) =>
   });
 
 type Layout = Readonly<
-  Record<"helper" | "profile" | "stack" | "worktree" | "self" | "start", string> & { run: number }
+  Record<"helper" | "profile" | "stack" | "worktree" | "self", string> & { run: boolean; start: number }
 >;
 
-// Return the saved space to the lock owner before starting a desk. A signal
-// sent only to Bash is deferred until the foreground command returns.
 export const reviewLayout = ({ stack, worktree, self }: Layout) =>
   Effect.gen(function* () {
     const space = yield* gatherSpace(stack, worktree, self).pipe(
@@ -88,7 +85,7 @@ export const reviewPasses = ({ helper, profile, stack, worktree, start, run }: L
             Effect.catch(() => die(`could not select passes for ${stack}; check stack.json and retry`)),
           )
         : [];
-    const seconds = ((yield* Clock.currentTimeMillis) / 1000 - Number(start)).toFixed(1);
+    const seconds = (((yield* Clock.currentTimeMillis) - start) / 1000).toFixed(1);
     yield* update(stack, ["--argjson", "g", seconds, ".gather_s = $g"]);
     return { ready, passes };
   });

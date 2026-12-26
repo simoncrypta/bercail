@@ -14,7 +14,6 @@ import { closeReview } from "./reviewClose.ts";
 import { withReviewLock } from "./reviewLock.ts";
 import { cloneSource, findSource } from "./reviewSource.ts";
 import { discoverStack } from "./reviewStack.ts";
-import { stoppable } from "./reviewTurn.ts";
 
 const isUrl = /^https?:\/\//;
 
@@ -128,8 +127,7 @@ const entryArgs = (args: ReadonlyArray<string>, seconds: number) =>
     };
   });
 
-const invalidNumber = (n: string) =>
-  `bercail review-pr forge: Invalid value for argument <pr>: "${n}". Expected an integer; run bercail review-pr forge --help`;
+const invalidNumber = (n: string) => `PR number ${n} is too large; check the pull request URL`;
 
 export const reviewEntry = (args: ReadonlyArray<string>, seconds: number, transfer: number, dir: string) =>
   Effect.gen(function* () {
@@ -166,7 +164,7 @@ export const reviewEntry = (args: ReadonlyArray<string>, seconds: number, transf
     }
     const busy = `${backend} stack discovery is busy; try again when it ends`;
     const locked = withReviewLock(`${folder}/${backend}`, 0, busy, discover);
-    const { numbers, json } = yield* lock ? stoppable(locked) : discover;
+    const { numbers, json } = yield* lock ? locked : discover;
     yield* writeText(`${dir}/order.json`, `${json}\n`, { mode: 0o600, flag: "wx" });
     if (!numbers.includes(n)) {
       return yield* die(`stack discovery did not include PR #${n}`);
@@ -177,7 +175,7 @@ export const reviewEntry = (args: ReadonlyArray<string>, seconds: number, transf
     const main = yield* realPath(source);
     // Like cd, looking up . inside the checkout requires search permission.
     yield* (yield* FileSystem.FileSystem).stat(`${main}/.`).pipe(Effect.catch((error) => die(nodeMessage(error))));
-    return { ...entry, backend, stack, main, sibling: `${main}.review-${numbers[0]}`, numbers };
+    return { ...entry, backend, stack, main, sibling: `${main}.review-${numbers[0]}`, numbers, slug, seconds, dir };
   }).pipe(Effect.catchTag("FileError", (error) => die(error.message)));
 
 // Under context.lock. The entry view is already in DIR. Both readers need

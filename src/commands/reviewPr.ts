@@ -1,7 +1,7 @@
-// lib/review.sh still runs the gather. Both sides use the same card checks.
 import { Buffer } from "node:buffer";
-import { Console, Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect";
+import { Clock, Console, Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
+import { makeDirectory, writeText } from "../files.ts";
 import { compact, nullable } from "../json.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
@@ -14,6 +14,7 @@ import { ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack
 import { reviewReport, reviewState, runName, savedStack, Stack, StateStack } from "../reviewState.ts";
 import { orSay } from "../reviewDesk.ts";
 import { reviewLayout, reviewPasses } from "../reviewLayout.ts";
+import { passesLive, withReviewLock } from "../reviewLock.ts";
 import { rereview, runPass, runWaiting } from "../reviewRun.ts";
 import { deskSession } from "../reviewSession.ts";
 import { showStack } from "../reviewSpace.ts";
@@ -24,41 +25,20 @@ import { closeArgs, reviewEntry, reviewInputs } from "../reviewEntry.ts";
 import { die } from "./config.ts";
 import { ExitWith, Failed } from "./failed.ts";
 
-const inputs = Command.make(
-  "forge",
-  {
-    backend: Argument.String("backend"),
-    slug: Argument.String("slug"),
-    dir: Argument.String("dir"),
-    seconds: Argument.Int("seconds"),
-    main: Argument.String("main"),
-    n: Argument.String("entry"),
-    numbers: Argument.String("pr").pipe(Argument.variadic()),
-  },
-  (args) => stoppable(reviewInputs(args)),
-);
-
 // A short write must not leave the desk using a partial result or snapshot.
 const write = (bytes: Buffer) =>
   Stdio.Stdio.use((stdio) => Stream.run(Stream.make(bytes), stdio.stdout({ endOnDone: false })));
 
 const writeResult = (value: unknown) => write(Buffer.from(`${compact(value)}\n`));
 
-const publish = Command.make(
-  "publish",
-  {
-    dir: Argument.String("dir"),
-    host: Argument.String("host"),
-    owner: Argument.String("owner"),
-    repo: Argument.String("repo"),
-    git: Argument.String("git"),
-    worktree: Argument.String("worktree"),
-    source: Argument.String("source"),
-    stack: Argument.String("stack"),
-    numbers: Argument.String("pr").pipe(Argument.variadic()),
-  },
-  (args) => stoppable(publishReview(args)),
-);
+const printReport = (stack: string, url: string, startedDirs: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const data = yield* savedStack(`${stack}/stack.json`);
+    if (!data?.prs.length) {
+      return yield* new Failed();
+    }
+    yield* writeResult(yield* reviewReport(stack, data, url, new Set(startedDirs)));
+  }).pipe(Effect.mapError(() => new Failed()));
 
 const report = Command.make(
   "report",
@@ -67,14 +47,7 @@ const report = Command.make(
     url: Argument.String("url"),
     startedDirs: Argument.String("run-dir").pipe(Argument.variadic()),
   },
-  ({ stack, url, startedDirs }) =>
-    Effect.gen(function* () {
-      const data = yield* savedStack(`${stack}/stack.json`);
-      if (!data?.prs.length) {
-        return yield* new Failed();
-      }
-      yield* writeResult(yield* reviewReport(stack, data, url, new Set(startedDirs)));
-    }).pipe(Effect.mapError(() => new Failed())),
+  ({ stack, url, startedDirs }) => printReport(stack, url, startedDirs),
 );
 
 const LoadStack = Schema.Struct({
@@ -225,19 +198,6 @@ const graphite = Command.make(
 const words = Argument.String("word").pipe(Argument.variadic());
 const close = Command.make("close", { words }, (a) => stoppable(closeArgs(a.words)));
 
-// One NUL record for the rest of the gather in lib/review.sh.
-const entry = Command.make(
-  "entry",
-  { seconds: Argument.Int("seconds"), transfer: Argument.Int("transfer-seconds"), dir: Argument.String("dir"), words },
-  ({ seconds, transfer, dir, words }) =>
-    Effect.gen(function* () {
-      const start = yield* reviewEntry(words, seconds, transfer, dir);
-      const { url, backend, host, owner, repo, n, run, stack, main, sibling, numbers } = start;
-      const fields = [url, backend, host, owner, repo, n, run ? "1" : "0", stack, main, sibling, ...numbers];
-      yield* write(Buffer.from(`${fields.join("\0")}\0`)).pipe(Effect.mapError(() => new Failed()));
-    }),
-);
-
 const deployed = { helper: Argument.String("helper"), profile: Argument.String("profile") };
 
 const tabbed = {
@@ -247,35 +207,51 @@ const tabbed = {
 };
 
 // One snapshot for Bash to launch after unlocking, even if a later gather changes the heads.
-const layout = Command.make(
-  "layout",
+const gather = Command.make(
+  "gather",
   {
     ...deployed,
-    ...tabbed,
-    run: Argument.Int("run"),
-    start: Argument.String("start"),
-    saved: Argument.String("space"),
+    dir: Argument.String("dir"),
+    self: tabbed.self,
+    seconds: Argument.Int("seconds"),
+    transfer: Argument.Int("transfer-seconds"),
+    words,
   },
-  (args) =>
-    stoppable(
-      Effect.gen(function* () {
-        const space = args.saved || (yield* reviewLayout(args));
-        if (space && !args.saved) {
-          return `desk\0${space}\0`;
+  ({ dir, self, helper, profile, seconds, transfer, words }) => {
+    const work = Effect.gen(function* () {
+      const start = yield* Clock.currentTimeMillis;
+      const entry = yield* reviewEntry(words, seconds, transfer, dir);
+      const { stack, url, sibling: worktree, run } = entry;
+      yield* makeDirectory(stack, { recursive: true });
+      const busy = (why: string) =>
+        printReport(stack, url, []).pipe(
+          Effect.ignore,
+          Effect.andThen(die(`the review stack is busy ${why}; try again when it ends (${stack})`)),
+        );
+      const locked = Effect.gen(function* () {
+        if (yield* passesLive(stack)) {
+          return yield* busy("running a pass");
         }
-        const { ready, passes } = yield* reviewPasses(args, space);
-        const heads = passes.map(({ number, sha }) => `${number}\0${sha}\0`).join("");
-        return `0\0${ready ? 1 : 0}\0${heads}`;
-      }).pipe(
-        // _review_stoppable re-signals on 130. Carry jq's ordinary exits in the record instead.
-        Effect.catchTag("ExitWith", ({ code }) => Effect.succeed(`${code}\0`)),
-        Effect.flatMap((record) =>
-          write(Buffer.from(record)).pipe(
-            Effect.catch(() => die(`could not select passes for ${args.stack}; check stack.json and retry`)),
-          ),
-        ),
-      ),
-    ),
+        yield* reviewInputs(entry);
+        yield* publishReview({ ...entry, git: entry.backend, source: entry.main, worktree });
+        const layout = { helper, profile, stack, worktree, self, start, run };
+        // Finish the space write, then honor a pending stop before starting a desk.
+        const { ready, passes } = yield* Effect.uninterruptibleMask((restore) =>
+          Effect.flatMap(reviewLayout(layout), (space) => {
+            const select = reviewPasses(layout, space);
+            return space ? restore(select) : select;
+          }),
+        );
+        const fields = [stack, url, ready ? 1 : 0, ...passes.flatMap(({ number, sha }) => [number, sha])];
+        yield* writeText(`${dir}/eligible`, `${fields.join("\0")}\0`, { flag: "wx" });
+      });
+      yield* withReviewLock(`${stack}/context`, 0, busy("gathering"), locked);
+    }).pipe(Effect.catchTag("FileError", (error) => die(error.message)));
+    return stoppable(Effect.result(work)).pipe(
+      Effect.tapError(() => writeText(`${dir}/stopped`, "")),
+      Effect.flatMap(Effect.fromResult),
+    );
+  },
 );
 
 // ui: the Stack tab, then the desk and a summary the stack needs. A desk that is busy or
@@ -335,15 +311,12 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("select"),
     read("checkout"),
     read("open"),
-    inputs,
-    publish,
-    layout,
+    gather,
     report,
     order,
     walk,
     ghStackView,
     graphite,
-    entry,
     close,
     ui,
     waiting,

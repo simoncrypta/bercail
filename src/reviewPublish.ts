@@ -99,9 +99,8 @@ export const publishReview = (gather: Gather & { readonly stack: string; readonl
     const fs = yield* FileSystem.FileSystem;
     let done = "no heads published";
     let at = "";
-    // Stop during transfers, but finish the replacements for a head once started.
-    // In particular, a recursive remove must not outlive the lock.
-    yield* Effect.uninterruptibleMask((restore) =>
+    // A stop sent only to the lock owner waits for publication, including recursive removes.
+    yield* Effect.uninterruptible(
       Effect.gen(function* () {
         for (const { number: n, head_sha: sha } of prs) {
           at = `PR #${n}`;
@@ -109,7 +108,7 @@ export const publishReview = (gather: Gather & { readonly stack: string; readonl
           yield* fs.makeDirectory(head, { recursive: true });
           const snapshot = `snapshot-${n}`;
           const names = [`pr-${n}.json`, snapshot, `ci-${n}.json`, `diff-${n}`, `intent-${n}.md`];
-          const tmp = yield* restore(stage(dir, head, names));
+          const tmp = yield* stage(dir, head, names);
           yield* fs.rename(`${tmp}/pr-${n}.json`, `${head}/pr.json`);
           yield* fs.remove(`${head}/source`, { recursive: true, force: true });
           yield* fs.rename(`${tmp}/${snapshot}/source`, `${head}/source`);
@@ -128,7 +127,7 @@ export const publishReview = (gather: Gather & { readonly stack: string; readonl
           done = `published through ${at}`;
         }
         at = "stack.json";
-        const tmp = yield* restore(stage(dir, stack, ["stack.json", "stack.md"]));
+        const tmp = yield* stage(dir, stack, ["stack.json", "stack.md"]);
         yield* fs.rename(`${tmp}/stack.json`, `${stack}/stack.json`);
         done = "published through stack.json";
         at = "stack.md";

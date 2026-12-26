@@ -1,4 +1,3 @@
-// review-pr's lock (src/reviewLock.ts), in the format lib/review.sh's _review_lock shares.
 import { mkdtempSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
