@@ -423,13 +423,10 @@ review_rereview() {
 
 # --- close: the worktree, the run dir, and the space -------------------------
 
-# Remove what review-pr <url> made for one stack: its worktree, its desk, its
-# run dir, then its Herdr space. The space goes last, since close may run from a
-# terminal in it. Nothing left to remove is not an error.
+# Close takes the same PR urls as the gather.
 review_close() {
-  local force=0 n="" url="" stack="${BERCAIL_REVIEW_STACK:-}" slug="" wt="" src="" common="" branch="" space="" desk keep
+  local force=0 n="" url="" stack="${BERCAIL_REVIEW_STACK:-}" slug=""
   local usage="usage: bercail review-pr close [<PR url> | N] [--stack DIR] [--force]"
-  local -a rm_args=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --force) force=1; shift ;;
@@ -441,71 +438,8 @@ review_close() {
   if [[ -n "$url" ]]; then
     _review_parse_url "$url"
     n="$R_WANT" slug="$R_HOST/$R_OWNER/$R_REPO"
-  else
-    [[ -n "$stack" ]] || stack="$(run_compiled review-pr local-stack)"
-    [[ -n "$n" || -n "$stack" ]] || die "no review stack here; $usage"
   fi
-  R_STACK="$(run_compiled review-pr close-target -- "$(_review_root)" "$slug" "$n" "$stack")"
-  if [[ -z "$R_STACK" ]]; then
-    info "nothing to close${n:+ for PR #$n}"
-    return 0
-  fi
-  _review_lock "$R_STACK/context" || die "the review stack is busy gathering; try again when it ends"
-  trap '_review_unlock "$R_STACK/context"' EXIT
-  run_compiled review-pr close-locks -- "$R_STACK"
-
-  if [[ -f "$R_STACK/stack.json" ]]; then
-    wt="$(jq -r '.worktree // empty' "$R_STACK/stack.json")"
-    src="$(jq -r '.source // empty' "$R_STACK/stack.json")"
-    space="$(jq -r '.space // empty' "$R_STACK/stack.json")"
-  fi
-  if [[ -n "$wt" && -e "$wt" ]]; then
-    # Only a worktree review-pr made for this stack, never one with work in it unless --force.
-    run_compiled review-pr close-check -- "$R_STACK" "$wt" "$force"
-    wt="$(cd "$wt" && pwd -P)"
-    common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)"
-    branch="$(git -C "$wt" symbolic-ref -q --short HEAD || true)"
-  elif [[ -n "$wt" && -n "$src" ]]; then
-    # Gone from disk; the source checkout may still list it.
-    common="$(git -C "$src" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-    if [[ -z "$common" ]] || ! git --git-dir="$common" worktree list --porcelain | grep -xF "worktree $wt" >/dev/null; then
-      common=""
-    fi
-  fi
-  if [[ -n "$wt" ]] && _review_herdr; then
-    space="$(_wt_herdr_space_by_folder "$wt")" \
-      || { warn "herdr-app could not list its spaces; close the review space and its desk there by hand"; space=""; }
-  elif [[ -n "$space" ]]; then
-    warn "the Herdr app is not running; close the review space there by hand"
-    space=""
-  fi
-
-  # Off the worktree before it goes; close may run from inside it.
-  cd /
-  if [[ -n "$common" ]]; then
-    [[ "$force" -eq 0 ]] || rm_args+=(--force)
-    git --git-dir="$common" worktree remove "${rm_args[@]}" "$wt" \
-      || die "could not remove the review worktree $wt"
-    info "removed worktree $wt"
-    [[ -z "$branch" ]] || info "branch $branch stays in ${src:-the source checkout}; delete it with git branch -d when done"
-  fi
-  # The desk's Pi runs in the run dir, so it ends first.
-  if [[ -n "$space" ]]; then
-    desk="$(_wt_herdr_space_desk "$space" || true)"
-    if [[ -n "$desk" ]]; then
-      "$HC" kill "$desk" >/dev/null 2>&1 || true
-      "$HC" rm "$desk" >/dev/null 2>&1 || true
-    fi
-  fi
-  rm -rf "$R_STACK"
-  info "removed run dir $R_STACK"
-  if [[ -n "$space" ]]; then
-    keep="$(_wt_herdr_focused_space || true)"
-    "$HERDR_APP" "do" space.close --id "$space" --confirmed true >/dev/null \
-      || die "herdr-app did not close space $space; close it by hand"
-    info "closed Herdr space $space"
-    [[ "$keep" == "$space" ]] || _wt_herdr_keep_user_focus "$keep"
-  fi
+  exec_compiled review-pr close -- "$slug" "$n" "$stack" "$force"
 }
 
 review_usage() {

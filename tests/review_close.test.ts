@@ -1,7 +1,6 @@
-// What bercail review-pr close reads before it removes a stack
-// (src/reviewClose.ts): the one run dir it is asked for, and the live locks in it.
+// review-pr close (src/reviewClose.ts): the run dir, its locks and the removal.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { failed, home, ok, run, savedStack, silent, tools } from "./review_pr_fixture.ts";
@@ -27,6 +26,49 @@ savedStack(() => {
     writeFileSync(join(dir, "stack.json"), text);
     return dir;
   };
+
+  describe("close", () => {
+    const close = (dir: string) => run(["close", "", "", dir, "0"], home);
+    it("checks for live work before reading stack.json and releases its lock on either refusal", () => {
+      const dir = review("github.com/acme/widgets/stack-7", "{");
+      writeFileSync(join(dir, "stack.md"), "saved review");
+      symlinkSync(String(process.pid), join(dir, "summary.lock"));
+      expect(close(dir)).toEqual(failed("the review stack is in use (summary.lock); let it end, then close"));
+      expect(readdirSync(dir).sort()).toEqual(["stack.json", "stack.md", "summary.lock"]);
+      rmSync(join(dir, "summary.lock"));
+      for (const invalid of ["{", "\u00a0", "\v"]) {
+        writeFileSync(join(dir, "stack.json"), invalid);
+        expect(close(dir).status).toBe(5);
+        expect(readdirSync(dir).sort()).toEqual(["stack.json", "stack.md"]);
+      }
+    });
+
+    it("ends only the desk on the worktree, before the run dir, then closes its space and restores focus", () => {
+      const wt = join(home, "gone");
+      const dir = review("github.com/acme/widgets/stack-7", JSON.stringify({ worktree: wt, space: "old" }));
+      mkdirSync(join(home, ".config/worktrunk"), { recursive: true });
+      writeFileSync(join(home, ".config/worktrunk/herdr-layout.sh"), "");
+      const log = join(home, "actions");
+      const script = `#!/bin/sh
+        case "\${0##*/} $*" in
+          'hc ls --json --label bercail.role=agent --label bercail.space=s7')
+            echo '{"terminals":[{"state":"live","address":"t7"}]}' ;;
+          'hc kill'*|'hc rm'*) [ -L '${dir}/context.lock' ] || echo unlocked >>'${log}'
+            echo "$*" >>'${log}'; exit 1 ;;
+          'herdr-app status') [ -e '${log}.closed' ] || echo '{"space":"mine"}' ;;
+          'herdr-app ls') echo '{"spaces":[{"folder":"${wt}","id":"s7"}]}' ;;
+          'herdr-app do '*) [ ! -d '${dir}' ] || echo early >>'${log}'
+            echo "$*" >>'${log}'; : >'${log}.closed' ;;
+          *) echo unexpected >>'${log}'; exit 1 ;;
+        esac`;
+      for (const name of ["hc", "herdr-app"]) writeFileSync(join(tools, name), script, { mode: 0o755 });
+      expect(close(dir)).toEqual(ok(`→ removed run dir ${dir}\n→ closed Herdr space s7`));
+      expect(existsSync(dir)).toBe(false);
+      expect(readFileSync(log, "utf8")).toBe(
+        "kill t7\nrm t7\ndo space.close --id s7 --confirmed true\ndo space.select --id mine\n",
+      );
+    });
+  });
 
   describe("close-target", () => {
     const target = (args: { slug?: string; n?: string; stack?: string; cwd?: string; root?: string }) =>

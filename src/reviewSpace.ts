@@ -2,7 +2,7 @@
 import { Console, Effect } from "effect";
 import { die } from "./commands/config.ts";
 import { Failed } from "./commands/failed.ts";
-import { focusedSpace, herdr, herdrQuiet, spaceOn, spaceTabs } from "./herdr.ts";
+import { focusedSpace, herdr, herdrQuiet, keepFocus, spaceOn, spaceTabs } from "./herdr.ts";
 import { at, compact, jsonOf } from "./json.ts";
 import { Paths } from "./platform/capabilities.ts";
 import { isFile } from "./repo.ts";
@@ -13,7 +13,7 @@ export const reviewSpace = (stack: string, wt: string) =>
     if (!wt) {
       return yield* die(`no review worktree in ${stack}/stack.json; run review-pr <url> again`);
     }
-    return (yield* spaceOn(wt)) || (yield* die(`no Herdr space on ${wt}; run bercail review-pr <url> again`));
+    return (yield* spaceOn(wt)).id || (yield* die(`no Herdr space on ${wt}; run bercail review-pr <url> again`));
   });
 
 // The same, for a COMMAND that shows the person something there.
@@ -51,7 +51,7 @@ const stackTab = (stack: string, space: string, self: string) =>
 // looking at the space they had.
 export const openSpace = (stack: string, wt: string, self: string) =>
   Effect.gen(function* () {
-    const space = yield* spaceOn(wt);
+    const { id: space } = yield* spaceOn(wt);
     if (!space) {
       return yield* new Failed();
     }
@@ -65,9 +65,7 @@ export const openSpace = (stack: string, wt: string, self: string) =>
     if (!(yield* stackTab(stack, space, self))) {
       return yield* new Failed();
     }
-    if (keep && (yield* focusedSpace) !== keep) {
-      yield* herdrQuiet(["do", "space.select", "--id", keep]);
-    }
+    yield* keepFocus(keep);
     return space;
   });
 

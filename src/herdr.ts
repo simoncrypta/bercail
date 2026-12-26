@@ -59,16 +59,24 @@ export const hasHelper = Effect.gen(function* () {
 export const herdr = ask("HERDR_APP_BIN", "herdr-app", false);
 export const herdrQuiet = ask("HERDR_APP_BIN", "herdr-app", true);
 
-const spaces = herdrQuiet(["ls"]).pipe(
-  Effect.flatMap(({ stdout }) => jsonOf(stdout)),
-  Effect.map((said) => list(at(said, "spaces"))),
-);
+const spaces = Effect.gen(function* () {
+  const { exitCode, stdout } = yield* herdrQuiet(["ls"]);
+  const all = at(yield* jsonOf(stdout), "spaces");
+  return { all: list(all), ok: exitCode === 0 && Array.isArray(all) };
+});
 
 // The space the person is looking at, or "".
 export const focusedSpace = herdrQuiet(["status"]).pipe(
   Effect.flatMap(({ stdout }) => jsonOf(stdout)),
   Effect.map((said) => text(at(said, "space"))),
 );
+
+export const keepFocus = (keep: string) =>
+  Effect.gen(function* () {
+    if (keep && (yield* focusedSpace) !== keep) {
+      yield* herdrQuiet(["do", "space.select", "--id", keep]);
+    }
+  });
 
 // FOLDER's real path. A removed checkout resolves through its parent.
 export const resolved = (folder: string) =>
@@ -77,20 +85,23 @@ export const resolved = (folder: string) =>
     Effect.orElseSucceed(() => folder),
   );
 
-// The first space on FOLDER, or "".
+// The first space on FOLDER, or "". Close needs to distinguish a failed listing
+// from a space that is already gone.
 export const spaceOn = (folder: string) =>
   Effect.gen(function* () {
     const want = yield* resolved(folder);
-    return text(
+    const { all, ok } = yield* spaces;
+    const id = text(
       at(
-        (yield* spaces).find((space) => at(space, "folder") === want),
+        all.find((space) => at(space, "folder") === want),
         "id",
       ),
     );
+    return { id, ok };
   });
 
 export const spaceTabs = (id: string) =>
-  Effect.map(spaces, (all) => {
+  Effect.map(spaces, ({ all }) => {
     const space = all.find((one) => at(one, "id") === id);
     return list(at(space, "tabs"));
   });

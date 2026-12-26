@@ -1,9 +1,8 @@
-// lib/review.sh still runs the gather and close. Both sides use the same card checks.
+// lib/review.sh still runs the gather. Both sides use the same card checks.
 import { Buffer } from "node:buffer";
 import { Console, Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { readText, writeText } from "../files.ts";
-import { gitOut } from "../git.ts";
 import { compact, nullable } from "../json.ts";
 import { isoNow } from "../notify/inbox.ts";
 import { variable } from "../platform/env.ts";
@@ -23,9 +22,8 @@ import { deskSession } from "../reviewSession.ts";
 import { openSpace, showStack } from "../reviewSpace.ts";
 import { spawnSummary, summarize } from "../reviewSummary.ts";
 import { stoppable } from "../reviewTurn.ts";
-import { closeLocks, closeTarget, logicalCwd } from "../reviewClose.ts";
+import { closeReview, localStack } from "../reviewClose.ts";
 import { cloneSource, findSource } from "../reviewSource.ts";
-import { closeCheck, markedStack } from "../reviewWorktree.ts";
 import { die } from "./config.ts";
 import { ExitWith, Failed } from "./failed.ts";
 import { reviewForge } from "./reviewForge.ts";
@@ -123,22 +121,6 @@ const report = Command.make(
     }).pipe(Effect.mapError(() => new Failed())),
 );
 
-const localStack = Effect.gen(function* () {
-  if (yield* isFile("stack.json")) {
-    return yield* logicalCwd;
-  }
-  const gitDir = yield* gitOut(["rev-parse", "--absolute-git-dir"], { quiet: true });
-  return gitDir.ok ? ((yield* markedStack(gitDir.out)) ?? "") : "";
-});
-
-// close's stack when it is given none, or an empty line: a closed one is gone.
-const local = Command.make("local-stack", {}, () =>
-  Effect.gen(function* () {
-    const stack = yield* localStack;
-    yield* Console.log((yield* isFile(`${stack}/stack.json`)) ? stack : "");
-  }),
-);
-
 const place = Command.make(
   "place-worktree",
   {
@@ -148,12 +130,6 @@ const place = Command.make(
     sha: Argument.String("sha"),
   },
   ({ stack, main, worktree, sha }) => placeWorktree(stack, main, worktree, sha),
-);
-
-const removeCheck = Command.make(
-  "close-check",
-  { stack: Argument.String("stack"), worktree: Argument.String("worktree"), force: Argument.Int("force") },
-  ({ stack, worktree, force }) => closeCheck(stack, worktree, force !== 0),
 );
 
 const LoadStack = Schema.Struct({
@@ -332,18 +308,16 @@ const clone = Command.make(
     Effect.flatMap(cloneSource(host, owner, repo, backend, seconds), (main) => Console.log(main)),
 );
 
-const target = Command.make(
-  "close-target",
+const close = Command.make(
+  "close",
   {
-    root: Argument.String("root"),
     slug: Argument.String("slug"),
     number: Argument.String("pr"),
     stack: Argument.String("stack"),
+    force: Argument.Int("force"),
   },
-  ({ root, slug, number, stack }) => Effect.flatMap(closeTarget(root, slug, number, stack), (dir) => Console.log(dir)),
+  ({ slug, number, stack, force }) => stoppable(closeReview(slug, number, stack, force === 1)),
 );
-
-const locks = Command.make("close-locks", { stack: Argument.String("stack") }, ({ stack }) => closeLocks(stack));
 
 const orSay = <A, E, R>(effect: Effect.Effect<A, E | ReviewerError, R>) =>
   Effect.catchIf(
@@ -443,13 +417,10 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     ghStackView,
     graphite,
     discover,
-    local,
     place,
-    removeCheck,
     find,
     clone,
-    target,
-    locks,
+    close,
     session,
     open,
     ui,

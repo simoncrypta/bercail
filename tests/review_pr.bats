@@ -343,7 +343,12 @@ printf '%s\n' "$*" >>"$LOG/herdr"
 st="$HERDR_STATE"
 case "$1" in
   status) echo '{"space":"s0"}' ;;
-  ls) [[ -z "${FAKE_HERDR_LS_FAIL:-}" ]] || exit 1; cat "$st" ;;
+  ls)
+    if [[ -n "${HOLD_LIST:-}" ]]; then
+      touch "$LOG/listing"
+      while [[ -d "$LOG" && ! -f "$LOG/release" && $SECONDS -lt 30 ]]; do sleep 0.05; done
+    fi
+    [[ -z "${FAKE_HERDR_LS_FAIL:-}" ]] || exit 1; cat "$st" ;;
   do)
     cmd="$2"; shift 2
     declare -A a=()
@@ -1814,6 +1819,20 @@ assert_7_kept() {
   if out="$(cd "$WORK.review-7" && "$BERCAIL" review-pr close --stack 2>&1)"; then fail "close --stack with no value succeeds: $out"; fi
   assert_has "$out" "usage: bercail review-pr close [<PR url> | N] [--stack DIR] [--force]" "the usage is printed"
   assert_7_kept "--stack with no value"
+}
+
+@test "close in the background, interrupted alone during space lookup, releases the lock without removing anything" {
+  local pid rc=0 stack="$REVIEWS/stack-7"
+  space_7
+  HOLD_LIST=1 "$BERCAIL" review-pr close --stack "$stack" & pid=$!
+  wait_for "$LOG/listing"
+  kill -INT "$pid"
+  touch "$LOG/release"
+  wait_exit "$pid" close || rc=$?
+  assert_eq 130 "$rc" "SIGINT to close alone"
+  [[ ! -L "$stack/context.lock" ]] || fail "close left its lock"
+  assert_7_kept interrupted
+  assert_eq 2 "$(jq '.spaces | length' "$HERDR_STATE")" "the review space stays"
 }
 
 @test "close with a failing herdr-app ls still removes the worktree and run dir, and names the space it left" {
