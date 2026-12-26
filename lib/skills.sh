@@ -3,8 +3,7 @@
 
 # Pi does not discover ~/.agents/skills: each skill gets a link in Pi's dir.
 PI_SKILLS_DIR="${HOME}/.pi/agent/skills"
-# Keep the shipped SHA-256s in memory: uninstall removes lib/ before it
-# asks about skills. Each file's versions come from git log -- skills/<id>.
+# Shipped SHA-256s for the Bash fallback, from git log -- skills/<id>.
 BERCAIL_RETIRED_SKILLS="$(<"${BASH_SOURCE[0]%skills.sh}retired-skills.json")"
 
 # The skills to deploy and give bstack's agents. statechart only when [bstack]
@@ -20,8 +19,8 @@ _skill_link_is_ours() {
   local link="$1" skill_id="$2"
   [[ -L "$link" ]] || return 1
   local resolved canonical
-  resolved="$(realpath "$link" 2>/dev/null || true)"
-  canonical="$(realpath "$(skill_canonical_dir "$skill_id")" 2>/dev/null || true)"
+  resolved="$(realpath "$link" 2>/dev/null)" || return 1
+  canonical="$(realpath "$(skill_canonical_dir "$skill_id")" 2>/dev/null)" || return 1
   [[ -n "$resolved" && -n "$canonical" && "$resolved" == "$canonical" ]]
 }
 
@@ -52,20 +51,12 @@ ensure_skill_symlink() {
 }
 
 remove_managed_skill_symlink() {
-  local dest_parent="$1" skill_id="$2"
-  local link="${dest_parent}/${skill_id}"
-  [[ -L "$link" ]] || return 0
+  local skill_id="$1" link="$PI_SKILLS_DIR/$1"
+  # Command substitution in _skill_link_is_ours drops trailing newlines.
+  [[ -L "$link" && "$link" -ef "$(skill_canonical_dir "$skill_id")" ]] || return 0
   _skill_link_is_ours "$link" "$skill_id" || return 0
   info "remove: $link"
   run rm -f "$link"
-}
-
-scrub_managed_skill_extra_links() {
-  local skill_id
-  while IFS= read -r skill_id; do
-    [[ -n "$skill_id" ]] || continue
-    remove_managed_skill_symlink "$PI_SKILLS_DIR" "$skill_id"
-  done < <(printf '%s\n' "${BERCAIL_SKILL_IDS[@]}")
 }
 
 deploy_skill_tree() {
@@ -159,17 +150,14 @@ remove_retired_skill() {
   dest="$(skill_canonical_dir "$id")"
   [[ ! -L "$dest" && ! -L "$dest/SKILL.md" && -f "$dest/SKILL.md" ]] || return 0
   _retired_skill_file_shipped "$id" SKILL.md || return 0
-  # realpath in command substitution loses trailing newlines.
-  if [[ "$PI_SKILLS_DIR/$id" -ef "$dest" ]]; then
-    remove_managed_skill_symlink "$PI_SKILLS_DIR" "$id"
-  fi
+  remove_managed_skill_symlink "$id" || return
   while IFS= read -r path; do
     [[ "$path" != */* || "$dirs" == *" ${path%/*} "* ]] || dirs+="${path%/*} "
     file="$dest/$path"
     [[ -f "$file" && ! -L "$file" && ! -L "${file%/*}" ]] || continue
     _retired_skill_file_shipped "$id" "$path" || continue
     info "remove: $file"
-    run rm -f "$file"
+    run rm -f "$file" || return
   done < <(jq -r --arg id "$id" '.[$id] | keys_unsorted[]' <<<"$BERCAIL_RETIRED_SKILLS")
   for dir in $dirs; do
     [[ ! -d "$dest/$dir" || -L "$dest/$dir" ]] || run rmdir "$dest/$dir" 2>/dev/null || true
@@ -187,7 +175,7 @@ _retired_skill_file_shipped() {
 
 # The skills v0.18 removed.
 remove_retired_skills() {
-  remove_retired_skill council
+  remove_retired_skill council || return
   remove_retired_skill review
 }
 
@@ -206,24 +194,65 @@ remove_statechart_skill() {
   local dest
   dest="$(skill_canonical_dir statechart)"
   [[ -e "$dest" ]] && _statechart_skill_ours || return 0
-  if [[ "$PI_SKILLS_DIR/statechart" -ef "$dest" ]]; then
-    remove_managed_skill_symlink "$PI_SKILLS_DIR" statechart
-  fi
+  remove_managed_skill_symlink statechart || return
   info "remove: $dest"
   run rm -rf "$dest"
 }
 
-remove_managed_skills() {
-  local skill_id dest
-  scrub_managed_skill_extra_links
-  while IFS= read -r skill_id; do
-    [[ -n "$skill_id" ]] || continue
-    dest="$(skill_canonical_dir "$skill_id")"
-    if [[ -d "$dest" ]]; then
-      info "remove: $dest"
-      run rm -rf "$dest"
+# With no compiled CLI, require the same unlinked, unchanged copy as skill-remove.
+_skill_copy_unchanged() {
+  local src="$1/$2" dest="$AGENTS_SKILLS_DIR/$2" special
+  [[ -f "$src/SKILL.md" && -d "$dest" && ! "$src" -ef "$dest" ]] || return 1
+  special="$(find "$src" "$dest" ! -type f ! -type d -print 2>/dev/null)" || return 1
+  [[ -z "$special" ]] && diff -qr -- "$src" "$dest" >/dev/null 2>&1
+}
+
+# Like install_src_dir, but $(...) would strip a trailing newline and let a
+# different source authorize deletion. source-path adds exactly one newline.
+_uninstall_skill_source() {
+  local tree="${BASH_SOURCE[0]%/*}/.."
+  if [[ -n "${INSTALL_SRC:-}" ]]; then
+    tree="$INSTALL_SRC"
+  elif [[ ! -f "$tree/install.sh" || ! -d "$tree/config" ]]; then
+    if [[ -e "$BERCAIL_SOURCE_PATH_FILE" || -L "$BERCAIL_SOURCE_PATH_FILE" ]]; then
+      [[ -f "$BERCAIL_SOURCE_PATH_FILE" && ! -L "$BERCAIL_SOURCE_PATH_FILE" ]] || return 1
+      IFS= read -r -d '' tree <"$BERCAIL_SOURCE_PATH_FILE" && return 1
+      [[ "$tree" == *$'\n' ]] || return 1
+      tree="${tree%$'\n'}"
+      [[ -n "$tree" && -f "$tree/install.sh" && -d "$tree/config" ]] || return 1
+    else
+      tree="$BERCAIL_RELEASE_DIR"
     fi
-  done < <(printf '%s\n' "${BERCAIL_SKILL_IDS[@]}")
-  remove_statechart_skill
+  fi
+  printf '%s/skills' "$tree"
+}
+
+remove_managed_skills() {
+  local src id dest
+  local -a args=() trees=()
+  [[ ! -L "$HOME/.agents" && ! -L "$AGENTS_SKILLS_DIR" ]] || return 0
+  [[ ! -L "$HOME/.pi" && ! -L "$HOME/.pi/agent" && ! -L "$PI_SKILLS_DIR" ]] || return 0
+  # Retired files have their own inventory even when the recorded clone is gone.
+  src="$(_uninstall_skill_source)" || src=""
+  if _compiled_skill_ids "$src" >/dev/null; then
+    [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
+    if [[ -n "$src" ]]; then
+      run_compiled install skill-remove "${args[@]}" -- "$src" "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR"
+    else
+      run_compiled install skill-retire "${args[@]}" -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR"
+    fi
+    return
+  fi
+  if [[ -z "$src" ]]; then remove_retired_skills; return; fi
+  for id in "${BERCAIL_SKILL_IDS[@]}"; do
+    _skill_copy_unchanged "$src" "$id" || continue
+    remove_managed_skill_symlink "$id" || return
+    trees+=("$(skill_canonical_dir "$id")")
+  done
+  for dest in "${trees[@]}"; do
+    info "remove: $dest"
+    run rm -rf "$dest" || return
+  done
+  if _skill_copy_unchanged "$src" statechart; then remove_statechart_skill || return; fi
   remove_retired_skills
 }

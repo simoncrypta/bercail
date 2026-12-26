@@ -406,6 +406,8 @@ Agent skills (\`handoff\`, \`bstack\`, \`how\`, \`why\`, \`unslop\`, \`autopilot
   Installed to ~/.agents/skills/<id> (https://agentskills.io), with a link in
   ~/.pi/agent/skills for each. A different link or file there gets a warning
   instead of being replaced. Source: skills/<id>/.
+  Uninstall asks before removing skills. It keeps current skills that differ
+  from the install source or cannot be compared, and Pi links pointing elsewhere.
   Manual: npx skills add simoncrypta/bercail -s handoff -g
   Handoff stages: bstack and autopilot, both Pi. Each works a beads issue; the
   prompt is one line pointing at it. Headless runs (\`pi -p\`) write

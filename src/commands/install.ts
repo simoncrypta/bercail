@@ -63,11 +63,12 @@ const names = Argument.String("skill").pipe(
   Argument.atLeast(1),
 );
 
+const sourceRoot = Argument.String("source").pipe(Argument.withSchema(Schema.NonEmptyString));
 const copy = Command.make(
   "skill-copy",
   {
     dryRun: preview,
-    source: Argument.String("source").pipe(Argument.withSchema(Schema.NonEmptyString)),
+    source: sourceRoot,
     dir: canonical,
     ids: names,
   },
@@ -86,9 +87,16 @@ const retire = Command.make(
   ({ dryRun, dir, pi, checkStatechart }) =>
     Effect.gen(function* () {
       // A fresh invocation after linking sees any change since skill-ids.
-      yield* skillRetire(dir, pi, dryRun, checkStatechart && !(yield* statechartEnabled));
+      yield* skillRetire(dir, pi, dryRun, checkStatechart && !(yield* statechartEnabled) ? "disabled" : "retired");
     }).pipe(failAs("error: retiring skills")),
 ).pipe(Command.withDescription("Remove retired skills and optionally check for a disabled statechart skill"));
+
+const remove = Command.make(
+  "skill-remove",
+  { dryRun: preview, source: sourceRoot, dir: canonical, pi: piRoot },
+  ({ dryRun, source, dir, pi }) =>
+    skillRetire(dir, pi, dryRun, { source }).pipe(failAs("error: removing managed skills")),
+).pipe(Command.withDescription("Uninstall unchanged skills, their Pi links and retired files"));
 
 const links = Command.make(
   "skill-links",
@@ -213,5 +221,5 @@ export const install = Command.make(
     }),
 ).pipe(
   Command.withDescription("Install the tools bercail needs, asking first (the part ported so far)"),
-  Command.withSubcommands([selected, copy, links, retire]),
+  Command.withSubcommands([selected, copy, links, retire, remove]),
 );

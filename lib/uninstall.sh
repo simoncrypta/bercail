@@ -26,10 +26,6 @@ uninstall_bercail() {
     info "remove: $OMARCHY_POST_UPDATE_HOOK"
     run rm -f "$OMARCHY_POST_UPDATE_HOOK"
   fi
-  if [[ -d "$BERCAIL_SHARE_DIR" ]]; then
-    info "remove: $BERCAIL_SHARE_DIR"
-    run rm -rf "$BERCAIL_SHARE_DIR"
-  fi
 
   if confirm "Remove ~/.config/bercail (includes config.toml)?"; then
     if [[ -e "$BERCAIL_CONFIG_DIR" ]]; then
@@ -64,7 +60,13 @@ uninstall_bercail() {
   fi
 
   if confirm "Remove managed skills (~/.agents/skills/handoff, bstack, autopilot, how, why, unslop, desk-restore, unit-testing, describe)?"; then
-    remove_managed_skills
+    remove_managed_skills || return
+  fi
+
+  # Skill removal needs the installed libexec and, for a curl install, the release.
+  if [[ -d "$BERCAIL_SHARE_DIR" ]]; then
+    info "remove: $BERCAIL_SHARE_DIR"
+    run rm -rf "$BERCAIL_SHARE_DIR"
   fi
 
   # Older installs wrote this whole file. A customized input-method config is not ours.

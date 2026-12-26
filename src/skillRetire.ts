@@ -3,11 +3,14 @@ import { Console, Effect, FileSystem, Stream } from "effect";
 import retired from "../lib/retired-skills.json" with { type: "json" };
 import { FileError } from "./files.ts";
 import { Proc } from "./platform/capabilities.ts";
-import { skillLink } from "./skills.ts";
+import { skillIds, skillLink } from "./skills.ts";
 
-export const skillRetire = (dir: string, pi: string, dryRun: boolean, removeStatechart: boolean) =>
+type Scope = "retired" | "disabled" | { source: string };
+
+export const skillRetire = (dir: string, pi: string, dryRun: boolean, scope: Scope) =>
   Effect.gen(function* () {
-    if (dir.includes("\uFFFD") || pi.includes("\uFFFD")) {
+    const source = typeof scope === "object" ? scope.source : undefined;
+    if (dir.includes("\uFFFD") || pi.includes("\uFFFD") || source?.includes("\uFFFD")) {
       return yield* new FileError({ message: "ambiguous skill directory name; use the Bash installer" });
     }
     const fs = yield* FileSystem.FileSystem;
@@ -52,20 +55,56 @@ export const skillRetire = (dir: string, pi: string, dryRun: boolean, removeStat
         yield* unlink(link);
       }
     });
-    if (removeStatechart) {
+    const removeTree = Effect.fn(function* (dest: string) {
+      yield* Console.log(`→ remove: ${dest}`);
+      if (dryRun) {
+        yield* Console.log(`→ [dry-run] rm -rf ${dest}`);
+      } else {
+        yield* fs.remove(dest, { recursive: true, force: true });
+      }
+    });
+    // Deploy copies regular files. diff alone would follow links, including a
+    // link back to a shipped file. A missing source or a failed check proves nothing.
+    const unchanged = Effect.fn(
+      function* (src: string, dest: string) {
+        if ((yield* kind(`${src}/SKILL.md`)) !== "File" || (yield* fs.realPath(src)) === (yield* fs.realPath(dest))) {
+          return false;
+        }
+        const special = yield* proc.run("find", [src, dest, "!", "-type", "f", "!", "-type", "d", "-print", "-quit"]);
+        return (
+          special.exitCode === 0 &&
+          special.stdout === "" &&
+          (yield* proc.run("diff", ["-qr", "--", src, dest])).exitCode === 0
+        );
+      },
+      Effect.orElseSucceed(() => false),
+    );
+    if (source !== undefined) {
+      if ((yield* kind(dir)) !== "Directory" || (yield* kind(pi)) === "SymbolicLink") {
+        return;
+      }
+      const trees: Array<string> = [];
+      for (const id of skillIds(false)) {
+        const dest = `${dir}/${id}`;
+        if ((yield* kind(dest)) === "Directory" && (yield* unchanged(`${source}/${id}`, dest))) {
+          yield* removeLink(id);
+          trees.push(dest);
+        }
+      }
+      for (const dest of trees) {
+        yield* removeTree(dest);
+      }
+    }
+    if (scope !== "retired") {
       const dest = `${dir}/statechart`;
       if (
         (yield* kind(dest)) === "Directory" &&
         (yield* kind(`${dest}/scripts`)) === "Directory" &&
-        (yield* kind(`${dest}/scripts/statechart-bstack`)) === "File"
+        (yield* kind(`${dest}/scripts/statechart-bstack`)) === "File" &&
+        (source === undefined || (yield* unchanged(`${source}/statechart`, dest)))
       ) {
         yield* removeLink("statechart");
-        yield* Console.log(`→ remove: ${dest}`);
-        if (dryRun) {
-          yield* Console.log(`→ [dry-run] rm -rf ${dest}`);
-        } else {
-          yield* fs.remove(dest, { recursive: true, force: true });
-        }
+        yield* removeTree(dest);
       }
     }
     for (const [id, files] of Object.entries(retired)) {

@@ -147,7 +147,7 @@ it.skipIf(process.platform !== "linux")(
 
 const ownedStatechart = `dest="$AGENTS_SKILLS_DIR/statechart" link="$PI_SKILLS_DIR/statechart"
   mkdir -p "$dest/scripts" "$PI_SKILLS_DIR"
-  : >"$dest/scripts/statechart-bstack"
+  cp -R "$ROOT/skills/statechart/." "$dest"
   ln -s "$dest" "$link"`;
 
 for (const action of ["deploy", "uninstall"] as const) {
@@ -620,6 +620,168 @@ it("deploy_skills preserves a foreign path in the pi skills dir", async () => {
   expect(await predicate(`grep -q 'preserving pre-existing skill path' <<<"$output"`)).toBe(true);
   expect(await predicate(`grep -qx 'foreign' "$HOME/.pi/agent/skills/handoff/SKILL.md"`)).toBe(true);
 });
+
+it.skipIf(process.platform !== "linux")(
+  "uninstall runs the installed CLI before removing share and returns its failure",
+  async () => {
+    const { direct, predicate } = await fixture();
+    await direct(
+      fakeCli(`case "$2" in
+    skill-ids) cat "$HOME/base" ;;
+    skill-remove) exit 23 ;;
+  esac`),
+    );
+    await direct(`mkdir -p "$BERCAIL_SHARE_DIR" "$AGENTS_SKILLS_DIR"
+    mv "$HOME/lib" "$BERCAIL_SHARE_DIR/lib"
+    source "$BERCAIL_SHARE_DIR/lib/common.sh"
+    for lib in detect shell-rc uninstall; do source "$ROOT/lib/$lib.sh"; done
+    cp -R "$ROOT/skills/how" "$AGENTS_SKILLS_DIR/"
+    YES=1 rc=0
+    out="$(uninstall_bercail)" || rc=$?`);
+    expect(await direct('_sc_out="$rc"')).toBe("23");
+    expect(await predicate('[[ -f "$AGENTS_SKILLS_DIR/how/SKILL.md" && "$out" != *"uninstall complete"* ]]')).toBe(
+      true,
+    );
+  },
+);
+
+for (const mode of ["compiled", "without a CLI"]) {
+  it(`managed uninstall ${mode} keeps edits, additions, symlinks and foreign Pi links`, async () => {
+    const { direct, predicate, uninstall } = await fixture();
+    await direct(ownedStatechart);
+    if (mode === "without a CLI") {
+      await direct(`mkdir "$HOME/lib"; cp "$ROOT/lib/common.sh" "$HOME/lib/"; source "$HOME/lib/common.sh"`);
+    }
+    await direct(String.raw`base="$AGENTS_SKILLS_DIR" pi="$PI_SKILLS_DIR"
+      for id in how why unslop bstack describe; do
+        cp -R "$ROOT/skills/$id" "$base/"
+        ln -s "$base/$id" "$pi/$id"
+      done
+      echo mine >"$base/how/SKILL.md"
+      echo mine >"$base/why/notes"
+      echo mine >"$dest/scripts/statechart-bstack"
+      cp -R "$ROOT/skills/handoff" "$HOME/other"
+      ln -s "$HOME/other" "$base/handoff"
+      ln -s "$base/handoff" "$pi/handoff"
+      mv "$base/describe/standard.md" "$HOME/standard.md"
+      ln -s "$HOME/standard.md" "$base/describe/standard.md"
+      other="$base/unslop"$'\n'
+      mkdir "$other"
+      ln -sfn "$other" "$pi/unslop"`);
+    await uninstall();
+    expect(
+      await predicate(
+        '[[ ! -e "$base/bstack" && ! -L "$pi/bstack" && ! -e "$base/unslop" && "$pi/unslop" -ef "$other" ]]',
+      ),
+    ).toBe(true);
+    expect(await predicate('grep -qx mine "$base/how/SKILL.md" && grep -qx mine "$base/why/notes"')).toBe(true);
+    expect(await predicate('grep -qx mine "$dest/scripts/statechart-bstack" && [[ "$link" -ef "$dest" ]]')).toBe(true);
+    expect(
+      await predicate(
+        '[[ -L "$base/describe/standard.md" && -L "$base/handoff" && "$pi/handoff" -ef "$base/handoff" ]]',
+      ),
+    ).toBe(true);
+  });
+}
+
+for (const [reason, setup] of [
+  ["the source is gone", 'INSTALL_SRC="$HOME/gone"'],
+  ["the source is the installed copy", 'INSTALL_SRC="$HOME/.agents"'],
+  ["the skills root is a link", 'mv "$AGENTS_SKILLS_DIR" "$HOME/other"; ln -s "$HOME/other" "$AGENTS_SKILLS_DIR"'],
+] as const) {
+  it(`managed uninstall leaves current skills and their links when ${reason}`, async () => {
+    const { direct, uninstall, predicate } = await fixture();
+    await direct(`mkdir -p "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR"
+      cp -R "$ROOT/skills/how" "$AGENTS_SKILLS_DIR/"
+      ln -s "$AGENTS_SKILLS_DIR/how" "$PI_SKILLS_DIR/how"
+      ${setup}`);
+    await uninstall();
+    expect(await predicate('[[ "$PI_SKILLS_DIR/how" -ef "$AGENTS_SKILLS_DIR/how" ]]')).toBe(true);
+  });
+}
+
+it("managed uninstall with a missing recorded clone still removes retired files", async () => {
+  const { direct, predicate, council, uninstall } = await fixture();
+  await council();
+  await direct(String.raw`unset INSTALL_SRC
+    lib="$BERCAIL_SHARE_DIR/lib-abcdef"
+    mkdir -p "$lib"
+    cp "$ROOT/lib/"{common.sh,skills.sh,retired-skills.json} "$lib/"
+    source "$lib/common.sh"; source "$lib/skills.sh"
+    printf '%s\n' "$HOME/gone" >"$BERCAIL_SOURCE_PATH_FILE"
+    cp -R "$ROOT/skills/how" "$AGENTS_SKILLS_DIR/"`);
+  await uninstall();
+  expect(await predicate('[[ -f "$AGENTS_SKILLS_DIR/how/SKILL.md" && ! -e "$AGENTS_SKILLS_DIR/council" ]]')).toBe(true);
+});
+
+for (const origin of ["explicit", "recorded", "clone"]) {
+  it(`managed uninstall keeps a trailing newline in the ${origin} source path`, async () => {
+    const { direct, predicate, uninstall } = await fixture();
+    await direct(String.raw`real="$HOME/source"$'\n'
+      for tree in "$real" "$HOME/source"; do
+        mkdir -p "$tree/config" "$tree/skills/how" "$tree/skills/why"
+        : >"$tree/install.sh"
+        printf '%s' "$tree" >"$tree/skills/how/SKILL.md"
+        printf '%s' "$tree" >"$tree/skills/why/SKILL.md"
+      done
+      mkdir -p "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR"
+      cp -R "$HOME/source/skills/how" "$real/skills/why" "$AGENTS_SKILLS_DIR/"
+      ln -s "$AGENTS_SKILLS_DIR/how" "$PI_SKILLS_DIR/how"`);
+    if (origin === "explicit") {
+      await direct('INSTALL_SRC="$real"');
+    } else {
+      await direct(
+        String.raw`unset INSTALL_SRC
+        lib="$real/lib"
+        if [[ "$1" == recorded ]]; then
+          lib="$BERCAIL_SHARE_DIR/lib-abcdef"
+          mkdir -p "$BERCAIL_SHARE_DIR"
+          printf '%s\n' "$real" >"$BERCAIL_SOURCE_PATH_FILE"
+        fi
+        mkdir -p "$lib"
+        cp "$ROOT/lib/"{common.sh,skills.sh,retired-skills.json} "$lib/"
+        source "$lib/common.sh"; source "$lib/skills.sh"`,
+        origin,
+      );
+    }
+    await uninstall();
+    expect(
+      await predicate('[[ "$PI_SKILLS_DIR/how" -ef "$AGENTS_SKILLS_DIR/how" && ! -e "$AGENTS_SKILLS_DIR/why" ]]'),
+    ).toBe(true);
+  });
+}
+
+it.skipIf(process.platform !== "linux")(
+  "managed uninstall previews links before trees, then statechart and retired files",
+  async () => {
+    const { direct, predicate, council } = await fixture();
+    await direct(ownedStatechart);
+    await council();
+    await direct(`for id in how why; do
+      cp -R "$ROOT/skills/$id" "$AGENTS_SKILLS_DIR/"
+      ln -s "$AGENTS_SKILLS_DIR/$id" "$PI_SKILLS_DIR/$id"
+    done
+    mkdir -p "$BERCAIL_CONFIG_DIR"
+    printf '%s\\n' '[bstack]' 'statechart = true' >"$BERCAIL_USER_CONFIG"
+    rc=0; out="$(run_compiled install skill-remove --dry-run -- "$ROOT/skills" "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR" 2>&1)" || rc=$?`);
+    expect(await direct('_sc_out="$rc"')).toBe("0");
+    expect(
+      await predicate(
+        `[[ "$out" == *"[dry-run] rm -f $PI_SKILLS_DIR/how"*"rm -f $PI_SKILLS_DIR/why"*"rm -rf $AGENTS_SKILLS_DIR/how"*"rm -rf $dest"*"rm -f $AGENTS_SKILLS_DIR/council/SKILL.md"* ]]`,
+      ),
+    ).toBe(true);
+    expect(
+      await predicate(
+        '[[ -L "$PI_SKILLS_DIR/how" && -f "$dest/SKILL.md" && -f "$AGENTS_SKILLS_DIR/council/SKILL.md" ]]',
+      ),
+    ).toBe(true);
+    expect(await predicate('[[ "$(DRY_RUN=1 remove_managed_skills)" == "$out" ]]')).toBe(true);
+    await direct("remove_managed_skills >/dev/null");
+    expect(
+      await predicate('[[ ! -L "$PI_SKILLS_DIR/how" && ! -e "$dest" && ! -e "$AGENTS_SKILLS_DIR/council" ]]'),
+    ).toBe(true);
+  },
+);
 
 it("uninstall scrubs the pi skill links", async () => {
   const { direct, deploy, uninstall, predicate } = await fixture();
