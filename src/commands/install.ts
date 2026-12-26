@@ -83,19 +83,28 @@ const retire = Command.make(
     dir: canonical,
     pi: piRoot,
     checkStatechart: Flag.Boolean("check-statechart").pipe(Flag.withDefault(false)),
+    source: sourceRoot.pipe(Argument.optional),
   },
-  ({ dryRun, dir, pi, checkStatechart }) =>
+  ({ dryRun, dir, pi, checkStatechart, source }) =>
     Effect.gen(function* () {
+      // The standalone --check-statechart form has only the installer's explicit tree.
+      const tree = checkStatechart ? (yield* (yield* Env).vars).INSTALL_SRC : undefined;
+      const src = Option.getOrUndefined(source) ?? (tree ? `${tree}/skills` : undefined);
       // A fresh invocation after linking sees any change since skill-ids.
-      yield* skillRetire(dir, pi, dryRun, checkStatechart && !(yield* statechartEnabled) ? "disabled" : "retired");
+      yield* skillRetire(
+        dir,
+        pi,
+        dryRun,
+        src && !(yield* statechartEnabled) ? { action: "deploy", source: src } : "retired",
+      );
     }).pipe(failAs("error: retiring skills")),
-).pipe(Command.withDescription("Remove retired skills and optionally check for a disabled statechart skill"));
+).pipe(Command.withDescription("Remove retired skills and, with a source, unchanged disabled statechart"));
 
 const remove = Command.make(
   "skill-remove",
   { dryRun: preview, source: sourceRoot, dir: canonical, pi: piRoot },
   ({ dryRun, source, dir, pi }) =>
-    skillRetire(dir, pi, dryRun, { source }).pipe(failAs("error: removing managed skills")),
+    skillRetire(dir, pi, dryRun, { action: "uninstall", source }).pipe(failAs("error: removing managed skills")),
 ).pipe(Command.withDescription("Uninstall unchanged skills, their Pi links and retired files"));
 
 const links = Command.make(

@@ -93,8 +93,13 @@ _compiled_skill_ids() {
 
 deploy_skills() {
   local skill_id ids src compiled=0
-  local -a skills=() args=()
-  src="$(install_src_dir)/skills"
+  local -a skills=() args=() retire_source=()
+  if src="$(_skill_source)"; then
+    retire_source=("$src")
+  else
+    # As in install_src_dir, use the release if the recorded tree is gone.
+    src="${src:-$BERCAIL_RELEASE_DIR/skills}"
+  fi
   ensure_dir "$AGENTS_SKILLS_DIR"
   # Folded into the handoff skill; a copy left behind would be read as current.
   run rm -f "$(skill_canonical_dir handoff)/resources/handoff.md" "$(skill_canonical_dir handoff)/resources/keys.md"
@@ -119,17 +124,15 @@ deploy_skills() {
       ensure_skill_symlink "$PI_SKILLS_DIR" "$skill_id" || return
     done
   fi
+  # Avoid a fourth CLI start when there is nothing to retire.
+  [[ -e "$AGENTS_SKILLS_DIR/statechart" || -d "$AGENTS_SKILLS_DIR/council" || -d "$AGENTS_SKILLS_DIR/review" ]] || return 0
+  _skill_roots_unlinked || return 0
   if ((compiled)); then
-    if [[ -e "$AGENTS_SKILLS_DIR/statechart" ]]; then
-      args+=(--check-statechart)
-    elif [[ ! -d "$AGENTS_SKILLS_DIR/council" && ! -d "$AGENTS_SKILLS_DIR/review" ]]; then
-      return 0
-    fi
-    run_compiled install skill-retire "${args[@]}" -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR"
-  else
-    statechart_enabled || remove_statechart_skill
-    remove_retired_skills
+    run_compiled install skill-retire "${args[@]}" -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR" "${retire_source[@]}"
+    return
   fi
+  if ((${#retire_source[@]})) && ! statechart_enabled; then remove_statechart_skill "$src" || return; fi
+  remove_retired_skills
 }
 
 # sha256 of a file, hex. macOS has shasum, not sha256sum.
@@ -193,7 +196,7 @@ _statechart_skill_ours() {
 remove_statechart_skill() {
   local dest
   dest="$(skill_canonical_dir statechart)"
-  [[ -e "$dest" ]] && _statechart_skill_ours || return 0
+  _statechart_skill_ours && _skill_copy_unchanged "$1" statechart || return 0
   remove_managed_skill_symlink statechart || return
   info "remove: $dest"
   run rm -rf "$dest"
@@ -208,32 +211,38 @@ _skill_copy_unchanged() {
 }
 
 # Like install_src_dir, but $(...) would strip a trailing newline and let a
-# different source authorize deletion. source-path adds exactly one newline.
-_uninstall_skill_source() {
-  local tree="${BASH_SOURCE[0]%/*}/.."
+# different source authorize deletion. A usable but untrusted record still
+# supplies copies. Only a successful return can authorize removal.
+_skill_source() {
+  local tree="${BASH_SOURCE[0]%/*}/.." status=0
   if [[ -n "${INSTALL_SRC:-}" ]]; then
     tree="$INSTALL_SRC"
-  elif [[ ! -f "$tree/install.sh" || ! -d "$tree/config" ]]; then
-    if [[ -e "$BERCAIL_SOURCE_PATH_FILE" || -L "$BERCAIL_SOURCE_PATH_FILE" ]]; then
-      [[ -f "$BERCAIL_SOURCE_PATH_FILE" && ! -L "$BERCAIL_SOURCE_PATH_FILE" ]] || return 1
-      IFS= read -r -d '' tree <"$BERCAIL_SOURCE_PATH_FILE" && return 1
-      [[ "$tree" == *$'\n' ]] || return 1
-      tree="${tree%$'\n'}"
-      [[ -n "$tree" && -f "$tree/install.sh" && -d "$tree/config" ]] || return 1
-    else
-      tree="$BERCAIL_RELEASE_DIR"
-    fi
+  elif [[ -f "$tree/install.sh" && -d "$tree/config" ]]; then
+    CDPATH="" cd -P -- "$tree" || return 1
+    tree="$PWD"
+  elif [[ -e "$BERCAIL_SOURCE_PATH_FILE" || -L "$BERCAIL_SOURCE_PATH_FILE" ]]; then
+    [[ -f "$BERCAIL_SOURCE_PATH_FILE" ]] || return 1
+    IFS= read -r -d '' tree <"$BERCAIL_SOURCE_PATH_FILE" && return 1
+    [[ ! -L "$BERCAIL_SOURCE_PATH_FILE" && "$tree" == /*$'\n' ]] || status=1
+    tree="${tree%$'\n'}"
+    [[ -n "$tree" && -f "$tree/install.sh" && -d "$tree/config" ]] || return 1
+  else
+    tree="$BERCAIL_RELEASE_DIR"
   fi
   printf '%s/skills' "$tree"
+  return "$status"
+}
+
+_skill_roots_unlinked() {
+  [[ ! -L "$HOME/.agents" && ! -L "$AGENTS_SKILLS_DIR" && ! -L "$HOME/.pi" && ! -L "$HOME/.pi/agent" && ! -L "$PI_SKILLS_DIR" ]]
 }
 
 remove_managed_skills() {
   local src id dest
   local -a args=() trees=()
-  [[ ! -L "$HOME/.agents" && ! -L "$AGENTS_SKILLS_DIR" ]] || return 0
-  [[ ! -L "$HOME/.pi" && ! -L "$HOME/.pi/agent" && ! -L "$PI_SKILLS_DIR" ]] || return 0
+  _skill_roots_unlinked || return 0
   # Retired files have their own inventory even when the recorded clone is gone.
-  src="$(_uninstall_skill_source)" || src=""
+  src="$(_skill_source)" || src=""
   if _compiled_skill_ids "$src" >/dev/null; then
     [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
     if [[ -n "$src" ]]; then
@@ -253,6 +262,6 @@ remove_managed_skills() {
     info "remove: $dest"
     run rm -rf "$dest" || return
   done
-  if _skill_copy_unchanged "$src" statechart; then remove_statechart_skill || return; fi
+  remove_statechart_skill "$src" || return
   remove_retired_skills
 }

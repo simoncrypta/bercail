@@ -413,6 +413,8 @@ Agent skills (\`handoff\`, \`bstack\`, \`how\`, \`why\`, \`unslop\`, \`autopilot
   Installed to ~/.agents/skills/<id> (https://agentskills.io), with a link in
   ~/.pi/agent/skills for each. A different link or file there gets a warning
   instead of being replaced. Source: skills/<id>/.
+  Turning statechart off keeps the skill and its Pi link if the copy differs
+  from the install source or bercail cannot compare them.
   Uninstall asks before removing skills. It keeps current skills that differ
   from the install source or cannot be compared, and Pi links pointing elsewhere.
   Manual: npx skills add simoncrypta/bercail -s handoff -g

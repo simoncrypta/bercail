@@ -178,6 +178,125 @@ for (const action of ["deploy", "uninstall"] as const) {
   }
 }
 
+for (const mode of ["compiled", "without a CLI"]) {
+  for (const [reason, change] of [
+    ["an edited file", 'echo mine >"$dest/scripts/statechart-bstack"'],
+    ["an extra file", 'echo mine >"$dest/notes"'],
+    ["a linked file", 'mv "$dest/LICENSE" "$HOME/license"; ln -s "$HOME/license" "$dest/LICENSE"'],
+    ["a failed comparison", `printf '#!/bin/sh\\nexit 2\\n' >"\${PATH%%:*}/diff"; chmod +x "\${PATH%%:*}/diff"`],
+  ] as const) {
+    it(`deploy ${mode} keeps disabled statechart and its link on ${reason}`, async () => {
+      const { direct, predicate, deploy, council } = await fixture();
+      await direct(ownedStatechart);
+      await council();
+      if (mode === "without a CLI") {
+        await direct(`mkdir "$HOME/lib"; cp "$ROOT/lib/common.sh" "$HOME/lib/"; source "$HOME/lib/common.sh"`);
+      }
+      await direct(change);
+      const dest = await direct('_sc_out="$dest"');
+      const preview = await direct(`_sc_out="$(DRY_RUN=1 deploy_skills)"`);
+      await deploy();
+      expect(preview).not.toContain(`remove: ${dest}`);
+      expect(await predicate('[[ -f "$dest/SKILL.md" && "$link" -ef "$dest" ]]')).toBe(true);
+      expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR/council" && ! -L "$PI_SKILLS_DIR/council" ]]')).toBe(true);
+    });
+  }
+}
+
+it("deploy does not retire statechart through a linked skills root", async () => {
+  const { direct, predicate, deploy } = await fixture();
+  await direct(ownedStatechart);
+  await direct('mv "$AGENTS_SKILLS_DIR" "$HOME/other"; ln -s "$HOME/other" "$AGENTS_SKILLS_DIR"');
+  await deploy();
+  expect(await predicate('[[ -f "$dest/SKILL.md" && "$link" -ef "$dest" ]]')).toBe(true);
+});
+
+for (const [reason, record] of [
+  ["linked", `printf '%s\\n' "$ROOT" >"$HOME/path"; ln -s "$HOME/path" "$BERCAIL_SOURCE_PATH_FILE"`],
+  ["unterminated", `printf %s "$ROOT" >"$BERCAIL_SOURCE_PATH_FILE"`],
+  [
+    "stale",
+    String.raw`printf '%s\n' "$HOME/gone" >"$BERCAIL_SOURCE_PATH_FILE"
+      mkdir -p "$BERCAIL_RELEASE_DIR"; cp -R "$ROOT/skills" "$BERCAIL_RELEASE_DIR/"`,
+  ],
+] as const) {
+  it(`deploy still copies skills but keeps disabled statechart when the source record is ${reason}`, async () => {
+    const { direct, predicate, deploy } = await fixture();
+    await direct(ownedStatechart);
+    await direct(`unset INSTALL_SRC
+      lib="$BERCAIL_SHARE_DIR/lib-abcdef"
+      mkdir -p "$lib"
+      cp "$ROOT/lib/"{common.sh,skills.sh,retired-skills.json} "$lib/"
+      source "$lib/common.sh"; source "$lib/skills.sh"
+      ${record}`);
+    await deploy();
+    expect(
+      await predicate('[[ -f "$dest/SKILL.md" && "$link" -ef "$dest" && -f "$AGENTS_SKILLS_DIR/how/SKILL.md" ]]'),
+    ).toBe(true);
+  });
+}
+
+it.skipIf(process.platform !== "linux")(
+  "a wrapper alone cannot authorize skill-retire --check-statechart",
+  async () => {
+    const { direct, predicate } = await fixture();
+    await direct(ownedStatechart);
+    await direct(`echo mine >"$dest/SKILL.md"
+    run_compiled install skill-retire --check-statechart -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR"`);
+    expect(await predicate('grep -qx mine "$dest/SKILL.md" && [[ "$link" -ef "$dest" ]]')).toBe(true);
+  },
+);
+
+const selectSource = String.raw`if [[ "$1" == explicit ]]; then
+    INSTALL_SRC="$real"
+  else
+    unset INSTALL_SRC
+    lib="$real/lib"
+    if [[ "$1" == recorded ]]; then
+      lib="$BERCAIL_SHARE_DIR/lib-abcdef"
+      mkdir -p "$BERCAIL_SHARE_DIR"
+      printf '%s\n' "$real" >"$BERCAIL_SOURCE_PATH_FILE"
+    fi
+    mkdir -p "$lib"
+    cp "$ROOT/lib/"{common.sh,skills.sh,retired-skills.json} "$lib/"
+    source "$lib/common.sh"; source "$lib/skills.sh"
+  fi`;
+
+for (const origin of ["explicit", "recorded", "clone"]) {
+  it(`deploy keeps a trailing newline in the ${origin} source path for copies and retirement`, async () => {
+    const { direct, predicate, deploy } = await fixture();
+    await direct(ownedStatechart);
+    await direct(String.raw`real="$HOME/source"$'\n'
+      for tree in "$real" "$HOME/source"; do
+        mkdir -p "$tree/config"
+        : >"$tree/install.sh"
+        cp -R "$ROOT/skills" "$tree/"
+      done
+      echo correct >"$real/skills/how/SKILL.md"
+      echo changed >"$real/skills/statechart/SKILL.md"`);
+    await direct(selectSource, origin);
+    await deploy();
+    expect(await predicate('grep -qx correct "$AGENTS_SKILLS_DIR/how/SKILL.md"')).toBe(true);
+    expect(await predicate('[[ -f "$dest/SKILL.md" && "$link" -ef "$dest" ]]')).toBe(true);
+  });
+}
+
+it.skipIf(process.platform !== "linux")(
+  "post-link retirement checks the current setting and only retires disabled statechart",
+  async () => {
+    const { direct, predicate } = await fixture();
+    await direct(ownedStatechart);
+    await direct(`mkdir -p "$BERCAIL_CONFIG_DIR"
+    cp -R "$ROOT/skills/how" "$AGENTS_SKILLS_DIR/"
+    printf '[bstack]\\nstatechart = true\\n' >"$BERCAIL_USER_CONFIG"
+    args=(install skill-retire -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR" "$ROOT/skills")
+    rc=0; run_compiled "\${args[@]}" || rc=$?`);
+    expect(await predicate('[[ $rc == 0 && "$link" -ef "$dest" ]]')).toBe(true);
+    await direct(`: >"$BERCAIL_USER_CONFIG"; run_compiled "\${args[@]}"`);
+    expect(await predicate('[[ ! -e "$dest" && ! -L "$link" && -f "$AGENTS_SKILLS_DIR/how/SKILL.md" ]]')).toBe(true);
+  },
+);
+
 it("enabling statechart never writes through a linked wrapper", async () => {
   const { direct, quietDeploy, predicate } = await fixture();
   await direct(String.raw`mkdir -p "$BERCAIL_CONFIG_DIR" "$AGENTS_SKILLS_DIR/statechart/scripts"
@@ -727,23 +846,7 @@ for (const origin of ["explicit", "recorded", "clone"]) {
       mkdir -p "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR"
       cp -R "$HOME/source/skills/how" "$real/skills/why" "$AGENTS_SKILLS_DIR/"
       ln -s "$AGENTS_SKILLS_DIR/how" "$PI_SKILLS_DIR/how"`);
-    if (origin === "explicit") {
-      await direct('INSTALL_SRC="$real"');
-    } else {
-      await direct(
-        String.raw`unset INSTALL_SRC
-        lib="$real/lib"
-        if [[ "$1" == recorded ]]; then
-          lib="$BERCAIL_SHARE_DIR/lib-abcdef"
-          mkdir -p "$BERCAIL_SHARE_DIR"
-          printf '%s\n' "$real" >"$BERCAIL_SOURCE_PATH_FILE"
-        fi
-        mkdir -p "$lib"
-        cp "$ROOT/lib/"{common.sh,skills.sh,retired-skills.json} "$lib/"
-        source "$lib/common.sh"; source "$lib/skills.sh"`,
-        origin,
-      );
-    }
+    await direct(selectSource, origin);
     await uninstall();
     expect(
       await predicate('[[ "$PI_SKILLS_DIR/how" -ef "$AGENTS_SKILLS_DIR/how" && ! -e "$AGENTS_SKILLS_DIR/why" ]]'),

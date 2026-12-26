@@ -5,12 +5,11 @@ import { FileError } from "./files.ts";
 import { Proc } from "./platform/capabilities.ts";
 import { skillIds, skillLink } from "./skills.ts";
 
-type Scope = "retired" | "disabled" | { source: string };
+type Scope = "retired" | { action: "deploy" | "uninstall"; source: string };
 
 export const skillRetire = (dir: string, pi: string, dryRun: boolean, scope: Scope) =>
   Effect.gen(function* () {
-    const source = typeof scope === "object" ? scope.source : undefined;
-    if (dir.includes("\uFFFD") || pi.includes("\uFFFD") || source?.includes("\uFFFD")) {
+    if (dir.includes("\uFFFD") || pi.includes("\uFFFD") || (scope !== "retired" && scope.source.includes("\uFFFD"))) {
       return yield* new FileError({ message: "ambiguous skill directory name; use the Bash installer" });
     }
     const fs = yield* FileSystem.FileSystem;
@@ -79,14 +78,14 @@ export const skillRetire = (dir: string, pi: string, dryRun: boolean, scope: Sco
       },
       Effect.orElseSucceed(() => false),
     );
-    if (source !== undefined) {
-      if ((yield* kind(dir)) !== "Directory" || (yield* kind(pi)) === "SymbolicLink") {
-        return;
-      }
+    if ((yield* kind(dir)) !== "Directory" || (yield* kind(pi)) === "SymbolicLink") {
+      return;
+    }
+    if (scope !== "retired" && scope.action === "uninstall") {
       const trees: Array<string> = [];
       for (const id of skillIds(false)) {
         const dest = `${dir}/${id}`;
-        if ((yield* kind(dest)) === "Directory" && (yield* unchanged(`${source}/${id}`, dest))) {
+        if ((yield* kind(dest)) === "Directory" && (yield* unchanged(`${scope.source}/${id}`, dest))) {
           yield* removeLink(id);
           trees.push(dest);
         }
@@ -101,7 +100,7 @@ export const skillRetire = (dir: string, pi: string, dryRun: boolean, scope: Sco
         (yield* kind(dest)) === "Directory" &&
         (yield* kind(`${dest}/scripts`)) === "Directory" &&
         (yield* kind(`${dest}/scripts/statechart-bstack`)) === "File" &&
-        (source === undefined || (yield* unchanged(`${source}/statechart`, dest)))
+        (yield* unchanged(`${scope.source}/statechart`, dest))
       ) {
         yield* removeLink("statechart");
         yield* removeTree(dest);
