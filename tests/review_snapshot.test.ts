@@ -2,10 +2,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { Command } from "effect/cli";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
+import { gatherGit } from "../src/commands/reviewGit.ts";
 import { Failed } from "../src/commands/failed.ts";
 import { cleanup, fixture, nativeRan, ROOT, sh, type Fixture } from "./parity_harness.ts";
 
@@ -47,9 +45,8 @@ describe.skipIf(process.platform === "win32")("review-pr gather-git", () => {
       return number;
     });
     writeFileSync(join(dir, "order.json"), JSON.stringify({ via: backend, trunk: "main", numbers }));
-    const args = ["review-pr", "gather-git", "--", f.repo, dir, backend];
     return nativeRan(
-      Command.runWith(bercail, { version: manifest.version })(args).pipe(
+      gatherGit(f.repo, dir, backend).pipe(
         Effect.match({ onSuccess: () => 0, onFailure: (error) => (error instanceof Failed ? 1 : error) }),
       ),
     );

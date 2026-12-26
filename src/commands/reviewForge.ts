@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import { Console, Effect, Schema } from "effect";
-import { Argument, Command } from "effect/cli";
 import { writeText } from "../files.ts";
+import { heedSigint } from "../git.ts";
 import { at, compact, isJsonObject, savedJson } from "../json.ts";
 import type { ProcOptions } from "../platform/capabilities.ts";
 import { Env, Proc } from "../platform/capabilities.ts";
@@ -54,6 +54,7 @@ export const forgeRunner = (
             : { timeout: seconds * 1000, killGroup: true, boundChild: true, keepOutputOnTimeout: true }),
         })
         .pipe(
+          Effect.flatMap(heedSigint),
           // Keep the BOM and all original formatting of GitHub JSON.
           Effect.map(({ stdout, stderr, exitCode }) => ({
             stdout: Buffer.from(stdout, "latin1").toString(),
@@ -98,61 +99,58 @@ export const forgeView = (origin: boolean, slug: string, dir: string, seconds: n
     );
   });
 
-export const reviewForge = Command.make(
-  "forge",
-  {
-    phase: Argument.String("phase"),
-    backend: Argument.String("backend"),
-    slug: Argument.String("slug"),
-    dir: Argument.String("dir"),
-    seconds: Argument.Int("seconds"),
-    numbers: Argument.Int("pr").pipe(Argument.variadic()),
-  },
-  ({ phase, backend, slug, dir, seconds, numbers }) =>
-    Effect.gen(function* () {
-      const origin = backend === "origin";
-      const repo = repoName(origin, slug);
-      const run = yield* forgeRunner(origin, seconds);
-      const view = (n: number) =>
-        forgeView(origin, slug, dir, seconds, n).pipe(
-          Effect.catch(({ message, code }) =>
-            Effect.andThen(
-              message ? Console.error(message) : Effect.void,
-              Effect.fail(code === 124 ? new ExitWith({ code }) : new Failed()),
-            ),
+interface Forge {
+  readonly origin: boolean;
+  readonly slug: string;
+  readonly dir: string;
+  readonly seconds: number;
+}
+
+export const forgeViews = ({ origin, slug, dir, seconds }: Forge, numbers: ReadonlyArray<number>) =>
+  Effect.forEach(
+    numbers,
+    (n) =>
+      forgeView(origin, slug, dir, seconds, n).pipe(
+        Effect.catch(({ message, code }) =>
+          Effect.andThen(
+            message ? Console.error(message) : Effect.void,
+            Effect.fail(code === 124 ? new ExitWith({ code }) : new Failed()),
           ),
-        );
-      const checks = (n: number) =>
-        Effect.gen(function* () {
-          const keys = origin ? "name,status,conclusion,detailsUrl" : "name,bucket,state,workflow,link";
-          // Pending and failing checks can return JSON on a nonzero exit.
-          const { stdout } = yield* run("pr", "checks", String(n), "-R", repo, "--json", keys);
-          yield* writeText(`${dir}/checks-${n}.json`, stdout, scratch);
-        });
-      const issues = (n: number) =>
-        Effect.gen(function* () {
-          const pr = yield* saved(`${dir}/pr-${n}.json`, GatheredPr);
-          if (pr?.number !== n) {
-            return yield* new Failed();
+        ),
+      ),
+    { concurrency: "unbounded", discard: true },
+  );
+
+export const forgeDetails = ({ origin, slug, dir, seconds }: Forge, numbers: ReadonlyArray<number>) =>
+  Effect.flatMap(forgeRunner(origin, seconds), (run) => {
+    const repo = repoName(origin, slug);
+    const checks = (n: number) =>
+      Effect.gen(function* () {
+        const keys = origin ? "name,status,conclusion,detailsUrl" : "name,bucket,state,workflow,link";
+        // Pending and failing checks can return JSON on a nonzero exit.
+        const { stdout } = yield* run("pr", "checks", String(n), "-R", repo, "--json", keys);
+        yield* writeText(`${dir}/checks-${n}.json`, stdout, scratch);
+      });
+    const issues = (n: number) =>
+      Effect.gen(function* () {
+        const pr = yield* saved(`${dir}/pr-${n}.json`, GatheredPr);
+        if (pr?.number !== n) {
+          return yield* new Failed();
+        }
+        let lines = "";
+        for (const ref of origin ? [] : (pr.closingIssuesReferences ?? [])) {
+          const url = at(ref, "url");
+          if (typeof url !== "string" || !url || url.startsWith("-") || /[\r\n\0]/.test(url)) {
+            continue;
           }
-          let lines = "";
-          for (const ref of origin ? [] : (pr.closingIssuesReferences ?? [])) {
-            const url = at(ref, "url");
-            if (typeof url !== "string" || !url || url.startsWith("-") || /[\r\n\0]/.test(url)) {
-              continue;
-            }
-            const { stdout } = yield* run("issue", "view", url, "--json", "number,title,body,url");
-            const issue = yield* savedJson(stdout);
-            if (issue !== undefined) {
-              lines += `${compact(issue)}\n`;
-            }
+          const { stdout } = yield* run("issue", "view", url, "--json", "number,title,body,url");
+          const issue = yield* savedJson(stdout);
+          if (issue !== undefined) {
+            lines += `${compact(issue)}\n`;
           }
-          yield* writeText(`${dir}/issues-${n}.jsonl`, lines, scratch);
-        });
-      if (!numbers.length || numbers.some((n) => n <= 0) || (phase !== "views" && phase !== "details")) {
-        return yield* new Failed();
-      }
-      const reads = phase === "views" ? numbers.map(view) : numbers.flatMap((n) => [checks(n), issues(n)]);
-      yield* Effect.all(reads, { concurrency: "unbounded", discard: true });
-    }).pipe(Effect.catchTag("FileError", () => Effect.fail(new Failed()))),
-);
+        }
+        yield* writeText(`${dir}/issues-${n}.jsonl`, lines, scratch);
+      });
+    const reads = numbers.flatMap((n) => [checks(n), issues(n)]);
+    return Effect.all(reads, { concurrency: "unbounded", discard: true });
+  }).pipe(Effect.catchTag("FileError", () => Effect.fail(new Failed())));

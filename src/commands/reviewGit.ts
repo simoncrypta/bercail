@@ -1,5 +1,4 @@
 import { Effect } from "effect";
-import { Argument, Command } from "effect/cli";
 import { writeText } from "../files.ts";
 import { gitOk, gitOut } from "../git.ts";
 import { saved } from "../reviewCard.ts";
@@ -23,12 +22,9 @@ const fetchObjects = (cwd: string, specs: ReadonlyArray<string>) =>
     { cwd, env: { GIT_TERMINAL_PROMPT: "0" }, stdoutFd: 2 },
   );
 
-export const reviewGit = Command.make(
-  "gather-git",
-  { main: Argument.String("main"), dir: Argument.String("dir"), backend: Argument.String("backend") },
-  ({ main, dir, backend }) =>
+export const gatherGit = (main: string, dir: string, backend: string) =>
+  Effect.flatMap(saved(`${dir}/order.json`, Order), (order) =>
     Effect.gen(function* () {
-      const order = yield* saved(`${dir}/order.json`, Order);
       if (!order) {
         return yield* die("could not read review stack order");
       }
@@ -95,4 +91,4 @@ export const reviewGit = Command.make(
         { concurrency: "unbounded", discard: true },
       );
     }),
-);
+  );

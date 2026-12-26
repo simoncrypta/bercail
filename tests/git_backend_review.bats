@@ -48,6 +48,7 @@ JSON
   cat >"$BATS_TEST_TMPDIR/bin/origin" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$LOG/origin"
+if [[ "$1 $2 $3" == "${STOP_INPUT:-}" ]]; then kill -INT "$$"; fi
 case "$1 $2" in
   'stack view')
     git rev-parse --git-dir >/dev/null 2>&1 && exit 9
@@ -172,6 +173,39 @@ origin_config() {
   "$ROOT/bin/bercail" review-pr open 2 --stack "$stack" >/dev/null
   grep -q 'pr view 2 -R acme/widgets --web' "$LOG/origin" || fail 'Origin review open must use native browser, not tuicr pr'
   (cd "$WORK" && "$ROOT/bin/bercail" review-pr two --no-run) >/dev/null
+}
+
+# The child sees Ctrl-C first. A plain exit 130 would not be a signal.
+stop_input() {
+  origin_config
+  export STOP_INPUT="$1"
+  local stack="$XDG_STATE_HOME/bercail/reviews/origin.cursor.com/acme/widgets/stack-1"
+  cd "$WORK" || return 1
+  local status=0 output
+  output="$("$ROOT/bin/bercail" review-pr https://review.cursor.com/pr/acme/widgets/2 --no-run 2>&1)" || status=$?
+  [[ "$status" == 130 ]] || fail "$STOP_INPUT: $status $output"
+  [[ "$output" == "bercail review-pr: the stack is $stack" ]] || fail "$output"
+  [[ ! -L "$stack/context.lock" && ! -e "$stack/stack.json" ]] || fail 'left a lock or published a stack'
+}
+
+@test "Ctrl-C in a remaining PR view is not a failed gather" {
+  stop_input 'pr view 1'
+}
+
+@test "Ctrl-C reading checks is not a failed gather" {
+  stop_input 'pr checks 1'
+}
+
+@test "Ctrl-C reading a patch is not a failed gather" {
+  REAL_GIT="$(command -v git)"
+  export REAL_GIT
+  cat >"$BATS_TEST_TMPDIR/bin/git" <<'SH'
+#!/usr/bin/env bash
+if [[ "$1 $2" == '--no-pager diff' ]]; then kill -INT "$$"; fi
+exec "$REAL_GIT" "$@"
+SH
+  chmod +x "$BATS_TEST_TMPDIR/bin/git"
+  stop_input diff
 }
 
 @test "Origin fallback clones to ~/Work/<repo> without gh" {

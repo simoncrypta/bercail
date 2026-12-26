@@ -137,14 +137,6 @@ _review_spawn() {
   fi
 }
 
-_review_wait_all() {
-  local pid rc=0
-  for pid in "$@"; do
-    wait "$pid" || rc=1
-  done
-  return "$rc"
-}
-
 # The space and its Stack tab (src/reviewSpace.ts). Prints the space id.
 # The name comes from the sibling path (Review-<root>_<Repo>), not a hand-built label.
 _review_space() {
@@ -170,7 +162,7 @@ _review_eligible() {
 review_start() {
   local url run host owner repo n t0 tmp
   local root sha main sibling space="" gather dir desk_ready=0
-  local -a fields numbers=() jobs=() heads=() started_dirs=()
+  local -a fields numbers=() heads=() started_dirs=()
   t0="$(_review_now)"
   tmp="$(mktemp -d)"
   # shellcheck disable=SC2064
@@ -187,7 +179,6 @@ review_start() {
   R_STACK="${fields[7]}" main="${fields[8]}" sibling="${fields[9]}"
   numbers=("${fields[@]:10}")
   root="${numbers[0]}"
-  local -a forge=("$R_BACKEND" "$host/$owner/$repo" "$tmp" "$REVIEW_GH_TIMEOUT")
 
   mkdir -p "$R_STACK"
   _review_lock "$R_STACK/context" || _review_busy "$url" gathering
@@ -197,25 +188,13 @@ review_start() {
     _review_busy "$url" "running a pass"
   fi
 
-  local num
-  local -a remaining=()
-  for num in "${numbers[@]}"; do
-    [[ "$num" == "$n" ]] || remaining+=("$num")
-  done
-  if ((${#remaining[@]})); then
-    run_compiled review-pr forge -- views "${forge[@]}" "${remaining[@]}" \
-      || die "could not gather PR data for the stack"
-  fi
-
-  run_compiled review-pr forge -- details "${forge[@]}" "${numbers[@]}" &
-  jobs+=("$!")
-  run_compiled review-pr gather-git -- "$main" "$tmp" "$R_BACKEND" &
-  jobs+=("$!")
-  _review_wait_all "${jobs[@]}" || die "gather failed while reading forge or Git inputs"
+  trap 'trap - INT; kill -INT "$BASHPID"' INT
+  run_compiled review-pr forge -- "$R_BACKEND" "$host/$owner/$repo" "$tmp" "$REVIEW_GH_TIMEOUT" "$main" "$n" "${numbers[@]}"
+  trap - INT
 
   run_compiled review-pr prepare -- "$tmp" "$host" "$owner" "$repo" "$R_BACKEND" "$sibling" "$main" \
     || die "could not prepare the review notes and checks for stack #$root; check the gathered PR data and retry"
-  local i prdir head_sha
+  local i num prdir head_sha
   mapfile -t heads < <(jq -r '.prs[].head_sha' "$tmp/stack.json")
   wait "$!" || exit $?
   [[ ${#heads[@]} -eq ${#numbers[@]} ]] || die "incomplete review stack for #$root"

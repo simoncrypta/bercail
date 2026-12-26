@@ -3,7 +3,8 @@ import { Buffer } from "node:buffer";
 import { Console, Effect, FileSystem, Option } from "effect";
 import { die } from "./commands/config.ts";
 import { ExitWith, usage } from "./commands/failed.ts";
-import { forgeRunner, forgeView } from "./commands/reviewForge.ts";
+import { forgeDetails, forgeRunner, forgeView, forgeViews } from "./commands/reviewForge.ts";
+import { gatherGit } from "./commands/reviewGit.ts";
 import { makeDirectory, nodeMessage, realPath, writeText } from "./files.ts";
 import { gitOk } from "./git.ts";
 import { Env, Paths, Proc, Which } from "./platform/capabilities.ts";
@@ -127,6 +128,9 @@ const entryArgs = (args: ReadonlyArray<string>, seconds: number) =>
     };
   });
 
+const invalidNumber = (n: string) =>
+  `bercail review-pr forge: Invalid value for argument <pr>: "${n}". Expected an integer; run bercail review-pr forge --help`;
+
 export const reviewEntry = (args: ReadonlyArray<string>, seconds: number, transfer: number, dir: string) =>
   Effect.gen(function* () {
     const entry = yield* entryArgs(args, seconds);
@@ -144,9 +148,7 @@ export const reviewEntry = (args: ReadonlyArray<string>, seconds: number, transf
     // Don't leave a clone behind for a PR we can't read.
     const viewError = (message: string) => die(`PR view ${n} -R ${slug}: ${message}`);
     if (!Number.isSafeInteger(Number(n))) {
-      return yield* viewError(
-        `bercail review-pr forge: Invalid value for argument <pr>: "${n}". Expected an integer; run bercail review-pr forge --help`,
-      );
+      return yield* viewError(invalidNumber(n));
     }
     const view = forgeView(backend === "origin", slug, dir, seconds, Number(n));
     yield* Effect.catch(view, ({ message }) => viewError(message));
@@ -177,6 +179,37 @@ export const reviewEntry = (args: ReadonlyArray<string>, seconds: number, transf
     yield* (yield* FileSystem.FileSystem).stat(`${main}/.`).pipe(Effect.catch((error) => die(nodeMessage(error))));
     return { ...entry, backend, stack, main, sibling: `${main}.review-${numbers[0]}`, numbers };
   }).pipe(Effect.catchTag("FileError", (error) => die(error.message)));
+
+// Under context.lock. The entry view is already in DIR. Both readers need
+// all views, and even on failure neither may outlive the gather's scratch dir.
+export const reviewInputs = (entry: {
+  readonly backend: string;
+  readonly slug: string;
+  readonly dir: string;
+  readonly seconds: number;
+  readonly main: string;
+  readonly n: string;
+  readonly numbers: ReadonlyArray<string>;
+}) =>
+  Effect.gen(function* () {
+    const { backend, slug, dir, seconds, main, n, numbers } = entry;
+    const forge = { origin: backend === "origin", slug, dir, seconds };
+    const invalid = numbers.find((value) => !Number.isSafeInteger(Number(value)));
+    const failed = die("could not gather PR data for the stack");
+    if (invalid !== undefined) {
+      yield* Console.error(invalidNumber(invalid));
+      return yield* failed;
+    }
+    const remaining = numbers.filter((value) => value !== n).map(Number);
+    yield* forgeViews(forge, remaining).pipe(Effect.catch(() => failed));
+    const [details, git] = yield* Effect.all(
+      [Effect.isSuccess(forgeDetails(forge, numbers.map(Number))), Effect.isSuccess(gatherGit(main, dir, backend))],
+      { concurrency: "unbounded" },
+    );
+    if (!details || !git) {
+      return yield* die("gather failed while reading forge or Git inputs");
+    }
+  });
 
 export const closeArgs = (args: ReadonlyArray<string>) =>
   Effect.gen(function* () {

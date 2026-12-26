@@ -1,11 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect, Stdio } from "effect";
-import { Command } from "effect/cli";
 import { TestConsole } from "effect/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
+import { forgeDetails, forgeViews } from "../src/commands/reviewForge.ts";
 import { Failed } from "../src/commands/failed.ts";
 import { capturedStdio, nativeRan } from "./parity_harness.ts";
 
@@ -37,10 +35,10 @@ describe.skipIf(process.platform === "win32")("review-pr forge", () => {
     return readFileSync(path, "utf8");
   };
   const run = async (phase: string, backend: string, ...numbers: number[]) => {
-    const args = ["review-pr", "forge", "--", phase, backend, slug, dir, "30", ...numbers.map(String)];
+    const read = phase === "views" ? forgeViews : forgeDetails;
     const captured = capturedStdio();
     const { value, stderr } = await nativeRan(
-      Command.runWith(bercail, { version: manifest.version })(args).pipe(
+      read({ origin: backend === "origin", slug, dir, seconds: 30 }, numbers).pipe(
         Effect.provideService(Stdio.Stdio, captured.stdio),
         Effect.match({ onSuccess: () => 0, onFailure: (e) => (e instanceof Failed ? 1 : e) }),
         Effect.flatMap((status) => TestConsole.logLines.pipe(Effect.map((lines) => ({ status, lines })))),

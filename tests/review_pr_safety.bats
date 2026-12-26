@@ -43,7 +43,7 @@ gather_git() {
   mkdir "$dir"
   printf '{"via":"gh","trunk":"%s","numbers":[99]}\n' "${3:-main}" >"$dir/order.json"
   printf '{"number":99,"title":"paths","baseRefOid":"%s","headRefOid":"%s"}\n' "$base" "$2" >"$dir/pr-99.json"
-  run_compiled review-pr gather-git -- "$1" "$dir" gh
+  node "$ROOT/tests/review_source_probe.ts" gather-git "$1" "$dir" gh
 }
 
 @test "snapshots preserve special filenames and renames, and skip submodule pointers" {

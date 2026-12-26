@@ -23,11 +23,23 @@ import { openSpace, showStack } from "../reviewSpace.ts";
 import { spawnSummary, summarize } from "../reviewSummary.ts";
 import { stoppable } from "../reviewTurn.ts";
 import { localStack } from "../reviewClose.ts";
-import { closeArgs, reviewEntry } from "../reviewEntry.ts";
+import { closeArgs, reviewEntry, reviewInputs } from "../reviewEntry.ts";
 import { die } from "./config.ts";
 import { ExitWith, Failed } from "./failed.ts";
-import { reviewForge } from "./reviewForge.ts";
-import { reviewGit } from "./reviewGit.ts";
+
+const inputs = Command.make(
+  "forge",
+  {
+    backend: Argument.String("backend"),
+    slug: Argument.String("slug"),
+    dir: Argument.String("dir"),
+    seconds: Argument.Int("seconds"),
+    main: Argument.String("main"),
+    n: Argument.String("entry"),
+    numbers: Argument.String("pr").pipe(Argument.variadic()),
+  },
+  (args) => stoppable(reviewInputs(args)),
+);
 
 // A short write must not leave the desk using a partial result or snapshot.
 const write = (bytes: Buffer) =>
@@ -381,8 +393,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("select"),
     read("checkout"),
     read("open"),
-    reviewForge,
-    reviewGit,
+    inputs,
     prepare,
     eligible,
     report,

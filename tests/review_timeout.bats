@@ -44,7 +44,7 @@ review_call() {
 @test "a hung review PR read fails at its own deadline and kills gh" {
   need_compiled
   export GH_HANG=1
-  run review_call run_compiled review-pr forge -- views gh github.com/acme/repo "$BATS_TEST_TMPDIR" 1 7
+  run review_call node "$ROOT/tests/review_source_probe.ts" view github.com/acme/repo "$BATS_TEST_TMPDIR" 1 7
   [[ "$status" == 124 ]] || fail "review PR read: $status $output"
   [[ "$(cat "$REVIEW_RESULT")" == 124 ]] || fail "only the emergency timeout ended the read"
   grep -qx 'pr view 7 -R github.com/acme/repo --json .*' "$GH_LOG" || fail "the fake gh was not called"
