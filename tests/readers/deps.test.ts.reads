@@ -1,1 +1,1 @@
-lib/deps.json lib/deps.sh lib/detect.sh lib/slots.sh package.json skills/handoff/scripts/toml.sh tests/deps.test.ts tests/setup.ts tests/shell.ts tsconfig.json vite.config.ts
+lib/deps.json lib/deps.sh lib/detect.sh lib/slots.sh package.json skills/handoff/scripts/toml.sh tests/deps.test.ts tests/setup.ts tests/shell.ts tests/shell_child.ts tsconfig.json vite.config.ts

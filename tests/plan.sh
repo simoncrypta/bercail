@@ -89,10 +89,12 @@ affected() {
 # test whose recording changed. A path's readers are the rows that list it,
 # and the rows marked `*`, which copy the whole tree and read the copy.
 # Everything for a path no row lists, and what a trace cannot follow: the npm
-# packages (node_modules is not watched) and CI's own files. A helper directly
-# in tests/ that no row lists (a retrace adds no path) has the readers of the
-# files that name it, through other such helpers; everything when that finds no
-# test, or a file in no row. Not one in a folder of tests/: tests list those
+# packages (node_modules is not watched) and CI's own files. For TypeScript
+# helpers beside the tests, also follow relative imports in tests/, even
+# from nested fixtures: one retrace can list the helper before the others.
+# For any helper directly in tests/ with no row, follow the files that name it,
+# through other such helpers; everything when that finds no test, or a file in
+# no row. Not one in a folder of tests/: tests list those
 # without naming their files. A doc, AGENTS.md
 # and LICENSE count only their listed readers: the copiers' use of them is
 # not a test of them. A test file runs itself, a removed one only the tests
@@ -130,19 +132,31 @@ traced() {
       if (path in exists) { reads[path] = 1; found++; return }
       if (path in readers || is_doc(path)) {
         n = split(readers[path], r, " "); for (i = 1; i <= n; i++) { reads[r[i]] = 1; found++ }
-        return
+        if (path !~ /^tests\/[^\/]+\.ts$/ || path ~ /\.test\.ts$/) return
+        n = 0
       }
       if (path !~ /^tests\/[^\/]+$/) everything(path " is in no row of tests/readers.tsv")
       dir = name = path; sub(/[^\/]*$/, "", dir); sub(/.*\//, "", name)
       gsub(/\047/, "\047\\\047\047", name)
-      cmd = "git grep --no-color --untracked -lwF -e \047" name "\047 -- . \047:!tests/readers\047"
+      # Search by basename even for imports like ../../tests/helper.ts.
+      # Ignore TS line comments: setup.ts mentions shell.ts, which would
+      # otherwise make every Vitest file a reader of shell.ts.
+      if (path in readers)
+        cmd = "git grep --no-color --no-line-number --no-column --untracked -IwF -e \047" name "\047 -- tests/ \047:!tests/readers\047"
+      else cmd = "git grep --no-color --untracked -lwF -e \047" name "\047 -- . \047:!tests/readers\047"
       # Bats loads x.bash as x: load x, load "x" or load "$DIR/x".
       if (sub(/\.bash$/, "", name))
         cmd = cmd "; git grep --no-color --untracked -lwE \047load[[:space:]]+(.*/|[^[:alnum:][:space:]_/])?" name "\047"
-      while ((cmd | getline line) > 0) if (line != path && !is_doc(line)) named[++n] = line
+      while ((cmd | getline line) > 0) {
+        if (path in readers) {
+          if (line ~ /^[^:]+\.ts:[[:space:]]*\/\//) continue
+          sub(/:.*/, "", line)
+        }
+        if (line != path && !is_doc(line)) named[++n] = line
+      }
       close(cmd)
       for (i = 1; i <= n; i++) find_readers(named[i])
-      if (n || dir == "") return
+      if (n || dir == "" || path in readers) return
       everything(path " is in no row of tests/readers.tsv, and no file names it")
       for (line in readers) if (index(line, dir) == 1) find_readers(line)
     }

@@ -1,1 +1,1 @@
-package.json tests/setup.ts tests/shell.ts tests/shell_child.test.ts tsconfig.json vite.config.ts
+package.json tests/setup.ts tests/shell.ts tests/shell_child.test.ts tests/shell_child.ts tsconfig.json vite.config.ts

@@ -1,1 +1,1 @@
-.gitignore lib/slots.sh package.json skills/handoff/scripts/toml.sh tests/plan.sh tests/plan.test.ts tests/setup.ts tests/shell.ts tests/test_helper.bash tests/tool_path.sh tests/weights.tsv tsconfig.json vite.config.ts
+.gitignore lib/slots.sh package.json skills/handoff/scripts/toml.sh tests/plan.sh tests/plan.test.ts tests/setup.ts tests/shell.ts tests/shell_child.ts tests/test_helper.bash tests/tool_path.sh tests/weights.tsv tsconfig.json vite.config.ts

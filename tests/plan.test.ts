@@ -462,6 +462,36 @@ it("a changed test helper no row lists runs the tests that name it, through anot
   done`);
 });
 
+it("a change to shell_child.ts runs its recorded reader and an importer whose recording missed it", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  git -C "$tree" config grep.lineNumber true
+  git -C "$tree" config grep.column true
+  touch "$tree/tests/shell_child.ts" "$tree/tests/setup.ts"
+  mkdir "$tree/tests/fixtures"
+  printf 'import "../../tests/shell_child.ts";\n' >"$tree/tests/fixtures/via.ts"
+  printf 'import "./fixtures/via.ts";\n' >"$tree/tests/indirect.test.ts"
+  printf 'tests/fixtures/via.ts tests/indirect.test.ts\n' >"$tree/tests/readers/indirect.test.ts.reads"
+  printf 'import "./shell_child.ts";\n' | tee "$tree/tests/plan.test.ts" >"$tree/tests/shell_child.test.ts"
+  git -C "$tree" add -A
+  printf 'export {}\n' >"$tree/tests/shell_child.ts"
+  local extra
+  for extra in '' ' tests/shell_child.ts'; do
+    printf 'tests/shell_child.test.ts%s\n' "$extra" >"$tree/tests/readers/shell_child.test.ts.reads"
+    # A mention in setup's comments must not add all its readers on a retrace.
+    if [[ -n "$extra" ]]; then
+      printf '// tests/shell_child.ts\n' >"$tree/tests/setup.ts"
+      printf 'lib/heavy.sh tests/setup.ts\n' >"$tree/tests/readers/e.bats.reads"
+    fi
+    git -C "$tree" add tests/readers tests/setup.ts
+    git -C "$tree" commit -qm readers
+    run plan --affected HEAD
+    [[ "$status" == 0 && "$output" == $'tests/c.bats\ntests/indirect.test.ts\ntests/plan.test.ts\ntests/shell_child.test.ts\ntests/suite.bats' ]] \
+      || fail "recorded$extra: $output"
+  done`);
+});
+
 it("a test helper whose readers a search by name cannot settle runs everything", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`

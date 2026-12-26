@@ -179,6 +179,22 @@ it("a retrace lists paths known from other sidecars but leaves new paths out", a
   assert_readers $'tests/a.bats\tlib/a.sh tests/a.bats\ntests/b.bats\tlib/a.sh tests/b.bats'`);
 });
 
+it("a retrace records a new TypeScript helper beside the tests but not a nested fixture", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  mkdir -p "$readers" "$tree/tests/fixtures" "$tree/node_modules/.bin"
+  printf '%s\n' '#!/usr/bin/env bash' 'exec bash tests/run.sh "$3"' >"$tree/node_modules/.bin/vp"
+  chmod +x "$tree/node_modules/.bin/vp"
+  printf 'tests/a.test.ts\n' >"$readers/a.test.ts.reads"
+  printf 'import "./helper.ts"; import "./fixtures/input.ts";\n' >"$tree/tests/a.test.ts"
+  touch "$tree/tests/helper.ts" "$tree/tests/setup.ts" "$tree/tests/fixtures/input.ts"
+  printf '%s\n' tests/a.test.ts tests/helper.ts tests/setup.ts tests/fixtures/input.ts >"$tree/tests/a.test.ts.reads"
+  git -C "$tree" add -A
+  trace tests/a.test.ts
+  [[ "$status" -eq 0 ]] || fail "status $status: $output $stderr"
+  assert_readers $'tests/a.test.ts\ttests/a.test.ts tests/helper.ts'`);
+});
+
 it("trace.sh writes nothing when the checkout changed during the recording", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`

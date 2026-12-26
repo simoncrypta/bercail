@@ -7,9 +7,9 @@
 # sources, runs, imports and reads, through any child process. Needs
 # inotify-tools (Linux).
 #   bash tests/trace.sh            every tests/*.bats and tests/*.test.ts file
-#   bash tests/trace.sh FILE...    only those; list just previously recorded
-#                                  paths and the test file itself, so a change
-#                                  to a new source file still runs everything
+#   bash tests/trace.sh FILE...    only those; list previously recorded paths,
+#                                  the test itself and sibling TypeScript
+#                                  helpers it names, not new source files
 # Each sidecar (e.g. a.bats.reads) lists the paths on one line, space-separated,
 # or `*` when the test opened most of the tree (it copies it, then reads the
 # copy). A failing test keeps its sidecar; a deleted test loses it. Nothing
@@ -53,7 +53,7 @@ trap '[[ -z "$watcher" ]] || kill "$watcher" 2>/dev/null; chmod -R u+w "$tmp" 2>
 # The recordings themselves are neither dependencies nor part of the tree
 # size used to recognize tests that copy most of the checkout.
 git ls-files -- ':(exclude)tests/readers/*.reads' | LC_ALL=C sort >"$tmp/tracked"
-# The paths a retrace may list: those of the last full recording.
+# The paths already listed by any recording.
 if (($#)); then
   awk '$0 != "*"' "${readers[@]}" | tr ' ' '\n' | LC_ALL=C sort -u >"$tmp/known"
 else
@@ -131,7 +131,16 @@ for file in "${files[@]}"; do
   if ((n * 2 > total)); then
     printf '*\n'
   else
-    { LC_ALL=C comm -12 "$tmp/paths" "$tmp/known"; printf '%s\n' "$file"; } | LC_ALL=C sort -u | paste -sd' '
+    {
+      LC_ALL=C comm -12 "$tmp/paths" "$tmp/known"
+      printf '%s\n' "$file"
+      # plan.sh can find the other ./helper.ts importers even after just
+      # one retrace. Don't promote implicit reads like Vitest's global setup.
+      if (($#)) && [[ "$file" == *.test.ts ]]; then
+        awk -F/ 'NR == FNR { source = source $0 "\n"; next }
+          NF == 2 && $1 == "tests" && /\.ts$/ && !/\.test\.ts$/ && index(source, "./" $2)' "$file" "$tmp/paths"
+      fi
+    } | LC_ALL=C sort -u | paste -sd' '
   fi >"$tmp/${file##*/}.reads"
   printf '%s\t%s paths\n' "$file" "$n"
 done
