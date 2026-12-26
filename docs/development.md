@@ -81,6 +81,12 @@ A job started inside another, such as the tests `tests/trace.sh` runs, shares it
 
 **The files.** A slot is `slot.<n>` and a waiter is `wait.<number>.<pid>` in `bercail/test-slots/` under `XDG_STATE_HOME` (`~/.local/state`), each held with `flock` by the job's `bercail heavy` process and by none of its children. The pid in a holder's line is that process. When it ends, killed or not, the slot is free. Older checkouts queue on the same files from bash (`lib/slots.sh`), so the names and locks stay as they are while any is in use. `bercail doctor` lists who holds a slot and who waits. Without flock (macOS) nothing waits. CI runs one suite on its machine, so it sets `slots = 1` unless the runner has a bercail config of its own.
 
+**Wait times.** `bercail/heavy.jsonl` under the same state folder records one line per outer job: entry time, slot count, class, estimated test milliseconds, `wait_ms` to admission, `run_ms` through scope cleanup, exit status (or `timeout` or `error`), route (`fifo` or `unqueued` without flock) and blockers (`waiter`, `slots` or a folder lock timeout). It stores no command, label or path. After releasing the slot, the runner gives a separate process one second to classify and record the job. A killed runner, slow storage or a failed write can leave no line.
+
+The log is private (0600). A writer that finds at least 1 MiB rotates it, keeping one backup (`.1`). Without `flock`, it skips the write instead.
+
+Class does not change queue order. Only checkout lint and explicit test files with positive [weights](../tests/weights.tsv) totaling at most 20 seconds count as short. A direct `vp test` must name exact files and use the same Node executable as the runner. Unknown or ambiguous runs count as ordinary. Lint and unknown runs have no numeric estimate.
+
 [The model](#statecharts) of the queue is in `tests/statechart/heavy-queue/`.
 
 `bercail update` is the source tree's own `bin/bercail` deploying itself (`update_from_tree`): the installed copy finds the tree it was installed from, a clone or a package, and runs that tree's `bercail update`. A curl install has no such tree, so it first downloads the release as one archive and unpacks it over `~/.local/share/bercail/release` (`fetch_release_tree`). So the code that deploys a release is always that release's, and a release can add a file or a deploy step without naming it anywhere: every file in `lib/`, `bstack/` and a skill's folder is installed. `BERCAIL_LIBS` in `lib/common.sh` is the one list of the libs every command loads.

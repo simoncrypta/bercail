@@ -10,6 +10,7 @@
 import { randomUUID } from "node:crypto";
 import { cpus } from "node:os";
 import { Clock, Console, Effect, Exit, FileSystem, Option, Schema, Scope } from "effect";
+import { measure } from "./heavyTiming.ts";
 import { Env, Paths, Processes, Proc, Which } from "./platform/capabilities.ts";
 import { configValue, UserConfig } from "./platform/config.ts";
 import { holdFlock, lockFd, openLock } from "./platform/flock.ts";
@@ -226,9 +227,12 @@ const works = (program: string, args: ReadonlyArray<string>) =>
 export const heavy = (argv: readonly [string, ...Array<string>], name: string | undefined) =>
   Effect.gen(function* () {
     // What run_compiled and bin/bercail set for this process, not for the job.
-    const { BERCAIL_ROOT: _root, BERCAIL_PACKAGED: _packaged, ...env } = yield* (yield* Env).vars;
+    const { BERCAIL_ROOT: root, BERCAIL_PACKAGED: _packaged, ...env } = yield* (yield* Env).vars;
     const flock = Option.getOrUndefined(yield* (yield* Which).find("flock"));
     if (flock === undefined) {
+      if (env.BERCAIL_TEST_SLOT !== "none") {
+        yield* measure(root, argv, null);
+      }
       return yield* foreground(argv, { ...env, BERCAIL_TEST_SLOT: "none" });
     }
     if (env.BERCAIL_TEST_SLOT && (yield* inside(env.BERCAIL_TEST_SLOT, process.pid))) {
@@ -247,6 +251,7 @@ export const heavy = (argv: readonly [string, ...Array<string>], name: string | 
     if (!/^[0-9]+$/.test(wait)) {
       return yield* new HeavyError({ message: `BERCAIL_TEST_SLOT_WAIT must be whole seconds, not ${wait}` });
     }
+    const timing = yield* measure(root, argv, count, flock);
     const limit = Number(wait);
     const deadline = (yield* Clock.currentTimeMillis) + limit * 1000;
 
@@ -257,6 +262,13 @@ export const heavy = (argv: readonly [string, ...Array<string>], name: string | 
     const who = `${what} in ${process.cwd()}${env.HC_TERMINAL_ID ? `, desk ${env.HC_TERMINAL_ID}` : ""}`;
     const line = `${who}, pid ${process.pid}`;
     const mine = yield* join(q, process.pid, `${line}, waiting since ${yield* now}\n`, limit).pipe(
+      Effect.tapError((error) => {
+        if (error._tag === "FlockFailed" && error.busy) {
+          timing.blockers.add("folder");
+          timing.timeout = true;
+        }
+        return Effect.void;
+      }),
       Effect.mapError(
         (error) =>
           new HeavyError({
@@ -271,12 +283,14 @@ export const heavy = (argv: readonly [string, ...Array<string>], name: string | 
         ),
       );
       if (seen.slot !== undefined) {
+        timing.start = yield* Clock.monotonicTimeNanos;
         // The machine's cores: availableParallelism is only a job's share inside one.
         const share = Math.max(1, Math.floor((cpus().length * 100) / count));
         const words = [...(yield* scopeWords(who, share)), ...argv];
         const [program = "", ...args] = words;
         return yield* foreground([program, ...args], { ...env, BERCAIL_TEST_SLOT: seen.slot });
       }
+      timing.blockers.add(seen.behind === undefined ? "slots" : "waiter");
       if (!said) {
         yield* Console.error(
           seen.behind === undefined
@@ -285,6 +299,7 @@ export const heavy = (argv: readonly [string, ...Array<string>], name: string | 
         );
       }
       if ((yield* Clock.currentTimeMillis) >= deadline) {
+        timing.timeout = true;
         return yield* new HeavyError({
           message:
             seen.behind === undefined

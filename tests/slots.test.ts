@@ -136,6 +136,111 @@ setup
     direct(`slot_case() {${body}\n}\n(trap '! declare -F teardown >/dev/null || teardown' EXIT; slot_case)`);
 }
 
+it("records the checkout's estimate after running the test without reading config again", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  cp "$ROOT/bin/bercail" "$tree/bin/"
+  cp "$ROOT/lib/common.sh" "$tree/lib/"
+  ln -s "$ROOT/src" "$tree/src"
+  ln -s "$ROOT/node_modules/effect" "$tree/node_modules/effect"
+  touch "$MEET/release" "$tree/tests/light.bats"
+  printf 'echo "tests/light.bats\t2.5" >"%s/tests/weights.tsv"\n' "$tree" >>"$tree/node_modules/.bin/bats"
+  cat >"$MEET/gate.cjs" <<'EOF'
+const fs = require('node:fs');
+const read = fs.readFile;
+if (process.send) fs.readFile = (path, ...args) => {
+  if (String(path).endsWith('/config.toml')) fs.writeFileSync(process.env.MEET + '/reread', '');
+  return read(path, ...args);
+};
+require('node:module').syncBuiltinESMExports();
+EOF
+  RUN=light NODE_OPTIONS="--require=$MEET/gate.cjs" run timeout 10 bash "$tree/tests/run.sh" tests/light.bats
+  [[ $status == 0 && ! -e "$MEET/reread" ]] || fail "status $status or recorder read config: $output"
+  jq -se 'length == 1 and .[0].class == "short" and .[0].estimate_ms == 2500' \
+    "$XDG_STATE_HOME/bercail/heavy.jsonl" || fail "no estimate for the wrapper"`);
+});
+
+it("without flock only the outer call records an unqueued job", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  tool_path "$MEET/path" bash env node dirname readlink true
+  PATH="$MEET/path" "$tree/bin/bercail" heavy -- "$tree/bin/bercail" heavy -- true
+  jq -se 'length == 1 and .[0].route == "unqueued" and .[0].slots == null and .[0].wait_ms == 0' \
+    "$XDG_STATE_HOME/bercail/heavy.jsonl" || fail "no unqueued job"`);
+});
+
+it("a stalled timing write cannot hold the caller after the job exits", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  cat >"$MEET/gate.cjs" <<'EOF'
+const fs = require('node:fs');
+const open = fs.promises.open;
+fs.promises.open = (path, ...args) => {
+  if (!path.endsWith('/heavy.jsonl')) return open(path, ...args);
+  const gate = process.env.MEET + '/gate';
+  const pending = open(gate, 'r');
+  fs.writeFileSync(gate + '.tmp', String(process.pid));
+  fs.renameSync(gate + '.tmp', gate + '.pid');
+  return pending;
+};
+require('node:module').syncBuiltinESMExports();
+EOF
+  mkfifo "$MEET/gate"
+  NODE_OPTIONS="--require=$MEET/gate.cjs" run timeout -s KILL 10 "$tree/bin/bercail" heavy -- bash -c 'exit 7'
+  [[ -s "$MEET/gate.pid" && $status == 7 && -z "$output" ]] || fail "status $status: $output"
+  mv "$MEET/gate.pid" "$MEET/first"
+  NODE_OPTIONS="--require=$MEET/gate.cjs" "$tree/bin/bercail" heavy -- true & runner=$!
+  await "$MEET/gate.pid"
+  child=$(cat "$MEET/gate.pid")
+  flock -n "$XDG_STATE_HOME/bercail/test-slots/slot.1" true || fail "slot still held"
+  kill -KILL "$runner"
+  wait "$runner" || [[ $? == 137 ]]
+  running() { kill -0 "$child" 2>/dev/null && [[ $(ps -o stat= -p "$child") != Z* ]]; }
+  for _ in $(seq 100); do running || break; sleep 0.05; done
+  ! running || { kill -KILL "$child"; fail "recorder survived the runner"; }`);
+});
+
+it("without flock simultaneous finishers leave a full log in place", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  tool_path "$MEET/path" bash env node dirname readlink true
+  log="$XDG_STATE_HOME/bercail/heavy.jsonl"
+  mkdir -p "$(dirname "$log")"
+  (umask 077; truncate -s 1048576 "$log")
+  PATH="$MEET/path" "$tree/bin/bercail" heavy -- true & first=$!
+  PATH="$MEET/path" "$tree/bin/bercail" heavy -- true
+  wait "$first"
+  [[ ! -e "$log.1" && $(stat -c %s "$log") == 1048576 ]] || fail "rotated without a lock"`);
+});
+
+it("records just the outer job, not its words, paths or a nested heavy call", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  log="$XDG_STATE_HOME/bercail/heavy.jsonl"
+  run "$tree/bin/bercail" heavy --name tests/lint.sh -- "$tree/bin/bercail" heavy -- bash -c 'exit 7' s3cret
+  [[ $status == 7 && -z "$output" ]] || fail "status $status: $output"
+  [[ -f "$log" && $(stat -c %a "$log") == 600 ]] || fail "no private timing log"
+  jq -se 'length == 1 and (.[0] | .time != null and .slots == 1 and .class == "ordinary" and
+    .estimate_ms == null and .wait_ms >= 0 and .run_ms > 0 and .outcome == 7 and
+    .route == "fifo" and .blockers == [])' "$log" || fail "$(cat "$log")"
+  ! grep -E 's3cret|/|bash|bercail' "$log" || fail "job details in the timing log"`);
+});
+
+it("rotates a full timing log and never waits on a pipe in its place", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  log="$XDG_STATE_HOME/bercail/heavy.jsonl"
+  mkdir -p "$(dirname "$log")"
+  mkfifo "$log"
+  run timeout 10 "$tree/bin/bercail" heavy -- bash -c 'exit 6'
+  [[ $status == 6 && -z "$output" ]] || fail "status $status: $output"
+  rm "$log"
+  (umask 077; truncate -s 1048576 "$log")
+  "$tree/bin/bercail" heavy -- true
+  [[ -f "$log.1" && $(stat -c %s "$log") -lt 1024 ]] || fail "no rotation"
+  jq -se 'length == 1 and .[0].outcome == 0' "$log"`);
+});
+
 it("with one slot, a second run waits for the first, then runs, and says for whom", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
@@ -149,6 +254,8 @@ it("with one slot, a second run waits for the first, then runs, and says for who
   touch "$MEET/release"
   wait "$pid_a" || fail "a: $(cat "$MEET/a.out")"
   wait "$pid_b" || fail "b: $(cat "$MEET/b.out")"
+  jq -se 'length == 2 and any(.[]; .blockers == ["slots"] and .wait_ms >= 1000 and .run_ms > 0)' \
+    "$XDG_STATE_HOME/bercail/heavy.jsonl" || fail "no wait behind a holder"
   [[ ! -e "$MEET/overlap" ]] || fail "the two runs overlapped"
   [[ -e "$MEET/started.b" ]] || fail "b never ran: $(cat "$MEET/b.out")"
   grep -qF "tests/run.sh: waiting for a heavy-work slot; all 1 ([tests] slots) are taken by:" "$MEET/b.out" || fail "$(cat "$MEET/b.out")"
@@ -171,6 +278,8 @@ it("waiting runs get the slot in the order they came, and one behind another nam
   wait "$pid_a" || fail "a: $(cat "$MEET/a.out")"
   wait "$pid_b" || fail "b: $(cat "$MEET/b.out")"
   wait "$pid_c" || fail "c: $(cat "$MEET/c.out")"
+  jq -se 'length == 3 and any(.[]; .blockers | index("waiter"))' \
+    "$XDG_STATE_HOME/bercail/heavy.jsonl" || fail "no wait behind a ticket"
   [[ "$(cat "$MEET/order")" == $'a\nb\nc' ]] || fail "runs in order: $(cat "$MEET/order")"
   grep -qE "pid $pid_b, waiting since [0-9:]{8}" "$MEET/c.out" || fail "waiter not named: $(cat "$MEET/c.out")"`);
 });
@@ -520,6 +629,8 @@ it("a run gives up after its bounded wait and says so", async (ctx) => {
   touch "$MEET/release"
   wait "$pid_a"
   [[ "$status" -eq 75 ]] || fail "status $status: $output"
+  jq -se 'length == 2 and any(.[]; .outcome == "timeout" and .run_ms == 0 and .wait_ms >= 1000)' \
+    "$XDG_STATE_HOME/bercail/heavy.jsonl" || fail "no wait timeout"
   [[ ! -e "$MEET/started.b" ]] || fail "b ran without a slot"
   [[ "$output" == *"bercail heavy: gave up after 1s waiting for a heavy-work slot"*"raise [tests] slots"* ]] || fail "$output"
   ! compgen -G "$XDG_STATE_HOME/bercail/test-slots/wait.*" >/dev/null || fail "b left its wait file"

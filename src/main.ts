@@ -4,13 +4,23 @@
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { Effect, Layer, Stdio } from "effect";
 import { InterruptOnChildSigint } from "./git.ts";
+import { recordTiming } from "./heavyTiming.ts";
+import type { Observation } from "./platform/heavyRecorder.ts";
 import { platformLayer } from "./platform/layer.ts";
 import { detect } from "./platform/Platform.ts";
 import { runCli } from "./usage.ts";
 
-Stdio.Stdio.use(({ args }) => Effect.flatMap(args, runCli)).pipe(
-  // A git that SIGINT killed interrupts bercail, as it would a shell script.
-  Effect.provideService(InterruptOnChildSigint, true),
-  Effect.provide(Layer.unwrap(Effect.map(detect(), platformLayer)).pipe(Layer.provideMerge(NodeServices.layer))),
-  NodeRuntime.runMain,
-);
+if (process.send && process.argv.length === 3 && process.argv[2] === "--heavy-recorder") {
+  process.once("disconnect", () => process.kill(process.pid, "SIGKILL"));
+  process.once("message", (request: Observation) => {
+    process.channel?.unref();
+    recordTiming(request).pipe(Effect.provide(NodeServices.layer), NodeRuntime.runMain);
+  });
+} else {
+  Stdio.Stdio.use(({ args }) => Effect.flatMap(args, runCli)).pipe(
+    // A git that SIGINT killed interrupts bercail, as it would a shell script.
+    Effect.provideService(InterruptOnChildSigint, true),
+    Effect.provide(Layer.unwrap(Effect.map(detect(), platformLayer)).pipe(Layer.provideMerge(NodeServices.layer))),
+    NodeRuntime.runMain,
+  );
+}
