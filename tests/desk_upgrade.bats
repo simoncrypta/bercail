@@ -140,6 +140,9 @@ assert_this_tree() {
   cmp -s "$ROOT/bin/bercail" "$home/.local/bin/bercail" || fail "$tag: bin/bercail is not this tree's"
   [[ -x "$home/.local/bin/bercail" ]] || fail "$tag: bin/bercail is not executable"
   [[ -f "$home/.local/share/bercail/lib/desk.sh" ]] || fail "$tag: lib/desk.sh missing"
+  [[ ! -e "$home/.local/share/bercail/lib/describe.sh" ]] || fail "$tag: installed the retired describe.sh"
+  run in_home "$home" bash "$home/.local/bin/bercail" describe unknown --bad
+  [[ "$status" == 2 && "$output" == 'bercail describe: unknown option: --bad' ]] || fail "$tag: $status: $output"
   [[ -f "$home/.local/share/bercail/pi-extensions/bercail-desk.ts" ]] \
     || fail "$tag: the Pi desk extension is missing"
   for skill in "${new_skills[@]}"; do
@@ -166,7 +169,7 @@ reload_config() {
   # shellcheck disable=SC2016
   ROOT="$ROOT" bash -c '
     source "$ROOT/lib/common.sh"
-    deploy_install_file() { :; }
+    deploy_install_file() { echo "fetch: $1"; }
     deploy_configs() { source "$ROOT/lib/config.sh"; echo "went on with the old code"; }
     '"$1"'
     deploy_configs' 2>&1
@@ -416,6 +419,7 @@ EOF
   local out
   out="$(reload_config :)"
   grep -qx 'started: update restarted=1 ref=' <<<"$out" || fail "$out"
+  if grep -qxF 'fetch: lib/describe.sh' <<<"$out"; then fail "fetched retired describe.sh: $out"; fi
   if grep -q 'went on' <<<"$out"; then fail "the old code went on: $out"; fi
 }
 

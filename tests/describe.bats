@@ -63,6 +63,33 @@ plain_body() {
   [[ "$status" == 2 && "$output" == 'bercail describe: --out goes with title, body or commit' && "$(<message)" == keep ]] || fail "$status: $output"
 }
 
+unknown_refusal() {
+  local code="$1" message="$2"
+  shift 2
+  run --separate-stderr describe unknown "$@"
+  [[ "$status" == "$code" && -z "$output" && "$stderr" == "bercail describe: $message" ]] \
+    || fail "$*: $status stdout=$output stderr=$stderr"
+}
+
+@test "without a bundle, describe diagnoses options, then the checkout, then the unknown verb" {
+  bats_require_minimum_version 1.5.0
+  export BERCAIL_LIB="$BATS_TEST_TMPDIR/lib"
+  cp -RL "$ROOT/lib" "$BERCAIL_LIB"
+  printf 'exit 99\n' >"$BERCAIL_LIB/describe.sh"
+  run --separate-stderr describe check
+  [[ "$status" == 1 && -z "$output" && "$stderr" == 'error: bercail describe needs the compiled bercail,'* ]] || fail "$status: $output $stderr"
+
+  printf 'keep\n' >message
+  unknown_refusal 2 'unknown option: --bad' nowhere --out message --bad
+  unknown_refusal 2 "--reviewed-by takes the reviewer's name" nowhere --reviewed-by $'a\nb'
+  unknown_refusal 2 '--checkpoints takes the base ref, as in --checkpoints origin/main' nowhere --checkpoints
+  unknown_refusal 2 '--out takes the file to write the text to' nowhere --out
+  unknown_refusal 2 '--out goes with title, body or commit' nowhere --out message
+  [[ "$(<message)" == keep ]] || fail 'changed --out file'
+  unknown_refusal 1 'nowhere is not a git checkout' nowhere --json --reviewed-by Simon --checkpoints main
+  unknown_refusal 2 'usage: bercail describe template|stamp|check [--json] [dir] | title|body|commit [--reviewed-by NAME] [--checkpoints BASE] [--out FILE] [dir]' nowhere .
+}
+
 # A change with evidence and a stamped plain description.
 described() {
   change

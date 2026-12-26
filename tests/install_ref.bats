@@ -188,11 +188,11 @@ archive_commit() {
 
 @test "bercail update on a curl install unpacks the latest release over the last one" {
   mkdir -p "$RELEASE/lib"
-  : >"$RELEASE/lib/gone-in-this-release.sh"
+  : >"$RELEASE/lib/describe.sh"
   LATEST_TAG=v9.9.0 remote_update || fail "update: $(cat "$OUT")"
   expect_tree_from "$ASSET/v9.9.0/bercail.tar.gz" "update"
   [[ "$(grep -c 'releases/latest' "$LOG")" == 1 ]] || fail "update should look the release up once: $(cat "$LOG")"
-  [[ ! -e "$RELEASE/lib/gone-in-this-release.sh" ]] || fail "a file the release dropped stays in the tree"
+  [[ ! -e "$RELEASE/lib/describe.sh" ]] || fail "the update kept the retired describe.sh"
   LATEST_TAG=v9.9.0 BERCAIL_REF=master remote_update || fail "update BERCAIL_REF: $(cat "$OUT")"
   expect_tree_from "$ARCHIVE/master.tar.gz" "update BERCAIL_REF=master"
 }

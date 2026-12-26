@@ -253,6 +253,36 @@ asks_help() {
   return 1
 }
 
+# Even without a compiled bercail, option errors come before the checkout and
+# the checkout before the unknown verb.
+unknown_describe_verb() {
+  local dir="." out=""
+  while (($#)); do
+    case "$1" in
+      --json) ;;
+      --reviewed-by)
+        [[ -n "${2:-}" && "$2" != *$'\n'* ]] || usage "bercail describe: --reviewed-by takes the reviewer's name"
+        shift ;;
+      --checkpoints)
+        [[ -n "${2:-}" ]] || usage "bercail describe: --checkpoints takes the base ref, as in --checkpoints origin/main"
+        shift ;;
+      --out)
+        out="${2:-}"
+        [[ -n "$out" ]] || usage "bercail describe: --out takes the file to write the text to"
+        shift ;;
+      -*) usage "bercail describe: unknown option: $1" ;;
+      *) dir="${1:-.}" ;;
+    esac
+    shift
+  done
+  [[ -z "$out" ]] || usage "bercail describe: --out goes with title, body or commit"
+  if ! git -C "$dir" rev-parse --show-toplevel >/dev/null 2>&1; then
+    printf 'bercail describe: %s is not a git checkout\n' "$dir" >&2
+    return 1
+  fi
+  usage "bercail describe: usage: bercail describe template|stamp|check [--json] [dir] | title|body|commit [--reviewed-by NAME] [--checkpoints BASE] [--out FILE] [dir]"
+}
+
 # Usage errors with no lib loaded (docs/cli.md#exit-codes).
 unknown_option() {
   printf 'error: unknown option: %s\n' "$1" >&2
@@ -371,14 +401,11 @@ main() {
       cmd_sandbox "$@"
       ;;
     describe)
-      # Check is the default. Bash's cmd_describe says the usage for any other word.
       case "${1:-check}" in
         check | stamp | template | title | body | commit) compiled describe "${1:-check}" "${@:2}" ;;
         *)
           load_libs
-          # shellcheck source=/dev/null
-          source "$(find_lib_dir)/describe.sh"
-          cmd_describe "$@"
+          unknown_describe_verb "${@:2}"
           ;;
       esac
       ;;

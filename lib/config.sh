@@ -16,7 +16,7 @@ restart_update() {
   # A lib/ that is a link names a folder no deploy changes, and it has them all.
   lib="$(dirname "${BASH_SOURCE[0]}")"
   if [[ ! -L "$lib" ]]; then
-    for rel in skills/handoff/scripts/toml.sh skills/handoff/scripts/pi-log.sh lib/shep-context.sh lib/describe.sh lib/desk-secret.sh lib/deps.json; do
+    for rel in skills/handoff/scripts/toml.sh skills/handoff/scripts/pi-log.sh lib/shep-context.sh lib/desk-secret.sh lib/deps.json; do
       deploy_install_file "$rel" "$lib/${rel##*/}" || warn "could not fetch $rel; run bercail update again"
     done
   fi
