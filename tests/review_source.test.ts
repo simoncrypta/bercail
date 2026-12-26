@@ -52,17 +52,86 @@ const setup = (ctx: TestContext) => {
     sh(`git init -q -b main "${path}"; git -C "${path}" remote add origin "${url}"
       git -C "${path}" -c user.name=t -c user.email=t@e commit -q --allow-empty -m base; cd "${path}"; pwd -P`);
   const review = (cwd: string, ...args: Array<string>) => {
-    const script = `source "$ROOT/lib/common.sh"
-      rc=0; out="$(run_compiled review-pr "$@" 2>"$CALLS.err")" || rc=$?; printf '%s' "$out"; exit "$rc"`;
+    const script = `rc=0; out="$(node "$ROOT/tests/review_source_probe.ts" "$@" 2>"$CALLS.err")" || rc=$?
+      printf '%s' "$out"; exit "$rc"`;
     const { status, output } = run(["bash", "-c", script, "review", ...args], { cwd });
     return { status, output, error: readFileSync(`${env.CALLS}.err`, "utf8") };
   };
-  const find = (cwd = dir, host = "github.com") => review(cwd, "find-source", "--", host, "acme", "widgets");
+  const find = (cwd = dir, host = "github.com") => review(cwd, "find-source", host, "acme", "widgets");
   const clone = (backend = "gh", host = "github.com", seconds = "60") =>
-    review(dir, "clone-source", "--", host, "acme", "widgets", backend, seconds);
-  return { dir, home, env, stub, calls, sh, repo, find, clone };
+    review(dir, "clone-source", host, "acme", "widgets", backend, seconds);
+  env.REVIEWS = join(env.XDG_STATE_HOME!, "bercail/reviews/github.com/acme/widgets");
+  const script = 'source "$ROOT/lib/common.sh"; run_compiled review-pr entry -- 10 30 "$TMPDIR" "$1" --no-run';
+  const entry = (url: string) => run(["bash", "-c", script, "entry", url]);
+  return { dir, home, env, stub, calls, sh, repo, find, clone, entry };
 };
 const found = (output: string) => ({ status: 0, output, error: "" });
+
+const url = "https://github.com/acme/widgets/pull/007";
+const view = (n: number) =>
+  `echo '{"number":${n},"title":"test","headRefOid":"${"a".repeat(40)}","baseRefName":"main","headRefName":"topic"}'`;
+
+it("entry views the number before cloning, locks discovery only and announces the stack before gather", (ctx) => {
+  const { home, env, entry, calls, stub, sh } = setup(ctx);
+  const main = join(home, "Work/widgets");
+  stub(
+    "gh",
+    `echo "$1 $2 $3" >>"$CALLS"
+    case "$1 $2" in
+      'pr view') [ ! -L "$REVIEWS/gh.lock" ] && ${view(7)} ;;
+      'repo clone') git init -q "$4" && git -C "$4" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main ;;
+      'api --hostname'|'pr list') [ -L "$REVIEWS/gh.lock" ] && echo '[]' ;;
+      *) exit 9 ;;
+    esac`,
+  );
+  const stack = `${env.REVIEWS}/stack-7`;
+  const fields = [url, "gh", "github.com", "acme", "widgets", "7", "0", stack, main, `${main}.review-7`, "7"];
+  expect(entry(url)).toEqual({ status: 0, output: `bercail review-pr: the stack is ${stack}\n${fields.join("\0")}\0` });
+  expect(calls()).toBe("pr view 7\nrepo clone github.com/acme/widgets\napi --hostname github.com\npr list --base\n");
+  const order = JSON.parse(readFileSync(join(env.TMPDIR!, "order.json"), "utf8"));
+  expect(order).toEqual({ via: "github", trunk: "main", numbers: [7] });
+  expect(sh('ls -A "$REVIEWS"')).toBe("");
+  expect(readFileSync(join(main, ".git/bercail-review-repo"), "utf8")).toBe("github.com/acme/widgets\n");
+});
+
+it("entry refuses busy discovery without taking the other owner's lock", (ctx) => {
+  const { repo, entry, sh, stub } = setup(ctx);
+  repo("home/Work/widgets", "https://github.com/acme/widgets");
+  sh(`mkdir -p "$REVIEWS"; ln -s ${process.pid} "$REVIEWS/gh.lock"`);
+  stub("gh", view(7));
+  expect(entry(url)).toEqual({ status: 1, output: "error: gh stack discovery is busy; try again when it ends\n" });
+  expect(sh('readlink "$REVIEWS/gh.lock"')).toBe(String(process.pid));
+});
+
+it.for([
+  ["hangup", 'kill -HUP "$PPID"; exec sleep 1'],
+  ["replacement", 'mv "$SRC" "$SRC.old"; : >"$SRC"'],
+  ["denied", 'chmod 600 "$SRC"'],
+])("entry releases the lock without starting gather on %s", ([stop, interrupt], ctx) => {
+  if (stop === "denied" && process.getuid?.() === 0) ctx.skip("root can enter a mode 600 directory");
+  const { env, repo, entry, stub, sh } = setup(ctx);
+  env.SRC = repo("home/Work/widgets", "https://github.com/acme/widgets");
+  const gh = `case "$1 $2" in
+    'pr view') ${view(7)} ;;
+    'repo view') echo '{"defaultBranchRef":{"name":"main"}}' ;;
+    'api --hostname') ${interrupt}; echo '[]' ;;
+    'pr list') echo '[]' ;;
+  esac`;
+  stub("gh", gh);
+  const { status, output } = entry(url);
+  if (stop === "denied") sh('chmod 700 "$SRC"');
+  expect(sh('ls -A "$REVIEWS"')).toBe("");
+  expect(status).toBe(stop === "hangup" ? 129 : 1);
+  if (status === 1) expect(output).toMatch(/the stack is .*stack-7\nerror: .*(not a directory|permission denied)/i);
+});
+
+it("entry rejects a mismatched view before making a checkout", (ctx) => {
+  const { entry, stub, calls } = setup(ctx);
+  stub("gh", `echo "$1 $2" >>"$CALLS"; ${view(8)}`);
+  const output = "error: PR view 7 -R github.com/acme/widgets: invalid PR data for #7\n";
+  expect(entry(url)).toEqual({ status: 1, output });
+  expect(calls()).toBe("pr view\n");
+});
 
 it("find-source is the main checkout of the caller's repo, from a worktree of it or a folder below", (ctx) => {
   const { dir, sh, repo, find } = setup(ctx);

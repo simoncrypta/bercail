@@ -11,8 +11,7 @@ setup() {
   mkdir -p "$FIX" "$LOG" "$BATS_TEST_TMPDIR/bin"
   # shellcheck source=/dev/null
   source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/review.sh"
+  _review_discover() { node "$ROOT/tests/review_source_probe.ts" discover "$@"; }
 
   # Two truly dependent branches, published only as heads (not GitHub pull refs).
   local seed="$BATS_TEST_TMPDIR/seed" n head parent sha base
@@ -184,7 +183,7 @@ origin_config() {
 
 @test "Origin remotes match environment hosts exactly, not lookalikes" {
   need_compiled
-  find_source() { (cd "$WORK" && run_compiled review-pr find-source -- origin.cursor.com acme widgets); }
+  find_source() { (cd "$WORK" && node "$ROOT/tests/review_source_probe.ts" find-source origin.cursor.com acme widgets); }
   git -C "$WORK" remote set-url origin https://origin-staging.cursor.com/git/acme/widgets.git
   [[ "$(find_source)" == "$WORK" ]] || fail 'Origin environment remote rejected'
   git -C "$WORK" remote set-url origin https://origin.cursor.com.evil/acme/widgets.git

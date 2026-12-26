@@ -14,7 +14,7 @@ import { intentMarkdown } from "../reviewIntent.ts";
 import { moveWorktree, placeWorktree } from "../reviewMove.ts";
 import { openReview } from "../reviewOpen.ts";
 import type { StackOrder } from "../reviewStack.ts";
-import { discoverStack, ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
+import { ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, runName, savedStack, Stack, stackMarkdown, StateStack } from "../reviewState.ts";
 import { ReviewerError } from "../reviewDesk.ts";
 import { eligiblePasses, rereview, runPass, runWaiting } from "../reviewRun.ts";
@@ -24,7 +24,6 @@ import { spawnSummary, summarize } from "../reviewSummary.ts";
 import { stoppable } from "../reviewTurn.ts";
 import { localStack } from "../reviewClose.ts";
 import { closeArgs, reviewEntry } from "../reviewEntry.ts";
-import { cloneSource, findSource } from "../reviewSource.ts";
 import { die } from "./config.ts";
 import { ExitWith, Failed } from "./failed.ts";
 import { reviewForge } from "./reviewForge.ts";
@@ -278,47 +277,20 @@ const graphite = Command.make(
   ({ source, branch, sync }) => Effect.flatMap(graphiteStack(source, branch, sync), printOrder),
 );
 
-// The gather's stack discovery (lib/review.sh): {via, trunk, numbers} on stdout.
-const discover = Command.make(
-  "discover",
-  {
-    slug: Argument.String("slug"),
-    entry: Argument.String("entry"),
-    source: Argument.String("source"),
-    sync: Argument.String("sync"),
-    backend: Argument.String("backend"),
-    seconds: Argument.Int("seconds"),
-    transfer: Argument.Int("transfer-seconds"),
-  },
-  (a) =>
-    Effect.flatMap(discoverStack(a.slug, a.entry, a.source, a.sync, a.backend, a.seconds, a.transfer), (order) =>
-      Console.log(order),
-    ),
-);
-
-// The source checkout's path (lib/review.sh), or an empty line.
-const named = { host: Argument.String("host"), owner: Argument.String("owner"), repo: Argument.String("repo") };
-const find = Command.make("find-source", named, ({ host, owner, repo }) =>
-  Effect.flatMap(findSource(host, owner, repo), (main) => Console.log(main)),
-);
-
-const clone = Command.make(
-  "clone-source",
-  { ...named, backend: Argument.String("backend"), seconds: Argument.Int("seconds") },
-  ({ host, owner, repo, backend, seconds }) =>
-    Effect.flatMap(cloneSource(host, owner, repo, backend, seconds), (main) => Console.log(main)),
-);
-
 const words = Argument.String("word").pipe(Argument.variadic());
 const close = Command.make("close", { words }, (a) => stoppable(closeArgs(a.words)));
 
 // One NUL record for the rest of the gather in lib/review.sh.
-const entry = Command.make("entry", { seconds: Argument.Int("seconds"), words }, ({ seconds, words }) =>
-  Effect.gen(function* () {
-    const { url, backend, host, owner, repo, n, run } = yield* reviewEntry(words, seconds);
-    const fields = [url, backend, host, owner, repo, n, run ? "1" : "0"];
-    yield* write(Buffer.from(`${fields.join("\0")}\0`)).pipe(Effect.mapError(() => new Failed()));
-  }),
+const entry = Command.make(
+  "entry",
+  { seconds: Argument.Int("seconds"), transfer: Argument.Int("transfer-seconds"), dir: Argument.String("dir"), words },
+  ({ seconds, transfer, dir, words }) =>
+    Effect.gen(function* () {
+      const start = yield* reviewEntry(words, seconds, transfer, dir);
+      const { url, backend, host, owner, repo, n, run, stack, main, sibling, numbers } = start;
+      const fields = [url, backend, host, owner, repo, n, run ? "1" : "0", stack, main, sibling, ...numbers];
+      yield* write(Buffer.from(`${fields.join("\0")}\0`)).pipe(Effect.mapError(() => new Failed()));
+    }),
 );
 
 const orSay = <A, E, R>(effect: Effect.Effect<A, E | ReviewerError, R>) =>
@@ -418,10 +390,7 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     walk,
     ghStackView,
     graphite,
-    discover,
     place,
-    find,
-    clone,
     entry,
     close,
     session,

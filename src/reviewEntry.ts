@@ -1,14 +1,19 @@
 // review-pr's starting PR, from a URL or an open branch. Close takes the same URLs.
 import { Buffer } from "node:buffer";
-import { Console, Effect, Option } from "effect";
+import { Console, Effect, FileSystem, Option } from "effect";
 import { die } from "./commands/config.ts";
 import { ExitWith, usage } from "./commands/failed.ts";
-import { forgeRunner } from "./commands/reviewForge.ts";
+import { forgeRunner, forgeView } from "./commands/reviewForge.ts";
+import { makeDirectory, nodeMessage, realPath, writeText } from "./files.ts";
 import { gitOk } from "./git.ts";
-import { Env, Proc, Which } from "./platform/capabilities.ts";
+import { Env, Paths, Proc, Which } from "./platform/capabilities.ts";
 import { variable } from "./platform/env.ts";
 import { gitBackend } from "./repo.ts";
 import { closeReview } from "./reviewClose.ts";
+import { withReviewLock } from "./reviewLock.ts";
+import { cloneSource, findSource } from "./reviewSource.ts";
+import { discoverStack } from "./reviewStack.ts";
+import { stoppable } from "./reviewTurn.ts";
 
 const isUrl = /^https?:\/\//;
 
@@ -82,7 +87,7 @@ const branchPr = (branch: string, seconds: number) =>
     return { backend, url: yield* jq(".[0].url") };
   });
 
-export const reviewEntry = (args: ReadonlyArray<string>, seconds: number) =>
+const entryArgs = (args: ReadonlyArray<string>, seconds: number) =>
   Effect.gen(function* () {
     const invalid = usage("error: usage: bercail review-pr <PR url or branch> [--no-run]");
     let url = "";
@@ -121,6 +126,57 @@ export const reviewEntry = (args: ReadonlyArray<string>, seconds: number) =>
       run,
     };
   });
+
+export const reviewEntry = (args: ReadonlyArray<string>, seconds: number, transfer: number, dir: string) =>
+  Effect.gen(function* () {
+    const entry = yield* entryArgs(args, seconds);
+    const { host, owner, repo, n } = entry;
+    const slug = `${host}/${owner}/${repo}`;
+    const found = yield* findSource(host, owner, repo);
+    const backend = found && entry.backend !== "origin" ? yield* gitBackend(found) : entry.backend;
+    if (backend === 130) {
+      return yield* new ExitWith({ code: 130 });
+    }
+    const bin = backend === "origin" ? "origin" : "gh";
+    if (Option.isNone(yield* (yield* Which).find(bin))) {
+      return yield* die(`review-pr needs ${bin} on PATH`);
+    }
+    // Don't leave a clone behind for a PR we can't read.
+    const viewError = (message: string) => die(`PR view ${n} -R ${slug}: ${message}`);
+    if (!Number.isSafeInteger(Number(n))) {
+      return yield* viewError(
+        `bercail review-pr forge: Invalid value for argument <pr>: "${n}". Expected an integer; run bercail review-pr forge --help`,
+      );
+    }
+    const view = forgeView(backend === "origin", slug, dir, seconds, Number(n));
+    yield* Effect.catch(view, ({ message }) => viewError(message));
+    const clone = cloneSource(host, owner, repo, backend, transfer);
+    const source = found || (yield* Effect.catch(clone, () => die(`no checkout for ${slug}`)));
+    const paths = yield* Paths;
+    const folder = `${paths.bstackState ?? paths.state}/reviews/${slug}`;
+    const lock = backend !== "origin" && source !== "";
+    const file = `${dir}/pr-${n}.json`;
+    const discover = discoverStack(slug, file, source, `${folder}/gt-sync`, backend, seconds, transfer).pipe(
+      Effect.catch(() => die(`could not discover the ${lock ? `${backend} ` : ""}stack for PR #${n}`)),
+    );
+    if (lock) {
+      yield* makeDirectory(folder, { recursive: true });
+    }
+    const busy = `${backend} stack discovery is busy; try again when it ends`;
+    const locked = withReviewLock(`${folder}/${backend}`, 0, busy, discover);
+    const { numbers, json } = yield* lock ? stoppable(locked) : discover;
+    yield* writeText(`${dir}/order.json`, `${json}\n`, { mode: 0o600, flag: "wx" });
+    if (!numbers.includes(n)) {
+      return yield* die(`stack discovery did not include PR #${n}`);
+    }
+    const stack = `${folder}/stack-${numbers[0]}`;
+    // Even a gather that stops before it takes context.lock says where.
+    yield* Console.error(`bercail review-pr: the stack is ${stack}`);
+    const main = yield* realPath(source);
+    // Like cd, looking up . inside the checkout requires search permission.
+    yield* (yield* FileSystem.FileSystem).stat(`${main}/.`).pipe(Effect.catch((error) => die(nodeMessage(error))));
+    return { ...entry, backend, stack, main, sibling: `${main}.review-${numbers[0]}`, numbers };
+  }).pipe(Effect.catchTag("FileError", (error) => die(error.message)));
 
 export const closeArgs = (args: ReadonlyArray<string>) =>
   Effect.gen(function* () {

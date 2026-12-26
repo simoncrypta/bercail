@@ -32,8 +32,7 @@ SH
 review_call() {
   timeout 8 bash -c '
     source "$1/lib/common.sh"
-    source "$1/lib/review.sh"
-    REVIEW_GH_TIMEOUT=1 REVIEW_GH_TRANSFER_TIMEOUT=1
+    source "$1/lib/git-backend.sh"
     shift
     rc=0
     "$@" || rc=$?
@@ -62,10 +61,10 @@ review_call() {
     want=1
     if [[ "$call" == discover ]]; then
       # The walk gives up on the stack (1) when its pr list times out.
-      run review_call _review_discover github.com/acme/repo "$entry" "" "" gh
+      run review_call node "$ROOT/tests/review_source_probe.ts" discover github.com/acme/repo "$entry" "" "" gh 1 1
       grep -q '^pr list --head feature ' "$GH_LOG" || fail "the walk's pr list was not the hung read"
     else
-      run review_call run_compiled review-pr clone-source -- github.com acme repo gh 1
+      run review_call node "$ROOT/tests/review_source_probe.ts" clone-source github.com acme repo gh 1
       grep -qF "repo clone github.com/acme/repo $HOME/Work/repo -- --quiet" "$GH_LOG" || fail "the clone was not the hung call"
     fi
     [[ "$status" == "$want" ]] || fail "$call: $status $output"
@@ -79,7 +78,7 @@ review_call() {
   git init -q "$BATS_TEST_TMPDIR/repo"
   cd "$BATS_TEST_TMPDIR/repo"
   export GH_HANG=1
-  run review_call run_compiled review-pr entry -- 1 --no-run topic
+  run review_call run_compiled review-pr entry -- 1 1 "$BATS_TEST_TMPDIR" --no-run topic
   [[ "$status" == 1 && "$output" == 'error: gh pr list --head topic failed' ]] || fail "$status $output"
   grep -qx 'pr list --head topic --state open --limit 20 --json number,url' "$GH_LOG" || fail "wrong lookup"
   [[ "$(cat "$REVIEW_RESULT")" == 1 ]] || fail "only the emergency timeout ended the read"

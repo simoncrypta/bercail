@@ -13,7 +13,7 @@
 // up from. A fork, or two open PRs on one head, reviews the PR alone (its own
 // run dir), never a partial root stack; a cycle or a truncated list is an error.
 //
-// No local checkout: review.sh clones to ~/Work/<repo>, which has no Graphite
+// No local checkout: reviewEntry clones to ~/Work/<repo>, which has no Graphite
 // config, so that path takes the GitHub walk.
 import { closeSync, openSync } from "node:fs";
 import { dirname } from "node:path";
@@ -660,8 +660,10 @@ export const graphiteStack = (source: string, branch: string, sync: string) =>
 const jqText = (value: Schema.Json | undefined) =>
   isJsonObject(value) && literals.has(value) ? (literals.get(value) ?? "") : text(value);
 const jqError = (what: string) => Console.error(`jq: error: ${what}`);
-const orderJson = (via: string, trunk: string, numbers: ReadonlyArray<string>) =>
-  `{"via":${JSON.stringify(via)},"trunk":${JSON.stringify(trunk)},"numbers":[${numbers.join(",")}]}`;
+const stackOrder = (via: string, trunk: string, numbers: ReadonlyArray<string>) => ({
+  numbers,
+  json: `{"via":${JSON.stringify(via)},"trunk":${JSON.stringify(trunk)},"numbers":[${numbers.join(",")}]}`,
+});
 
 // A field of the JSON gh or origin printed, as jq -r read it: "" for no input,
 // undefined (after jq's error) for text that is not JSON or a field it cannot reach.
@@ -794,7 +796,7 @@ export const discoverStack = (
     if (order.code === 2) {
       // A fork is not fatal: review the named PR alone, in its own run dir.
       yield* Console.error(`branched stack; reviewing PR #${n} alone`);
-      return orderJson(backend === "origin" ? "origin" : "github", jqText(entry?.baseRefName), [n]);
+      return stackOrder(backend === "origin" ? "origin" : "github", jqText(entry?.baseRefName), [n]);
     }
     if (order.code !== 0) {
       return yield* fail(order.code);
@@ -822,5 +824,5 @@ export const discoverStack = (
       yield* Console.error(`native stack omitted requested PR #${n}`);
       return yield* fail(1);
     }
-    return orderJson(via, trunk, numbers);
+    return stackOrder(via, trunk, numbers);
   });

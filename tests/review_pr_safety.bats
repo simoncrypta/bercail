@@ -58,7 +58,7 @@ gather_git() {
 
 @test "a legacy private bare review clone is not taken for the main checkout" {
   need_compiled
-  find_source() { (cd "$1" && run_compiled review-pr find-source -- github.com acme repo); }
+  find_source() { (cd "$1" && node "$ROOT/tests/review_source_probe.ts" find-source github.com acme repo); }
   git -C "$main" remote add origin https://github.com/acme/repo
   git clone -q --bare "$main" "$BATS_TEST_TMPDIR/legacy.git"
   git --git-dir="$BATS_TEST_TMPDIR/legacy.git" worktree add -q --detach "$BATS_TEST_TMPDIR/legacy-review" "$base"

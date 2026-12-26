@@ -23,24 +23,11 @@
 # a snapshot of the changed text files at that sha, and cannot see the worktree.
 # Agents never post to GitHub.
 
-# Source tree: symlink to the skill script. Installed CLI: a standalone copy.
-# shellcheck source=lib/git-backend.sh
-source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
 # shellcheck source=lib/review-desk.sh
 source "$(dirname "${BASH_SOURCE[0]}")/review-desk.sh"
 
 REVIEW_GH_TIMEOUT=60
 REVIEW_GH_TRANSFER_TIMEOUT=300
-
-# SLUG ENTRY SOURCE SYNC BACKEND: the PR's stack, root first, as {via, trunk,
-# numbers} (src/reviewStack.ts). SOURCE may be empty: the GitHub walk only.
-_review_discover() {
-  run_compiled review-pr discover -- "$@" "$REVIEW_GH_TIMEOUT" "$REVIEW_GH_TRANSFER_TIMEOUT"
-}
-
-_review_root() {
-  printf '%s/bercail/reviews' "${XDG_STATE_HOME:-$HOME/.local/state}"
-}
 
 # This bercail, for the commands the Stack tab runs.
 _review_self() {
@@ -181,8 +168,8 @@ _review_eligible() {
 }
 
 review_start() {
-  local url run arg host owner repo n slug t0 tmp order
-  local source="" root sha main sibling space="" gather dir desk_ready=0
+  local url run host owner repo n t0 tmp
+  local root sha main sibling space="" gather dir desk_ready=0
   local -a fields numbers=() jobs=() heads=() started_dirs=()
   t0="$(_review_now)"
   tmp="$(mktemp -d)"
@@ -191,56 +178,16 @@ review_start() {
 
   # Only a real Ctrl-C should stop the calling script. A backend can also exit 130.
   trap 'trap - INT; kill -INT "$BASHPID"' INT
-  run_compiled review-pr entry -- "$REVIEW_GH_TIMEOUT" "$@" >"$tmp/entry"
+  run_compiled review-pr entry -- "$REVIEW_GH_TIMEOUT" "$REVIEW_GH_TRANSFER_TIMEOUT" "$tmp" "$@" >"$tmp/entry"
   trap - INT
   mapfile -d '' -t fields <"$tmp/entry"
-  [[ ${#fields[@]} -eq 7 ]] || die "incomplete review entry; run review-pr <url> again"
+  [[ ${#fields[@]} -ge 11 ]] || die "incomplete review entry; run review-pr <url> again"
   url="${fields[0]}" R_BACKEND="${fields[1]}" host="${fields[2]}" owner="${fields[3]}"
   repo="${fields[4]}" n="${fields[5]}" run="${fields[6]}"
-  slug="$host/$owner/$repo"
-
-  source="$(run_compiled review-pr find-source -- "$host" "$owner" "$repo")"
-  if [[ "$R_BACKEND" != origin && -n "$source" ]]; then
-    R_BACKEND="$(git_backend "$source")"
-  fi
-  if [[ "$R_BACKEND" == origin ]]; then _review_need origin; else _review_need gh; fi
-  local -a forge=("$R_BACKEND" "$slug" "$tmp" "$REVIEW_GH_TIMEOUT")
-  run_compiled review-pr forge -- views "${forge[@]}" "$n" 2>"$tmp/view.err" \
-    || die "PR view $n -R $slug: $(<"$tmp/view.err")"
-  if [[ -z "$source" ]]; then
-    source="$(run_compiled review-pr clone-source -- "$host" "$owner" "$repo" "$R_BACKEND" "$REVIEW_GH_TRANSFER_TIMEOUT")" \
-      || die "no checkout for $slug"
-  fi
-  local sync
-  sync="$(_review_root)/$host/$owner/$repo/gt-sync"
-  if [[ "$R_BACKEND" != origin && -n "$source" ]]; then
-    local repo_dir
-    repo_dir="$(_review_root)/$host/$owner/$repo"
-    mkdir -p "$repo_dir"
-    _review_lock "$repo_dir/$R_BACKEND" || die "$R_BACKEND stack discovery is busy; try again when it ends"
-    if ! _review_discover "$slug" "$tmp/pr-$n.json" "$source" "$sync" "$R_BACKEND" >"$tmp/order.json"; then
-      _review_unlock "$repo_dir/$R_BACKEND"
-      die "could not discover the $R_BACKEND stack for PR #$n"
-    fi
-    _review_unlock "$repo_dir/$R_BACKEND"
-  else
-    _review_discover "$slug" "$tmp/pr-$n.json" "$source" "$sync" "$R_BACKEND" >"$tmp/order.json" \
-      || die "could not discover the stack for PR #$n"
-  fi
-  order="$(<"$tmp/order.json")"
-  jq -e --argjson n "$n" '.numbers | index($n) != null' <<<"$order" >/dev/null \
-    || die "stack discovery did not include PR #$n"
-  while IFS= read -r arg; do
-    [[ -n "$arg" ]] && numbers+=("$arg")
-  done < <(jq -r '.numbers[]' <<<"$order")
+  R_STACK="${fields[7]}" main="${fields[8]}" sibling="${fields[9]}"
+  numbers=("${fields[@]:10}")
   root="${numbers[0]}"
-  R_STACK="$(_review_root)/$host/$owner/$repo/stack-$root"
-  # Before the gather, so a run that dies or is killed still says where.
-  printf 'bercail review-pr: the stack is %s\n' "$R_STACK" >&2
-
-  main="$(cd "$source" && pwd -P)"
-  # Herdr's layout helper names the space Review-<root>_<Repo> from this basename.
-  sibling="$main.review-$root"
+  local -a forge=("$R_BACKEND" "$host/$owner/$repo" "$tmp" "$REVIEW_GH_TIMEOUT")
 
   mkdir -p "$R_STACK"
   _review_lock "$R_STACK/context" || _review_busy "$url" gathering

@@ -64,6 +64,40 @@ export const forgeRunner = (
         );
   });
 
+const repoName = (origin: boolean, slug: string) => (origin ? slug.slice(slug.indexOf("/") + 1) : slug);
+
+const failed = (message = "", code = 1) => Effect.fail({ message, code });
+
+// The entry and the remaining views save the same inputs, but only the entry
+// prefixes a failure with the requested PR and repository.
+export const forgeView = (origin: boolean, slug: string, dir: string, seconds: number, n: number) =>
+  Effect.gen(function* () {
+    if (n <= 0) {
+      return yield* failed();
+    }
+    const extra = origin ? "files" : "isCrossRepository,closingIssuesReferences,files,statusCheckRollup";
+    const run = yield* forgeRunner(origin, seconds);
+    const repo = repoName(origin, slug);
+    const keys = `${fields},${extra}`;
+    const { stdout, stderr, exitCode } = yield* run("pr", "view", String(n), "-R", repo, "--json", keys);
+    if (exitCode !== 0) {
+      return yield* failed(stderr.replace(/\n+$/, ""), exitCode);
+    }
+    const raw = yield* savedJson(stdout);
+    const pr = origin && isJsonObject(raw) ? originView(raw) : raw;
+    if (
+      !gathered(pr) ||
+      pr.number !== n ||
+      !reviewOid.test(pr.headRefOid) ||
+      (pr.baseRefOid && !reviewOid.test(pr.baseRefOid))
+    ) {
+      return yield* failed(`invalid PR data for #${n}`);
+    }
+    yield* writeText(`${dir}/pr-${n}.json`, origin ? `${compact(pr)}\n` : stdout, scratch).pipe(
+      Effect.catch(() => failed()),
+    );
+  });
+
 export const reviewForge = Command.make(
   "forge",
   {
@@ -77,39 +111,17 @@ export const reviewForge = Command.make(
   ({ phase, backend, slug, dir, seconds, numbers }) =>
     Effect.gen(function* () {
       const origin = backend === "origin";
-      const repo = origin ? slug.slice(slug.indexOf("/") + 1) : slug;
+      const repo = repoName(origin, slug);
       const run = yield* forgeRunner(origin, seconds);
       const view = (n: number) =>
-        Effect.gen(function* () {
-          const extra = origin ? "files" : "isCrossRepository,closingIssuesReferences,files,statusCheckRollup";
-          const { stdout, stderr, exitCode } = yield* run(
-            "pr",
-            "view",
-            String(n),
-            "-R",
-            repo,
-            "--json",
-            `${fields},${extra}`,
-          );
-          if (exitCode !== 0) {
-            if (stderr) {
-              yield* Console.error(stderr.replace(/\n+$/, ""));
-            }
-            return yield* exitCode === 124 ? new ExitWith({ code: 124 }) : new Failed();
-          }
-          const raw = yield* savedJson(stdout);
-          const pr = origin && isJsonObject(raw) ? originView(raw) : raw;
-          if (
-            !gathered(pr) ||
-            pr.number !== n ||
-            !reviewOid.test(pr.headRefOid) ||
-            (pr.baseRefOid && !reviewOid.test(pr.baseRefOid))
-          ) {
-            yield* Console.error(`invalid PR data for #${n}`);
-            return yield* new Failed();
-          }
-          yield* writeText(`${dir}/pr-${n}.json`, origin ? `${compact(pr)}\n` : stdout, scratch);
-        });
+        forgeView(origin, slug, dir, seconds, n).pipe(
+          Effect.catch(({ message, code }) =>
+            Effect.andThen(
+              message ? Console.error(message) : Effect.void,
+              Effect.fail(code === 124 ? new ExitWith({ code }) : new Failed()),
+            ),
+          ),
+        );
       const checks = (n: number) =>
         Effect.gen(function* () {
           const keys = origin ? "name,status,conclusion,detailsUrl" : "name,bucket,state,workflow,link";

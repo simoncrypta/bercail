@@ -1543,11 +1543,7 @@ sparse_stack() {
 
 # Stack discovery as the gather calls it: the source checkout, gh, a private clone path.
 discover() { # n
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/review.sh"
-  _review_discover github.com/acme/widgets "$FIX/pr-$1.json" "$WORK" "$BATS_TEST_TMPDIR/sync" gh 2>"$LOG/discover.err"
+  node "$ROOT/tests/review_source_probe.ts" discover github.com/acme/widgets "$FIX/pr-$1.json" "$WORK" "$BATS_TEST_TMPDIR/sync" gh 2>"$LOG/discover.err"
 }
 stack_numbers() { discover "$1" | jq -r '.numbers | join(" ")'; }
 
@@ -1746,9 +1742,7 @@ EOF
 }
 
 @test "no-source fallback is ~/Work/<repo>, or ~/Work/<owner>-<repo> if that path is taken" {
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  clone_source() { run_compiled review-pr clone-source -- github.com acme "$1" gh 60; }
+  clone_source() { node "$ROOT/tests/review_source_probe.ts" clone-source github.com acme "$1" gh 60; }
   assert_eq "$HOME/Work/fresh" "$(clone_source fresh)" "Work/<repo> when it is free"
   mkdir -p "$HOME/Work"
   printf 'occupied\n' >"$HOME/Work/occupied"

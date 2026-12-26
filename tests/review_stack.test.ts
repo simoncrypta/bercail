@@ -560,8 +560,7 @@ const discover = (
   stub("origin", `printf 'origin %s in %s\\n' "$*" "$(ls -A | wc -l)" >>"$GH_DIR/calls"\n${origin}`);
   if (source) expect(run(["git", "init", "-q", source]).status).toBe(0);
   if (head) expect(run(["git", "-C", source, "symbolic-ref", "refs/remotes/origin/HEAD", head]).status).toBe(0);
-  const script = `source "$ROOT/lib/common.sh"; source "$ROOT/lib/review.sh"
-    rc=0; out="$(_review_discover github.com/acme/w "$1" "$2" sync "$3" 2>err)" || rc=$?
+  const script = `rc=0; out="$(node "$ROOT/tests/review_source_probe.ts" discover github.com/acme/w "$1" "$2" sync "$3" 2>err)" || rc=$?
     printf '%s' "$out"; exit "$rc"`;
   const args = ["bash", "-c", script, "discover", join(dir, "entry.json"), source, backend];
   const { status, output } = run(args, { env: { GH_DIR: dir } });
