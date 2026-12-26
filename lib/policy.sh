@@ -4,7 +4,7 @@
 # override per main checkout under [policy."<path>"] in config.toml. A value
 # that lets agents do more than the default counts only once the person trusts
 # that exact file (bercail policy trust), so a cloned or edited policy cannot
-# loosen bercail's guard on its own.
+# loosen bercail's guard on its own. src/policy.ts reads it and holds the defaults.
 #
 #   bercail policy show [--json] [repo]
 #   bercail policy preview [repo]
@@ -16,41 +16,16 @@
 source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
 # shellcheck source=lib/toml.sh
 source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
-# shellcheck source=lib/desk-secret.sh
-source "$(dirname "${BASH_SOURCE[0]}")/desk-secret.sh"
 
 POLICY_FILE=".bercail/policy.toml"
-
-# Today's behavior: the guard asks before a push, and no agent releases. A
-# commit is local: the guard lets it run with a warning, so it has no key.
-# Review is by stakes, with no path marked high-stakes until the repo names one.
-# diff_budget: lines one change adds and removes before /validate warns, past
-# the 200 to 400 a reviewer reads well in one sitting. review_budget: lines
-# waiting on the person's review before Shep warns at a new desk, about two
-# hours of review. merge_reversible: whether a merge or land in this repo is a two-way
-# door, so Shep's question about it may default after the timeout (docs/shep.md).
-# required_ci: the workflow files whose push runs gate a landing from one pick; a
-# repo opts in by naming them. shep_may_run: what Shep runs here with no guard card,
-# any of cleanup, land ref delete, trail link and trail merge; a link or merge only while the repo
-# reads private (docs/shep.md).
-# production_scripts: scripts, relative to the checkout's top, that change production or
-# read its secrets: the guard asks before any agent runs one. It loosens nothing.
-# rebase_keeps_pick: whether a commit, merge or land card asked here keeps its pick through a
-# clean rebase onto the moved trunk, the patch unchanged (docs/config.md).
-POLICY_DEFAULTS='{"push":"ask","integrate":"","pr_draft":false,"release":"","agent_may_release":false,"merge_reversible":false,"rebase_keeps_pick":false,"rules":"","pr_template":"","provenance":"line","review":"by-stakes","high_stakes":[],"diff_budget":400,"review_budget":1000,"required_ci":[],"shep_may_run":[],"production_scripts":[]}'
 
 _policy_err() {
   printf 'bercail policy: %s\n' "$*" >&2
 }
 
-policy_trust_file() {
-  printf '%s/bercail/policy-trust.json' "${XDG_STATE_HOME:-$HOME/.local/state}"
-}
-
 # sha256 of a file, or of stdin with no file, hex. macOS has shasum, not sha256sum.
 # Read from stdin either way: given a name with a backslash or a line break,
-# sha256sum writes a \ before the hash, and a trust kept with it matches no
-# reader that hashes the content alone.
+# sha256sum writes a \ before the hash.
 _policy_hash() {
   if (($#)); then
     _policy_hash <"$1"
@@ -59,117 +34,6 @@ _policy_hash() {
   else
     shasum -a 256 | cut -d' ' -f1
   fi
-}
-
-# The known keys among toml_records lines on stdin, as one JSON object. Unknown
-# keys, bad values, and lines the reader could not take warn on stderr (naming
-# $1) and are left out. high_stakes is an array, or a string with one glob a
-# line, since the TOML reader takes only one-line arrays.
-_policy_object() {
-  local out
-  out="$(jq -sr --arg where "$1" '
-    def globs: if type == "string" then [split("\n")[] | sub("^\\s+"; "") | sub("\\s+$"; "") | select(. != "" and (startswith("#") | not))] else . end;
-    def ok($k; $v):
-      if $k == "push" then $v == "ask" or $v == "branch" or $v == "main"
-      elif $k == "integrate" then $v == "pr" or $v == "direct"
-      elif $k == "pr_draft" or $k == "agent_may_release" or $k == "merge_reversible" or $k == "rebase_keeps_pick" then ($v | type) == "boolean"
-      elif $k == "release" or $k == "rules" then ($v | type) == "string"
-      elif $k == "provenance" then $v == "line" or $v == "trailer" or $v == "none"
-      elif $k == "pr_template" then ($v | type) == "string" and ($v | test("^/|(^|/)\\.\\.(/|$)") | not)
-      elif $k == "review" then $v == "always" or $v == "by-stakes" or $v == "none"
-      elif $k == "high_stakes" then ($v | type) == "array"
-        and all($v[]; type == "string" and length > 0 and (test("^[/:]|(^|/)\\.\\.(/|$)") | not))
-      elif $k == "diff_budget" or $k == "review_budget" then ($v | type) == "number" and $v >= 1 and $v == ($v | floor)
-      elif $k == "required_ci" then ($v | type) == "array" and ($v | unique | length) == ($v | length)
-        and all($v[]; type == "string" and test("^\\.github/workflows/[^/]+\\.ya?ml$"))
-      elif $k == "shep_may_run" then ($v | type) == "array" and ($v | unique | length) == ($v | length)
-        and all($v[]; IN("cleanup", "land ref delete", "trail link", "trail merge"))
-      elif $k == "production_scripts" then ($v | type) == "array"
-        and all($v[]; type == "string" and length > 0 and (test("^/|(^|/)\\.\\.(/|$)") | not))
-      else null end;
-    (map(select(has("value")) | if .key == "high_stakes" then .value |= globs else . end | .ok = ok(.key; .value))) as $rows
-    | ($rows | map(select(.ok == true) | {(.key): .value}) | add // {} | tojson),
-      (.[] | select(has("error")) | "bercail policy: \($where) line \(.line): \(.error)"),
-      (.[] | select(has("raw")) | "bercail policy: \($where) line \(.line): \(.key) = \(.raw): use a quoted string, true, or false"),
-      ($rows[] | select(.ok != true)
-        | "bercail policy: \($where): " + (if .ok == null then "unknown key \(.key)" else "\(.key) = \(.value | tojson) is not allowed" end) + ", ignored")')"
-  printf '%s' "${out%%$'\n'*}"
-  [[ "$out" != *$'\n'* ]] || printf '%s\n' "${out#*$'\n'}" >&2
-}
-
-# The [policy."<path>"] names in CONFIG that are MAIN, as written, one a line.
-_policy_scopes() {
-  local config="$1" main="$2" scope path
-  [[ -f "$config" ]] || return 0
-  while IFS= read -r scope; do
-    path="$scope"
-    [[ "$path" != \~/* ]] || path="$HOME/${path#\~/}"
-    [[ "$(_git_backend_realpath "$path")" != "$main" ]] || printf '%s\n' "$scope"
-  done < <(toml_records "$config" | jq -r 'select(.section | length == 2 and .[0] == "policy") | .section[1]' | sort -u)
-}
-
-# Keys the person set for MAIN under [policy."<path>"] in config.toml.
-_policy_local() {
-  local main="$1" config scopes
-  config="$(_git_backend_config_file)"
-  scopes="$(_policy_scopes "$config" "$main")"
-  [[ -n "$scopes" ]] || { printf '{}'; return 0; }
-  toml_records "$config" \
-    | jq -c --arg scopes "$scopes" 'select(.section | length == 2 and .[0] == "policy" and (.[1] | IN($scopes | split("\n")[])))' \
-    | _policy_object "$config [policy.\"$main\"]"
-}
-
-# The effective policy for the checkout at $1 as JSON: the repo (main checkout),
-# the file and whether it is trusted, each value with where it came from, and
-# the brief printed by policy trust.
-policy_json() {
-  local dir="${1:-.}" root main file="" hash="" trusted=false entire=false repo='{}' local_ trust secret
-  root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" \
-    || { _policy_err "$dir is not a git checkout"; return 1; }
-  root="$(_git_backend_realpath "$root")"
-  main="$(git_backend_main "$root")" || main="$root"
-  if [[ -f "$root/$POLICY_FILE" ]]; then
-    file="$root/$POLICY_FILE"
-    hash="$(_policy_hash "$file")"
-    repo="$(toml_records "$file" | jq -c 'select(.section == [] or .section == null)' | _policy_object "$file")"
-    trust="$(policy_trust_file)"
-    if [[ -f "$trust" ]] && jq -e --arg m "$main" --arg h "$hash" '.[$m].sha256 == $h' "$trust" >/dev/null 2>&1; then
-      trusted=true
-    fi
-  fi
-  local_="$(_policy_local "$main")"
-  # The guard blocks git push --all where Entire keeps shadow branches.
-  git_backend_entire_capture "$root" && entire=true
-  # The guard's desk-secret rules and its op shim read it.
-  secret="$(desk_secret_json "$main")"
-  jq -n --arg repo_path "$main" --arg root "$root" --arg file "$file" --arg hash "$hash" \
-    --argjson trusted "$trusted" --argjson entire "$entire" --argjson secret "$secret" \
-    --argjson repo "$repo" --argjson local "$local_" --argjson defaults "$POLICY_DEFAULTS" '
-    def looser($k; $v):
-      ($k == "push" and $v != "ask") or ($k == "agent_may_release" and $v == true)
-      or ($k == "merge_reversible" and $v == true) or ($k == "rebase_keeps_pick" and $v == true) or ($k == "review" and $v == "none") or (($k == "diff_budget" or $k == "review_budget") and $v > $defaults[$k])
-      or ($k == "required_ci" and $v != []) or ($k == "shep_may_run" and $v != []);
-    ($defaults | keys_unsorted) as $keys
-    | [ $keys[] as $k
-        | if $local | has($k) then {k: $k, v: $local[$k], from: "local"}
-          elif $repo | has($k) then
-            if looser($k; $repo[$k]) and ($trusted | not)
-            then {k: $k, v: $defaults[$k], from: "default: the repo says \($repo[$k] | tostring), not trusted"}
-            else {k: $k, v: $repo[$k], from: "repo"} end
-          else {k: $k, v: $defaults[$k], from: "default"} end ] as $rows
-    | ($rows | map({(.k): .v}) | add) as $p
-    | {
-        repo: $repo_path, root: $root, file: $file, sha256: $hash, trusted: $trusted,
-        entire: $entire,
-        desk_secret: $secret,
-        policy: $p,
-        sources: ($rows | map({(.k): .from}) | add),
-        untrusted: [$rows[] | select(.from | startswith("default:")) | .k],
-        brief: ("push \($p.push)"
-          + (if $p.integrate != "" then ", integrate \($p.integrate)" else "" end)
-          + (if $p.integrate == "pr" and $p.pr_draft then " (draft PRs)" else "" end)
-          + (if $p.agent_may_release then ", agents may release" else ", releases are the person'"'"'s" end))
-      }'
 }
 
 cmd_policy() {

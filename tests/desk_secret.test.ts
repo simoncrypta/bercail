@@ -88,14 +88,14 @@ it("policy show --json names the desk secret of a repo, and of its linked worktr
   expect(await predicate('[[ "$(secret_json "$BATS_TEST_TMPDIR/work/other")" == null ]]')).toBe(true);
 });
 
-it("the Bash policy reader refuses a desk secret when stat cannot read its mode", async (ctx) => {
+it("the Bash desk-secret reader refuses a file when stat cannot read its mode", async (ctx) => {
   const { direct, predicate } = await fixture(ctx);
-  await direct(String.raw`source "$ROOT/lib/policy.sh"
+  await direct(String.raw`source "$ROOT/lib/desk-secret.sh"
     printf '#!/bin/sh\nexit 1\n' >"$BIN/stat"
     chmod +x "$BIN/stat"`);
   expect(
     await predicate(
-      `[[ "$(policy_json "$REPO" | jq -r .desk_secret.problem)" == "$SECRET is readable by others; chmod 600 it" ]]`,
+      `[[ "$(desk_secret_json "$(cd "$REPO" && pwd -P)" | jq -r .problem)" == "$SECRET is readable by others; chmod 600 it" ]]`,
     ),
   ).toBe(true);
 });

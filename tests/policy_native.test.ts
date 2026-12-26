@@ -1,17 +1,10 @@
-// policyJson (src/policy.ts) against lib/policy.sh's policy_json, value for
-// value and warning for warning, less the brief and prompt texts: no policy,
-// trusted, untrusted, local overrides, each bad value, and a worktree whose
-// main checkout is elsewhere. Then the rule the guard relies on: a value from
-// an untrusted repo file that would loosen it falls back to the default, for
-// every key of looser, and a tighter one applies.
-import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "@effect/vitest";
 import type { PolicyJson } from "../src/policy.ts";
-import { DEFAULTS, looser, POLICY_DEFAULTS, policyJson } from "../src/policy.ts";
+import { looser, policyJson } from "../src/policy.ts";
 import type { Fixture } from "./parity_harness.ts";
-import { cleanup, fixture, native, ROOT, sh } from "./parity_harness.ts";
+import { cleanup, fixture, native, sh } from "./parity_harness.ts";
 
 const posixOnly = it.skipIf(process.platform === "win32");
 
@@ -23,22 +16,35 @@ afterEach(() => {
   f = undefined;
 });
 
-// policy_json's and policyJson's answer for DIR: the same JSON and the same warnings.
-const same = async (dir: string) => {
-  const sh_ = spawnSync("bash", ["-o", "pipefail", "-c", 'source "$0/lib/policy.sh"; policy_json "$1"', ROOT, dir], {
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-    encoding: "utf8",
-  });
-  const ts = await native(policyJson(dir));
-  if ("error" in ts) {
-    expect({ status: sh_.status, stderr: sh_.stderr }).toEqual({ status: 1, stderr: `${ts.error}\n` });
-    return undefined;
+const UNSET = {
+  push: "ask",
+  integrate: "",
+  pr_draft: false,
+  release: "",
+  agent_may_release: false,
+  merge_reversible: false,
+  rebase_keeps_pick: false,
+  rules: "",
+  pr_template: "",
+  provenance: "line",
+  review: "by-stakes",
+  high_stakes: [],
+  diff_budget: 400,
+  review_budget: 1000,
+  required_ci: [],
+  shep_may_run: [],
+  production_scripts: [],
+};
+const KEYS = Object.keys(UNSET);
+const from = (source: string) => Object.fromEntries(KEYS.map((key) => [key, source]));
+
+const effective = async (dir: string, warnings: ReadonlyArray<string> = []): Promise<PolicyJson> => {
+  const got = await native(policyJson(dir));
+  if ("error" in got) {
+    throw new Error(got.error);
   }
-  expect(sh_.status, sh_.stderr).toBe(0);
-  const { brief: _brief, prompt: _prompt, ...rest } = JSON.parse(sh_.stdout);
-  expect(ts.json, "the JSON").toEqual(rest);
-  expect(ts.warnings.map((w) => `${w}\n`).join(""), "the warnings").toBe(sh_.stderr);
-  return ts.json;
+  expect(got.warnings).toEqual(warnings);
+  return got.json;
 };
 
 const write = (path: string, text: string) => {
@@ -46,15 +52,15 @@ const write = (path: string, text: string) => {
   writeFileSync(path, text);
 };
 
-posixOnly("parity: no policy file is the defaults, and a folder that is no checkout says so", async () => {
+posixOnly("no policy file is the defaults", async () => {
   f = fixture();
-  const json = await same(f.repo);
-  expect(json?.policy).toEqual(POLICY_DEFAULTS);
-  expect(json?.file).toBe("");
-  await same(f.dir);
+  const json = await effective(f.repo);
+  expect([json.policy, json.sources]).toEqual([UNSET, from("default")]);
+  expect([json.repo, json.root]).toEqual([f.repo, f.repo]);
+  expect(json).toMatchObject({ file: "", sha256: "", trusted: false, entire: false, desk_secret: null, untrusted: [] });
 });
 
-posixOnly("parity: a trusted file applies whole; untrusted, its looser values fall back and are listed", async () => {
+posixOnly("a trusted file applies whole; untrusted, its looser values fall back and are listed", async () => {
   f = fixture();
   const policy = join(f.repo, ".bercail/policy.toml");
   write(
@@ -87,9 +93,20 @@ posixOnly("parity: a trusted file applies whole; untrusted, its looser values fa
       "",
     ].join("\n"),
   );
-  const untrusted = await same(f.repo);
-  expect(untrusted?.trusted).toBe(false);
-  expect(untrusted?.untrusted).toEqual([
+  const tighter = {
+    integrate: "direct",
+    pr_draft: true,
+    release: 'Bump "VERSION", then tag v*.',
+    rules: "Use gh, never gt.\nSimon merges.",
+    pr_template: "docs/pr.md",
+    provenance: "trailer",
+    high_stakes: ["lib/", "install.sh"],
+    production_scripts: ["bin/deploy"],
+  };
+  const untrusted = await effective(f.repo);
+  expect(untrusted.trusted).toBe(false);
+  expect(untrusted.policy).toEqual({ ...UNSET, ...tighter });
+  expect(untrusted.untrusted).toEqual([
     "push",
     "agent_may_release",
     "merge_reversible",
@@ -101,25 +118,39 @@ posixOnly("parity: a trusted file applies whole; untrusted, its looser values fa
     "shep_may_run",
   ]);
   sh(`trust "$(pwd -P)" .bercail/policy.toml`, f.repo);
-  const trusted = await same(f.repo);
-  expect([trusted?.trusted, trusted?.untrusted, trusted?.policy.push]).toEqual([true, [], "main"]);
+  const trusted = await effective(f.repo);
+  expect([trusted.trusted, trusted.untrusted, trusted.file]).toEqual([true, [], policy]);
+  expect(trusted.sources).toEqual(from("repo"));
+  expect(trusted.policy).toEqual({
+    ...tighter,
+    push: "main",
+    agent_may_release: true,
+    merge_reversible: true,
+    rebase_keeps_pick: true,
+    review: "none",
+    diff_budget: 900,
+    review_budget: 2000,
+    required_ci: [".github/workflows/ci.yml"],
+    shep_may_run: ["cleanup", "land ref delete", "trail link"],
+  });
   // An edit goes back to asking.
   writeFileSync(policy, 'push = "branch"\n');
-  expect((await same(f.repo))?.untrusted).toEqual(["push"]);
+  expect((await effective(f.repo)).untrusted).toEqual(["push"]);
 });
 
-posixOnly("parity: a trust file a hand edit left with a BOM still trusts, as jq reads it", async () => {
+posixOnly("a trust file a hand edit left with a BOM still trusts, as jq reads it", async () => {
   f = fixture();
   write(join(f.repo, ".bercail/policy.toml"), "push = 'main'\n");
   sh(
     `trust "$(pwd -P)" .bercail/policy.toml && t="$XDG_STATE_HOME/bercail/policy-trust.json" && { printf '\\xef\\xbb\\xbf'; cat "$t"; } >"$t.new" && mv "$t.new" "$t"`,
     f.repo,
   );
-  const json = await same(f.repo);
-  expect([json?.trusted, json?.untrusted, json?.policy.push]).toEqual([true, [], "main"]);
+  const json = await effective(f.repo);
+  expect(json.sha256).toBe("86546a5d4e9d310fddff0d1d3e6ca855d8798a3a334932e9923f418eb974b80b");
+  expect([json.trusted, json.untrusted, json.policy.push]).toEqual([true, [], "main"]);
 });
 
-posixOnly("parity: each bad value, unknown key, raw value and unreadable line warns and is left out", async () => {
+posixOnly("each bad value, unknown key, raw value and unreadable line warns and is left out", async () => {
   f = fixture();
   write(
     join(f.repo, ".bercail/policy.toml"),
@@ -148,20 +179,46 @@ posixOnly("parity: each bad value, unknown key, raw value and unreadable line wa
       "rules = 5",
       "this is not toml",
       "[other]",
-      'push = "main"',
+      'push = "branch"',
       "[bad",
-      'push = "main"',
+      'push = "branch"',
       "",
     ].join("\n"),
   );
-  const json = await same(f.repo);
+  const policy = join(f.repo, ".bercail/policy.toml");
+  const bad = (row: string) => `bercail policy: ${policy}: ${row} is not allowed, ignored`;
+  const json = await effective(f.repo, [
+    `bercail policy: ${policy} line 23: not a key = value line`,
+    `bercail policy: ${policy} line 26: malformed table`,
+    `bercail policy: ${policy} line 5: integrate = maybe: use a quoted string, true, or false`,
+    bad('push = "always"'),
+    bad('push = "nope"'),
+    `bercail policy: ${policy}: unknown key merge, ignored`,
+    bad("pr_draft = 1"),
+    bad("release = true"),
+    bad('provenance = "always"'),
+    bad('pr_template = "../elsewhere.md"'),
+    bad('pr_template = "/etc/x.md"'),
+    bad('review = "sometimes"'),
+    bad('high_stakes = [":(top)x","a/../b",""]'),
+    bad('high_stakes = ["/abs"]'),
+    bad("diff_budget = 0"),
+    bad('diff_budget = "400"'),
+    bad("review_budget = -5"),
+    bad('required_ci = ["ci.yml"]'),
+    bad('required_ci = [".github/workflows/a.yml",".github/workflows/a.yml"]'),
+    bad('shep_may_run = ["deploy"]'),
+    bad('shep_may_run = ["cleanup","cleanup"]'),
+    bad('production_scripts = ["../up.sh"]'),
+    bad("rules = 5"),
+  ]);
   // A later bad value leaves an earlier good one, and nothing under another table counts.
-  expect(json?.policy.push).toBe("ask");
-  expect(json?.untrusted).toEqual(["push"]);
+  expect([json.policy, json.untrusted]).toEqual([UNSET, ["push"]]);
+  expect(json.sources).toEqual({ ...from("default"), push: "default: the repo says main, not trusted" });
 });
 
 posixOnly(
-  'parity: config.toml\'s [policy."<main>"] overrides without trust, from a worktree whose main is elsewhere',
+  'config.toml\'s [policy."<main>"] overrides without trust, from a worktree whose main is elsewhere',
   async () => {
     f = fixture();
     sh(
@@ -193,36 +250,41 @@ posixOnly(
         "",
       ].join("\n"),
     );
-    const json = await same(worktree);
-    expect([json?.repo, json?.root]).toEqual([f.repo, worktree]);
-    expect([json?.policy.push, json?.sources.push, json?.policy.review]).toEqual(["branch", "local", "none"]);
-    expect(json?.desk_secret).toEqual({
+    const table = `${config} [policy."${f.repo}"]`;
+    const json = await effective(worktree, [
+      `bercail policy: ${table} line 10: not a key = value line`,
+      `bercail policy: ${table}: unknown key oops, ignored`,
+    ]);
+    expect([json.repo, json.root, json.untrusted]).toEqual([f.repo, worktree, []]);
+    expect(json.policy).toEqual({ ...UNSET, push: "branch", integrate: "pr", review: "none", diff_budget: 5000 });
+    expect(json.sources).toMatchObject({ push: "local", integrate: "local", review: "local", diff_budget: "local" });
+    expect(json.desk_secret).toEqual({
       file: `${f.home}/secrets/repo.op`,
       problem: `${f.home}/secrets/repo.op does not exist`,
     });
-    // The same scope as written with ~, and BERCAIL_CONFIG naming the file.
+    // Two tables for it, one written with ~, and BERCAIL_CONFIG naming the file.
     const tilde = join(f.dir, "tilde.toml");
-    write(tilde, `[policy."~/../repo"]\npush = "branch"\n[policy."~/../repo"]\nrelease = "x"\n`);
+    write(tilde, `[policy."~/../repo"]\npush = "branch"\n[policy."${f.repo}"]\nrelease = "x"\n`);
     vi.stubEnv("BERCAIL_CONFIG", tilde);
-    expect((await same(worktree))?.sources).toMatchObject({ push: "local", release: "local" });
+    expect((await effective(worktree)).sources).toMatchObject({ push: "local", release: "local", review: "repo" });
   },
 );
 
-posixOnly("parity: Entire's capture setting, from settings.json and settings.local.json", async () => {
+posixOnly("Entire's capture setting, from settings.json and settings.local.json", async () => {
   f = fixture();
   const entire = join(f.repo, ".entire");
-  const cases: ReadonlyArray<readonly [string | undefined, string | undefined]> = [
-    ["{}", undefined],
-    ['{"enabled": false}', undefined],
-    ['{"enabled": false}', '{"enabled": true}'],
-    ['{"enabled": true}', '{"enabled": false}'],
-    ['{"enabled": true}', '{"enabled": "yes"}'],
-    ["null", undefined],
-    ["[]", undefined],
-    ["not json", undefined],
-    [undefined, '{"enabled": true}'],
+  const cases: ReadonlyArray<readonly [string | undefined, string | undefined, boolean]> = [
+    ["{}", undefined, true],
+    ['{"enabled": false}', undefined, false],
+    ['{"enabled": false}', '{"enabled": true}', true],
+    ['{"enabled": true}', '{"enabled": false}', false],
+    ['{"enabled": true}', '{"enabled": "yes"}', true],
+    ["null", undefined, true],
+    ["[]", undefined, false],
+    ["not json", undefined, false],
+    [undefined, '{"enabled": true}', false],
   ];
-  for (const [own, local] of cases) {
+  for (const [own, local, on] of cases) {
     sh("rm -rf .entire", f.repo);
     if (own !== undefined) {
       write(join(entire, "settings.json"), own);
@@ -230,7 +292,7 @@ posixOnly("parity: Entire's capture setting, from settings.json and settings.loc
     if (local !== undefined) {
       write(join(entire, "settings.local.json"), local);
     }
-    await same(f.repo);
+    expect((await effective(f.repo)).entire, `settings.json ${own}, settings.local.json ${local}`).toBe(on);
   }
 });
 
@@ -263,35 +325,34 @@ posixOnly(
   "guard: an untrusted file's looser value falls back to the default and is listed; a tighter one applies",
   async () => {
     f = fixture();
-    const policy = join(f.repo, ".bercail/policy.toml");
+    const { repo } = f;
+    const policy = join(repo, ".bercail/policy.toml");
     const read = async (key: string, value: string) => {
       write(policy, `${key} = ${value}\n`);
-      return (await same(f?.repo ?? "")) as PolicyJson;
+      return effective(repo);
     };
     for (const [key, loose, tight] of LOOSER) {
       const loosened = await read(key, loose);
-      expect([loosened.policy[key], loosened.untrusted], `${key} = ${loose}, untrusted`).toEqual([
-        DEFAULTS.get(key),
-        [key],
-      ]);
-      expect(loosened.sources[key]).toMatch(/^default: the repo says .*, not trusted$/);
+      expect([loosened.policy, loosened.untrusted], `${key} = ${loose}, untrusted`).toEqual([UNSET, [key]]);
+      expect(loosened.sources[key]).toBe(`default: the repo says ${loose.replaceAll(/^"|"$/g, "")}, not trusted`);
       const tightened = await read(key, tight);
+      expect(tightened.policy[key]).toEqual(JSON.parse(tight));
       expect([tightened.sources[key], tightened.untrusted], `${key} = ${tight}, untrusted`).toEqual(["repo", []]);
     }
     for (const [key, value] of NEVER_LOOSER) {
       const applied = await read(key, value);
+      expect(applied.policy[key]).toEqual(JSON.parse(value));
       expect([applied.sources[key], applied.untrusted], `${key} = ${value}, untrusted`).toEqual(["repo", []]);
     }
-    // Every key of POLICY_DEFAULTS is in one table or the other.
-    expect(new Set([...LOOSER.map(([k]) => k), ...NEVER_LOOSER.map(([k]) => k)])).toEqual(
-      new Set(Object.keys(POLICY_DEFAULTS)),
-    );
+    // Every key is in one table or the other.
+    expect(new Set([...LOOSER.map(([k]) => k), ...NEVER_LOOSER.map(([k]) => k)])).toEqual(new Set(KEYS));
     // Trusted, each looser value applies.
     for (const [key, loose] of LOOSER) {
       write(policy, `${key} = ${loose}\n`);
       sh(`trust "$(pwd -P)" .bercail/policy.toml`, f.repo);
-      const trusted = await same(f.repo);
-      expect([trusted?.sources[key], trusted?.untrusted], `${key} = ${loose}, trusted`).toEqual(["repo", []]);
+      const trusted = await effective(f.repo);
+      expect(trusted.policy[key]).toEqual(JSON.parse(loose));
+      expect([trusted.sources[key], trusted.untrusted], `${key} = ${loose}, trusted`).toEqual(["repo", []]);
     }
   },
 );

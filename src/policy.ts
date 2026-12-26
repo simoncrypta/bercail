@@ -1,9 +1,8 @@
-// lib/policy.sh's policy_json for the compiled bercail: a repo's
+// The effective git and release policy of a checkout: the repo's
 // .bercail/policy.toml, the person's [policy."<main checkout>"] in config.toml,
 // and trust by sha256, without the brief and prompt texts. A value that lets
 // agents do more than the default (looser) counts from the repo's file only
 // once the person trusts that exact file: the guard relies on it.
-// tests/policy_native.test.ts holds it to bash's while bash still has it.
 import { createHash } from "node:crypto";
 import { Effect, FileSystem } from "effect";
 import { deskSecretFile, secretProblem } from "./deskSecret.ts";
@@ -20,7 +19,18 @@ export const POLICY_FILE = ".bercail/policy.toml";
 
 export type PolicyValue = TomlValue;
 
-// POLICY_DEFAULTS, in its order.
+// By default the guard asks before a push and agents cannot release. Local commits
+// warn without asking, so there is no commit key. Repos name their high-stakes paths.
+// diff_budget: lines added and removed before /validate warns (200 to 400 in a sitting).
+// review_budget: lines awaiting review before Shep warns at a new desk (about two hours).
+// merge_reversible lets Shep default a merge or land question after timeout (docs/shep.md).
+// rebase_keeps_pick preserves a commit, merge or land choice after a clean rebase
+// onto a new trunk with the patch unchanged (docs/config.md).
+// required_ci names workflows whose push runs gate a landing from one pick.
+// shep_may_run allows cleanup, land ref delete, trail link or trail merge without
+// a guard card. Links and merges still require a private repo (docs/shep.md).
+// production_scripts lists checkout-relative scripts that change production or read
+// its secrets. The guard asks before running them even without policy trust.
 export const POLICY_DEFAULTS = {
   push: "ask",
   integrate: "",
@@ -66,7 +76,7 @@ const globs = (v: PolicyValue): PolicyValue =>
         .filter((line) => line !== "" && !line.startsWith("#"))
     : v;
 
-// _policy_object's ok(): whether V is allowed for K, or undefined for a key it does not know.
+// Whether V is allowed for K, or undefined for a key it does not know.
 const allowed = (k: string, v: PolicyValue): boolean | undefined => {
   switch (k) {
     case "push":
@@ -107,9 +117,9 @@ const allowed = (k: string, v: PolicyValue): boolean | undefined => {
   }
 };
 
-// _policy_object: the known keys among RECORDS as one object, a later line
+// The known keys among RECORDS as one object, a later line
 // winning, and a warning naming WHERE for each unknown key, bad value, and
-// line the reader could not take, in bash's order.
+// line the reader could not take: unreadable lines, then raw values, then the rest.
 export const policyObject = (records: ReadonlyArray<TomlRecord>, where: string) => {
   const object: Record<string, PolicyValue> = {};
   const rows: Array<{ key: string; value: PolicyValue; ok: boolean | undefined }> = [];
@@ -190,7 +200,7 @@ const decode = (bytes: Uint8Array) => new TextDecoder("utf-8", { ignoreBOM: true
 
 const inPolicy = (r: TomlRecord) => r.section?.length === 2 && r.section[0] === "policy";
 
-// _policy_local: the keys the person set for MAIN under [policy."<path>"], a
+// The keys the person set for MAIN under [policy."<path>"], a
 // path whose ~ expanded and folder made physical is MAIN.
 const policyLocal = (main: string, config: string, records: ReadonlyArray<TomlRecord> | undefined) =>
   Effect.gen(function* () {
@@ -198,7 +208,7 @@ const policyLocal = (main: string, config: string, records: ReadonlyArray<TomlRe
       return { object: {}, warnings: [] };
     }
     const { home } = yield* Paths;
-    // _policy_scopes: jq -r's lines of each name, as written, once each.
+    // The lines of each name, as written, once each, as jq -r gave them.
     const names = new Set(records.filter(inPolicy).flatMap((r) => (r.section?.[1] ?? "").split("\n")));
     const scopes: Array<string> = [];
     for (const name of names) {

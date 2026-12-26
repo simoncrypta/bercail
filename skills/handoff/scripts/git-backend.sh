@@ -136,7 +136,7 @@ git_backend_entire_remote() {
 
 # Entire captures agent sessions in the checkout at ROOT: .entire/settings.json
 # that does not say enabled: false, where settings.local.json, when it says
-# either, has the last word. policy_json hands it to the guard.
+# either, has the last word.
 git_backend_entire_capture() {
   local dir="$1/.entire" enabled=""
   [[ -f "$dir/settings.json" ]] || return 1

@@ -71,7 +71,7 @@ on.
   a changed or untracked file (`lib/cleanup.sh:39`), and picks only this
   machine's spaces (`:177`).
 - **Trust is per machine.** `policy-trust.json` is in each machine's state
-  folder (`lib/policy.sh:47`).
+  folder (`policyTrustFile` in `src/policy.ts`).
 - **Jobs without bd exist.** A trail job's desk reads its job with
   `bercail job show` and reports with `bercail job comment`, into a comments
   file on its own machine (`docs/shep.md:92`, `:94`). handoff-spawn and the

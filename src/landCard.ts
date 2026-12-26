@@ -60,7 +60,7 @@ export const RELEASE_TAG = /^v\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/;
 // How ROOT's repo lands from one card, or why it cannot. direct:
 // integration direct with a trusted push = "main", on the gh backend, with a
 // required_ci gate. trail: integration by pr with a trusted push = "branch" or "main",
-// on the entire backend, where the trail is the pull request. policy_json's warnings
+// on the entire backend, where the trail is the pull request. policyJson's warnings
 // and errors, and git_backend's, on stderr.
 const profile = (root: string) =>
   Effect.gen(function* () {
