@@ -6,6 +6,8 @@ import { constants } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { open, readFile, stat } from "node:fs/promises";
 import { Effect } from "effect";
+import { entryAt } from "../../files.ts";
+import { readBoundedFile } from "../../runtime.ts";
 
 // test -f and -d: links followed, any failure false.
 const is = (path: Buffer, kind: (info: Stats) => boolean) => Effect.promise(() => stat(path).then(kind, () => false));
@@ -136,22 +138,23 @@ export const firstLineSha = (path: string) =>
 export const readsAs = (path: string, text: Buffer) =>
   Effect.promise(() => reads(Buffer.from(path), text).catch(() => false));
 
-// The tree the installed files came from, or none. DATA is bercail's share
-// folder, where source-path and a curl install's release are.
+// Only an absent record lets a curl install use its release. A dangling
+// link or an unreadable record is a broken install, not a release.
 export const installSource = Effect.fn(function* (data: string) {
-  const record = Buffer.from(`${data}/source-path`);
-  // $(<file): NUL bytes and the line breaks at the end dropped; empty when it
-  // cannot be read.
+  const record = `${data}/source-path`;
+  const recorded = yield* entryAt(record).pipe(Effect.orElseSucceed(() => true));
   let src = Buffer.from(`${data}/release`);
-  if (yield* isFile(record)) {
-    const bytes = Buffer.from(((yield* read(record)) ?? Buffer.alloc(0)).filter((byte) => byte !== 0));
+  if (recorded) {
+    // $(<file): drop NUL bytes and the line breaks at the end.
+    const bytes = ((yield* readBoundedFile(record)) ?? Buffer.alloc(0)).filter((byte) => byte !== 0);
     let end = bytes.length;
     while (end > 0 && bytes[end - 1] === 0x0a) {
       end--;
     }
-    src = bytes.subarray(0, end);
+    src = Buffer.from(bytes.buffer, bytes.byteOffset, end);
   }
-  return (yield* sourceTree(src)) ? src : undefined;
+  const valid = src[0] === 0x2f && (yield* sourceTree(src));
+  return { src: valid ? src : undefined, invalid: recorded && !valid ? record : undefined };
 });
 
 // bercail's copy of SHIPPED: the source tree SRC's

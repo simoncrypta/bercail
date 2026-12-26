@@ -508,9 +508,9 @@ it("a statechart with tla-ts but no Lean, a stale helper and a host with nothing
   claudeLogin(1);
   env.LC_ALL = "C";
   env.OLDPWD = ROOT;
-  const src = "\ufeffclone";
+  const src = join(dir, "\ufeffclone");
   sourceTree(join(dir, "clone"), Buffer.of(0xfe, 10));
-  sourceTree(join(dir, src), Buffer.of(0xff, 10));
+  sourceTree(src, Buffer.of(0xff, 10));
   writeFileSync(join(share, "source-path"), `${src}\n\n`);
   installedHelper(Buffer.of(0xfe, 10));
   // A .. after a link reaches the target's parent, not the link's.

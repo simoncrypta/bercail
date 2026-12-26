@@ -11,8 +11,9 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 darwin-arm64 and windows-x64 releases)
   install       Full install from the release mise or packslip unpacked;
                 --client MACHINE installs only the Herdr app half, for bercail on MACHINE
-  doctor        Check dependencies, integration, the shell's first pi, the optional [bstack] exa_key_ref and
-                op_service_account, leftover scratch, /tmp use, heavy work and routines;
+  doctor        Check the recorded install source, dependencies, integration, the shell's first pi,
+                the optional [bstack] exa_key_ref and op_service_account, leftover scratch, /tmp use,
+                heavy work and routines;
                 in a repo, also check Entire and the Beads Dolt server when configured
                 (with lsof and ps, report missing or stale local PID and port files);
                 on a client, the Herdr app half and that the backend runs this version

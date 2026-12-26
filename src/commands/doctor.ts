@@ -479,15 +479,28 @@ const sections = Effect.gen(function* () {
   };
   const stale = (what: string, src: Buffer) => failBytes(`  stale  ${what} (run ./install.sh from `, src, ")");
 
+  // One verdict for all comparisons, first needed by the helper or, on a client, Herdr.
+  const install = yield* Effect.cached(
+    Effect.gen(function* () {
+      const { src, invalid } = yield* installSource(paths.data);
+      if (invalid !== undefined) {
+        yield* fail(
+          `  invalid  ${invalid}: expected an absolute path to a folder with install.sh and config/ (move the record aside, then run ./bin/bercail update from your clone or unpacked package)`,
+        );
+      }
+      return { src, invalid, reason: invalid === undefined ? "installed from a release" : "invalid source-path" };
+    }),
+  );
+
   // worktrunk's hook helper, against the source's copy when there is one.
   const helper = Effect.fn(function* (installed: string) {
-    const src = yield* installSource(paths.data);
+    const { src, reason } = yield* install;
     const state = yield* installedState(installed, src, "config/worktrunk/herdr-layout.sh");
     if (state === "missing") {
       return yield* fail("  missing  herdr-layout.sh");
     }
     if (src === undefined || state !== "stale") {
-      return yield* log(`  ok  herdr-layout.sh${src === undefined ? " (not compared: installed from a release)" : ""}`);
+      return yield* log(`  ok  herdr-layout.sh${src === undefined ? ` (not compared: ${reason})` : ""}`);
     }
     yield* stale("herdr-layout.sh", src);
   });
@@ -497,7 +510,7 @@ const sections = Effect.gen(function* () {
   // realpath gives it and the canonical folder the same nonempty answer;
   // anything else there is a warning, and nothing there a failure.
   const skills = Effect.fn(function* (dir: string, pi: string) {
-    const src = yield* installSource(paths.data);
+    const { src, reason } = yield* install;
     const ids = skillIds(setting("bstack", "statechart") === "true");
     for (const id of ids) {
       const dest = `${dir}/${id}`;
@@ -505,7 +518,7 @@ const sections = Effect.gen(function* () {
       if (state === "missing") {
         yield* fail(`  missing  skill ${id} at ${dest}`);
       } else if (src === undefined) {
-        yield* log(`  ok  skill ${id} (not compared: installed from a release)`);
+        yield* log(`  ok  skill ${id} (not compared: ${reason})`);
       } else if (state === "stale") {
         yield* stale(`skill ${id}`, src);
       } else {
@@ -805,6 +818,8 @@ const sections = Effect.gen(function* () {
             );
       if (newer === ours) {
         advice = [`run bercail update on ${name}`];
+      } else if ((yield* install).invalid !== undefined) {
+        advice = ["repair source-path here first"];
       } else if (newer !== undefined) {
         // install_src_dir: INSTALL_SRC, the tree bercail runs for (run_compiled's
         // BERCAIL_ROOT) when it is a source tree, the recorded one, else the release.
@@ -813,7 +828,7 @@ const sections = Effect.gen(function* () {
           ? Buffer.from(given)
           : (yield* sourceTree(Buffer.from(root)))
             ? Buffer.from(root)
-            : ((yield* installSource(paths.data)) ?? Buffer.from(`${paths.data}/release`));
+            : ((yield* install).src ?? Buffer.from(`${paths.data}/release`));
         advice = (yield* exists(src, ".git"))
           ? ["run bercail update here: it checks ", src, " against the latest release and names the checkout"]
           : ["run bercail update here"];
@@ -2045,7 +2060,7 @@ const sections = Effect.gen(function* () {
     const layout = `${dir}/layouts/bercail.json`;
     let healthy = yield* regular(layout);
     yield* healthy ? log("  ok  Herdr layout bercail") : fail(`  missing  Herdr layout ${layout}`);
-    const src = yield* installSource(paths.data);
+    const { src } = yield* install;
     for (const rel of HERDR_APP_MOD_FILES) {
       const dest = `${dir}/${rel}`;
       const state = yield* installedState(dest, src, `bercail/${rel}`);

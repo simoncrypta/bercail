@@ -819,6 +819,50 @@ describe("doctor", () => {
     writeFileSync(join(dir, "config/worktrunk/herdr-layout.sh"), helper);
     return dir;
   };
+
+  for (const [name, contents] of [
+    ["a literal backslash and n", () => "\\n"],
+    ["an empty line", () => "\n"],
+    ["a relative path to a real tree", (home: string) => relative(process.cwd(), sourceTree(join(home, "clone"), ""))],
+    [
+      "a directory without install.sh",
+      (home: string) => {
+        mkdirSync(join(home, "config"));
+        return home;
+      },
+    ],
+  ] as const) {
+    posixOnly(`fails and explains how to repair source-path containing ${name}`, () =>
+      Effect.gen(function* () {
+        const { home, share, helper, env } = healthyHome();
+        sourceTree(join(share, "release"), "new\n");
+        const record = join(share, "source-path");
+        writeFileSync(record, contents(home));
+        writeFileSync(helper, "old\n");
+        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
+        const lines = yield* TestConsole.logLines;
+        expect(lines.filter((line) => String(line).includes(record))).toEqual([
+          `  invalid  ${record}: expected an absolute path to a folder with install.sh and config/ (move the record aside, then run ./bin/bercail update from your clone or unpacked package)`,
+        ]);
+        expect(lines).toContain("  ok  herdr-layout.sh (not compared: invalid source-path)");
+        expect(exit._tag).toBe("Failure");
+      }),
+    );
+  }
+
+  posixOnly("accepts a valid source-path when HOME contains a literal replacement character", () =>
+    Effect.gen(function* () {
+      const { home, share, helper, env } = healthyHome();
+      const alias = join(home, "home-\uFFFD");
+      symlinkSync(home, alias);
+      writeFileSync(join(share, "source-path"), sourceTree(join(home, "package"), ""));
+      writeFileSync(helper, "");
+      const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...env, HOME: alias }))));
+      expect(yield* TestConsole.logLines).toContain("  ok  herdr-layout.sh");
+      expect(exit._tag).toBe("Success");
+    }),
+  );
+
   // Name, what each home gets, and the helper's line; stale and missing fail doctor.
   const helperCases: ReadonlyArray<[string, (home: ReturnType<typeof healthyHome>) => string]> = [
     [
@@ -844,15 +888,6 @@ describe("doctor", () => {
         writeFileSync(join(home, "dotfile"), "helper\n");
         symlinkSync(join(home, "dotfile"), helper);
         return "  ok  herdr-layout.sh";
-      },
-    ],
-    [
-      "is not compared when source-path names no tree, even with a release",
-      ({ share, helper }) => {
-        sourceTree(join(share, "release"), "new\n");
-        writeFileSync(join(share, "source-path"), "\n");
-        writeFileSync(helper, "old\n");
-        return "  ok  herdr-layout.sh (not compared: installed from a release)";
       },
     ],
     [
@@ -1568,7 +1603,7 @@ esac
         writeFileSync(join(share, "source-path"), "\n");
         rmSync(join(skills, "why/SKILL.md"));
         return {
-          ...Object.fromEntries(SKILL_IDS.map((id) => [id, notCompared(id)])),
+          ...Object.fromEntries(SKILL_IDS.map((id) => [id, `  ok  skill ${id} (not compared: invalid source-path)`])),
           why: `  missing  skill why at ${skills}/why`,
         };
       },
@@ -3402,6 +3437,29 @@ openai-codex gpt-6.11-astra 1 1 yes`;
   const backendLines = Effect.map(TestConsole.logLines, (lines) => lines.slice(lines.indexOf("Backend:") + 1));
   const outdated = (found: string, advice: string) =>
     `  outdated  bercail on box is v${found}, this computer's is v${V} (run bercail update ${advice})`;
+
+  posixOnly("a client with an invalid source-path repairs it before updating to match a newer backend", () =>
+    Effect.gen(function* () {
+      const { share, env } = client(BOX, "bercail v99.0.0\n");
+      writeFileSync(join(share, "source-path"), "\\n");
+      const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
+      expect(yield* backendLines).toEqual([
+        `  outdated  bercail on box is v99.0.0, this computer's is v${V} (repair source-path here first)`,
+      ]);
+      expect(exit._tag).toBe("Failure");
+    }),
+  );
+
+  posixOnly("fails a client with a dangling source-path link even when the backend matches", () =>
+    Effect.gen(function* () {
+      const { home, share, env } = client(BOX, `bercail v${V}\nBuild: ${SHA}\n`);
+      symlinkSync(join(home, "gone"), join(share, "source-path"));
+      const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
+      expect((yield* TestConsole.logLines).join("\n")).toContain(`  invalid  ${share}/source-path`);
+      expect(yield* backendLines).toEqual([`  ok  backend box runs bercail v${V}`]);
+      expect(exit._tag).toBe("Failure");
+    }),
+  );
 
   posixOnly(
     "asks a client's backend only the fixed help query, the name one argv value, and shows none of its streams",

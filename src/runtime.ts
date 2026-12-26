@@ -31,14 +31,10 @@ const resources: Array<[string, string]> = [
 // A regular file's bytes, at most 4 MiB of them: never waits on a FIFO's
 // writer (O_NONBLOCK) or takes a giant file whole. Anything else is undefined.
 const LIMIT = 4 * 1024 * 1024;
-const unambiguous = (path: string) => isAbsolute(path) && !path.includes("\uFFFD");
-export const bounded = (path: string) =>
+export const readBoundedFile = (path: string) =>
   Effect.promise(async () => {
     let file: FileHandle | undefined;
     try {
-      if (!unambiguous(path)) {
-        return undefined;
-      }
       file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
       const info = await file.stat();
       if (!info.isFile() || info.size > LIMIT) {
@@ -57,6 +53,10 @@ export const bounded = (path: string) =>
       await file?.close();
     }
   });
+
+// Runtime identity needs an unambiguous path before it can trust a fingerprint.
+const unambiguous = (path: string) => isAbsolute(path) && !path.includes("\uFFFD");
+export const bounded = (path: string) => (unambiguous(path) ? readBoundedFile(path) : Effect.undefined);
 
 const hash = (path: string) =>
   Effect.map(bounded(path), (bytes) => (bytes ? createHash("sha256").update(bytes).digest("hex") : "UNKNOWN"));
