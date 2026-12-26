@@ -44,6 +44,7 @@ export default defineConfig({
     printWidth: 120,
     ignorePatterns: [
       // TS and JS only: prose, data and CI files keep their hand layout.
+      "**/*.astro",
       "**/*.md",
       "**/*.json",
       "**/*.jsonc",
