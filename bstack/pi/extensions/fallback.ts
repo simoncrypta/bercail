@@ -1,6 +1,8 @@
 import type { ModelSize, QuotaPause } from "../../../config/pi/extensions/bercail-desk.ts";
+import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
-import { homedir } from "node:os";
+import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isContextOverflow, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
@@ -300,13 +302,37 @@ export default function (pi: ExtensionAPI) {
     attempts.add(entryId);
     pi.appendEntry("bercail-provider-error", failure);
   };
+  const replacement = process.env.BERCAIL_ROLE === "judge" && process.env.BERCAIL_BLOCK_REVIEW_JUDGE;
+  const spent = "The one GLM try for this change was spent. Simon decides what happens next.";
+  const reviewTask = (text: string) =>
+    createHash("sha256").update(text).digest("hex") === process.env.BERCAIL_REVIEW_TASK;
+  const requests = (ctx: ExtensionContext) =>
+    ctx.sessionManager
+      .getBranch()
+      .flatMap((entry) => (entry.type === "message" && entry.message.role === "user" ? [entry.message.content] : []));
+  const recoveryFor = (failure: Failure, ctx: ExtensionContext) => {
+    if (replacement) return spent;
+    if (failure.reason !== "provider_safety_block")
+      return "Human attention is needed; no automatic continuation for this stop.";
+    const { BERCAIL_REVIEW_RECORD: record, BERCAIL_REVIEW_BINDING: binding } = process.env;
+    const judge = failure.role === "judge" && /^(openai|openai-codex)$/.test(failure.provider);
+    if (judge && !gptOnly && failure.candidate !== "unknown" && record && binding) {
+      const [first, later] = requests(ctx);
+      const text = typeof first === "string" ? first : first?.length === 1 && first[0].type === "text" && first[0].text;
+      if (later !== undefined || !text || !reviewTask(text)) return "Not the launched review. Stop and ask Simon.";
+      try {
+        writeFileSync(record, binding, { flag: "wx", mode: 0o600 });
+        return `OpenAI blocked ${token(failure.model) ?? "the judge"}. Lead: use bercail sibling --after-block once with the same candidate and brief and a new name.`;
+      } catch {
+        return "Cannot reserve another review. Stop and ask Simon.";
+      }
+    }
+    return "No replacement review. Ask a person to check scope and provider access. Do not replay, rewrite, switch models, or substitute parent approval.";
+  };
   const stopFailure = async (failure: Failure, ctx: ExtensionContext) => {
     const { reason, role, phase, candidate, issue, issue_title, session_id, episode_id } = failure;
     const job = issue ? `${issue}: ${issue_title || "title unknown"}; ` : "job unknown; ";
-    const recovery =
-      reason === "provider_safety_block"
-        ? "Human review of legitimate scope/authorization or the provider access/review process is needed. Do not replay, rewrite, switch models, or substitute parent approval."
-        : "Human attention is needed; no automatic continuation for this stop.";
+    const recovery = recoveryFor(failure, ctx);
     const review =
       role === "judge" ? " Unfinished review cannot approve shipping or be replaced by parent self-approval." : "";
     const text = `${job}${role} ${process.env.HC_TERMINAL_ID ?? "headless"} stopped: ${reason}; phase ${phase}; candidate ${candidate}; session ${session_id}; episode ${episode_id}. Work is incomplete; prior evidence retains its original candidate. ${recovery}${review}`;
@@ -532,7 +558,50 @@ export default function (pi: ExtensionAPI) {
 
   // Check the running Pi, not just --model: a missing pin can leave Pi on its default.
   const solJudge = process.env.BERCAIL_ROLE === "judge" && process.env.BERCAIL_SOL_JUDGE;
-  if (solJudge) {
+  if (replacement) {
+    // write-tree locks its index and can create objects. Keep both writes in scratch.
+    const stagedTree = async () => {
+      const args = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+      const path = await pi.exec("git", args, { timeout: 5000 });
+      if (path.code) return;
+      const box = await mkdtemp(join(tmpdir(), "review-"));
+      try {
+        const index = join(box, "index");
+        await copyFile(path.stdout.trimEnd(), index);
+        const env = [`GIT_INDEX_FILE=${index}`, `GIT_OBJECT_DIRECTORY=${box}`];
+        const tree = await pi.exec("env", [...env, "git", "write-tree", "--missing-ok"], { timeout: 5000 });
+        if (!tree.code) return tree.stdout.trim();
+      } finally {
+        await rm(box, { recursive: true, force: true });
+      }
+    };
+    const currentReview = async (ctx: ExtensionContext) => {
+      const tree = process.env.BERCAIL_CANDIDATE;
+      const pinned = active(ctx) === replacement && find(ctx, replacement);
+      if (tree && pinned && (await stagedTree().catch(() => undefined)) === tree) return true;
+      const text = `Cannot confirm the review model and staged tree. ${spent}`;
+      ctx.ui.notify(text, "error");
+      await tellParent(text, ctx);
+      return false;
+    };
+    pi.on("input", async (event, ctx) => {
+      // /new reloads the extension, but must not buy a second turn in this sibling.
+      try {
+        writeFileSync(process.env.BERCAIL_REVIEW_INPUT!, "", { flag: "wx", mode: 0o600 });
+      } catch {
+        ctx.ui.notify(spent, "error");
+        return { action: "handled" };
+      }
+      if (requests(ctx).length || event.images?.length || !reviewTask(event.text)) {
+        await tellParent(`Not the launched review. ${spent}`, ctx);
+        return { action: "handled" };
+      }
+      if (!(await currentReview(ctx))) return { action: "handled" };
+    });
+    pi.on("tool_call", async (_event, ctx) => {
+      if (!(await currentReview(ctx))) return { block: true, terminate: true, reason: spent };
+    });
+  } else if (solJudge) {
     pi.on("input", async (_event, ctx) => {
       const on = active(ctx);
       // Only an automatic switch down the chain leaves the original Sol pin as the desk's model.
@@ -674,6 +743,7 @@ export default function (pi: ExtensionAPI) {
   });
   // The role's chain now: its own model, then the table's steps, one per model id.
   const chain = () => {
+    if (replacement) return [];
     const models = routes();
     const steps = chains[role];
     if (!desk || !steps || gptOnly || models.get("gpt_only") === "true" || process.env.BERCAIL_GPT_SEAT === "judge")
@@ -828,7 +898,7 @@ export default function (pi: ExtensionAPI) {
     if (ctx.signal?.aborted) return;
     // This is after Pi's native retries. A later native success must not erase an earlier safety stop.
     const failure = safety ?? latestFailure;
-    if (failure && failure.reason !== "usage_limit") {
+    if (failure && (replacement || failure.reason !== "usage_limit")) {
       await stopFailure(failure, ctx);
       return { continue: false };
     }

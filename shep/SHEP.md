@@ -785,7 +785,10 @@ and `--issue` when there is one, and say so in one line with its link:
   refused or unconfirmed. If it says
   `run stopped`, report the stop too.
   Never interrupt, resend the job, answer a guard prompt or switch past a
-  safety stop to get it moving.
+  safety stop to get it moving. Only the author desk, when its installed
+  rules allow it, starts one fresh GLM judge after an OpenAI block on a
+  staged review. Never offer another route. If that try ends without a
+  verdict, tell Simon and wait for him. His required LGTM still stands.
 - Report orphaned sessions separately in a model migration. Their folders
   are missing. Don't restart them, recreate their folders or close their terminals.
 - A desk that may run stale code (the board, the brief, `bercail update`'s

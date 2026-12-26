@@ -3,12 +3,14 @@
 // labels. hc runs the role's argv from roles.json, which bercail update writes,
 // with no shell, and the brief goes to Pi as its first message. In a repo with
 // Entire on, the argv also loads Entire's extension.
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { Clock, Console, Effect, Option, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { bin, run } from "../dispatch/host.ts";
+import { stagedTree } from "../describe.ts";
+import { bin, git, run } from "../dispatch/host.ts";
 import { entireExtension } from "../entireExtension.ts";
-import { readJson, readText } from "../files.ts";
+import { entryAt, makeDirectory, readJson, readText, writeText } from "../files.ts";
 import { at, isJsonObject, parseJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
@@ -47,6 +49,9 @@ const WORKED = "bercail.worked.";
 const hcError = (error: { readonly message: string; readonly stderr?: string | undefined }) =>
   new SiblingError({ message: (error.stderr?.trim() || error.message).split("\n").join(" ") });
 
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+const spent = "The one GLM try for this change was spent. Simon decides what happens next.";
+
 export const siblingCommand = Command.make(
   "sibling",
   {
@@ -55,9 +60,11 @@ export const siblingCommand = Command.make(
     ),
     name: Flag.String("name").pipe(Flag.withDescription("the sibling's terminal name")),
     cwd: Flag.String("cwd").pipe(Flag.optional, Flag.withDescription("its folder (default: here)")),
+    candidate: Flag.String("candidate").pipe(Flag.optional, Flag.withDescription("the staged tree to review")),
+    afterBlock: Flag.Boolean("after-block").pipe(Flag.withDefault(false), Flag.withDescription("review after a block")),
     brief: Argument.String("brief").pipe(Argument.withDescription("its task")),
   },
-  ({ role: requested, name, cwd, brief }) =>
+  ({ role: requested, name, cwd, brief, candidate, afterBlock }) =>
     Effect.gen(function* () {
       const caller = yield* variable("HC_TERMINAL_ID");
       if (!caller) {
@@ -65,7 +72,7 @@ export const siblingCommand = Command.make(
           message: "not in an hc terminal (HC_TERMINAL_ID is empty); ask the person to open a desk",
         });
       }
-      const { data } = yield* Paths;
+      const { data, state } = yield* Paths;
       const profile = `${data}/pi`;
       const file = `${profile}/roles.json`;
       const roles = yield* readJson(file).pipe(
@@ -143,15 +150,6 @@ export const siblingCommand = Command.make(
           `bercail sibling: ${role} runs on ${own}, which worked on this change in this or another version; starting it on ${standIn[standIn.indexOf("--model") + 1]}`,
         );
       }
-      // The judge must exclude the authors' models even on a later quota switch.
-      const after = argv.indexOf("BERCAIL_ROLE=judge") + 1;
-      if (after > 0) {
-        const pins = [`BERCAIL_AUTHOR_MODELS=${[...authors].join(",")}`];
-        if (solOnly) {
-          pins.push(`BERCAIL_SOL_JUDGE=${pin}`);
-        }
-        argv = [...argv.slice(0, after), ...pins, ...argv.slice(after)];
-      }
       const copied = COPIED.flatMap((key) => {
         const value = at(labels, key);
         return typeof value === "string" && value ? ["--label", `${key}=${value}`] : [];
@@ -160,11 +158,64 @@ export const siblingCommand = Command.make(
       const entire = yield* entireExtension(dir);
       // Last, as Pi loaded it: the guard reads a command before Entire adds to it.
       argv = entire ? [...argv, "-e", entire] : argv;
+      const tree = Option.getOrUndefined(candidate);
+      if (
+        (afterBlock || tree !== undefined) &&
+        (!isJudge || !tree || ((yield* variable("BERCAIL_ROLE")) || "lead") !== "lead")
+      ) {
+        return yield* new SiblingError({ message: "only a lead can start a judge with --candidate TREE" });
+      }
       const task = [
         `You are ${role}. Your rules are in your system prompt. Work only the task below.`,
+        ...(tree ? [`Review tree ${tree} only. Read files from that tree and check the index before reporting.`] : []),
         brief,
         `Report with hc send ${caller} when done or stuck.`,
       ].join("\n\n");
+      // The judge must exclude the authors' models even on a later quota switch.
+      const after = argv.indexOf("BERCAIL_ROLE=judge") + 1;
+      if (after > 0) {
+        const pins = [`BERCAIL_AUTHOR_MODELS=${[...authors].join(",")}`];
+        if (tree) {
+          const current = yield* stagedTree(dir);
+          if ("error" in current || current.tree !== tree) {
+            return yield* new SiblingError({ message: "the staged tree changed; start a fresh review" });
+          }
+          pins.push(`BERCAIL_CANDIDATE=${tree}`, `BERCAIL_REVIEW_TASK=${hash(task)}`);
+          const folder = resolve(state, "blocked-reviews");
+          const key = hash(`${yield* git(dir, "rev-parse", "--absolute-git-dir")}\0${tree}`);
+          const record = resolve(folder, key);
+          const binding = hash(JSON.stringify([task, [...authors].sort()]));
+          if (yield* entryAt(`${record}.spent`)) {
+            return yield* new SiblingError({ message: spent });
+          }
+          if (afterBlock) {
+            const stop = yield* readText(record).pipe(Effect.orElseSucceed(() => ""));
+            if (stop !== binding) {
+              return yield* new SiblingError({ message: "no matching OpenAI judge block; review blocked" });
+            }
+            const models = yield* readText(`${profile}/models`);
+            const replacement = /^blocked_review=(opencode-go\/glm-\d+(?:\.\d+)*)$/m.exec(models)?.[1];
+            const workedOnChange = [...authors].some((model) => /^glm(?:-|\d|$)/i.test(model));
+            if (!replacement || !pinOf(argv) || workedOnChange || /^gpt_only=true$/m.test(models)) {
+              return yield* new SiblingError({ message: "no independent paid reviewer on GLM; review blocked" });
+            }
+            // Claim before hc run. A crash or an ambiguous start must not buy a second review.
+            yield* writeText(`${record}.spent`, replacement, { flag: "wx", mode: 0o600 }).pipe(
+              Effect.mapError(() => new SiblingError({ message: spent })),
+            );
+            argv = argv.with(argv.indexOf("--model") + 1, `${replacement}:high`);
+            pins.push(`BERCAIL_BLOCK_REVIEW_JUDGE=${replacement}`, `BERCAIL_REVIEW_INPUT=${record}.input`);
+            yield* Console.error(`Starting ${replacement} for ${tree}. If startup fails: ${spent}`);
+          } else {
+            yield* makeDirectory(folder, { recursive: true, mode: 0o700 });
+            pins.push(`BERCAIL_REVIEW_RECORD=${record}`, `BERCAIL_REVIEW_BINDING=${binding}`);
+          }
+        }
+        if (solOnly && !afterBlock) {
+          pins.push(`BERCAIL_SOL_JUDGE=${pin}`);
+        }
+        argv = [...argv.slice(0, after), ...pins, ...argv.slice(after)];
+      }
       const args = ["run", "--bg", "--json", "--name", name, "--cwd", dir];
       args.push("--label", `bercail.role=${role}`, ...copied, "--", ...argv, task);
       const started = yield* run(hc, args, undefined, 30_000);

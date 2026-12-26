@@ -13,6 +13,7 @@ import { ConfigProvider, Effect, Exit, Fiber, Layer, Stream } from "effect";
 import { Command } from "effect/cli";
 import { TestClock, TestConsole } from "effect/testing";
 import manifest from "../manifest.json" with { type: "json" };
+import fallback from "../bstack/pi/extensions/fallback.ts";
 import { bercail } from "../src/cli.ts";
 import { Proc } from "../src/platform/capabilities.ts";
 import { platformLayer } from "../src/platform/layer.ts";
@@ -23,11 +24,13 @@ const BUILDER = ["env", "BERCAIL_ROLE=builder", "bercail", "scratch", "run", "--
 
 let calls: Array<{ command: string; args: ReadonlyArray<string> }> = [];
 let self = "{}";
+let tree: string;
 // What hc get says of the sibling, one state a call, text as it is; the last one stays.
 let states: Array<object | string> = [];
 const working = { state: "live", turn: 0, status: { app: "pi", state: "working" } };
 beforeEach(() => {
   calls = [];
+  tree = "a".repeat(40);
   self = "{}";
   states = [working];
   vi.stubEnv("HC_BIN", "hc-stand-in");
@@ -58,10 +61,12 @@ const hc = Layer.succeed(
       Effect.sync(() => {
         // The check for Entire's extension asks git what HEAD has.
         if (command === "git") {
+          if (args.includes("write-tree")) return { exitCode: 0, stdout: tree, stderr: "" };
           const ran = spawnSync("git", args, { cwd: options?.cwd, encoding: "utf8" });
           return { exitCode: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr };
         }
         calls.push({ command, args });
+        if (args[0] === "run" && args.includes("crash")) return { exitCode: 1, stderr: "hc lost", stdout: "" };
         const sibling = () => {
           const next = states.length > 1 ? states.shift() : states[0];
           return typeof next === "string" ? next : JSON.stringify(next);
@@ -202,6 +207,84 @@ const SOL = on("judge", "openai/gpt-6.2-sol:high");
 const OPUS = on("judge", "claude-bridge/claude-opus-5-5:high");
 // The argv hc was asked to run, between -- and the brief.
 const ran = () => calls[1]?.args.slice(calls[1].args.indexOf("--") + 1, -1);
+
+// Drive the deployed role's actual stop handler with the environment hc received.
+async function block(args: readonly string[]) {
+  for (const word of args) {
+    const match = /^(BERCAIL_\w+)=(.*)$/.exec(word);
+    if (match) vi.stubEnv(match[1]!, match[2]);
+  }
+  const handlers = new Map<string, Function>();
+  const message = { role: "user", content: [{ type: "text", text: args.at(-1) }] };
+  const ctx = {
+    sessionManager: { getBranch: () => [{ type: "message", id: "first", message }], getSessionId: () => "session" },
+    ui: { notify: vi.fn(), setStatus: vi.fn() },
+  };
+  fallback({
+    on: (name: string, handler: Function) => handlers.set(name, handler),
+    events: { on: vi.fn() },
+    registerProvider: vi.fn(),
+    appendEntry: vi.fn(),
+    exec: async () => ({ code: 1 }),
+  } as any);
+  const sol = { role: "assistant", provider: "openai", model: "gpt-6.2-sol" };
+  const failure = { ...sol, stopReason: "error", errorMessage: "safety_block" };
+  await handlers.get("turn_end")!({ message: failure, messageEntryId: "attempt" }, ctx);
+  await handlers.get("agent_before_settle")!({ outcome: "error" }, ctx);
+  expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("--after-block"), "error");
+  vi.stubEnv("BERCAIL_ROLE", "lead");
+}
+
+it.effect("one blocked review starts one independent GLM sibling for that tree and brief, even across restarts", () =>
+  Effect.gen(function* () {
+    const state = mkdtempSync(join(tmpdir(), "review-"));
+    onTestFinished(() => rmSync(state, { recursive: true, force: true }));
+    vi.stubEnv("XDG_STATE_HOME", state);
+    vi.stubEnv("PI_MODEL", "gpt-6.3-astra");
+    writeFileSync(ROLES, JSON.stringify({ "bstack-judge-sol": SOL }));
+    const replacement = "opencode-go/glm-5.3";
+    const models = join(dirname(ROLES), "models");
+    const review = (name: string, brief = "Review it.", candidate = tree) => {
+      const flags = name === "first" ? [] : ["--after-block"];
+      return sibling("bstack-judge-sol", "--candidate", candidate, "--name", name, ...flags, brief);
+    };
+    const starts = () => calls.filter(({ args }) => args[0] === "run").map(({ args }) => args);
+    expect(yield* review("first")).toMatchObject({ ok: true, stderr: [] });
+    expect((yield* review("no-block")).ok).toBe(false);
+    yield* Effect.promise(() => block(starts()[0]!));
+    writeFileSync(models, "glm=opencode-go/glm-5.4\n");
+    expect((yield* review("missing")).ok).toBe(false);
+    writeFileSync(models, `blocked_review=${replacement}-free\n`);
+    expect((yield* review("free")).ok).toBe(false);
+    writeFileSync(models, `glm=opencode-go/glm-5.4\nblocked_review=${replacement}\n`);
+    expect((yield* review("new-brief", "Different")).ok).toBe(false);
+    expect((yield* review("stale", undefined, "b".repeat(40))).ok).toBe(false);
+    caller({ "bercail.worked.t8": "glm-5.4" });
+    expect((yield* review("changed-authors")).ok).toBe(false);
+    caller({});
+    expect((yield* review("second")).ok).toBe(true);
+    expect((yield* review("again")).stderr.join()).toContain("one GLM try for this change was spent");
+    expect(starts()).toHaveLength(2);
+    expect(starts()[1]).toContain(`${replacement}:high`);
+    expect(starts()[1]!.at(-1)).toEqual(starts()[0]!.at(-1));
+    for (const args of starts()) expect(args).toContain(`BERCAIL_CANDIDATE=${tree}`);
+
+    tree = "b".repeat(40);
+    expect((yield* review("first")).ok).toBe(true);
+    yield* Effect.promise(() => block(starts()[2]!));
+    expect((yield* review("crash")).stderr.join()).toContain("hc lost");
+    expect((yield* review("restart")).stderr.join()).toContain("Simon decides");
+    expect((yield* review("first")).ok).toBe(false);
+    expect(starts()).toHaveLength(4);
+
+    tree = "c".repeat(40);
+    caller({ "bercail.worked.t8": "glm-5.2-flash" });
+    expect((yield* review("first")).ok).toBe(true);
+    yield* Effect.promise(() => block(starts()[4]!));
+    expect((yield* review("author")).stderr.join()).toContain("no independent paid reviewer");
+    expect(starts()).toHaveLength(5);
+  }),
+);
 
 it.effect("a GPT lead gets only the Sol judge even when the trial asks for Fable", () =>
   Effect.gen(function* () {

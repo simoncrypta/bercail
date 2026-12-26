@@ -722,7 +722,7 @@ _bstack_remove_ours() {
 
 # The role models and their fallback pins, as deploy would render them now.
 _bstack_resolved_text() {
-  local spec opencode
+  local spec opencode blocked_review=opencode-go/glm-5.3
   if [[ $BSTACK_GPT_ONLY == 1 ]]; then
     printf 'gpt_only=true\ngpt=%s\njudge=%s\n' "$BSTACK_ASTRA" "$BSTACK_SOL"
     return
@@ -732,7 +732,8 @@ _bstack_resolved_text() {
   done
   opencode="$(toml_value "$BERCAIL_USER_CONFIG" bstack opencode)"
   printf 'opencode=%s\n' "${opencode:-$(_bstack_newest kimi)}"
-  # The judge's fallback steps.
+  # A blocked review uses this exact release, not the quota chain's newest GLM.
+  grep -qxF "$blocked_review" <<<"$BSTACK_MODELS" && printf 'blocked_review=%s\n' "$blocked_review"
   printf 'sonnet=%s\nglm=%s\n' "$(_bstack_newest sonnet)" "$(_bstack_newest glm)"
 }
 

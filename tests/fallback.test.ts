@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -93,7 +94,7 @@ const opusLimit = { status: "rejected", rateLimitType: "seven_day_opus", resetsA
 
 // A host event fixture, not a model or provider: a desk on MODEL in a Pi that loaded the LOADED
 // providers. `claude` and `hc` still run as the PATH stand-ins.
-function host(model: { provider: string; id: string }, loaded: string[], level = "high") {
+function host(model: { provider: string; id: string }, loaded: string[], level = "high", cwd?: string) {
   const branch: any[] = [{ type: "message", id: "user-1", message: { role: "user" } }];
   const handlers = new Map<string, Function>();
   const setModel = vi.fn(async (_model: unknown) => true);
@@ -109,7 +110,7 @@ function host(model: { provider: string; id: string }, loaded: string[], level =
     appendEntry: (customType: string, data: unknown) =>
       ctx.sessionManager.getBranch().push({ type: "custom", customType, data, id: `entry-${branch.length}` }),
     exec: async (name: string, args: string[]) => {
-      const out = spawnSync(name, args, { encoding: "utf8" });
+      const out = spawnSync(name, args, { cwd, encoding: "utf8" });
       return { code: out.status, stdout: out.stdout, stderr: out.stderr };
     },
   };
@@ -1363,6 +1364,85 @@ it.each([
   expect(result.continue).toBe(false);
   expect(judge.setModel).not.toHaveBeenCalled();
   expect(judge.entries("bercail-fallback-pause")).toEqual([]);
+});
+
+function reviewJudge() {
+  const pin = "opencode-go/glm-5.3";
+  vi.stubEnv("BERCAIL_ROLE", "judge");
+  vi.stubEnv("BERCAIL_BLOCK_REVIEW_JUDGE", pin);
+  vi.stubEnv("BERCAIL_REVIEW_TASK", createHash("sha256").update("review").digest("hex"));
+  vi.stubEnv("BERCAIL_REVIEW_INPUT", join(dir, "review.input"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  git("init", "-q");
+  git("config", "diff.ignoreSubmodules", "all");
+  git("config", "diff.relative", "true");
+  vi.stubEnv("BERCAIL_CANDIDATE", git("write-tree"));
+  const fresh = () => {
+    const judge = host(as(pin), ["opencode-go", "claude-bridge"], "high", join(dir, "bin"));
+    judge.ctx.sessionManager.getBranch().length = 0;
+    return judge;
+  };
+  return { judge: fresh(), fresh, git, pin };
+}
+
+it("a staged gitlink outside the judge's subdirectory stops the verdict even when Git hides it", async () => {
+  const { judge, git } = reviewJudge();
+  const lock = join(dir, ".git/index.lock");
+  writeFileSync(lock, "busy");
+  expect(await judge.emit("input", { text: "review" })).toBeUndefined();
+  expect(await judge.emit("tool_call")).toBeUndefined();
+  rmSync(lock);
+  git("update-index", "--add", "--cacheinfo", `160000,${"a".repeat(40)},module`);
+  const before = git("count-objects");
+  expect(await judge.emit("tool_call")).toMatchObject({ block: true, terminate: true });
+  expect(git("count-objects")).toEqual(before);
+});
+
+it.each(["safety_block", "429 OpenCode Go usage limit reached", "402 out of credits", "opaque failure"])(
+  "the fresh GLM judge stops on %s without pausing or switching",
+  async (message) => {
+    chainProfile();
+    const { judge, fresh, pin } = reviewJudge();
+    expect(await judge.emit("input", { text: "review" })).toBeUndefined();
+    expect(await judge.turn(failed(pin, message))).toEqual({ continue: false });
+    expect(await judge.emit("input", { text: "review" })).toEqual({ action: "handled" });
+    const next = fresh();
+    await next.emit("session_start", { reason: "new" });
+    expect(await next.emit("input", { text: "review" })).toEqual({ action: "handled" });
+    expect(judge.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Simon decides"), "error");
+    expect(judge.setModel).not.toHaveBeenCalled();
+    expect(judge.entries("bercail-fallback-pause")).toEqual([]);
+  },
+);
+
+it.each(["lead", "builder", "judge"])("a %s cannot claim a review for a different request", async (role) => {
+  vi.stubEnv("BERCAIL_ROLE", role);
+  vi.stubEnv("BERCAIL_CANDIDATE", "tree");
+  vi.stubEnv("BERCAIL_REVIEW_RECORD", join(dir, "stop"));
+  vi.stubEnv("BERCAIL_REVIEW_BINDING", "binding");
+  vi.stubEnv("BERCAIL_REVIEW_TASK", createHash("sha256").update("review").digest("hex"));
+  const sol = "openai/gpt-6.2-sol";
+  const desk = host(as(sol), ["openai"]);
+  const branch = desk.ctx.sessionManager.getBranch();
+  branch[0].message.content = "review";
+  if (role === "judge") branch.push({ type: "message", id: "later", message: { role: "user", content: "other" } });
+  expect(await desk.turn(failed(sol, "safety_block"))).toEqual({ continue: false });
+  expect(() => readFileSync(join(dir, "stop"))).toThrow(/ENOENT/);
+  expect(desk.setModel).not.toHaveBeenCalled();
+});
+
+it("a candidate's Sol limit takes Sonnet, whose safety stop gets no replacement", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "judge");
+  vi.stubEnv("BERCAIL_CANDIDATE", "tree");
+  vi.stubEnv("BERCAIL_REVIEW_RECORD", join(dir, "stop"));
+  vi.stubEnv("BERCAIL_REVIEW_BINDING", "binding");
+  chainProfile();
+  const sol = as("openai/gpt-6.2-sol");
+  const judge = host(sol, ["openai", "claude-bridge", "opencode-go"]);
+  await judge.turn(gptLimit(sol));
+  expect(judge.setModel.mock.calls).toEqual([[as(sonnet)]]);
+  expect(await judge.settle(failed(sonnet, "safety_block"))).toEqual({ continue: false });
+  expect(judge.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("No replacement review"), "error");
 });
 
 it("a GPT lead's Sol judge refuses the brief if Pi selected a different model", async () => {

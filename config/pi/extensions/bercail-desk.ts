@@ -299,7 +299,8 @@ export async function switchModel(
   const model = ctx.modelRegistry.find(want.provider, want.id);
   if (!model) return { status: "refused", from, reason: `Pi has no model ${want.provider}/${want.id}` };
   // Even an idle switch can finish after the judge has accepted its brief.
-  const pin = process.env.BERCAIL_ROLE === "judge" && process.env.BERCAIL_SOL_JUDGE;
+  const pin =
+    process.env.BERCAIL_ROLE === "judge" && (process.env.BERCAIL_BLOCK_REVIEW_JUDGE || process.env.BERCAIL_SOL_JUDGE);
   if (pin && `${model.provider}/${model.id}` !== pin)
     return { status: "refused", from, reason: `this review is pinned to ${pin}` };
   if (check) {

@@ -130,7 +130,14 @@ trial at all stakes: start `bstack-judge-sol` (or `bstack-judge` pinned to
 OpenAI Sol). Only a usage limit may move that judge down its chain
 (Claude Sonnet, then GLM) automatically. If Sol cannot start, the review is
 incomplete or any reviewing model worked on the change, report review blocked.
-Never start a judge on another model yourself.
+Never choose another model yourself.
+
+Pass `--candidate TREE` for a staged review. Only on the judge's OpenAI
+safety `--after-block` notice, automatically repeat `bercail sibling` with
+that flag and a new name. Keep the role, tree and brief identical. Count
+only a complete verdict from the new paid GLM judge if no GLM worked on
+the change. On any failure tell Simon. No retry or third judge. Name both
+exact models in the report and description.
 @end@
 
 Start one from your own terminal:

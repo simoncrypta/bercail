@@ -138,9 +138,19 @@ Records identify the session, episode, attempt, role, phase and candidate. Set
 `BERCAIL_PHASE` and `BERCAIL_CANDIDATE` when launching a candidate-bound review.
 An absent candidate is `unknown`, not an inferred approval target. Files and
 completed verification evidence stay in place with their original labels.
-The parent notice names the unfinished review and asks for human review or the
-provider's access/review process. It does not request a replacement self-review,
-rewrite the prompt, switch providers or continue the blocked request.
+In mixed mode the lead passes `--candidate TREE` from `validate.json` in
+every repo. Only an OpenAI safety block on that review makes the lead repeat
+`bercail sibling` automatically with `--after-block` and a new name. The same
+brief and tree go to paid OpenCode Go, including private code. The profile
+sets `blocked_review` only if Pi lists the chosen GLM release. A missing pin
+or any GLM author stops the review. The lead names both exact models in its
+report and change description. Only a complete independent verdict on the
+original tree counts. Human approval rules still apply.
+
+The launcher spends one try per worktree and tree before launch, under
+`$XDG_STATE_HOME/bercail/blocked-reviews`. A crash, limit or empty balance
+stops there for Simon. An edited tree starts with a normal review. GPT-only
+desks, leads and builders still stop. The quota chain keeps its `glm` pick.
 
 Notice claims persist in the session, so duplicate events and a resumed session
 do not resend the same episode. Separate assistant attempts remain recorded.

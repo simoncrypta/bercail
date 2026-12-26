@@ -381,10 +381,15 @@ claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
   export FAKE_PI_READY="claude-bridge openai"
   export FAKE_NEW_MODELS="claude-bridge/claude-sonnet-5-6 claude-bridge/claude-sonnet-5-7-fast
     opencode-go/kimi-k3.1-pro opencode-go/kimi-k3.10-pro opencode-go/kimi-k4-free opencode-go/kimi-k4-pro-free
-    opencode-go/glm-5.4 opencode-go/glm-5.10 opencode-go/glm-6-flash"
+    opencode-go/glm-5.3 opencode-go/glm-5.4 opencode-go/glm-5.10 opencode-go/glm-6-flash"
   deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
   assert_eq $'opencode=opencode-go/kimi-k3.10-pro\nsonnet=claude-bridge/claude-sonnet-5-6\nglm=opencode-go/glm-5.10' \
     "$(grep -E '^(opencode|sonnet|glm)=' "$(PI_DIR)/models")" "the chain steps"
+  assert_eq 'blocked_review=opencode-go/glm-5.3' "$(grep '^blocked_review=' "$(PI_DIR)/models")" "blocked review pin"
+  BSTACK_MODELS=$'opencode-go/glm-5.4\nopencode-go/glm-5.3-free\nopencode/glm-5.3'
+  local profile
+  profile="$(_bstack_resolved_text)"
+  [[ "$profile" != *blocked_review=* ]] || fail "missing pin got a substitute: $profile"
 }
 
 @test "[bstack] judge takes a family and a level" {

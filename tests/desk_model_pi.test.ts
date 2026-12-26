@@ -292,14 +292,17 @@ describe("a model request file", () => {
     },
   );
 
-  test.skipIf(process.platform !== "linux")(
-    "a Sol judge refuses off-pin switches before and during review",
-    async () => {
+  test.skipIf(process.platform !== "linux").each([
+    ["BERCAIL_SOL_JUDGE", "openai", "gpt-6.2-sol"],
+    ["BERCAIL_BLOCK_REVIEW_JUDGE", "opencode-go", "glm-5.3"],
+  ])(
+    "a judge pinned by %s refuses a manual switch to another model before and during review",
+    async (pin, provider, id) => {
       vi.stubEnv("BERCAIL_SIBLING", "1");
       vi.stubEnv("BERCAIL_ROLE", "judge");
-      vi.stubEnv("BERCAIL_SOL_JUDGE", "openai/gpt-6.2-sol");
+      vi.stubEnv(pin, `${provider}/${id}`);
       const s = session();
-      s.model = { provider: "openai", id: "gpt-6.2-sol" };
+      s.model = { provider, id };
       desk(s.pi);
       await s.handlers.session_start!({}, s.ctx);
       try {
@@ -314,7 +317,7 @@ describe("a model request file", () => {
         expect(answer()).toMatchObject({
           id: "review",
           status: "refused",
-          reason: expect.stringContaining("openai/gpt-6.2-sol"),
+          reason: expect.stringContaining(`${provider}/${id}`),
         });
         expect(s.calls).toEqual([]);
       } finally {
