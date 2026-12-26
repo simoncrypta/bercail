@@ -145,3 +145,48 @@ chart_of() {
     printf '  classDef breaks fill:#ffecee\n  class s%d breaks\n  class s1 bugPath\n  class s0 bugPath\n' "$((n - 1))"
   } >"$BATS_TEST_TMPDIR/chart.mmd"
 }
+
+# --- the TLC cross-check -------------------------------------------------------
+
+# A copy of the repo's layout with this checkout's cross-check.sh and lockfile,
+# a stand-in statechart-bstack that writes what REPORT_ and GRAPH_TLA_TS or _TLC
+# say, exits EXIT_TLA_TS or EXIT_TLC, skips report.md when NO_REPORT_<engine> is
+# set or its folder holds SKIP_IN, and logs the tla-ts it was given; a spec with two configs; and a
+# sha256sum that gives tla2tools.jar 1.7.4's sum for GOOD_JAR alone.
+cross() {
+  REPO="$BATS_TEST_TMPDIR/repo"
+  SPEC="$BATS_TEST_TMPDIR/specs/door"
+  mkdir -p "$REPO/tests/statechart" "$REPO/skills/statechart/scripts" "$REPO/lib" "$SPEC"
+  cp "$ROOT/tests/statechart/cross-check.sh" "$REPO/tests/statechart/"
+  cp -R "$ROOT/lib/statechart" "$REPO/lib/"
+  : >"$SPEC/Door.tla"
+  : >"$SPEC/view.mjs"
+  : >"$SPEC/full.cfg"
+  : >"$SPEC/replay.cfg"
+  cat >"$REPO/skills/statechart/scripts/statechart-bstack" <<'SH'
+#!/bin/sh
+if [ -n "${JAVA:-}" ]; then engine=TLC; else engine=TLA_TS; fi
+printf '%s %s\n' "$engine" "${TLA_TS:-}" >>"$BATS_TEST_TMPDIR/engines.log"
+eval "report=\${REPORT_$engine:-same} code=\${EXIT_$engine:-0} graph=\${GRAPH_$engine:-same} skip=\${NO_REPORT_$engine:-}"
+if [ "$1" = graph ]; then printf '%s\n' "$graph" >"$4"; exit 0; fi
+out=""
+while [ $# -gt 0 ]; do [ "$1" = --out ] && out=$2; shift; done
+mkdir -p "$out"
+case "$PWD" in *"${SKIP_IN:-//}"*) skip=1 ;; esac
+[ -n "$skip" ] || printf '%s\n' "$report" >"$out/report.md"
+exit "$code"
+SH
+  # shellcheck disable=SC2016 # single-quoted text is stand-in code.
+  printf '#!/bin/sh\n[ "$1" = "$GOOD_JAR" ] && s=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 || s=0000\necho "$s  $1"\n' \
+    >"$BIN/sha256sum"
+  chmod +x "$REPO/skills/statechart/scripts/statechart-bstack" "$BIN/sha256sum"
+  : >"$BATS_TEST_TMPDIR/tla2tools.jar"
+  printf '#!/bin/sh\n' >"$BIN/java"
+  chmod +x "$BIN/java"
+  export GOOD_JAR="$BATS_TEST_TMPDIR/tla2tools.jar"
+}
+
+cross_check() {
+  run env PATH="$BIN:$PATH" TLA2TOOLS="$BATS_TEST_TMPDIR/tla2tools.jar" JAVA="$BIN/java" \
+    "$REPO/tests/statechart/cross-check.sh" "$SPEC"
+}

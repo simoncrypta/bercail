@@ -1,5 +1,6 @@
 // [bstack] statechart installs tla-ts from bercail's lockfile and Lean 4 with mise,
 // and deploys the skill only when on. Each case has its own HOME.
+// The TLC cross-check uses stand-ins for npm, Java, sha256sum and statechart-bstack.
 import { dirname, join } from "node:path";
 import { it, type TestContext } from "vite-plus/test";
 import { ROOT } from "./shell.ts";
@@ -514,4 +515,85 @@ it("the guard card's kept proof is from GuardCard.tla and GuardCard.lean as they
   sha256sum --quiet -c proof/sha256sum || fail "stale: run tests/statechart/guard-card/check.sh with Lean 4"
   grep -qx 'Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).' proof/report.md \
     || fail "the kept proof is not clean: $(sed -n 3p proof/report.md)"`);
+});
+
+it("cross-check passes when tla-ts and TLC write the same verdicts, reports and graph", async () => {
+  await statechart(String.raw`
+  cross
+  cross_check
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$output" == *"door/full"*"same (exit 0)"* && "$output" == *"door/replay"*"same (exit 0)"* ]] || fail "$output"`);
+});
+
+it("cross-check runs the tla-ts the lockfile pins, installed fresh, not the one in TLA_TS", async () => {
+  await statechart(String.raw`
+  cross
+  TLA_TS=/old/tla-ts/dist/cli.js cross_check
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  grep -q '^ci --prefix ' "$BATS_TEST_TMPDIR/npm.log" || fail "no npm ci: $(cat "$BATS_TEST_TMPDIR/npm.log" 2>/dev/null)"
+  [[ "$output" == *"tla-ts 0.0.10 against TLC 1.7.4"* ]] || fail "no version line: $output"
+  ! grep -q /old/ "$BATS_TEST_TMPDIR/engines.log" || fail "it ran the old tla-ts: $(cat "$BATS_TEST_TMPDIR/engines.log")"
+  grep -q '^TLA_TS /.*/node_modules/tla-ts/dist/cli.js$' "$BATS_TEST_TMPDIR/engines.log" || fail "$(cat "$BATS_TEST_TMPDIR/engines.log")"`);
+});
+
+it("cross-check names the config and the file where TLC and tla-ts differ, and goes on to the next", async () => {
+  await statechart(String.raw`
+  cross
+  REPORT_TLC="Rule breaks" cross_check
+  [[ "$status" -eq 1 ]] || fail "exit $status: $output"
+  [[ "$output" == *"door/full"*"differs: report.md"* ]] || fail "$output"
+  [[ "$output" == *"door/replay"*"differs: report.md"* ]] || fail "it stopped after the first: $output"
+  EXIT_TLC=1 cross_check
+  [[ "$status" -eq 1 && "$output" == *"door/full"*"exit 0/1"* ]] || fail "exit codes: $status: $output"`);
+});
+
+it("cross-check fails on a replay graph that differs between the engines", async () => {
+  await statechart(String.raw`
+  cross
+  GRAPH_TLC="other" cross_check
+  [[ "$status" -eq 1 && "$output" == *"door/replay"*"graph"* ]] || fail "$status: $output"
+  [[ "$output" == *"door/full"*same* ]] || fail "a config with no graph: $output"`);
+});
+
+it("cross-check takes only holds or breaks as verdicts, and needs a report from each engine", async () => {
+  await statechart(String.raw`
+  cross
+  EXIT_TLC=2 EXIT_TLA_TS=2 cross_check
+  [[ "$status" -eq 1 && "$output" == *"door/full"*"exit 2 on tla-ts"* ]] || fail "both 2: $status: $output"
+  EXIT_TLC=126 EXIT_TLA_TS=126 cross_check
+  [[ "$status" -eq 1 && "$output" == *"door/full"*"exit 126 on tla-ts"* ]] || fail "both 126: $status: $output"
+  NO_REPORT_TLC=1 NO_REPORT_TLA_TS=1 cross_check
+  [[ "$status" -eq 1 && "$output" == *"door/full"*"no report.md on tla-ts"* ]] || fail "no reports: $status: $output"`);
+});
+
+it("cross-check keeps each spec's outputs apart when two spec folders share a name", async () => {
+  await statechart(String.raw`
+  cross
+  mkdir -p "$BATS_TEST_TMPDIR/right"
+  cp -R "$SPEC" "$BATS_TEST_TMPDIR/right/"
+  SKIP_IN=/right/ run env PATH="$BIN:$PATH" TLA2TOOLS="$BATS_TEST_TMPDIR/tla2tools.jar" JAVA="$BIN/java" \
+    "$REPO/tests/statechart/cross-check.sh" "$SPEC" "$BATS_TEST_TMPDIR/right/door"
+  [[ "$status" -eq 1 && "$output" == *"door/full"*"no report.md on tla-ts"* ]] || fail "$status: $output"`);
+});
+
+it("cross-check refuses a tla2tools.jar that is not 1.7.4's, by its sha256, and needs JAVA", async () => {
+  await statechart(String.raw`
+  cross
+  : >"$BATS_TEST_TMPDIR/other.jar"
+  run env PATH="$BIN:$PATH" TLA2TOOLS="$BATS_TEST_TMPDIR/other.jar" JAVA="$BIN/java" \
+    "$REPO/tests/statechart/cross-check.sh" "$SPEC"
+  [[ "$status" -eq 2 && "$output" == *"not tla2tools.jar 1.7.4"*"releases/download/v1.7.4/tla2tools.jar"* ]] || fail "$status: $output"
+  run env -u JAVA PATH="$BIN:$PATH" TLA2TOOLS="$BATS_TEST_TMPDIR/tla2tools.jar" "$REPO/tests/statechart/cross-check.sh" "$SPEC"
+  [[ "$status" -eq 2 && "$output" == *"JAVA"* ]] || fail "no java: $status: $output"
+  [[ ! -e "$BATS_TEST_TMPDIR/engines.log" ]] || fail "it ran a check"`);
+});
+
+it("cross-check hands TLC absolute paths when TLA2TOOLS and JAVA are relative", async () => {
+  await statechart(String.raw`
+  cross
+  cd "$BATS_TEST_TMPDIR"
+  run env PATH="$BIN:$PATH" TLA2TOOLS=./tla2tools.jar JAVA=bin/java \
+    "$REPO/tests/statechart/cross-check.sh" "$SPEC"
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  [[ "$output" == *"against TLC 1.7.4 ($BIN/java)"* ]] || fail "$output"`);
 });
