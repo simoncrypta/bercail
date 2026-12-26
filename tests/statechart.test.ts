@@ -1,9 +1,11 @@
 // [bstack] statechart installs tla-ts from bercail's lockfile and Lean 4 with mise,
 // and deploys the skill only when on. Each case has its own HOME.
 // The TLC cross-check uses stand-ins for npm, Java, sha256sum and statechart-bstack.
-import { dirname, join } from "node:path";
-import { it, type TestContext } from "vite-plus/test";
-import { ROOT } from "./shell.ts";
+import { once } from "node:events";
+import { dirname, join, resolve } from "node:path";
+import { text } from "node:stream/consumers";
+import { expect, it, type TestContext } from "vite-plus/test";
+import { isolate, ROOT } from "./shell.ts";
 import { shellChild } from "./shell_child.ts";
 
 async function statechart(body: string, needs?: [TestContext, ...string[]]) {
@@ -597,3 +599,45 @@ it("cross-check hands TLC absolute paths when TLA2TOOLS and JAVA are relative", 
   [[ "$status" -eq 0 ]] || fail "exit $status: $output"
   [[ "$output" == *"against TLC 1.7.4 ($BIN/java)"* ]] || fail "$output"`);
 });
+
+it(
+  "check.sh on tla-ts: the Shep inbox's verdicts hold, and it writes the chart and graph the repo keeps",
+  { timeout: 300_000 },
+  async (ctx) => {
+    const { env, need, needNode, run, start, stub, unavailable } = isolate();
+    // CI exports TLA_TS. Vitest never reads the person's statechart.env.
+    if (env.TLA_TS) env.TLA_TS = resolve(ROOT, env.TLA_TS);
+    if (!env.TLA_TS || run(["test", "-r", env.TLA_TS]).status !== 0)
+      unavailable(
+        ctx,
+        "no tla-ts: export TLA_TS pointing to tla-ts's dist/cli.js (CI installs it from lib/statechart)",
+      );
+    need(ctx, "node");
+    needNode();
+    delete env.TLA2TOOLS;
+    delete env.JAVA;
+    stub("bercail", "exit 1"); // The test runner already holds a heavy slot.
+    // Otherwise GNU timeout moves the engine out of start's cleanup group.
+    stub(
+      "timeout",
+      'timer=$(PATH=${PATH#*:}; command -v timeout || command -v gtimeout) || exit 127\nexec "$timer" --foreground "$@"',
+    );
+
+    // start, not run: a loaded runner can take longer than run's two minutes.
+    const check = start([
+      "bash",
+      "-ec",
+      String.raw`
+        mkdir -p tests/statechart skills
+        cp -R "$ROOT/tests/statechart/shep-inbox" tests/statechart/
+        cp -R "$ROOT/skills/statechart" skills/
+        tests/statechart/shep-inbox/check.sh
+        diff -r "$ROOT/tests/statechart/shep-inbox" tests/statechart/shep-inbox || {
+          echo 'check.sh changed what the repo keeps: rerun it' >&2
+          exit 1
+        }`,
+    ]);
+    const [[status], output] = await Promise.all([once(check, "close"), text(check.stdout)]);
+    expect(status, output).toBe(0);
+  },
+);
