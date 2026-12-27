@@ -65,8 +65,7 @@ bercail() { "$ROOT/bin/bercail" "$@"; }
 tick() { "$ROOT/bin/bercail" routine tick 3>&-; }
 # slot_run NAME SLOT: the run a tick starts for SLOT, in the foreground.
 slot_run() {
-  bash -c 'source "$ROOT/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$ROOT/lib/$n.sh"; done
-    source "$ROOT/lib/routine.sh"; routine_run "$1" 0 "$2"' _ "$1" "$2"
+  bash -c 'source "$ROOT/lib/common.sh"; exec_compiled routine run -- "$ROOT/lib/routine" "$@"' _ "$@"
 }
 # due NAME EPOCH: NAME's state.json says it is next due then.
 due() { mkdir -p "$STATE/$1"; printf '{"next_due":%s}\n' "$2" >"$STATE/$1/state.json"; }
@@ -475,19 +474,26 @@ monday() { "$REAL_DATE" -d '2026-11-23 07:30:00' +%s; }
   declare_routine a
   declare_routine b
   declare_routine c
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/routine.sh"
-  [[ -z "$(routine_board_line)" ]] || fail "nothing wrong, but: $(routine_board_line)"
+  [[ -z "$(bercail shep board-routines)" ]] || fail "nothing wrong, but: $(bercail shep board-routines)"
   mkdir -p "$STATE/a" "$STATE/b"
   printf '{"failures":1,"paused":false}\n' >"$STATE/b/state.json"
-  [[ "$(routine_board_line)" == "Routines: b failed 1 time in a row (bercail routine show b)" ]] || fail "$(routine_board_line)"
+  [[ "$(bercail shep board-routines)" == "Routines: b failed 1 time in a row (bercail routine show b)" ]] || fail "$(bercail shep board-routines)"
   printf '{"failures":3,"paused":true}\n' >"$STATE/a/state.json"
   printf '{"failures":1,"paused":false}\n' >"$STATE/b/state.json"
-  out="$(routine_board_line)"
+  out="$(bercail shep board-routines)"
   [[ "$out" == "Routines: a is paused after 3 failures in a row (bercail routine resume a once it is fixed); b failed 1 time in a row (bercail routine show b)" ]] \
     || fail "$out"
+}
+
+@test "the compiled public entry rejects private verbs, scheduled slots and extra words" {
+  local args
+  echo '[{"address":"t9","name":"bercail-routines","state":"live"}]' >"$HC_TERMS"
+  for args in '' 'enabled deps' 'restart' 'board' 'query issues a' 'run' 'run a 123' 'tick --version' 'loop extra' 'start extra'; do
+    # shellcheck disable=SC2086 # one invocation per string
+    run bash -c 'source "$ROOT/lib/common.sh"; exec_compiled routine -- "$ROOT/lib/routine" "$@"' _ $args
+    [[ "$status" == 2 && "$output" == "error: usage: bercail routine list "* ]] || fail "$args: $status $output"
+  done
+  [[ ! -s "$HC_LOG" && ! -e "$STATE/tick.json" ]] || fail 'ran a loop command'
 }
 
 @test "the loop starts as the hidden terminal bercail-routines once, on the backend when there is one, kept where that core resumes it" {
@@ -535,7 +541,7 @@ monday() { "$REAL_DATE" -d '2026-11-23 07:30:00' +%s; }
 
 @test "an update goes on when it has no compiled bercail to restart the loop with, and says so" {
   mkdir -p "$BATS_TEST_TMPDIR/tree/lib"
-  cp "$ROOT"/lib/{common,routine,toml}.sh "$BATS_TEST_TMPDIR/tree/lib/"
+  cp "$ROOT"/lib/{common,routine}.sh "$BATS_TEST_TMPDIR/tree/lib/"
   echo '[{"address":"t9","name":"bercail-routines","state":"live"}]' >"$HC_TERMS"
   out="$(bash -euc 'source "$1/common.sh"; source "$1/routine.sh"; routine_restart_loop; echo went on' _ \
     "$BATS_TEST_TMPDIR/tree/lib" 2>&1)" || fail "$out"

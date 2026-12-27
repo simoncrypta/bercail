@@ -8,7 +8,8 @@ import { Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { config, home, posixEffect, routine } from "./routine_fixture.ts";
 
-const COMMAND = "exec bercail routine loop";
+const COMMAND =
+  'command -v bercail >/dev/null || PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"; exec bercail routine loop';
 const STARTED = "the routine loop runs as hc terminal bercail-routines\n";
 const live = (address: string, state = "live") => ({ address, name: "bercail-routines", state });
 const file = (name: string) => join(home.dir, name);
@@ -48,11 +49,11 @@ exit "$(cat "$1.exit" 2>/dev/null || echo 0)"
   writeFileSync(file("core.json"), '{"version":"0.1.23"}');
 });
 
-const start = () => routine("2026-12-25T12:00:00Z", "start", COMMAND);
+const start = () => routine("2026-12-25T12:00:00Z", "start");
 // The clock moves whenever the restart waits on it.
 const restart = () =>
   Effect.raceFirst(
-    routine("2026-12-25T12:00:00Z", "restart", COMMAND),
+    routine("2026-12-25T12:00:00Z", "restart"),
     TestClock.adjust("200 millis").pipe(
       Effect.andThen(Effect.promise(() => new Promise((next) => setImmediate(next)))),
       Effect.forever,

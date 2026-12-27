@@ -201,7 +201,7 @@ posixEffect("a zero boot wait lets a tick schedule a routine four minutes after 
 
 posixEffect("the next minute's tick sees routines declared after the loop started", () =>
   Effect.gen(function* () {
-    const loop = yield* routine(now, "loop", home.dir, "resume").pipe(Effect.forkChild);
+    const loop = yield* routine(now, "loop", home.dir).pipe(Effect.forkChild);
     const sleeping = Effect.gen(function* () {
       for (let i = 0; i < 500; i++) {
         const { timestamp, sleeps } = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe()));

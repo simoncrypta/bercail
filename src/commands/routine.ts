@@ -1,8 +1,5 @@
-// bercail routine run, list, show, pause, resume, ask, enable and disable
-// (lib/routine.sh's, before the port): the routines and their state
-// (src/routineList.ts, src/routineShow.ts, src/routineWrite.ts), and a routine's entry in
-// config.toml, put in or taken out in one edit through config set's
-// (editConfigFile). The scheduler passes the slot after --.
+// bercail routine: the routines, their schedule and their state. Enable and
+// disable edit config.toml through config set's editConfigFile.
 import { Effect, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import type { ConfigChange } from "../platform/configEdit.ts";
@@ -29,6 +26,36 @@ import { ExitWith, Failed, usage as usageError } from "./failed.ts";
 const usage = usageError(
   "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when> [--command <json>]] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start",
 );
+
+// The launcher passes the pinned query folder and literal words after --.
+// Only the scheduler can supply a slot; board, query and restart are private.
+export const routineArgs = ([lib, verb, ...args]: ReadonlyArray<string>) => {
+  switch (verb) {
+    // Launchers before the edit commands moved here also use this entry.
+    case "enable":
+    case "disable":
+      return ["routine", verb, ...args];
+    case "list":
+    case "show":
+    case "pause":
+    case "resume":
+    case "ask":
+      return ["routine", verb, "--", ...args];
+    case "run":
+      if (args.length === 1 || (args.length === 2 && args[1] === "--dry-run")) {
+        return ["routine", verb, "--", lib, ...args];
+      }
+      break;
+    case "tick":
+    case "loop":
+      return ["routine", verb, "--", lib, ...args];
+    case "start":
+      if (args.length === 0) {
+        return ["routine", verb];
+      }
+  }
+  return ["routine"];
+};
 
 // The schedule docs/routines.md gives each built-in, which enable sets when it is given none.
 const BUILTIN_AT = new Map([
@@ -259,29 +286,33 @@ const run = Command.make("run", { words }, ({ words }) =>
   }),
 );
 
+// The same command for start, update and Herdr's resume report. Its login
+// shell may not have bercail on PATH yet.
+const LOOP_RUN =
+  'command -v bercail >/dev/null || PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"; exec bercail routine loop';
+
 const scheduler = (verb: "tick" | "loop") =>
   Command.make(verb, { words }, ({ words }) =>
     Effect.gen(function* () {
-      const [lib, resume] = words;
-      if (lib === undefined || words.length !== (verb === "loop" ? 2 : 1)) {
+      const [lib] = words;
+      if (lib === undefined || words.length !== 1) {
         return yield* usage;
       }
-      yield* routineSchedule(lib, resume).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message)));
+      yield* routineSchedule(lib, verb === "loop" ? LOOP_RUN : undefined).pipe(
+        Effect.catchTag("RoutineListError", (error) => die(error.message)),
+      );
     }),
   );
 
-// start, and the restart bercail update makes, given the command the loop's
-// terminal runs (lib/routine.sh's ROUTINE_LOOP_RUN).
-const command = Argument.String("command");
-const start = Command.make("start", { command }, ({ command }) =>
+const start = Command.make("start", {}, () =>
   Effect.gen(function* () {
-    const code = yield* routineStart(command);
+    const code = yield* routineStart(LOOP_RUN);
     if (code !== 0) {
       return yield* new ExitWith({ code });
     }
   }),
 );
-const restart = Command.make("restart", { command }, ({ command }) => routineRestart(command));
+const restart = Command.make("restart", {}, () => routineRestart(LOOP_RUN));
 
 export const routineCommand = Command.make("routine", {}, () => usage).pipe(
   Command.withDescription(

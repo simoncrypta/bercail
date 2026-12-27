@@ -254,10 +254,7 @@ cmd_shep() {
     lead) _shep_lead ;;
     # Read-only inputs to the compiled board, which runs each with a time limit.
     stale-code) run_compiled shep "$@" ;;
-    board-routines)
-      # shellcheck source=lib/routine.sh
-      source "$(dirname "${BASH_SOURCE[0]}")/routine.sh"
-      routine_board_line ;;
+    board-routines) run_compiled routine board ;;
     diagram)
       # Open the file here: Node replaces non-UTF-8 bytes in argv and can read a different file.
       local src="${2:--}"

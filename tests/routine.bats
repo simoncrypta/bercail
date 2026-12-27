@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# bercail routine (lib/routine.sh): a routine's run, its locks and its state, a
+# bercail routine (src/routineRun.ts): a routine's run, its locks and its state, a
 # case for each step of tests/statechart/routine-run/RoutineRun.tla. Each @test
 # is its own HOME; the queries are stand-in scripts, and nothing schedules.
 
@@ -68,11 +68,9 @@ shep_inbox() {
 }
 inbox_files() { find "$INBOX" -type f | sort; }
 
-# in_one_shell CODE: CODE in one bash with bercail's libs and lib/routine.sh
-# loaded, as a scheduler that calls routine_run itself would run it.
-in_one_shell() {
-  bash -c 'source "$ROOT/lib/common.sh"; for n in "${BERCAIL_LIBS[@]}"; do source "$ROOT/lib/$n.sh"; done
-    source "$ROOT/lib/routine.sh"; eval "$1"' _ "$1"
+# The scheduler, not the public run command, supplies the slot.
+slot_run() {
+  bash -c 'source "$ROOT/lib/common.sh"; exec_compiled routine run -- "$ROOT/lib/routine" "$@"' _ "$@"
 }
 
 # clock EPOCH: date +%s says EPOCH from now on; a scheduled run is not let
@@ -117,6 +115,18 @@ hold() {
   [[ "$(cat "$CONFIG")" == $'[routine.deps]\nrun = "deps"\nat = "08:00"' ]] || fail "enable wrote: $(cat "$CONFIG")"
   routine disable deps >/dev/null
   [[ ! -s "$CONFIG" ]] || fail "disable left: $(cat "$CONFIG")"
+}
+
+@test "routine works whichever side of a v0.22.3 update got installed first" {
+  local old="$BATS_TEST_TMPDIR/previous"
+  mkdir "$old"
+  git -C "$ROOT" archive v0.22.3 bin/bercail lib skills/handoff/scripts | tar -x -C "$old"
+  # The previous launcher also sends edits through cmd_routine.
+  BERCAIL_LIB="$ROOT/lib" on_tty "$old/bin/bercail" routine enable deps --at 09:15
+  [[ "$(cat "$CONFIG")" == $'[routine.deps]\nrun = "deps"\nat = "09:15"' ]] || fail "$(cat "$CONFIG")"
+  # Its library still needs Shep's Bash inbox reader.
+  BERCAIL_LIB="$old/lib" routine ask deps <<<"move it to Friday"
+  jq -e '.routine == "deps" and .text == "move it to Friday"' "$INBOX"/routine-ask_*.json >/dev/null
 }
 
 @test "an issues routine reads its repo, label and source, beads by default, and a source command as its list" {
@@ -363,8 +373,11 @@ EOF
 
 @test "runs from one shell, in the same second too, send one event each" {
   declare_routine check
-  in_one_shell 'for i in 1 2 3 4 5; do
-      printf "{\"key\":\"k%s\",\"title\":\"K\"}\n" "$i" >"$Q/check.out"; routine_run check >/dev/null; done'
+  clock 1795000000
+  for i in 1 2 3 4 5; do
+    printf '{"key":"k%s","title":"K"}\n' "$i" >"$Q/check.out"
+    routine run check >/dev/null
+  done
   [[ "$(jq -rs 'map(.id) | unique | length' "$STATE/check/runs.jsonl")" == 5 ]] || fail "$(runs check)"
   [[ "$(inbox_files | wc -l)" == 5 ]] || fail "$(inbox_files)"
 }
@@ -373,20 +386,20 @@ EOF
   declare_routine check
   clock 1795000000
   findings check '{"key":"a","title":"A"}'
-  in_one_shell 'routine_run check 0 1795000000' >/dev/null
+  slot_run check 1795000000 >/dev/null
   [[ "$(inbox_files)" == "$INBOX/routine_check_20261118T110640Z.json" ]] || fail "$(inbox_files)"
   jq -e --arg id "$(last_run check | jq -r .id)" '.event_id == "routine:check:20261118T110640Z" and .run == $id' \
     "$(inbox_files)" >/dev/null || fail "$(cat "$(inbox_files)")"
   [[ "$(last_run check | jq -r .due)" == 2026-11-18T11:06:40Z ]] || fail "$(last_run check)"
   findings check '{"key":"b","title":"B"}'
-  out="$(in_one_shell 'routine_run check 0 1795000000')"
+  out="$(slot_run check 1795000000)"
   [[ "$out" == "check: skipped (done): its $(printf '%(%Y-%m-%d %H:%M)T' 1795000000) run is done" ]] || fail "$out"
   [[ "$(last_run check | jq -r '.reason, .due')" == $'done\n2026-11-18T11:06:40Z' ]] || fail "$(last_run check)"
   [[ "$(ran check)" == 1 && "$(inbox_files | wc -l)" == 1 && "$(state check '.sent | keys')" == '["a"]' ]] || fail "$(inbox_files)"
   # Once the clock reaches its next due time, that slot runs.
   next="$(state check .next_due)"
   clock "$next"
-  in_one_shell "routine_run check 0 $next" >/dev/null
+  slot_run check "$next" >/dev/null
   [[ "$(inbox_files | wc -l)" == 2 && "$(state check .slot)" == "$next" ]] || fail "the next slot: $(inbox_files)"
 }
 
@@ -394,12 +407,12 @@ EOF
   declare_routine check
   clock 1795000000
   findings check '{"key":"a","title":"A"}'
-  NODE_OPTIONS="--import=\"$ROOT/tests/routine_no_state.mjs\"" run in_one_shell 'routine_run check 0 1795000000'
+  NODE_OPTIONS="--import=\"$ROOT/tests/routine_no_state.mjs\"" run slot_run check 1795000000
   [[ "$status" -eq 1 && -z "$(inbox_files)" ]] || fail "$output $(inbox_files)"
   findings check '{"key":"b","title":"B"}'
   # The slot is tried again once 15 minutes have gone by.
   clock $((1795000000 + 900))
-  in_one_shell 'routine_run check 0 1795000000' >/dev/null
+  slot_run check 1795000000 >/dev/null
   [[ "$(inbox_files)" == "$INBOX/routine_check_20261118T110640Z.json" ]] || fail "$(inbox_files)"
   grep -qx '  new      b  B' <<<"$(routine show check --run "$(jq -r .run "$(inbox_files)")")"
 }

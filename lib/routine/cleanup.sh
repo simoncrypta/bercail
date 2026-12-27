@@ -17,8 +17,6 @@ for n in "${BERCAIL_LIBS[@]}"; do
   # shellcheck source=/dev/null
   source "$lib/$n.sh"
 done
-# shellcheck source=lib/routine.sh
-source "$lib/routine.sh"
 # shellcheck source=lib/cleanup.sh
 source "$lib/cleanup.sh"
 # The question ledger checks cards with this checkout's bercail, not another on PATH.
@@ -34,7 +32,7 @@ CARD_AGE=$((3 * 86400))
 SHEP_BD_WAIT=10
 
 name="${1:?usage: cleanup.sh <routine name>}"
-now="$(_routine_now)"
+now="$(date +%s)"
 results=""
 
 _source_failed() {
@@ -188,7 +186,7 @@ _overdue_report() {
 
 # Desks done on an open job with nothing staged, in two runs a day apart:
 # seen-done.json keeps when each was first seen so, and drops one that is not.
-dir="$(routine_dir)/$name"
+dir="${XDG_STATE_HOME:-$HOME/.local/state}/bercail/routines/$name"
 seen="$(jq -c 'if type == "object" then . else {} end' "$dir/seen-done.json" 2>/dev/null || printf '{}')"
 next='{}'
 while IFS= read -r d; do
@@ -272,8 +270,16 @@ done < <(jq -r '.terminals[] | select(.state == "live" and (.address | contains(
 topic="$(jq -r '.selected as $s | select($s != null and (any(.questions[]; .target.topic == $s and .waiting) | not)) | $s' <<<"$ledger")"
 [[ -z "$topic" ]] || finding "thread:$topic" "Shep's thread topic $topic has no card waiting"
 
+# Replace the previous sightings only with a complete object.
+_write_seen() {
+  local tmp
+  jq -e 'type == "object"' <<<"$next" >/dev/null 2>&1 || return 1
+  tmp="$(mktemp "$dir/seen-done.json.XXXXXX")" || return 1
+  printf '%s\n' "$next" >"$tmp" && mv -f "$tmp" "$dir/seen-done.json" || { rm -f "$tmp"; return 1; }
+}
+
 if [[ "${BERCAIL_ROUTINE_DRY_RUN:-0}" != 1 ]]; then
   mkdir -p "$dir"
-  _routine_write "$dir/seen-done.json" "$next" || _source_failed "could not write $dir/seen-done.json"
+  _write_seen || _source_failed "could not write $dir/seen-done.json"
 fi
 printf '%s' "$results"
