@@ -367,7 +367,7 @@ it("doctor looks for exactly what a deploy installs: the profile's files, Herdr'
   const { output } = report();
   const named = (line: RegExp) => Array.from(output.matchAll(line), ([, name]) => name);
   const lists = (script: string) =>
-    setup(`for n in common config bstack todo; do source "$ROOT/lib/$n.sh"; done\n${script}`);
+    setup(`for n in common config bstack; do source "$ROOT/lib/$n.sh"; done\n${script}`);
   // The deploy's own list, bar the licenses and the op shim, which doctor asks for only where a desk secret needs it.
   tool("claude");
   tool("pi", "99.0.0");
@@ -386,7 +386,9 @@ it("doctor looks for exactly what a deploy installs: the profile's files, Herdr'
   expect(named(/^ {2}missing {2}skill (\S+) at /gm)).toEqual(
     lists(`printf '%s\\n' "\${BERCAIL_SKILL_IDS[@]}"`).split("\n"),
   );
-  expect(output).toContain(`which bercail does not have (it has: ${lists("_todo_backends")})`);
+  const unknown = setup('"$ROOT/bin/bercail" todo list --target home 2>&1 || test "$?" = 1');
+  expect(unknown).toContain("which bercail does not have (it has: fizzy)");
+  expect(output).toContain(unknown.replace(/^bercail todo: /, ""));
 });
 
 it("missing and old tools, no shell block, and a statechart with no tla-ts are said, and fail", (ctx) => {

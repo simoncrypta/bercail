@@ -1,5 +1,5 @@
-// Read and close cards through fizzy 4.1 and its --json envelope ({ok, data},
-// or ok false and an error). Bash adds cards with the same todo fields.
+// Cards through fizzy 4.1 and its --json envelope ({ok, data}, or ok false and an error).
+import { Buffer, isUtf8 } from "node:buffer";
 import { closeSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { Console, Effect, FileSystem } from "effect";
@@ -7,7 +7,7 @@ import type { Schema } from "effect";
 import { Failed } from "./commands/failed.ts";
 import { jqText } from "./desk/resume.ts";
 import { nodeMessage, readText } from "./files.ts";
-import { at, compact, isJsonObject, jqCompare, jqEqual, literalAt, numberAs, savedJson } from "./json.ts";
+import { at, compact, isJsonObject, jqCompare, jqEqual, literalAt, numberAs, numbersOf, savedJson } from "./json.ts";
 import { Proc } from "./platform/capabilities.ts";
 import { UserConfig } from "./platform/config.ts";
 import { variable } from "./platform/env.ts";
@@ -31,9 +31,10 @@ export const asText = (object: Schema.JsonObject, key: string) => literalAt(obje
 const fieldOf = ({ fields }: Target, key: string) =>
   given(fields[key]) === undefined ? "" : chomp(asText(fields, key));
 
+const unknownCreate = "the card may exist; check Fizzy before adding it again";
 const unknownClose = "outcome unknown; check the card in Fizzy before retrying";
 const unknownSupersede = "outcome unknown; check the comment and card in Fizzy; do not repost or mark done to recover";
-type Command = "board show" | "card list" | "card show" | "card close" | "comment create";
+type Command = "board show" | "card list" | "card show" | "card create" | "card close" | "comment create";
 
 // The envelope's data. When it fails, why in one line: Fizzy's error and hint,
 // else the CLI's stderr, else its status. The answer is there once the CLI exits:
@@ -51,7 +52,8 @@ const ask = (account: string, command: Command, args: ReadonlyArray<string>, unc
     const started = (pid: number) => void (group = pid);
     yield* killOnSignal(() => group);
     const options = { killGroup: true, killAfter: 1000, boundChild: true, keepOutputOnSignal: true, stderrFd, started };
-    const ran = yield* (yield* Proc).run(bin, argv, options).pipe(
+    const create = command === "card create";
+    const ran = yield* (yield* Proc).run(bin, argv, { ...options, stdoutEncoding: create ? "latin1" : "utf8" }).pipe(
       Effect.catch(() =>
         fail(
           uncertain && group !== undefined
@@ -66,11 +68,14 @@ const ask = (account: string, command: Command, args: ReadonlyArray<string>, unc
         }),
       ),
     );
-    const answer = yield* savedJson(ran.stdout);
+    // Never put a decoder's replacement characters into the ledger.
+    const raw = create ? Buffer.from(ran.stdout, "latin1") : undefined;
+    const answer = raw && !isUtf8(raw) ? undefined : yield* savedJson(raw?.toString() ?? ran.stdout);
     if (
       ran.exitCode === 0 &&
       isJsonObject(answer) &&
-      (uncertain ? answer.ok === true : answer.ok !== false) &&
+      // Create also checks the returned card number. Close and comment need explicit confirmation.
+      (uncertain && !create ? answer.ok === true : answer.ok !== false) &&
       answer.data !== undefined
     ) {
       return answer.data;
@@ -200,6 +205,27 @@ const fizzy = (target: Target) =>
         }
         return fizzyTodo(card) ?? (yield* fail(`fizzy card show did not return a card: ${head(compact(card), 200)}`));
       });
+    const create = (title: string, notes: string, due: string) =>
+      Effect.gen(function* () {
+        const description = [due && `Due ${due}`, notes].filter(Boolean).join("\n\n");
+        const args = ["--board", board, `--title=${title}`];
+        if (description) {
+          args.push(`--description=${description}`);
+        }
+        const data = yield* ask(account, "card create", args, unknownCreate);
+        const card = fizzyTodo(data);
+        if (!isJsonObject(data) || !card || !/^\d+$/.test(card.id)) {
+          return yield* fail(`fizzy card create: ${unknownCreate}`);
+        }
+        // The ledger keeps JSON numbers; the confirmation and job link need their text.
+        return {
+          id: card.id,
+          due: card.due,
+          ledger: { url: card.url, title: card.title, ...numbersOf(data, "url", "title") },
+          url: literalAt(data, "url") ?? card.url,
+          title: literalAt(data, "title") ?? card.title,
+        };
+      });
     const close = (id: string, note?: string) =>
       Effect.gen(function* () {
         if (note !== undefined) {
@@ -212,7 +238,7 @@ const fizzy = (target: Target) =>
           note === undefined ? unknownClose : `comment posted; ${unknownSupersede}`,
         );
       });
-    return { open, item, close };
+    return { open, item, create, close };
   });
 
 export const targetOf = (state: State, name: string, use: "read" | "write") =>
@@ -254,6 +280,10 @@ const within = <A, R>(
 export const openTodos = (target: Target, seconds: number) => within(target, seconds, ({ open }) => open);
 export const todoItem = (target: Target, seconds: number, id: string) =>
   within(target, seconds, ({ item }) => item(id));
+export const createCard = (target: Target, seconds: number, title: string, notes: string, due: string) =>
+  within(target, seconds, ({ create }) => create(title, notes, due), `; ${unknownCreate}`).pipe(
+    Effect.onInterrupt(() => Console.error(`bercail todo: fizzy: ${unknownCreate}`)),
+  );
 export const closeCard = (target: Target, seconds: number, id: string, note?: string) => {
   const hint = note === undefined ? unknownClose : unknownSupersede;
   return within(target, seconds, ({ close }) => close(id, note), `; ${hint}`).pipe(

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# Adapters for Shep's launcher and the routines, todo and land still in Bash.
+# Adapters for Shep's launcher and the routines and land still in Bash.
 # The piped installer can source this file before git-backend exists.
 _shep_need_git_backend() {
   declare -F git_backend_main >/dev/null && return 0
@@ -10,7 +10,6 @@ _shep_need_git_backend() {
 
 _shep_context() { run_compiled shep context -- "$@"; }
 _shep_desks_json() { _shep_context desks; }
-_shep_bd() { _shep_context bd "$PWD" "${SHEP_BD_WAIT:-10}" "$@"; }
 _shep_bd_issue() { _shep_context bd-issue "$1" "$2" "${SHEP_BD_WAIT:-10}" "${SHEP_BD_TRIES:-10}"; }
 
 _shep_hc() { _git_backend_bounded 2 "${HC_BIN:-hc}" "$@" 2>/dev/null </dev/null; }

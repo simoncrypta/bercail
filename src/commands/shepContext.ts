@@ -11,19 +11,7 @@ import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { startBackground } from "../shep/background.ts";
 import { brief } from "../shep/brief.ts";
-import {
-  atomic,
-  badUsage,
-  bd,
-  bdIssue,
-  mainOf,
-  problem,
-  queueWait,
-  run,
-  self,
-  short,
-  stateDir,
-} from "../shep/context.ts";
+import { atomic, badUsage, bdIssue, mainOf, problem, queueWait, run, self, short, stateDir } from "../shep/context.ts";
 import { discuss } from "../shep/discuss.ts";
 import { prepareRun } from "../shep/launch.ts";
 import { queue, queueText } from "../shep/queue.ts";
@@ -254,19 +242,6 @@ const context = (verb: string, args: ReadonlyArray<string>) =>
           return yield* new ExitWith({ code: 1 });
         }
         return yield* Console.log(compact(one));
-      }
-      case "bd": {
-        const result = yield* bd(args.slice(2), args[0], Number(args[1])).pipe(Effect.result);
-        if (result._tag === "Failure") {
-          if (result.failure.stderr) {
-            yield* Console.error(result.failure.stderr.replace(/\n+$/, ""));
-          }
-          return yield* new ExitWith({ code: result.failure.status ?? 1 });
-        }
-        if (result.success) {
-          yield* Console.log(result.success);
-        }
-        return;
       }
       default:
         return yield* badUsage("unknown context command");

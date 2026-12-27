@@ -139,11 +139,10 @@ const parseVersion = (output: string) =>
     .map((word) => word.replace(/^v/, ""))
     .find((word) => /^\d+\.\d+\.\d+$/.test(word));
 
-// lib/todo/*.sh, the backends `bercail todo` has, as _todo_backends lists
-// them. tests/doctor_compiled.test.ts fails when the two lists differ.
+// tests/doctor_compiled.test.ts checks this against `bercail todo list`.
 const TODO_BACKENDS = ["fizzy"];
 const TODO_ENVELOPE = 'type == "object" and .ok != false and has("data")';
-// _todo_fizzy's error, and the line for a board that answers.
+// Fizzy's error, and the line for a board that answers.
 const TODO_FIZZY_ERROR = '[.error.message? // .error?, .hint?] | map(strings | select(. != "")) | join(". ")';
 const TODO_BOARD = String.raw`.data | "ok\tlogged in; board \"\(.name // $b)\""`;
 // Seconds one target's check gets, all its calls together.

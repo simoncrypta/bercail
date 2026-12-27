@@ -3,7 +3,7 @@ import { Clock, Console, Effect } from "effect";
 import type { Schema } from "effect";
 import { jqText } from "./desk/resume.ts";
 import { jqCompare, pretty } from "./json.ts";
-import { given, ledgerOf, NO_TARGET, recordClose, resolveTodo, targetNames, TodoError, todoState } from "./todo.ts";
+import { given, ledgerOf, NO_TARGET, recordTodo, resolveTodo, targetNames, TodoError, todoState } from "./todo.ts";
 import type { Target } from "./todoBackends.ts";
 import { closeCard, head, openTodos, targetOf, todoItem } from "./todoBackends.ts";
 
@@ -111,7 +111,15 @@ const listedTodo = (target: Target, seconds: number, id: string, url: string) =>
   });
 
 // jq -r's text of a value: anything but text as JSON, over lines.
-const said = (value: Schema.Json) => (typeof value === "string" ? value : pretty(value));
+export const said = (value: Schema.Json) => (typeof value === "string" ? value : pretty(value));
+
+export const todoLine = (todo: Pick<Effect.Success<ReturnType<typeof todoItem>>, "title" | "due" | "url">) => {
+  const parts = [todo.title, todo.due === null ? undefined : `due ${todo.due}`, given(todo.url)];
+  return parts
+    .flatMap((part) => (part === undefined ? [] : [jqText(part)]))
+    .join(" · ")
+    .replace(/\n+$/, "");
+};
 
 const findTodo = (id: string, target: string, seconds: number, use: "read" | "write") =>
   Effect.gen(function* () {
@@ -133,7 +141,7 @@ export const todoClose = (id: string, target: string, seconds: number, change?: 
       } else if (superseded) {
         return yield* new TodoError({ message: `"${title}" was superseded in ${name}, not done; nothing to do` });
       }
-      yield* recordClose(name, backend, todo.id, { done: true });
+      yield* recordTodo(name, backend, todo.id, { done: true });
     } else {
       if (todo.done) {
         return yield* new TodoError({
@@ -162,19 +170,14 @@ export const todoClose = (id: string, target: string, seconds: number, change?: 
         note += `. ${reason}`;
       }
       yield* closeCard(board, seconds, todo.id, note);
-      yield* recordClose(name, backend, todo.id, {
+      yield* recordTodo(name, backend, todo.id, {
         title,
         superseded: true,
         ...(by && { by }),
         ...(reason && { reason }),
       });
     }
-    const parts = [todo.title, todo.due === null ? undefined : `due ${todo.due}`, given(todo.url)];
-    const line = parts
-      .flatMap((part) => (part === undefined ? [] : [jqText(part)]))
-      .join(" · ")
-      .replace(/\n+$/, "");
-    yield* Console.log(`${change ? "superseded" : "done"} in ${name}: ${line}`);
+    yield* Console.log(`${change ? "superseded" : "done"} in ${name}: ${todoLine(todo)}`);
   });
 
 export const todoShow = (id: string, target: string, seconds: number) =>

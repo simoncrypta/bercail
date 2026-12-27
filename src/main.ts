@@ -35,7 +35,7 @@ if (process.send && process.argv.length === 3 && process.argv[2] === "--heavy-re
   // lib/todo.sh execs these commands. Remember TERM even during config loading,
   // then let the runtime interrupt the backend and report any uncertain write.
   let terminated = false;
-  if (process.argv[2] === "todo" && ["target", "route", "done", "supersede"].includes(process.argv[3] ?? "")) {
+  if (process.argv[2] === "todo" && ["add", "target", "route", "done", "supersede"].includes(process.argv[3] ?? "")) {
     process.once("SIGTERM", () => {
       terminated = true;
     });

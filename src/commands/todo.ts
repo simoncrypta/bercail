@@ -1,9 +1,9 @@
-// lib/todo.sh forwards the words of the compiled commands and asks for
-// the targets and runbook step its own commands need.
+// lib/todo.sh forwards the words of each command after --.
 import { Console, Effect } from "effect";
 import { Argument, Command } from "effect/cli";
-import { compact } from "../json.ts";
-import { resolveTodo, TodoError, todoRepo } from "../todo.ts";
+import { isTrail } from "../jobs/trails.ts";
+import { TodoError, todoRepo } from "../todo.ts";
+import { checkIssue, todoAdd } from "../todoAdd.ts";
 import { todoClose, todoList, todoShow } from "../todoList.ts";
 import { docStep, stepRef } from "../todoStep.ts";
 import { addTarget, removeTarget, routeTodo, showTarget } from "../todoTarget.ts";
@@ -19,22 +19,6 @@ const checkout = (dir: string, whose: "repo" | "job") =>
         : Effect.succeed(path),
     ),
   );
-
-const repo = Command.make("repo", { dir: Argument.String("dir") }, ({ dir }) =>
-  Effect.flatMap(checkout(dir, "job"), Console.log),
-).pipe(Command.withDescription("The checkout for todo add --repo"));
-
-// For todo add: the target name and the state, a NUL between them.
-const resolve = Command.make(
-  "resolve",
-  { target: Argument.String("target"), repo: Argument.String("repo") },
-  ({ target, repo }) =>
-    say(
-      Effect.flatMap(resolveTodo("", target, repo), ({ name, state: found }) =>
-        Console.log([name, compact(found)].join("\0")),
-      ),
-    ),
-).pipe(Command.withDescription("The target a new todo goes to"));
 
 // bercail todo's own words, after SECONDS, the time one list gets.
 const words = { seconds: Argument.Int("seconds"), words: Argument.String("word").pipe(Argument.variadic()) };
@@ -206,13 +190,55 @@ const quoteFrom = (main: string, ref: string) =>
         "bercail todo: --from-doc takes FILE#STEP: the doc's path from the repo's root, then a heading's anchor or a step's label (docs/runbook.md#4.2)",
       );
     }
-    yield* say(Effect.flatMap(docStep(main, found), Console.log));
+    return yield* say(docStep(main, found));
   });
 
-// What todo add --from-doc puts in the notes: lib/todo.sh has the main checkout.
-const quote = Command.make("quote", { main: Argument.String("main"), ref: Argument.String("ref") }, ({ main, ref }) =>
-  quoteFrom(main, ref),
-).pipe(Command.withDescription("A runbook's step, from a repo's main checkout"));
+const add = Command.make(
+  "add",
+  { seconds: words.seconds, help: Argument.String("usage"), words: words.words },
+  ({ seconds, help, words }) =>
+    Effect.gen(function* () {
+      const wrong = `bercail todo: ${help}`;
+      const options: Record<string, string> = {};
+      let title = "";
+      for (let i = 0; i < words.length; i++) {
+        const word = words[i] ?? "";
+        const option = /^--(notes|from-doc|due|issue|repo|target)(?:=(.*))?$/s.exec(word);
+        if (option) {
+          options[option[1]] = option[2] ?? words[++i] ?? "";
+        } else if (word === "--") {
+          if (title || i !== words.length - 2) {
+            return yield* usage(`${wrong} (-- goes last, before the title)`);
+          }
+          title = words[++i];
+        } else if (word.startsWith("-")) {
+          return yield* usage(wrong);
+        } else if (title) {
+          return yield* usage(`${wrong} (quote the title)`);
+        } else {
+          title = word;
+        }
+      }
+      title = title.replaceAll(/[ \n\t\r]+/g, " ").replaceAll(/^ | $/g, "");
+      if (!title) {
+        return yield* usage(wrong);
+      }
+      const { notes = "", "from-doc": doc, due = "", issue = "", repo = "", target = "" } = options;
+      if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) {
+        return yield* usage("bercail todo: --due takes a date as YYYY-MM-DD");
+      }
+      const dir = repo || (issue || doc !== undefined ? "." : "");
+      const main = dir ? (yield* checkout(dir, "job")).replace(/\n+$/, "") : "";
+      if (issue) {
+        if (!isTrail(issue) && !/^[A-Za-z0-9._-]+$/.test(issue)) {
+          return yield* usage(`bercail todo: issue id '${issue}' is neither a beads id nor a trail (trail:N)`);
+        }
+        yield* say(checkIssue(main, issue));
+      }
+      const quote = doc === undefined ? "" : yield* quoteFrom(main, doc);
+      yield* say(todoAdd({ title, notes, quote, due, issue, main, target }, seconds));
+    }),
+).pipe(Command.withDescription("Add a todo, optionally linked to a job"));
 
 // The same text, for an ask in chat or a desk's Todo:.
 const step = Command.make("step", { words: words.words }, ({ words }) =>
@@ -235,11 +261,11 @@ const step = Command.make("step", { words: words.words }, ({ words }) =>
     if (ref === "") {
       return yield* wrong;
     }
-    yield* quoteFrom(yield* checkout(repo, "repo"), ref);
+    yield* Console.log(yield* quoteFrom(yield* checkout(repo, "repo"), ref));
   }),
 ).pipe(Command.withDescription("A runbook's step, as todo add --from-doc carries it"));
 
 export const todoCommand = Command.make("todo").pipe(
-  Command.withDescription("Read and close todos, manage targets and routes and quote a runbook step"),
-  Command.withSubcommands([repo, resolve, target, route, list, show, done, supersede, quote, step]),
+  Command.withDescription("Add, read and close todos, manage targets and routes and quote a runbook step"),
+  Command.withSubcommands([add, target, route, list, show, done, supersede, step]),
 );

@@ -28,7 +28,7 @@ SEEN_GAP=$((20 * 3600))
 CARD_AGE=$((3 * 86400))
 # Nobody waits on a routine: bd gets well past the 3 seconds or more a call
 # takes under load (bercail-xtdl).
-# shellcheck disable=SC2034 # read by _shep_bd
+# shellcheck disable=SC2034 # read by _shep_bd_issue
 SHEP_BD_WAIT=10
 
 name="${1:?usage: cleanup.sh <routine name>}"

@@ -88,6 +88,11 @@ const scalar = (value: unknown): string =>
 const numbers = Symbol("saved numbers");
 type WithNumbers = { [numbers]?: Map<string, string> };
 export const literalAt = (obj: object, key: string) => (obj as WithNumbers)[numbers]?.get(key);
+// Spread beside fields copied from a saved row to keep their original digits.
+export const numbersOf = (source: object, ...keys: ReadonlyArray<string>): object => {
+  const saved = (source as WithNumbers)[numbers];
+  return saved ? { [numbers]: new Map([...saved].filter(([key]) => keys.includes(key))) } : {};
+};
 // KEY as the number TEXT, to spread into a row that is written with TEXT's own digits (1.0).
 export const numberAs = (key: string, text: string): object => ({
   [key]: Number(text),

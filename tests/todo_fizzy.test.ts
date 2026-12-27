@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
-import { cli, fizzyBoard, fizzyCard, json, todo, url, writeJson } from "./todo.ts";
+import { cli, fizzyBoard, fizzyCard, json, read, todo, url, writeJson } from "./todo.ts";
 
 it("a Fizzy board is a target: add makes a card with the due date on top, list reads open and Not Now cards, done closes it", (ctx) => {
   const { fizzy, targets, calls, entries, ok } = todo(ctx);
@@ -102,6 +102,68 @@ function lostReply(ctx: TestContext, command: string, reply = `printf '%.12s' "$
   return { ...t, cards, added };
 }
 
+it.for([0, 6, 7])("add warns that a lost Fizzy reply (exit %s) may hide a created card", (status, ctx) => {
+  const { cards, added, calls, entries, fail } = lostReply(
+    ctx,
+    "card create",
+    status === 0 ? undefined : `echo '{"ok":false,"error":"EOF"}'; exit ${status}`,
+  );
+  const message = fail("add", "New step");
+  expect(json(cards).map(({ title }: { title: string }) => title)).toEqual(["Old step", "New step"]);
+  expect(calls().filter((call) => call.startsWith("fizzy card create "))).toHaveLength(1);
+  expect(entries()).toEqual([added]);
+  expect(message).toMatch(/card may exist.*check/i);
+});
+
+it("add records a successful card reply even when Fizzy omits ok", (ctx) => {
+  const { bercailBoard, stub, ok, entries } = todo(ctx);
+  bercailBoard();
+  stub("fizzy", `echo '{"data":{"number":41,"title":"New step"}}'`);
+  expect(ok("add", "New step")).toBe("added to bercail: New step");
+  expect(entries()).toMatchObject([{ id: "41", title: "New step" }]);
+});
+
+it("add never records a missing or unusable card number", (ctx) => {
+  const { bercailBoard, stub, ledger, fail } = todo(ctx);
+  bercailBoard();
+  for (const number of [null, "", "unknown", {}, 1.5]) {
+    stub("fizzy", `echo '{"ok":true,"data":{"number":${JSON.stringify(number)}}}'`);
+    expect(fail("add", "New step")).toContain("card may exist");
+    expect(existsSync(ledger)).toBe(false);
+  }
+});
+
+it("add keeps the digits of numeric card fields in the ledger, output and issue link", (ctx) => {
+  const { bercailBoard, repoWithIssue, stub, ok, calls, ledger } = todo(ctx);
+  bercailBoard();
+  const repo = repoWithIssue();
+  const title = "12345678901234567891";
+  const link = "12345678901234567892";
+  stub("fizzy", `echo '{"ok":true,"data":{"number":41,"title":${title},"url":${link}}}'`);
+  expect(ok("add", "Example", "--repo", repo, "--issue=app-7")).toBe(
+    `added to bercail: ${title} · ${link}\nlinked on app-7`,
+  );
+  expect(read(ledger)).toContain(`"url":${link},"title":${title}`);
+  expect(calls().join("\n")).toContain(`"${title}" waits on the person in fizzy (bercail): ${link}`);
+});
+
+it("add does not copy invalid UTF-8 from a Fizzy reply to the ledger", (ctx) => {
+  const { bercailBoard, stub, fail, ledger } = todo(ctx);
+  bercailBoard();
+  stub("fizzy", `printf '{"ok":true,"data":{"number":41,"title":"\\377"}}'`);
+  expect(fail("add", "Example")).toContain("card may exist");
+  expect(existsSync(ledger)).toBe(false);
+});
+
+it("add names the confirmed card when the ledger write fails and does not link the issue", (ctx) => {
+  const { bercailBoard, repoWithIssue, stub, ledger, fail, calls } = todo(ctx);
+  bercailBoard();
+  const repo = repoWithIssue();
+  stub("fizzy", `mkdir "${ledger}" && echo '{"ok":true,"data":{"number":7,"title":"New step"}}'`);
+  expect(fail("add", "New step", "--issue=app-7", "--repo", repo)).toMatch(/card 7 .*bercail.*could not update/);
+  expect(calls().join("\n")).not.toContain("bd comment");
+});
+
 it("done retries a cut-off Fizzy close reply without closing or creating another card", (ctx) => {
   const { cards, added, calls, entries, fail, ok } = lostReply(ctx, "card close");
   const message = fail("done", "7");
@@ -165,30 +227,33 @@ it("a ledger failure after a confirmed close says the card is closed", (ctx) => 
   expect(fail("done", "7")).toContain(`card 7 is closed in bercail, but could not update ${ledger}`);
 });
 
-it("stopping the public todo PID during close reports uncertainty and leaves no done row", async (ctx) => {
-  const { dir, stub, bercailBoard, start, ledger } = todo(ctx);
-  bercailBoard();
-  stub(
-    "fizzy",
-    `if [ "$2" = show ]; then echo '{"ok":true,"data":{"number":7,"board":{"id":"03fboard1"}}}'; exit; fi
+it.for(["add", "done"])(
+  "stopping the public todo PID during %s reports uncertainty and leaves no ledger row",
+  async (op, ctx) => {
+    const { dir, stub, bercailBoard, start, ledger } = todo(ctx);
+    bercailBoard();
+    stub(
+      "fizzy",
+      `if [ "$2" = show ]; then echo '{"ok":true,"data":{"number":7,"board":{"id":"03fboard1"}}}'; exit; fi
     : >ready
     until [ -f release ]; do sleep 0.02; done
     echo '{"ok":true,"data":{}}'`,
-  );
-  const child = start([...cli, "done", "7"]);
-  let output = "";
-  child.stdout.on("data", (data: Buffer) => {
-    output += data.toString();
-  });
-  const closed = once(child, "close");
-  child.once("exit", () => writeFileSync(join(dir, "release"), ""));
-  await expect.poll(() => existsSync(join(dir, "ready")), { timeout: 20_000 }).toBe(true);
-  child.kill("SIGTERM");
-  const status = await closed;
-  expect(existsSync(ledger)).toBe(false);
-  expect(output).toContain("outcome unknown");
-  expect(status).toEqual([null, "SIGTERM"]);
-});
+    );
+    const child = start([...cli, op, "7"]);
+    let output = "";
+    child.stdout.on("data", (data: Buffer) => {
+      output += data.toString();
+    });
+    const closed = once(child, "close");
+    child.once("exit", () => writeFileSync(join(dir, "release"), ""));
+    await expect.poll(() => existsSync(join(dir, "ready")), { timeout: 20_000 }).toBe(true);
+    child.kill("SIGTERM");
+    const status = await closed;
+    expect(existsSync(ledger)).toBe(false);
+    expect(output).toContain(op === "add" ? "card may exist" : "outcome unknown");
+    expect(status).toEqual([null, "SIGTERM"]);
+  },
+);
 
 it("a supersede whose comment Fizzy refuses leaves the card open and the ledger unchanged", (ctx) => {
   const { fizzy, calls, entries, ok, fail } = todo(ctx);

@@ -166,25 +166,28 @@ export const targetList = (targets: ReadonlyArray<Schema.JsonObject>, home: stri
           : ["no default: a todo with no route needs --target (bercail todo route --default <target>)"]),
       ].join("\n");
 
-// What bercail did with todos, a JSON line each (todo_ledger_file in
-// lib/todo.sh): one it added, or one Shep marked done or superseded.
+// A JSON line per todo bercail added, or Shep marked done or superseded.
 const ledgerFile = Effect.map(Paths, ({ bstackState }) => `${bstackState}/todos.jsonl`);
 
-export const recordClose = (
+export const recordTodo = (
   target: string,
   backend: string,
   id: string,
-  result: { done: true } | { title: string; superseded: true; by?: string; reason?: string },
+  result:
+    | { url: Schema.Json; title: Schema.Json; issue?: string; repo?: string }
+    | { done: true }
+    | { title: string; superseded: true; by?: string; reason?: string },
 ) =>
   Effect.gen(function* () {
     const file = yield* ledgerFile;
     const at = new Date(yield* Clock.currentTimeMillis).toISOString().replace(/\.\d+Z$/, "Z");
     const line = compact({ at, target, backend, id, ...result });
+    const action = "url" in result ? "was added to" : "is closed in";
     yield* makeDirectory(dirname(file), { recursive: true }).pipe(
       Effect.andThen(writeText(file, `${line}\n`, { flag: "a" })),
       Effect.mapError(
         ({ message }) =>
-          new TodoError({ message: `card ${id} is closed in ${target}, but could not update ${file}: ${message}` }),
+          new TodoError({ message: `card ${id} ${action} ${target}, but could not update ${file}: ${message}` }),
       ),
     );
   });
