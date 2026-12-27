@@ -2,7 +2,7 @@
 (* A routine run, its locks and its event, as lib/routine.sh has them
    (bercail routine run|pause|resume; bercail-2qig.1, and the event in
    bercail-2qig.2). Written before the code, from the design Simon said yes
-   to; tests/routine_run.test.ts and tests/routine.bats run each step on the code.
+   to; tests/routine_run.test.ts runs each step on the code.
 
    A run p of routine r: takes r's lock with flock -n (held: skipped,
    overlap), takes one of Cap slot locks with flock -n (none free: skipped,

@@ -1,7 +1,7 @@
 // bercail routine pause, resume and ask (src/routineWrite.ts), compiled, in
 // this process: state.json written whole under the Bash runner's state.lock,
 // and the person's request as one event in Shep's inbox.
-// tests/routine.bats drives the same commands through bin/bercail.
+// tests/routine_run.test.ts drives the same commands through bin/bercail.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";

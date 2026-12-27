@@ -130,7 +130,6 @@ tests/review_pr_prepare.test.ts	54.180
 tests/review_pr_safety.bats	7.228
 tests/review_snapshot.test.ts	3.295
 tests/review_timeout.bats	6.952
-tests/routine.bats	10.276
 tests/routine_cleanup.bats	184.808
 tests/routine_deps.test.ts	7.763
 tests/routine_enable.test.ts	0.572
@@ -142,7 +141,7 @@ tests/routine_mistakes.test.ts	6.004
 tests/routine_models.test.ts	0.333
 tests/routine_night.test.ts	30.698
 tests/routine_rules.test.ts	16.881
-tests/routine_run.test.ts	13.447
+tests/routine_run.test.ts	25.876
 tests/routines.test.ts	0.482
 tests/run.bats	59.248
 tests/sandbox.test.ts	0.871
