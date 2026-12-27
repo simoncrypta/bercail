@@ -28,7 +28,7 @@ openai gpt-7-sol 272K 128K yes yes
 openai-codex gpt-6.1 272K 128K no yes
 `;
 const LIMITS =
-  "  on a plan limit: desks Astra > Opus > [bstack] opencode, Shep Opus > opencode, background Shep Astra > opencode, the judge Sol > Sonnet > GLM; all limited: wait for the first reset";
+  "  on a plan limit: desks Astra > Opus, Shep and Discuss Opus only, background Shep Astra only, the judge Sol > Sonnet > GLM; all limited: wait for the first reset";
 const PAIR =
   "warning: GPT-only needs a GPT Astra and a GPT Sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure";
 

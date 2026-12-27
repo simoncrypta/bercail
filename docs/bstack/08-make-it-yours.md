@@ -46,7 +46,7 @@ Everything lives under `[bstack]` in `~/.config/bercail/config.toml`:
 claude = ""
 fable = ""
 gpt = "openai/gpt-6.3-astra"
-# The OpenCode Go step of the work chains (mixed mode only). Empty: the newest Kimi Pro.
+# Only the web reader uses this step in mixed mode. Empty: the newest Kimi Pro.
 opencode = ""
 # Reasoning effort of auto models: low, medium, high (default), xhigh, max, none.
 effort = "xhigh"
@@ -91,10 +91,9 @@ providers, select a model, or intercept `tool_call`: a `pi` you start loads it.
 
 ### Rate limits
 
-After Pi's retries, a plan usage limit in mixed mode moves a role down its
-chain: desks Astra > Opus > the `opencode` model, Shep Opus > `opencode`,
-background Shep Astra > `opencode`, the judge Sol > Sonnet > GLM,
-each the newest release at the last update.
+After Pi's retries, a plan usage limit in mixed mode moves desks from Astra
+to Opus and the judge from Sol to Sonnet to GLM. Shep and Discuss wait on
+Opus, background Shep on Astra.
 A step with no model, no login or `free` in its name is skipped. When every
 step is limited the desk waits for the first reset and reports itself
 blocked. Esc stops waiting. See [How it runs](../bstack.md#how-it-runs).

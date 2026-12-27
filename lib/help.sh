@@ -377,10 +377,11 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   Only Shep writes to your todo lists (bercail todo add|done|supersede, basecamp writes) and
   sets where they go (bercail todo target add|rm, route); other roles may read them.
   No role writes todo.json by hand, or runs basecamp's login, logout or token commands.
-  On a plan usage limit in mixed mode a role moves down its chain: desks Astra >
-  Opus > [bstack] opencode (Kimi), Shep Opus > Kimi, background Shep Astra > Kimi,
-  the judge Sol > Sonnet > GLM, skipping a model it lacks or that did the
-  work. All limited: wait for the first reset, shown as blocked; Esc stops waiting.
+  On a plan usage limit in mixed mode, desks move from Astra to Opus and the
+  judge from Sol to Sonnet to GLM, skipping unavailable models and, for the
+  judge, any that did the work. Shep and Discuss stay on Opus, background Shep
+  on Astra. Only the web reader uses [bstack] opencode as a fallback.
+  All limited: wait for the first reset, shown as blocked; Esc stops waiting.
   The first user message after a reset goes back up. A 402 or a missing Claude login stops
   the role with the fix. Safety blocks take precedence over quota hints: the
   unfinished role stays incomplete. Only an OpenAI-blocked staged judge in mixed mode

@@ -129,7 +129,7 @@ const runnable = Effect.fn(function* (gptOnly: boolean) {
 });
 
 // Steps of the chains in bstack/pi/extensions/fallback.ts, as pi/models names them.
-const WORK = ["gpt", "claude", "opencode"];
+const WORK = ["gpt", "claude"];
 const REVIEW = ["sonnet", "glm"];
 
 const providerOf = (model: string) => model.split("/", 1)[0] ?? "";

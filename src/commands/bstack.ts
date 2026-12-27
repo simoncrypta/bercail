@@ -119,7 +119,7 @@ const status = Effect.gen(function* () {
       : "  Claude auth: no subscription login (claude auth login)",
   );
   yield* log(
-    "  on a plan limit: desks Astra > Opus > [bstack] opencode, Shep Opus > opencode, background Shep Astra > opencode, the judge Sol > Sonnet > GLM; all limited: wait for the first reset",
+    "  on a plan limit: desks Astra > Opus, Shep and Discuss Opus only, background Shep Astra only, the judge Sol > Sonnet > GLM; all limited: wait for the first reset",
   );
   yield* log("  logins:");
   for (const family of ["claude", "gpt"] as const) {

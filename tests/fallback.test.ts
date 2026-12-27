@@ -333,7 +333,8 @@ it("a desk on pi-claude-cli's Opus does not take the bridge's Opus as a step", a
 
   await desk.turn(limit(opusLimit));
 
-  expect(desk.setModel.mock.calls).toEqual([[as(kimi)]]);
+  expect(desk.setModel).not.toHaveBeenCalled();
+  expect(desk.entries("bercail-fallback-pause")).toMatchObject([{ data: { until: now + hour * 1000 } }]);
 });
 
 it("a role with no model of its own takes no stand-in when the models file has no claude line", async () => {
@@ -433,11 +434,8 @@ it.each([
   ["lead", astra, bridgeOpus],
   ["builder", astra, bridgeOpus],
   ["autopilot", astra, bridgeOpus],
-  ["shep-bg", astra, kimi],
   ["web-reader", astra, kimi],
   ["judge", "openai/gpt-6.2-sol", sonnet],
-  ["shep", bridgeOpus, kimi],
-  ["discuss", bridgeOpus, kimi],
 ])(
   "a %s on %s takes %s on a plan limit, and goes back at the first user message after reset",
   async (role, own, to) => {
@@ -450,11 +448,7 @@ it.each([
       await desk.emit("model_select", { model: next });
       return true;
     });
-    const claude = own === bridgeOpus;
-    const result = await desk.turn(
-      claude ? failed(own) : gptLimit(as(own)),
-      claude ? claudeWindow(now + hour * 1000) : undefined,
-    );
+    const result = await desk.turn(gptLimit(as(own)));
     expect(result).toMatchObject({
       continue: true,
       entries: [{ customType: "bercail-fallback", details: { from: own, to } }],
@@ -474,7 +468,96 @@ it.each([
   },
 );
 
-// A lead on OWN with Pi's real windows. ANSWERED adds an answer that counted TOKENS in context.
+const withoutKimi = [
+  ["shep", bridgeOpus, bridgeOpus],
+  ["discuss", bridgeOpus, bridgeOpus],
+  ["shep-bg", astra, astra],
+  ["lead", astra, bridgeOpus],
+];
+
+it.each(withoutKimi)("%s on %s waits for %s to reset instead of taking Kimi", async (role, home, last) => {
+  vi.stubEnv("BERCAIL_ROLE", role);
+  const { desk } = await sizedDesk(home);
+  if (home !== last) await desk.settle(gptLimit(as(home)), undefined, undefined, 0);
+  const until = now + 600_000;
+  const result =
+    last === astra
+      ? await desk.settle(gptLimit(as(last)), { "retry-after": "600" })
+      : await desk.settle(failed(last), claudeWindow(until));
+  expect(desk.setModel.mock.calls).toEqual(home === last ? [] : [[expect.objectContaining(as(last))]]);
+  expect(desk.entries("bercail-fallback-pause")).toMatchObject([{ data: { model: last, until } }]);
+  expect(result).toMatchObject({ continue: true, entries: [{ details: { from: last, to: last } }] });
+});
+
+it.each(withoutKimi)(
+  "%s returns to %s on /reload of an old Kimi fallback before any request",
+  async (role, home, last) => {
+    vi.stubEnv("BERCAIL_ROLE", role);
+    const { desk, branch } = await sizedDesk(home);
+    const future = now + hour * 1000;
+    branch.push({
+      type: "custom",
+      customType: "bercail-fallback-desk",
+      data: { home, on: kimi, level: "high", limited: { [as(home).provider]: future, [as(last).provider]: future } },
+    });
+    const { on } = await comeBack(desk, kimi, "reload");
+    expect(on()).toBe(home);
+  },
+);
+
+it("a reload off Kimi tries Opus when Pi cannot select Astra", async () => {
+  chainProfile();
+  const desk = host(as(kimi), ["opencode-go", "openai", "claude-bridge"]);
+  desk.ctx.sessionManager.getEntries().push({
+    type: "custom",
+    customType: "bercail-fallback-desk",
+    data: { home: astra, on: kimi, level: "high", limited: {} },
+  });
+  desk.setModel.mockResolvedValueOnce(false).mockImplementation(async (next) => {
+    desk.ctx.model = next;
+    return true;
+  });
+  await desk.emit("session_start", { reason: "reload" });
+  await desk.emit("resources_discover", { reason: "reload" });
+  await desk.emit("before_agent_start");
+  expect(desk.setModel.mock.calls).toEqual([[as(astra)], [as(bridgeOpus)]]);
+  expect(desk.ctx.abort).not.toHaveBeenCalled();
+});
+
+it.each(withoutKimi)("%s keeps a manual /model pick of Kimi across /reload", async (role, home) => {
+  vi.stubEnv("BERCAIL_ROLE", role);
+  const { desk } = await sizedDesk(home);
+  await desk.emit("model_select", { model: as(kimi) });
+  const { on, user } = await comeBack(desk, kimi, "reload");
+  await user();
+  expect(on()).toBe(kimi);
+});
+
+it.each(["model", "login"])(
+  "a removed stand-in cannot take a prompt or summary without the home %s",
+  async (missing) => {
+    vi.stubEnv("BERCAIL_ROLE", "shep");
+    chainProfile();
+    if (missing === "login") claudeAuth({ loggedIn: false });
+    const shep = host(as(kimi), missing === "model" ? ["opencode-go"] : ["opencode-go", "claude-bridge"]);
+    shep.ctx.sessionManager.getEntries().push({
+      type: "custom",
+      customType: "bercail-fallback-desk",
+      data: { home: bridgeOpus, on: kimi, level: "high", limited: {} },
+    });
+    await shep.emit("session_start", { reason: "reload" });
+    await shep.emit("resources_discover", { reason: "reload" });
+    await shep.emit("before_agent_start");
+    expect(shep.setModel).not.toHaveBeenCalled();
+    expect(shep.ctx.abort).toHaveBeenCalled();
+    expect(await shep.emit("session_before_compact")).toEqual({ cancel: true });
+    expect(await shep.emit("session_before_tree", { preparation: { userWantsSummary: true } })).toEqual({
+      cancel: true,
+    });
+  },
+);
+
+// A desk on OWN with Pi's real windows. ANSWERED adds an answer that counted TOKENS in context.
 async function sizedDesk(own = astra) {
   chainProfile();
   const desk = host(as(own), ["openai", "claude-bridge", "opencode-go"]);
@@ -540,18 +623,17 @@ it.each([
   expect(on()).toBe(to);
 });
 
-it("a limited stand-in skips a step too small for the session, down the chain and back up", async () => {
-  const { desk, on, user, answered } = await sizedDesk();
+it("a limited stand-in waits for its reset when the session no longer fits at home", async () => {
+  const { desk, on, answered } = await sizedDesk();
   await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
   answered(430_000);
   vi.setSystemTime(now + hour * 1000);
-  const result = await desk.settle(failed(bridgeOpus), claudeWindow(now + 2 * hour * 1000), undefined, 0);
-  expect(on()).toBe(kimi);
+  const until = now + 2 * hour * 1000;
+  const result = await desk.settle(failed(bridgeOpus), claudeWindow(until));
+  expect(desk.entries("bercail-fallback-pause")).toMatchObject([{ data: { model: bridgeOpus, until } }]);
   expect(result.entries.at(-1).details.skipped).toContain(
     `${astra}: this session holds about 430K tokens and ${astra} has room for 232K`,
   );
-  vi.setSystemTime(now + 2 * hour * 1000);
-  await user();
   expect(on()).toBe(bridgeOpus);
 });
 
@@ -626,19 +708,21 @@ it("a restarted desk whose own model gave the last answer is not moved for its s
   expect(back.ctx.ui.notify).not.toHaveBeenCalled();
 });
 
-it("a restarted desk too large for its own model waits on a limited step with room", async () => {
-  const { desk, branch, on: was } = await sizedDesk();
-  await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
-  await desk.settle(failed(bridgeOpus), claudeWindow(now + 2 * hour * 1000), undefined, 0);
-  expect(was()).toBe(kimi);
-  branch.push(said(kimi, 430_000));
-  const { find } = desk.ctx.modelRegistry;
-  desk.ctx.modelRegistry.find = (provider: string, id: string) =>
-    provider === "opencode-go" ? undefined : find(provider, id);
-  const { back, on } = await comeBack(desk, astra);
-  expect(on()).toBe(bridgeOpus);
-  expect(back.setModel).toHaveBeenCalledOnce();
-});
+it.each(["startup", "reload"] as const)(
+  "a large session on an old Kimi fallback takes a limited step with room on %s",
+  async (reason) => {
+    const { desk, branch } = await sizedDesk();
+    branch.push({
+      type: "custom",
+      customType: "bercail-fallback-desk",
+      data: { home: astra, on: kimi, level: "high", limited: { "claude-bridge": now + hour * 1000 } },
+    });
+    branch.push(said(kimi, 430_000));
+    const { back, on } = await comeBack(desk, reason === "reload" ? kimi : astra, reason);
+    expect(on()).toBe(bridgeOpus);
+    expect(back.setModel).toHaveBeenCalledOnce();
+  },
+);
 
 it("a restarted desk with no model that has room says so", async () => {
   const { desk, branch } = await sizedDesk();
@@ -735,23 +819,22 @@ it("a hand switch to a model too small for the session is refused, idle or pause
   expect(reply()).toMatchObject({ status: "switched" });
 });
 
-it("a lead moves past each limited step, and with all limited waits for whichever resets first", async () => {
+it("a lead whose own model is on OpenCode returns to it at the first reset", async () => {
   chainProfile();
-  const desk = host(as(astra), ["openai", "claude-bridge", "opencode-go"]);
+  const own = "opencode-go/deepseek-v4.1-flash";
+  const desk = host(as(own), ["openai", "claude-bridge", "opencode-go"]);
   desk.setModel.mockImplementation(async (next) => {
     desk.ctx.model = next;
     return true;
   });
   await desk.emit("session_start");
+  await desk.settle(failed(own, "429 OpenCode Go usage limit reached"), { "retry-after": "600" }, undefined, 0);
   await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
-  await desk.settle(failed(bridgeOpus), claudeWindow(now + 600_000), undefined, 0);
-  const result = await desk.settle(failed(kimi, "429 OpenCode Go usage limit reached (5-hour, resets in 3h 32m)."), {
-    "retry-after": "7200",
-  });
+  const result = await desk.settle(failed(bridgeOpus), claudeWindow(now + 2 * hour * 1000));
 
-  expect(desk.setModel.mock.calls).toEqual([[as(bridgeOpus)], [as(kimi)], [as(bridgeOpus)]]);
-  expect(desk.entries("bercail-fallback-pause")).toMatchObject([{ data: { model: kimi, until: now + 600_000 } }]);
-  expect(result).toMatchObject({ continue: true, entries: [{ details: { from: kimi, to: bridgeOpus } }] });
+  expect(desk.setModel.mock.calls).toEqual([[as(astra)], [as(bridgeOpus)], [as(own)]]);
+  expect(desk.entries("bercail-fallback-pause")).toMatchObject([{ data: { model: bridgeOpus, until: now + 600_000 } }]);
+  expect(result).toMatchObject({ continue: true, entries: [{ details: { from: bridgeOpus, to: own } }] });
 });
 
 // What the openai provider sends for the ChatGPT plan limit: a stream error with HTTP 200 and no reset.
@@ -768,7 +851,7 @@ it("the ChatGPT plan limit as Pi reports it, with no reset, moves the lead down 
   );
 });
 
-// The desk of 2026-12-23: Astra's limit names no reset, Opus's and Kimi's do.
+// Astra's limit names no reset, Opus's does.
 // SAID keeps the blocked message Pi reports for each pause.
 async function pausedDesk() {
   chainProfile();
@@ -795,12 +878,9 @@ async function pausedDesk() {
       undefined,
       minutes * 60_000,
     );
-  // Both do, then Kimi until 19:00: nothing is left, so the desk pauses.
   const allLimited = async (minutes: number, claim?: string) => {
     await refuse(0);
-    await refuseOpus(0, claim);
-    const kimiLimit = failed(kimi, "429 OpenCode Go usage limit reached");
-    return desk.settle(kimiLimit, { "retry-after": "25200" }, undefined, minutes * 60_000);
+    return refuseOpus(minutes, claim);
   };
   const waits = () =>
     desk.entries("bercail-fallback-pause").map((entry) => new Date(entry.data.until).toISOString().slice(11, 16));
@@ -1055,30 +1135,24 @@ it("when two limited steps lift together, the lead resumes on the higher", async
     undefined,
     0,
   );
-  await desk.settle(failed(bridgeOpus), claudeWindow(now + 600_000), undefined, 0);
-  const result = await desk.settle(failed(kimi, "429 OpenCode Go usage limit reached"), { "retry-after": "7200" });
-  expect(desk.setModel.mock.calls.at(-1)).toEqual([as(astra)]);
-  expect(result).toMatchObject({ continue: true, entries: [{ details: { from: kimi, to: astra } }] });
+  const result = await desk.settle(failed(bridgeOpus), claudeWindow(now + 600_000));
+  expect(desk.setModel.mock.calls).toEqual([[as(bridgeOpus)], [as(astra)]]);
+  expect(result).toMatchObject({ continue: true, entries: [{ details: { from: bridgeOpus, to: astra } }] });
 });
 
-it("Shep does not climb back to Opus without a Claude login", async () => {
-  vi.stubEnv("BERCAIL_ROLE", "shep");
-  chainProfile();
-  const shep = host(as(bridgeOpus), ["claude-bridge", "opencode-go"]);
-  shep.setModel.mockImplementation(async (next) => {
-    shep.ctx.model = next;
-    return true;
-  });
-  await shep.turn(failed(bridgeOpus), claudeWindow(now + 600_000));
-  expect(shep.ctx.model).toEqual(as(kimi));
+it("a lead does not climb back to Opus without a Claude login", async () => {
+  const { desk, on, user } = await sizedDesk(bridgeOpus);
+  await desk.settle(failed(bridgeOpus), claudeWindow(now + 600_000), undefined, 0);
+  expect(on()).toBe(astra);
   claudeAuth({ loggedIn: false });
   vi.setSystemTime(now + hour * 1000);
-  await shep.emit("message_start", { message: { role: "user" } });
-  expect(shep.setModel.mock.calls).toEqual([[as(kimi)]]);
-  expect(shep.entries("bercail-fallback-restore")).toEqual([]);
+  await user();
+  expect(desk.setModel).toHaveBeenCalledOnce();
+  expect(desk.entries("bercail-fallback-restore")).toEqual([]);
 });
 
-it("the lead's work stand-in is the profile's opencode pin", async () => {
+it("the web reader's stand-in is the profile's opencode pin", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "web-reader");
   writeFileSync(join(dir, "profile/models"), `gpt=${astra}\nopencode=${glm}\n`);
   const desk = host(as(astra), ["openai", "opencode-go"]);
   await desk.turn(gptLimit(as(astra)));
@@ -1090,15 +1164,15 @@ it.each(["missing model", "no login", "free pin", "free alias", "free name"])(
   async (why) => {
     writeFileSync(
       join(dir, "profile/models"),
-      `gpt=${astra}\nopencode=${why === "free pin" ? "opencode-go/a-Free-tier" : kimi}\n`,
+      `gpt=${astra}\nclaude=${why === "free pin" ? "claude-bridge/a-Free-tier" : bridgeOpus}\n`,
     );
-    const desk = host(as(astra), why === "missing model" ? ["openai"] : ["openai", "opencode-go"]);
+    const desk = host(as(astra), why === "missing model" ? ["openai"] : ["openai", "claude-bridge"]);
     if (why === "no login") desk.setModel.mockResolvedValue(false);
     if (why === "free alias" || why === "free name")
       desk.ctx.modelRegistry.find = () => ({
-        provider: "opencode-go",
-        id: why === "free alias" ? "something-free" : "kimi-k3.1-pro",
-        name: why === "free name" ? "Free Kimi" : "Kimi",
+        provider: "claude-bridge",
+        id: why === "free alias" ? "something-free" : as(bridgeOpus).id,
+        name: why === "free name" ? "Free Opus" : "Opus",
       });
     const result = await desk.turn(gptLimit(as(astra)), { "retry-after": "42" });
     expect(desk.setModel).toHaveBeenCalledTimes(why === "no login" ? 1 : 0);
@@ -1115,8 +1189,8 @@ it.each([
   ["claude-sonnet-5-6", glm, "nothing"],
 ])("a judge for a %s lead, with %s doing the work, takes %s", async (lead, opencode, to) => {
   vi.stubEnv("BERCAIL_ROLE", "judge");
-  vi.stubEnv("BERCAIL_AUTHOR_MODELS", lead);
-  chainProfile(opencode);
+  vi.stubEnv("BERCAIL_AUTHOR_MODELS", `${lead},${as(opencode).id}`);
+  chainProfile();
   const judge = host(as(astra), ["openai", "opencode-go", "claude-bridge"]);
   await judge.turn(gptLimit(as(astra)));
   if (to !== "nothing") expect(judge.setModel.mock.calls).toEqual([[as(to)]]);
@@ -1277,7 +1351,7 @@ it.each([
     maxTokens: 1000,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
-  const desk = host(model, ["openai-codex", "opencode-go"]);
+  const desk = host(model, ["openai-codex", "claude-bridge"]);
   desk.setModel.mockImplementation(async (next) => {
     desk.ctx.model = next;
     return true;
@@ -1312,11 +1386,11 @@ it.each([
   );
   expect(desk.setModel).toHaveBeenCalledTimes(admitted ? 1 : 0);
   if (admitted) {
-    expect(result).toMatchObject({ continue: true, entries: [{ details: { to: kimi } }] });
+    expect(result).toMatchObject({ continue: true, entries: [{ details: { to: bridgeOpus } }] });
     vi.setSystemTime(now + 123_000);
     await desk.emit("message_start", { message: { role: "user" } });
     expect(desk.entries("bercail-fallback-restore")).toMatchObject([
-      { data: { from: kimi, to: "openai-codex/gpt-6.3-astra" } },
+      { data: { from: bridgeOpus, to: "openai-codex/gpt-6.3-astra" } },
     ]);
   } else if (code !== "rate_limit_exceeded") {
     expect(result.continue).toBe(false);
@@ -1332,19 +1406,19 @@ it.each([
 ])("a raw Codex %s stream event keeps its plan-limit code", async (type, data) => {
   chainProfile();
   const model = { provider: "openai-codex", id: "gpt-6.3-astra", api: "openai-codex-responses" };
-  const desk = host(model, ["openai-codex", "opencode-go"]);
+  const desk = host(model, ["openai-codex", "claude-bridge"]);
   const result = await desk.turn({ ...gptLimit(model), api: model.api }, undefined, {
     api: model.api,
     data: { type, ...data },
   });
-  expect(desk.setModel).toHaveBeenCalledWith({ provider: "opencode-go", id: "kimi-k3.1-pro" });
-  expect(result).toMatchObject({ continue: true, entries: [{ details: { to: kimi } }] });
+  expect(desk.setModel).toHaveBeenCalledWith(as(bridgeOpus));
+  expect(result).toMatchObject({ continue: true, entries: [{ details: { to: bridgeOpus } }] });
 });
 
-it("a GPT RPM throttle waits rather than sharing the request with Go", async () => {
+it("a GPT RPM throttle waits rather than sharing the request with Claude", async () => {
   chainProfile();
   const model = { provider: "openai", id: "gpt-6.3-astra" };
-  const desk = host(model, ["openai", "opencode-go"]);
+  const desk = host(model, ["openai", "claude-bridge"]);
   await desk.turn(gptLimit(model, "429 Rate limit reached on requests per min (RPM)"), { "retry-after": "10" });
   expect(desk.setModel).not.toHaveBeenCalled();
   expect(desk.entries("bercail-fallback-pause")).toMatchObject([{ data: { until: now + 10_000 } }]);

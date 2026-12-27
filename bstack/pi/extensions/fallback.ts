@@ -31,14 +31,14 @@ const gpt = /^openai(?:-codex)?\/gpt-/;
 // Each role's fallback on a plan usage limit, in order, after its own model (Sol, for a GPT lead's
 // judge). Each names a line of pi/models, the profile's resolved pick. review-pr's reviewer,
 // GPT-only mode and roles not listed wait for the reset.
-const work = ["gpt", "claude", "opencode"];
+const work = ["gpt", "claude"];
 const chains: Record<string, string[]> = {
   lead: work,
   builder: work,
   autopilot: work,
-  shep: ["claude", "opencode"],
-  discuss: ["claude", "opencode"],
-  "shep-bg": ["gpt", "opencode"],
+  shep: ["claude"],
+  discuss: ["claude"],
+  "shep-bg": ["gpt"],
   judge: ["sonnet", "glm"],
   "web-reader": ["gpt", "opencode"],
 };
@@ -650,14 +650,18 @@ export default function (pi: ExtensionAPI) {
   // Pi fuzzy-matches --model: a paid-looking pin can select a -free model.
   const shep = role === "shep" || role === "discuss";
   const free = (ctx: ExtensionContext) => shep && /-free$/i.test(ctx.model?.id ?? "");
-  if (shep) {
-    // Shutdown is deferred in the TUI and ignored in print mode.
+  // A reload can find Pi on a stand-in removed from the chain. Until we can switch
+  // away, neither a prompt nor a summary may spend another request there.
+  const planOnly = shep || role === "shep-bg" || chains[role] === work;
+  let retired: string | undefined;
+  const refused = (ctx: ExtensionContext) => free(ctx) || active(ctx) === retired;
+  if (planOnly) {
     pi.on("before_agent_start", (_event, ctx) => {
-      if (free(ctx)) ctx.abort();
+      if (refused(ctx)) ctx.abort();
     });
-    pi.on("session_before_compact", (_event, ctx) => (free(ctx) ? { cancel: true } : undefined));
+    pi.on("session_before_compact", (_event, ctx) => (refused(ctx) ? { cancel: true } : undefined));
     pi.on("session_before_tree", ({ preparation }, ctx) => {
-      if (preparation.userWantsSummary && free(ctx)) return { cancel: true };
+      if (preparation?.userWantsSummary && refused(ctx)) return { cancel: true };
     });
   }
   // Pi gives bash only the active PI_MODEL. A GPT lead on a stand-in still needs its GPT judge policy.
@@ -712,7 +716,10 @@ export default function (pi: ExtensionAPI) {
     // /reload keeps the active model, a stand-in included; any other start is on the desk's own.
     if (event.reason === "reload" && home && level && was === on) {
       desk = { name: home, level };
-      if (home !== on) ctx.ui.setStatus("bercail-fallback", `stand-in: ${on}`);
+      if (home !== on) {
+        if (planOnly && !chain().includes(on)) retired = on;
+        else ctx.ui.setStatus("bercail-fallback", `stand-in: ${on}`);
+      }
     } else if (saved) save(on);
     markAuthor(on);
     restoreFailures(ctx);
@@ -729,6 +736,7 @@ export default function (pi: ExtensionAPI) {
     if (free(ctx)) ctx.ui.notify("Shep and Discuss refuse -free models. Select a private model with /model.", "error");
     const on = `${event.model.provider}/${event.model.id}`;
     if (!switching && desk) {
+      retired = undefined;
       desk.name = on;
       save(on);
       // It told of the model the desk was on.
@@ -795,29 +803,38 @@ export default function (pi: ExtensionAPI) {
   // or the session has no room there, go on down the chain before any request. On this event, after the
   // check of the launch model that model-pin.ts makes on it: that check refuses a stand-in.
   pi.on("resources_discover", async (event, ctx) => {
-    if (event.reason !== "startup" || !desk) return;
+    if (!desk || (event.reason !== "startup" && !retired)) return;
     const home = desk.name;
     const model = find(ctx, home);
-    // Pi is on the desk's own model whatever the session ran on: the last answer says that.
+    // On restart Pi is on the desk's own model. The last answer says what the session ran on.
     const last = ctx.sessionManager
       .getBranch()
       .flatMap((entry) => (entry.type === "message" ? [entry.message as AssistantMessage] : []))
       .findLast((message) => worked(message).length);
     const ran = last && `${last.provider}/${last.model}`;
-    const large = model && tooLarge(ctx, model, ran ?? home);
+    const large = model && tooLarge(ctx, model, ran ?? retired ?? home);
+    let unavailable: string | undefined;
+    if (retired && !large) {
+      const login = claudeProviders.has(provider(home)) ? await claudeLogin(ctx) : undefined;
+      if (!login && model && (await switchTo(model))) retired = undefined;
+      else unavailable = login ?? (model ? "no login" : "unavailable");
+    }
     // The name may still say what the last Pi ran on.
     if (noted.test(pi.getSessionName() ?? "")) noteSession(home);
-    if (!large && !blocked(home)) return;
+    if (!large && !unavailable && !blocked(home)) return;
     const skipped: string[] = [];
     let waiting: string | undefined;
     const goOn = async (to: string) => {
       if (!(await switchTo(find(ctx, to)))) return false;
+      retired = undefined;
       if (large) stayed = home;
       ctx.ui.setStatus("bercail-fallback", `stand-in: ${to}${large ? `, session too large for ${home}` : ""}`);
       ctx.ui.notify(
         large
           ? `T${large.slice(1)}: going on with ${to}. It goes back at the first message after a compaction (/compact) makes it fit.`
-          : `Rate limit: ${home} is ${blocked(home)}: going on with ${to}.`,
+          : unavailable
+            ? `Cannot return to ${home} (${unavailable}): going on with ${to}.`
+            : `Rate limit: ${home} is ${blocked(home)}: going on with ${to}.`,
         "info",
       );
       noteSession(to);
@@ -829,8 +846,17 @@ export default function (pi: ExtensionAPI) {
       if (why?.startsWith("limited until")) waiting ??= to;
       skipped.push(`${to}: ${why ?? "no login"}`);
     }
-    // With room at home, a request there waits for the first reset. Without, only a limited step can.
-    if (!large || (waiting && (await goOn(waiting)))) return;
+    // Only wait at home if Pi can run there. Otherwise take a limited step with room.
+    if ((large || retired) && waiting && (await goOn(waiting))) return;
+    if (retired) {
+      const reasons = [`${home}: ${large ?? unavailable}`, ...skipped];
+      ctx.ui.notify(
+        `Requests on ${retired} blocked. ${reasons.join("; ")}. Fix the model and /reload, or pick one with /model.`,
+        "error",
+      );
+      return;
+    }
+    if (!large) return;
     // Pi prints a start's notices above the transcript; the footer stays in view.
     ctx.ui.setStatus("bercail-fallback", `session too large for ${home}, no stand-in`);
     ctx.ui.notify(

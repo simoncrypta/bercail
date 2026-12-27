@@ -57,9 +57,10 @@ The lead, builder and autopilot default to GPT. A role names a plan (`claude`,
 Without a GPT pin or login, the default lead and builder use Pi's default model.
 The ordinary judge tries GPT, then Fable, then Opus. GPT leads require Sol.
 
-In mixed mode a plan usage limit moves a role down its chain: desks Astra >
-Opus > Kimi, Shep Opus > Kimi, the judge Sol > Sonnet > GLM. When every
-step is limited the role [waits for the first reset](../bstack.md#how-it-runs).
+In mixed mode a plan usage limit moves desks from Astra to Opus and the
+judge from Sol to Sonnet to GLM. Shep and Discuss stay on Opus, background
+Shep on Astra. When every step is limited the role
+[waits for the first reset](../bstack.md#how-it-runs).
 
 Through 2027-01-08 the lead trial runs some desks' leads on GPT-6.3 Astra,
 started by Shep with `--model` on low-stakes jobs, to compare them with Opus

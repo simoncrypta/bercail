@@ -1249,7 +1249,7 @@ gpt_only = true'
   if names_xai <<<"$out"; then fail "status lists no xAI, even with an xai login: $out"; fi
   out="$(FAKE_PI_READY="claude-bridge openai" bstack_status)"
   grep -q 'judge = openai/gpt-6.3-astra:high' <<<"$out" || fail "judge on GPT: $out"
-  grep -q 'on a plan limit: desks Astra > Opus > ' <<<"$out" || fail "status says what a limit does: $out"
+  grep -q 'on a plan limit: desks Astra > Opus, Shep and Discuss Opus only,' <<<"$out" || fail "status says what a limit does: $out"
   set_bstack lead '"claude"'
   set_bstack claude '"anthropic/claude-opus-9#high"'
   grep -q 'not in pi --list-models' <<<"$(bstack_status)" || fail "status flags the pin"
