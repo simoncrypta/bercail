@@ -44,6 +44,11 @@ const cases: ReadonlyArray<[string, unknown, { status: number; output: string; e
     { status: 1, output: "", error: "cycle in stack at main\n" },
   ],
   [
+    "two branches with the same numeric PR",
+    { trunk: "main", members: [member("a", "main", 1), member("b", "a", 1)] },
+    { status: 1, output: "", error: "cycle in stack at 1\n" },
+  ],
+  [
     "one PR on two branches",
     { trunk: "main", members: [member("a", "main", 1), member("b", "a", "1")] },
     { status: 1, output: "", error: "cycle in stack at 1\n" },

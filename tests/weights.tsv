@@ -59,7 +59,7 @@ tests/fallback.test.ts	1.312
 tests/fcitx5.test.ts	2.350
 tests/git_backend.test.ts	1.572
 tests/git_backend_parity.test.ts	12.223
-tests/git_backend_review.bats	26.892
+tests/git_backend_review.test.ts	4.166
 tests/guard_ask.test.ts	180.823
 tests/handoff_beads.test.ts	9.660
 tests/handoff_provider_errors.test.ts	1.709
@@ -84,7 +84,7 @@ tests/land_card_trail_merge.test.ts	247.815
 tests/land_card_trunk.test.ts	294.994
 tests/land_card_trust.test.ts	132.646
 tests/land_checks.test.ts	4.067
-tests/land_gt.bats	66.191
+tests/land_gt.test.ts	11.808
 tests/land_push.test.ts	52.141
 tests/land_refused.test.ts	9.098
 tests/land_reviewed_by.bats	89.131
