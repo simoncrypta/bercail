@@ -8,6 +8,7 @@ setup() {
   need timeout
   mkdir -p "$BATS_TEST_TMPDIR/bin"
   export GH_LOG="$BATS_TEST_TMPDIR/gh.log" GH_PID="$BATS_TEST_TMPDIR/gh.pid"
+  export GH_EXPIRED="$BATS_TEST_TMPDIR/gh.expired"
   export REVIEW_RESULT="$BATS_TEST_TMPDIR/result"
   cat >"$BATS_TEST_TMPDIR/bin/gh" <<'SH'
 #!/usr/bin/env bash
@@ -16,8 +17,8 @@ printf '%s\n' "$*" >>"$GH_LOG"
 [[ "$1 ${2:-}" != "repo view" ]] || { printf '{"defaultBranchRef":{"name":"main"}}\n'; exit 0; }
 if [[ "${GH_HANG:-}" == 1 ]]; then
   printf '%s\n' "$$" >"$GH_PID"
-  sleep 60 &
-  wait
+  sleep 8 &
+  wait "$!" && : >"$GH_EXPIRED"
 fi
 printf 'stdout\n'
 printf 'stderr\n' >&2
@@ -27,15 +28,19 @@ SH
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
 }
 
-# The outer deadline makes a regression fail instead of hanging the suite. A
-# result file distinguishes the inner deadline from that emergency timeout.
+# Allow for slow Node startup without counting it against the hung gh's 8s bound.
+# The result file distinguishes the inner deadline from the emergency timeout.
 review_call() {
-  timeout 8 bash -c '
+  timeout 30 bash -c '
     source "$1/lib/common.sh"
     source "$1/lib/git-backend.sh"
     shift
     rc=0
     "$@" || rc=$?
+    if [[ -e "$GH_EXPIRED" ]]; then
+      echo "gh ran for 8s without being stopped" >&2
+      exit 125
+    fi
     printf "%s\n" "$rc" >"$REVIEW_RESULT"
     exit "$rc"
   ' _ "$ROOT" "$@"
