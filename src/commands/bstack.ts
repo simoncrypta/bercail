@@ -6,6 +6,7 @@ import type { Catalog, Provider } from "../bstack.ts";
 import { BRIDGE, known, NAMED, newestListed, providers, releases, variant } from "../bstack.ts";
 import { bridgeCached, bridgeDeclared, claudeLogin, listModels, piReady } from "../bstackLogins.ts";
 import { deployKeys, mergeModels, reserveBridge } from "../bstackPi.ts";
+import { profile } from "../bstackProfile.ts";
 import { Env, Paths, Proc, Which } from "../platform/capabilities.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
 import { foreground } from "../platform/foreground.ts";
@@ -336,6 +337,20 @@ export const bstackCommand = Command.make("bstack").pipe(
   Command.withDescription("The logins and models behind bstack's roles"),
   Command.withSubcommands([
     preparePi,
+    Command.make("disable-profile", { work: Argument.String("work"), dryRun }, ({ work, dryRun }) =>
+      Effect.flatMap(profile(work, dryRun), (p) => p.disable).pipe(failAs("error")),
+    ),
+    Command.make(
+      "publish-profile",
+      {
+        work: Argument.String("work"),
+        source: Argument.String("source"),
+        retired: Argument.String("retired").pipe(Argument.variadic()),
+        dryRun,
+      },
+      ({ work, source, retired, dryRun }) =>
+        Effect.flatMap(profile(work, dryRun), (p) => p.publish(source, retired)).pipe(failAs("error")),
+    ),
     piModels,
     Command.make("resolve-models", {}, () => resolveModels),
     bridgeReserve,

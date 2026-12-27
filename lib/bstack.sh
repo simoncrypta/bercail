@@ -13,23 +13,10 @@ BSTACK_ROLES=(lead build judge)
 # and every launch names this dir with flags.
 BSTACK_PI_DIR="${BERCAIL_SHARE_DIR}/pi"
 BSTACK_PI_TEMPLATES="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates"
-# The bridge declares the Pi it needs (peerDependencies); pi's min in lib/deps.json follows it.
-BSTACK_PI_BRIDGE="npm:pi-claude-bridge@0.13.4"
 # Claude Code refuses a prompt within min(max output, 20k) + 3k tokens of the
 # window, so Pi's default 16384 reserve compacts too late on the bridge. 40k
 # compacts first, with room for the tool results Pi only estimates.
 BSTACK_PI_BRIDGE_RESERVE=40000
-# johnlindquist/pi-emphasis, vendored at the commit lib/deps.json knows
-# (bstack/pi/extensions/pi-emphasis/UPSTREAM.md): pills and icons in replies.
-BSTACK_PI_EMPHASIS="extensions/pi-emphasis/index.ts"
-# @mdream/js, vendored at the version lib/deps.json knows (its UPSTREAM.md):
-# web-fetch.ts turns HTML into Markdown with it. web-reader.ts is the web reader's half.
-BSTACK_PI_WEB_FETCH=(extensions/web-fetch.ts extensions/web-reader.ts extensions/mdream/dist/index.mjs extensions/mdream/dist/plugins.mjs
-  extensions/mdream/dist/_chunks/{const,markdown-processor,parse,plugin,src,tag-overrides,tailwind,url}.mjs)
-BSTACK_PI_RENDERED=(instructions.md agents/bstack-builder.md agents/bstack-judge.md
-  agents/bstack-autopilot.md agents/bstack-headless.md agents/bstack-pr-review.md agents/bstack-web-reader.md prompts/validate.md
-  prompts/handoff.md prompts/autopilot.md prompts/how.md prompts/why.md
-  prompts/unslop.md prompts/pr-review.md prompts/bstack-setup.md prompts/statechart.md)
 # herdr-core templates older releases rendered, which herdr-core ran through sh:
 # the roles, now in roles.json, and the council's seats, removed in v0.18.
 BSTACK_PI_RETIRED=(bstack-builder bstack-judge bstack-autopilot bstack-builder-fable bstack-builder-gpt bstack-judge-fable
@@ -58,176 +45,12 @@ bstack_warn_old_config() {
   done
 }
 
-# config.toml writes a variant as model#high; Pi's --model takes model:high.
-_bstack_pi_model_id() {
-  printf '%s' "${1/\#/:}"
-}
-
-# --no-extensions: only the -e files here load, none of the person's or a repo's.
-# The launchers add Entire's where a repo has it on (src/entireExtension.ts).
-_bstack_pi_model_argv() {
-  BSTACK_PI_ARGV=(pi)
-  [[ -z "$1" ]] || BSTACK_PI_ARGV+=(--model "$(_bstack_pi_model_id "$1")")
-  [[ ${BSTACK_GPT_ONLY:-0} == 1 ]] || BSTACK_PI_ARGV+=(-e "$BSTACK_PI_BRIDGE")
-  BSTACK_PI_ARGV+=(--no-extensions -e "$BSTACK_PI_DIR/extensions/fallback.ts")
-}
-
-# The pi argv a bstack agent runs, into BSTACK_PI_ARGV. Skills are named because
-# settings.json may filter them out.
-_bstack_pi_argv() {
-  local brief="${2:-}" id
-  _bstack_pi_model_argv "$1"
-  # Register web_search before the guard checks the active tools for the Exa key.
-  BSTACK_PI_ARGV+=(-e "$BSTACK_PI_DIR/extensions/web-search.ts" -e "$BSTACK_PI_DIR/extensions/guard.ts"
-    -e "$BSTACK_PI_DIR/extensions/siblings.ts" -e "$BSTACK_PI_DIR/$BSTACK_PI_EMPHASIS" -e "$BSTACK_PI_DIR/extensions/actor.ts"
-    -e "$BSTACK_PI_DIR/extensions/web-fetch.ts")
-  BSTACK_PI_ARGV+=(--prompt-template "$BSTACK_PI_DIR/prompts"
-    --append-system-prompt "$BSTACK_PI_DIR/instructions.md")
-  [[ -z "$brief" ]] || BSTACK_PI_ARGV+=(--append-system-prompt "$BSTACK_PI_DIR/agents/$brief.md")
-  for id in "${BERCAIL_SKILL_IDS[@]}"; do
-    BSTACK_PI_ARGV+=(--skill "$(skill_canonical_dir "$id")")
-  done
-  if statechart_enabled; then
-    BSTACK_PI_ARGV+=(--skill "$(skill_canonical_dir statechart)")
-  fi
-}
-
-# bercail review-pr's reviewer, into BSTACK_PI_ARGV: the judge's model, the
-# read-only tools, and review.ts, which keeps it in the stack dir. No skills,
-# prompt templates, or context files: the pr-review rules and the description
-# standard are its whole brief. --no-approve: no project's .pi/ ever loads, so
-# a PR's own extensions never run, whatever Pi's trust settings say.
-_bstack_pi_review_argv() {
-  _bstack_pi_model_argv "$1"
-  BSTACK_PI_ARGV+=(-e "$BSTACK_PI_DIR/extensions/review.ts" --tools "read,grep,find,ls"
-    --no-skills --no-prompt-templates --no-context-files --no-approve
-    --append-system-prompt "$BSTACK_PI_DIR/agents/bstack-pr-review.md"
-    --append-system-prompt "$(skill_canonical_dir describe)/standard.md")
-}
-
-# The web reader, into BSTACK_PI_ARGV: a fresh Pi for one question, with the three tools the
-# guard lets it use and nothing of the person's or a repo's. MODELS is the rendered models
-# file: its gpt line, else opencode's, as in fallback.ts's chain for it, at low effort. The
-# empty append keeps the person's APPEND_SYSTEM.md out: a page could have it sent out in a URL.
-_bstack_pi_reader_argv() {
-  local model
-  model="$(_bstack_pi_model_id "$(awk '/^(gpt|opencode)=./ { sub(/^[^=]*=/, ""); print; exit }' "$1")")"
-  [[ ! "$model" =~ ^(.*):(off|minimal|low|medium|high|xhigh|max)$ ]] || model="${BASH_REMATCH[1]}"
-  _bstack_pi_model_argv "$model:low"
-  BSTACK_PI_ARGV+=(-e "$BSTACK_PI_DIR/extensions/guard.ts" -e "$BSTACK_PI_DIR/extensions/web-fetch.ts"
-    -e "$BSTACK_PI_DIR/extensions/web-reader.ts" --tools "web_search,web_fetch,answer"
-    --no-mcp --no-skills --no-prompt-templates --no-context-files --no-approve --no-session -p
-    --system-prompt "$BSTACK_PI_DIR/agents/bstack-web-reader.md" --append-system-prompt "")
-}
-
-# The argv a bstack agent starts with, into BSTACK_PI_COMMAND. BERCAIL_ROLE
-# identifies its role; empty is the lead. A role is a lead's sibling, which the
-# guard lets type into that lead (BERCAIL_SIBLING). Its git opens no editor: no
-# one is there to close one. `bercail scratch run` gives it a TMPDIR of its own
-# and removes it when the agent exits. A packaged bercail is the one on PATH: a
-# ~/.local/bin/bercail left from before may not know scratch.
-bstack_pi_command() {
-  local role="$1" model="$2" brief="${3:-}" bercail="$LOCAL_BIN/bercail"
-  BSTACK_PI_COMMAND=(env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN
-    GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no)
-  [[ -z "$role" ]] || BSTACK_PI_COMMAND+=("BERCAIL_ROLE=$role" BERCAIL_SIBLING=1)
-  [[ -x "$bercail" && "${BERCAIL_PACKAGED:-0}" != 1 ]] || bercail=bercail
-  BSTACK_PI_COMMAND+=("$bercail" scratch run --)
-  _bstack_pi_argv "$model" "$brief"
-  BSTACK_PI_COMMAND+=("${BSTACK_PI_ARGV[@]}")
-}
-
-# One role of roles.json: NAME, as ROLE on MODEL with that role's brief, and the
-# argv `bercail sibling` gives hc run, which runs it with no shell and the lead's
-# task as Pi's first message.
-_bstack_pi_role() {
-  local work="$1" name="$2" role="$3" model="$4"
-  bstack_pi_command "$role" "$model" "bstack-$role"
-  if [[ "$role" == builder || "$role" == judge ]]; then
-    BSTACK_PI_COMMAND+=(-e "$BERCAIL_SHARE_DIR/pi-extensions/bercail-desk.ts")
-  fi
-  jq -n --arg name "$name" '{($name): $ARGS.positional}' --args -- "${BSTACK_PI_COMMAND[@]}" >>"$work/roles.jsonl"
-}
-
 # The guard's worker (guard-ask.ts): this checkout's, or the one deployed beside the
 # guard Pi loads.
 bstack_guard_worker() {
   local own
   own="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bstack/pi/guard-ask.ts"
   if [[ -f "$own" ]]; then printf '%s' "$own"; else printf '%s' "$BSTACK_PI_DIR/guard-ask.ts"; fi
-}
-
-_bstack_deploy_pi() {
-  local work="$1" rel name lead build judge fable gpt model
-  # The guard puts op-shim/op first on PATH in a repo with a desk secret (lib/desk-secret.sh).
-  local -a copied=(extensions/fallback.ts extensions/model-pin.ts extensions/provider-error.ts extensions/exa.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts web-holder.ts
-    extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" extensions/pi-emphasis/LICENSE op-shim/op
-    "${BSTACK_PI_WEB_FETCH[@]}" extensions/mdream/LICENSE.md)
-  # The profile holds only what this installs, so a file a release dropped goes with it.
-  prune_for_deploy "$BSTACK_PI_DIR" "${BSTACK_PI_RENDERED[@]}" "${copied[@]}" lead.json review.json web-reader.json roles.json models || return 1
-  # Callers test deploy's status, so errexit cannot protect the launch commands.
-  for rel in "${BSTACK_PI_RENDERED[@]}"; do
-    _bstack_render "$work/src/pi/$rel" "$work/pi-rendered" || return 1
-    copy_file "$work/pi-rendered" "$BSTACK_PI_DIR/$rel" || return 1
-  done
-  # Before the extensions: fallback.ts reads the judge's steps from it, so a deploy
-  # that stops halfway still leaves the judge its stand-ins.
-  jq -er .models "$work/resolved.json" >"$work/models" || return 1
-  [[ $BSTACK_GPT_ONLY == 1 ]] || copy_file "$work/models" "$BSTACK_PI_DIR/models" || return 1
-  for rel in "${copied[@]}"; do
-    copy_file "$work/src/pi/$rel" "$BSTACK_PI_DIR/$rel" || return 1
-  done
-  run chmod 755 "$BSTACK_PI_DIR/op-shim/op" || return 1
-  # The desk's lead, as a JSON argv: bercail-desk-agent runs it with the
-  # Anthropic env unset.
-  lead="$(jq -er .lead "$work/resolved.json")" || return 1
-  build="$(jq -er .build "$work/resolved.json")" || return 1
-  judge="$(jq -er .judge "$work/resolved.json")" || return 1
-  _bstack_pi_argv "$lead"
-  jq -n '$ARGS.positional' --args -- "${BSTACK_PI_ARGV[@]}" >"$work/lead.json" || return 1
-  _bstack_pi_review_argv "$judge"
-  jq -n '$ARGS.positional' --args -- "${BSTACK_PI_ARGV[@]}" >"$work/review.json" || return 1
-  _bstack_pi_reader_argv "$work/models"
-  jq -n '$ARGS.positional' --args -- "${BSTACK_PI_ARGV[@]}" >"$work/web-reader.json" || return 1
-
-  # Reconfigure and bstack setup render roles without the full install's finalizer.
-  deploy_install_file config/pi/extensions/bercail-desk.ts "$BERCAIL_SHARE_DIR/pi-extensions/bercail-desk.ts" || return 1
-  # The roles a lead starts with bercail sibling: code from a brief, a read-only
-  # second opinion from another provider, and a PR driven to green.
-  : >"$work/roles.jsonl" || return 1
-  _bstack_pi_role "$work" bstack-builder builder "$build" || return 1
-  _bstack_pi_role "$work" bstack-judge judge "$judge" || return 1
-  _bstack_pi_role "$work" bstack-autopilot autopilot "$lead" || return 1
-  # The builder trial's builder, on Fable; with no Fable model it would run Pi's default.
-  fable="$(jq -er .fable "$work/resolved.json")" || return 1
-  [[ -z "$fable" ]] || _bstack_pi_role "$work" bstack-builder-fable builder "$fable" || return 1
-  # The lead trial's pair: a low-stakes build on gpt-6.3-astra, and a judge on Fable
-  # for it and for a lead on GPT, so no model judges its own work. Both or neither,
-  # and only on that model.
-  gpt="$(jq -er .gpt "$work/resolved.json")" || return 1
-  if [[ "${gpt%%[#:]*}" == */gpt-6.3-astra && "${fable%%[#:]*}" == */claude-fable-* ]]; then
-    _bstack_pi_role "$work" bstack-builder-gpt builder "$gpt" || return 1
-    _bstack_pi_role "$work" bstack-judge-fable judge "$fable" || return 1
-  fi
-  # The judges bercail sibling starts instead of one on the lead's own model:
-  # Sol, then Claude. GPT-only has neither: its judge is Sol already.
-  if [[ $BSTACK_GPT_ONLY != 1 ]]; then
-    model="$(jq -er .sol "$work/resolved.json")" || return 1
-    [[ -z "$model" ]] || _bstack_pi_role "$work" bstack-judge-sol judge "$model" || return 1
-    model="$(jq -er .claude "$work/resolved.json")" || return 1
-    [[ -z "$model" ]] || _bstack_pi_role "$work" bstack-judge-claude judge "$model" || return 1
-  fi
-  jq -s add "$work/roles.jsonl" >"$work/roles.json" || return 1
-  for name in "${BSTACK_PI_RETIRED[@]}"; do
-    _bstack_remove_ours "$BSTACK_PI_TEMPLATES/$name.md" || return 1
-  done
-  for rel in lead.json review.json web-reader.json roles.json; do
-    copy_file "$work/$rel" "$BSTACK_PI_DIR/$rel" || return 1
-  done
-  # Publish the GPT-only pair last. A failed rollback can leave argv behind,
-  # but launchers cannot use it without this marker.
-  [[ $BSTACK_GPT_ONLY != 1 ]] || copy_file "$work/models" "$BSTACK_PI_DIR/models" || return 1
-  info "bstack (pi): lead=$lead build=$build judge=$judge (empty: Pi's default model)"
 }
 
 _bstack_pi_template_paths() {
@@ -313,15 +136,6 @@ bstack_setup() {
 
 # --- deploy -------------------------------------------------------------------
 
-# Replace @pi_dir@ with bstack's Pi profile dir.
-_bstack_render() {
-  awk -v pi_dir="$BSTACK_PI_DIR" -v only="$BSTACK_GPT_ONLY" '
-    /^@gpt_only@$/ { skip = !only; next }
-    /^@mixed@$/ { skip = only; next }
-    /^@end@$/ { skip = 0; next }
-    !skip { gsub("@pi_dir@", pi_dir); print }' "$1" >"$2"
-}
-
 _bstack_ours() {
   [[ -f "$1" ]] && grep -qF "$BSTACK_MARKER" "$1"
 }
@@ -333,26 +147,13 @@ _bstack_remove_ours() {
   run rm -f "$dest"
 }
 
-# Neither yesterday's Claude roles nor a partially published profile may run.
-_bstack_disable_pi() {
-  local work="$1"
-  printf 'gpt_only=true\n' >"$work/disabled" || return 1
-  printf '{}\n' >"$work/empty-roles" || return 1
-  printf '[]\n' >"$work/empty-command" || return 1
-  copy_file "$work/disabled" "$BSTACK_PI_DIR/models" || return 1
-  copy_file "$work/empty-roles" "$BSTACK_PI_DIR/roles.json" || return 1
-  copy_file "$work/empty-command" "$BSTACK_PI_DIR/lead.json" || return 1
-  copy_file "$work/empty-command" "$BSTACK_PI_DIR/review.json" || return 1
-  copy_file "$work/empty-command" "$BSTACK_PI_DIR/web-reader.json"
-}
-
 deploy_bstack() {
   local work result=0
   local -a flags=()
   [[ "$DRY_RUN" -ne 1 ]] || flags+=(--dry-run)
   work="$(mktemp -d)" || return 1
   if _bstack_gpt_only; then
-    _bstack_disable_pi "$work" || { rm -rf "$work"; return 1; }
+    run_compiled bstack disable-profile "$work" "${flags[@]}" || { rm -rf "$work"; return 1; }
   else
     bstack_warn_old_config
   fi
@@ -370,11 +171,8 @@ deploy_bstack() {
     rm -rf "$work"
     return 1
   fi
-  if ! _bstack_deploy_pi "$work"; then
+  if ! run_compiled bstack publish-profile "$work" "$(install_src_dir)" "${BSTACK_PI_RETIRED[@]}" "${flags[@]}"; then
     result=1
-    if [[ $BSTACK_GPT_ONLY == 1 ]] && ! _bstack_disable_pi "$work"; then
-      warn "could not clear all launch commands; GPT-only remains blocked until reconfigure succeeds"
-    fi
     warn "could not deploy the bstack profile; fix the error above and run bercail reconfigure"
   fi
   [[ $BSTACK_GPT_ONLY == 1 ]] || TMPDIR="$work" run_compiled bstack bridge-reserve "$BSTACK_PI_BRIDGE_RESERVE" "${flags[@]}" || true

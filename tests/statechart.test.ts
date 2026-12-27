@@ -232,13 +232,15 @@ it("with statechart on, a statechart skill that is not bercail's is kept, with a
 it("the bstack lead loads the statechart skill only while statechart is on", async () => {
   await statechart(String.raw`
   libs
-  # shellcheck disable=SC1091
-  source "$ROOT/lib/bstack.sh"
-  _bstack_pi_argv model
-  [[ " ${"${BSTACK_PI_ARGV[*]}"} " != *"/skills/statechart "* ]] || fail "off, yet: ${"${BSTACK_PI_ARGV[*]}"}"
+  need node
+  cp -R "$ROOT/bstack" "$TMPDIR/src"
+  echo '{"gptOnly":false,"models":"","lead":"model","build":"","judge":"","gpt":"","fable":""}' >"$TMPDIR/resolved.json"
+  local lead="$BERCAIL_SHARE_DIR/pi/lead.json"
+  run_compiled bstack publish-profile "$TMPDIR" "$ROOT" >/dev/null
+  jq -e 'all(endswith("/skills/statechart") | not)' "$lead" >/dev/null
   statechart_on
-  _bstack_pi_argv model
-  [[ " ${"${BSTACK_PI_ARGV[*]}"} " == *" --skill $AGENTS_SKILLS_DIR/statechart "* ]] || fail "on, yet: ${"${BSTACK_PI_ARGV[*]}"}"`);
+  run_compiled bstack publish-profile "$TMPDIR" "$ROOT" >/dev/null
+  jq -e --arg dir "$AGENTS_SKILLS_DIR/statechart" 'index(["--skill", $dir]) != null' "$lead" >/dev/null`);
 });
 
 // The statechart wrapper never installs, reads statechart.env as data and runs upstream's

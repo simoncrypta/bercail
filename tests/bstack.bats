@@ -454,7 +454,7 @@ shep_launch_model() {
   reset_home
   write_pi_config
   export FAKE_PI_READY="claude-bridge openai"
-  deploy_install_file() { return 1; }
+  fail_copy config/pi/extensions/bercail-desk.ts
   if deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1; then fail "the deploy went through"; fi
   [[ -f "$(PI_DIR)/extensions/fallback.ts" ]] || fail "it stopped before the extensions"
   assert_eq $'sonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4' \
@@ -497,7 +497,10 @@ shep_launch_model() {
   assert_eq "claude-bridge/claude-opus-5-5#high" "$(resolved claude)" "newest plain opus"
   assert_eq "openai/gpt-6.1-astra#high" "$(resolved gpt)" "newest astra, before sol"
   assert_eq "claude-bridge/claude-fable-5-2#high" "$(resolved fable)" "newest fable"
-  assert_eq "openai/gpt-6.1-astra:high" "$(_bstack_pi_model_id "$(resolved lead)")" "lead defaults to gpt and #high maps to :high"
+  cp -R "$ROOT/bstack" "$TMPDIR/src"
+  run_compiled bstack resolve-models >"$TMPDIR/resolved.json"
+  run_compiled bstack publish-profile "$TMPDIR" "$ROOT" >/dev/null
+  assert_eq "openai/gpt-6.1-astra:high" "$(jq -r '.[2]' "$(PI_DIR)/lead.json")" "lead defaults to gpt and #high maps to :high"
   assert_eq "openai/gpt-6.1-astra#high" "$(resolved build)" "build defaults to gpt"
   assert_eq "openai/gpt-6.1-astra#high" "$(resolved judge)" "judge defaults to gpt"
 
@@ -509,7 +512,9 @@ shep_launch_model() {
   assert_eq "" "$(FAKE_PI_READY="" resolved lead)" "no login at all: Pi's default"
 
   set_bstack gpt '"openai/gpt-6.1-sol:xhigh"'
-  assert_eq "openai/gpt-6.1-sol:xhigh" "$(_bstack_pi_model_id "$(FAKE_PI_READY="claude-bridge openai" resolved gpt)")" "a pin written :level reaches Pi as written"
+  run_compiled bstack resolve-models >"$TMPDIR/resolved.json"
+  run_compiled bstack publish-profile "$TMPDIR" "$ROOT" >/dev/null
+  assert_eq "openai/gpt-6.1-sol:xhigh" "$(jq -r '.[2]' "$(PI_DIR)/lead.json")" "a pin written :level reaches Pi as written"
   set_bstack gpt '""'
 
   set_bstack effort '"none"'
@@ -540,10 +545,14 @@ shep_launch_model() {
   local p
   p="$(PI_DIR)"
   deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
-  touch -d @1500 "$p/extensions/guard.ts" "$p/extensions/fallback.ts"
+  # Stock macOS mv has no GNU -T option.
+  printf '%s\n' '#!/bin/sh' 'case "$1" in -*T*) echo "mv: illegal option -- T" >&2; exit 1;; esac' 'exec /bin/mv "$@"' >"$FAKE_BIN/mv"
+  chmod +x "$FAKE_BIN/mv"
+  touch -d @1500 "$p/extensions/guard.ts" "$p/extensions/fallback.ts" "$p/lead.json"
   printf '// changed\n' >>"$p/extensions/fallback.ts"
   touch -d @1500 "$p/extensions/fallback.ts"
   deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
+  [[ "$(stat -c %Y "$p/lead.json")" == 1500 ]] || fail "the same lead.json got a new time"
   [[ "$(stat -c %Y "$p/extensions/guard.ts")" == 1500 ]] || fail "the same guard.ts got a new time"
   [[ "$(stat -c %Y "$p/extensions/fallback.ts")" != 1500 ]] || fail "a rewritten fallback.ts kept its old time"
 }
@@ -1166,16 +1175,94 @@ opencode = "opencode-go/glm-5.4"'
   grep -qxF 'opencode=opencode-go/glm-5.4' "$(PI_DIR)/models"
 }
 
+linked_profile() {
+  export FAKE_PI_READY=openai FAKE_PI_LAUNCH_LOG="$HOME/launched"
+  deploy_bstack >/dev/null
+  local file
+  for file; do
+    mv "$BSTACK_PI_DIR/$file" "$HOME/${file##*/}"
+    ln -s "$HOME/${file##*/}" "$BSTACK_PI_DIR/$file"
+  done
+  # Refuse one removal, whether a GPT-only unlink or a mixed move aside.
+  for file in rm mv; do
+    cat >"$FAKE_BIN/$file" <<'SH'
+#!/bin/bash
+[[ -z $DENIED || $2 != */pi/"$DENIED" ]] || exit 1
+exec "/bin/${0##*/}" "$@"
+SH
+    chmod +x "$FAKE_BIN/$file"
+  done
+}
+
+@test "GPT-only blocks the ready pair before unlinking launchers, even if the second unlink fails" {
+  write_pi_config
+  set_bstack gpt_only true
+  local p="$BSTACK_PI_DIR"
+  linked_profile roles.json review.json
+  if DENIED=review.json deploy_bstack; then fail 'ignored a failed unlink'; fi
+  if "$ROOT/bin/bercail-desk-agent"; then fail 'started a partially disabled lead'; fi
+  [[ ! -e "$FAKE_PI_LAUNCH_LOG" && ! -L "$p/roles.json" && -L "$p/review.json" ]]
+  jq -es 'all(length > 0)' "$HOME/roles.json" "$HOME/review.json" >/dev/null
+}
+
 @test "GPT-only refuses the old mixed desk even when the first invalidation write fails" {
   export FAKE_PI_READY='openai claude-bridge' FAKE_PI_LAUNCH_LOG="$HOME/launched"
   write_pi_config
   deploy_bstack
   write_config <<<'[bstack]
 gpt_only = true'
-  cp() { return 1; }
+  fail_copy disabled
   if deploy_bstack; then fail 'replaced an unwritable profile'; fi
+  [[ -f "$HOME/failed" ]]
   grep -q '^claude=claude-bridge/' "$(PI_DIR)/models"
   if "$ROOT/bin/bercail-desk-agent"; then fail 'started the old mixed lead'; fi
+  [[ ! -e "$FAKE_PI_LAUNCH_LOG" ]]
+}
+
+# Fail a publish copy and, optionally, every copy during rollback too.
+fail_copy() {
+  export FAIL_SOURCE="$1" FAIL_AGAIN="${2:-}"
+  cat >"$FAKE_BIN/cp" <<'SH'
+#!/usr/bin/env bash
+[[ $1 != -- ]] || shift
+[[ $1 == */"$FAIL_SOURCE" || ( -n $FAIL_AGAIN && -f $HOME/failed ) ]] || exec /bin/cp "$@"
+touch "$HOME/failed"
+exit 1
+SH
+  chmod +x "$FAKE_BIN/cp"
+}
+
+@test "a linked mixed lead or reviewer that cannot be removed keeps the old roles and extensions" {
+  write_pi_config
+  local file p="$BSTACK_PI_DIR"
+  linked_profile extensions/fallback.ts lead.json review.json
+  for file in lead.json review.json; do
+    if DENIED="$file" deploy_bstack >/dev/null; then fail "ignored a failed unlink of $file"; fi
+    [[ -L "$p/lead.json" && -L "$p/review.json" && -s "$p/roles.json" && -s "$p/web-reader.json" && -s "$p/extensions/fallback.ts" ]]
+  done
+}
+
+@test "a read-only mixed profile keeps the extensions its regular launchers need" {
+  [[ $EUID != 0 ]] || skip 'root can write to a 0555 directory'
+  write_pi_config
+  local p="$BSTACK_PI_DIR" rc=0
+  linked_profile extensions/fallback.ts
+  set_bstack gpt '"openai/gpt-6.1-sol"'
+  chmod 0555 "$p"
+  deploy_bstack >/dev/null || rc=$?
+  chmod 0755 "$p"
+  [[ $rc == 1 && -s "$p/lead.json" && -s "$p/roles.json" && -s "$p/extensions/fallback.ts" ]]
+}
+
+@test "a failed mixed launcher update cannot start a new lead with yesterday's roles" {
+  export FAKE_PI_READY=openai FAKE_PI_LAUNCH_LOG="$HOME/launched"
+  write_pi_config
+  deploy_bstack >/dev/null
+  set_bstack gpt '"openai/gpt-6.1-sol"'
+  fail_copy roles.json again
+  if deploy_bstack >/dev/null; then fail 'published an incomplete profile'; fi
+  [[ -f "$HOME/failed" ]]
+  if "$ROOT/bin/bercail-desk-agent"; then fail 'started an incomplete profile'; fi
   [[ ! -e "$FAKE_PI_LAUNCH_LOG" ]]
 }
 
@@ -1184,15 +1271,11 @@ gpt_only = true'
   export FAKE_PI_READY=openai FAKE_PI_LAUNCH_LOG="$HOME/launched"
   write_config <<<'[bstack]
 gpt_only = true'
-  local p failed=0
+  local p
   p="$(PI_DIR)"
-  cp() {
-    if [[ "$1" == */roles.json && "$2" == "$p/roles.json."*/f ]]; then failed=1; return 1; fi
-    [[ "$failed" == 0 ]] || return 1
-    command cp "$@"
-  }
+  fail_copy roles.json again
   if deploy_bstack; then fail 'published an incomplete profile'; fi
-  [[ "$failed" == 1 ]]
+  [[ -f "$HOME/failed" ]]
   jq -e '.[0] == "pi"' "$p/lead.json" >/dev/null
   [[ "$(<"$p/models")" == 'gpt_only=true' ]]
   if "$ROOT/bin/bercail-desk-agent"; then fail 'started an incomplete profile'; fi
@@ -1211,7 +1294,7 @@ gpt_only = true'
   printf '#!/bin/sh\necho 99.0.0\n' >"$FAKE_BIN/tuicr"
   cat >"$FAKE_BIN/cp" <<'SH'
 #!/usr/bin/env bash
-if [[ "$1" == */src/pi/extensions/fallback.ts ]]; then echo 'cannot copy fallback.ts' >&2; exit 1; fi
+if [[ " $* " == *'/src/pi/extensions/fallback.ts '* ]]; then echo 'cannot copy fallback.ts' >&2; exit 1; fi
 exec /bin/cp "$@"
 SH
   chmod +x "$FAKE_BIN/tuicr" "$FAKE_BIN/cp"
@@ -1227,10 +1310,7 @@ SH
   export FAKE_PI_READY=openai
   write_config <<<'[bstack]
 gpt_only = true'
-  cp() {
-    [[ "$1" != */config/pi/extensions/bercail-desk.ts ]] || return 1
-    command cp "$@"
-  }
+  fail_copy config/pi/extensions/bercail-desk.ts
   if deploy_bstack; then fail 'published roles without their listener'; fi
   jq -e '. == {}' "$(PI_DIR)/roles.json" >/dev/null
   assert_eq 'gpt_only=true' "$(<"$(PI_DIR)/models")"
@@ -1347,8 +1427,7 @@ gpt_only = true'
     mapfile -t argv < <(jq -r --arg n "$name" '.[$n][]' "$p/roles.json")
     launched "$name" "${argv[@]}"
   done
-  bstack_pi_command '' "$(resolved lead)"
-  launched lead "${BSTACK_PI_COMMAND[@]}"
+  launched lead bercail scratch run -- "$ROOT/bin/bercail-desk-agent"
   assert_eq 'claude-bridge/claude-opus-5-5#high' "$(resolved claude)" 'Claude auth probe also sanitizes env'
   unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN FAKE_PI_LAUNCH_LOG FAKE_PI_READY
 }
@@ -1529,9 +1608,13 @@ PI
 }
 
 @test "git in a role's Pi opens no editor: a commit with no -m returns at once" {
+  need_compiled
   ln -s "$ROOT/bin/bercail" "$FAKE_BIN/bercail"
+  deploy_bstack >/dev/null
+  local -a argv
+  mapfile -t argv < <(jq -r '.["bstack-builder"][]' "$(PI_DIR)/roles.json")
   pi_runs_git_editors
-  no_git_editor_opened "$(export GIT_MERGE_AUTOEDIT=yes; bstack_pi_command builder ''; "${BSTACK_PI_COMMAND[@]}")"
+  no_git_editor_opened "$(GIT_MERGE_AUTOEDIT=yes "${argv[@]}")"
 }
 
 @test "Pi preparation previews only the missing installs in the selected agent folder" {
@@ -1676,13 +1759,15 @@ SH
 }
 
 @test "a role starts through ~/.local/bin/bercail, or the bercail on PATH when bercail is packaged" {
+  need_compiled
   mkdir -p "$LOCAL_BIN"
   printf '#!/bin/sh\n' >"$LOCAL_BIN/bercail"
   chmod +x "$LOCAL_BIN/bercail"
-  bstack_pi_command judge ''
-  [[ "${BSTACK_PI_COMMAND[*]}" == *"BERCAIL_ROLE=judge BERCAIL_SIBLING=1 $LOCAL_BIN/bercail scratch run -- pi "* ]] \
-    || fail "installed: ${BSTACK_PI_COMMAND[*]}"
-  BERCAIL_PACKAGED=1 bstack_pi_command judge ''
-  [[ "${BSTACK_PI_COMMAND[*]}" == *"BERCAIL_ROLE=judge BERCAIL_SIBLING=1 bercail scratch run -- pi "* ]] \
-    || fail "packaged, past an old ~/.local/bin/bercail: ${BSTACK_PI_COMMAND[*]}"
+  local argv
+  deploy_bstack >/dev/null
+  argv="$(jq -r '.["bstack-judge"] | join(" ")' "$(PI_DIR)/roles.json")"
+  [[ "$argv" == *"BERCAIL_ROLE=judge BERCAIL_SIBLING=1 $LOCAL_BIN/bercail scratch run -- pi "* ]] || fail "installed: $argv"
+  BERCAIL_PACKAGED=1 deploy_bstack >/dev/null
+  argv="$(jq -r '.["bstack-judge"] | join(" ")' "$(PI_DIR)/roles.json")"
+  [[ "$argv" == *"BERCAIL_ROLE=judge BERCAIL_SIBLING=1 bercail scratch run -- pi "* ]] || fail "packaged: $argv"
 }

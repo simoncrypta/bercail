@@ -45,7 +45,7 @@ const args = [
   "--no-context-files",
   "--no-mcp",
   "--no-approve",
-  // As the lead loads them (_bstack_pi_argv): some write the system prompt, after the guard.
+  // As the lead loads them (src/bstackProfile.ts): some write the system prompt after the guard.
   ...[
     join(ROOT, "bstack/pi/extensions/web-search.ts"),
     guard,

@@ -1218,8 +1218,10 @@ publish_sol() {
   # shellcheck source=/dev/null
   source "$ROOT/lib/bstack.sh"
   local argv
-  _bstack_pi_review_argv claude-bridge/claude-opus-5-5#high
-  argv="${BSTACK_PI_ARGV[*]}"
+  cp -R "$ROOT/bstack" "$TMPDIR/src"
+  echo '{"gptOnly":false,"models":"","lead":"","build":"","judge":"claude-bridge/claude-opus-5-5#high","gpt":"","fable":""}' >"$TMPDIR/resolved.json"
+  run_compiled bstack publish-profile "$TMPDIR" "$ROOT" >/dev/null
+  argv="$(jq -r 'join(" ")' "$BSTACK_PI_DIR/review.json")"
   assert_has "$argv" "--model claude-bridge/claude-opus-5-5:high" "the lead's model"
   assert_has "$argv" "--tools read,grep,find,ls" "read-only tools"
   assert_has "$argv" "-e $BSTACK_PI_DIR/extensions/review.ts" "review.ts confines reads"

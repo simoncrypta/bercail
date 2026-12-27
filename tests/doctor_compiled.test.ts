@@ -12,7 +12,8 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
-import { bstackProfileFiles, PI_APP_KEYS } from "../src/commands/doctor.ts";
+import { bstackProfileFiles } from "../src/bstackProfile.ts";
+import { PI_APP_KEYS } from "../src/commands/doctor.ts";
 import { doctorHost } from "./doctor_compiled.ts";
 import { ROOT } from "./shell.ts";
 
@@ -343,7 +344,7 @@ it("bin/bercail doctor is the compiled doctor, in bin/bercail's own process, wit
 });
 
 it("doctor looks for exactly what a deploy installs: the profile's files, Herdr's mod files and the skills, and has its todo backends", (ctx) => {
-  const { config, herdr, profile, tool, setup, report } = doctorHost(ctx);
+  const { config, herdr, profile, tool, setup, report, deploy } = doctorHost(ctx);
   for (const name of ["hc", "git", "bd", "fzf", "pi"]) tool(name, "0.1.1");
   writeFileSync(join(dirname(config), "todo.json"), '{"targets":{"home":{"backend":"trello"}}}\n');
   const { output } = report();
@@ -351,7 +352,10 @@ it("doctor looks for exactly what a deploy installs: the profile's files, Herdr'
   const lists = (script: string) =>
     setup(`for n in common config bstack todo; do source "$ROOT/lib/$n.sh"; done\n${script}`);
   // The deploy's own list, bar the licenses and the op shim, which doctor asks for only where a desk secret needs it.
-  const deployed = lists(`prune_for_deploy() { shift; printf '%s\\n' "$@"; exit; }\n_bstack_deploy_pi "$TMPDIR"`)
+  tool("claude");
+  tool("pi", "99.0.0");
+  deploy();
+  const deployed = setup('cd "$1" && find . -type f | cut -c3-', profile)
     .split("\n")
     .filter((file) => !/(^|\/)LICENSE|^op-shim\/op$/.test(file));
   expect(named(/^ {2}missing {2}bstack (\/\S+) /gm).sort()).toEqual(

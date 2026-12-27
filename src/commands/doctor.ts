@@ -22,6 +22,7 @@ import {
 import type { Catalog, Provider } from "../bstack.ts";
 import { BRIDGE, known, newest as newestOf, providers, releases, shepModel, variant } from "../bstack.ts";
 import { bridgeDeclared, claudeReady, listModels, piReady } from "../bstackLogins.ts";
+import { bstackProfileFiles, EMPHASIS } from "../bstackProfile.ts";
 import { octal, searchAccount, secretProblem, secretRows } from "../deskSecret.ts";
 import { projectTrust } from "../entireExtension.ts";
 import { HERDR_RESUME_MIN } from "../herdr.ts";
@@ -113,57 +114,6 @@ const PI_KEYS_SHADOWED = String.raw`
 // dep_min: the minimum lib/deps.json sets for a tool.
 export const minimum = (name: string) => deps.find((dep) => dep.name === name)?.min ?? "";
 
-const EMPHASIS = "extensions/pi-emphasis/index.ts";
-// bstack's rendered and generated files, in report order.
-// tests/doctor_compiled.test.ts fails when a deploy installs others.
-export const bstackProfileFiles = [
-  "instructions.md",
-  "agents/bstack-builder.md",
-  "agents/bstack-judge.md",
-  "agents/bstack-autopilot.md",
-  "agents/bstack-headless.md",
-  "agents/bstack-pr-review.md",
-  "agents/bstack-web-reader.md",
-  "prompts/validate.md",
-  "prompts/handoff.md",
-  "prompts/autopilot.md",
-  "prompts/how.md",
-  "prompts/why.md",
-  "prompts/unslop.md",
-  "prompts/pr-review.md",
-  "prompts/bstack-setup.md",
-  "prompts/statechart.md",
-  "extensions/fallback.ts",
-  "extensions/model-pin.ts",
-  "extensions/provider-error.ts",
-  "extensions/exa.ts",
-  "extensions/web-search.ts",
-  "extensions/guard.ts",
-  "guard-ask.ts",
-  "web-holder.ts",
-  "extensions/siblings.ts",
-  "extensions/actor.ts",
-  "extensions/review.ts",
-  EMPHASIS,
-  "extensions/web-fetch.ts",
-  "extensions/web-reader.ts",
-  "extensions/mdream/dist/index.mjs",
-  "extensions/mdream/dist/plugins.mjs",
-  "extensions/mdream/dist/_chunks/const.mjs",
-  "extensions/mdream/dist/_chunks/markdown-processor.mjs",
-  "extensions/mdream/dist/_chunks/parse.mjs",
-  "extensions/mdream/dist/_chunks/plugin.mjs",
-  "extensions/mdream/dist/_chunks/src.mjs",
-  "extensions/mdream/dist/_chunks/tag-overrides.mjs",
-  "extensions/mdream/dist/_chunks/tailwind.mjs",
-  "extensions/mdream/dist/_chunks/url.mjs",
-  "models",
-  "lead.json",
-  "review.json",
-  "web-reader.json",
-  "roles.json",
-] as const;
-
 // The providers the fallback found dead (fallback.ts writes the log): the last record per provider of the last day.
 const DEAD = String.raw`[inputs | fromjson? | objects | select(((.at // "") | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch 0) > now - 86400)]
     | group_by(.provider) | map(last) | .[] | [.provider, .at, .model, .reason] | @tsv`;
@@ -174,7 +124,6 @@ const GUARD_WEEK = String.raw`[inputs | fromjson? | objects | select(((.at // ""
        ($top | length), ($top[0] // "" | .[0:120])] | @tsv`;
 // What counts for no log or a failed jq.
 const GUARD_ZERO = "0\t0\t0\t\n";
-// _bstack_resolved_text's families, in its order.
 const FAMILIES = ["claude", "fable", "gpt"] as const;
 type Family = (typeof FAMILIES)[number];
 const isFamily = (spec: string): spec is Family => FAMILIES.some((family) => family === spec);

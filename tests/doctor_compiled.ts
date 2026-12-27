@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "
 import { constants } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { expect, type TestContext } from "vite-plus/test";
+import { bstackProfileFiles } from "../src/bstackProfile.ts";
 import { isolate, ROOT } from "./shell.ts";
 
 export function doctorHost(ctx: TestContext) {
@@ -135,14 +136,19 @@ echo synthetic-stderr >&2
 exit "$FAKE_STATUS_EXIT"`,
     );
   }
+  function deploy() {
+    setup(
+      `export PATH="$1" INSTALL_SRC="$ROOT"
+      for n in common deps config bstack; do source "$ROOT/lib/$n.sh"; done
+      deploy_bstack`,
+      `${bin}:${util}`,
+    );
+  }
   function deployedProfile() {
-    setup(`source "$ROOT/lib/common.sh"
-      source "$ROOT/lib/bstack.sh"
-      for rel in "\${BSTACK_PI_RENDERED[@]}" extensions/fallback.ts extensions/model-pin.ts extensions/provider-error.ts extensions/exa.ts extensions/web-search.ts extensions/guard.ts \
-        guard-ask.ts web-holder.ts extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" "\${BSTACK_PI_WEB_FETCH[@]}" models lead.json review.json web-reader.json roles.json; do
-        mkdir -p "$(dirname "$BSTACK_PI_DIR/$rel")"
-        : >"$BSTACK_PI_DIR/$rel"
-      done`);
+    for (const rel of bstackProfileFiles) {
+      mkdirSync(dirname(join(profile, rel)), { recursive: true });
+      writeFileSync(join(profile, rel), "");
+    }
     writeFileSync(
       join(profile, "models"),
       "claude=\nfable=\ngpt=\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
@@ -268,6 +274,7 @@ merge_style = "squash"
     bridgePin,
     bridgeSettings,
     claudeLogin,
+    deploy,
     deployedProfile,
     healthyHost,
   };

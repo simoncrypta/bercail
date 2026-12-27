@@ -15,7 +15,7 @@
     "min": null,
     "why": null,
     "known": "0.13.4",
-    "pinned_in": ["lib/bstack.sh:BSTACK_PI_BRIDGE"],
+    "pinned_in": ["lib/deps.json:pi-claude-bridge", "lib/help.sh:pi-claude-bridge@"],
     "notes": "An exact pin. Its peerDependencies set pi's minimum. docs/bstack.md, docs/development.md and lib/help.sh name the version."
   },
   {
@@ -146,7 +146,7 @@
     "why": null,
     "known": "f884b736c489944ee778ab951c7f78580f137b02",
     "pinned_in": ["bstack/pi/extensions/pi-emphasis/UPSTREAM.md"],
-    "notes": "Pills and icons in Pi replies, vendored from johnlindquist/pi-emphasis (MIT) byte for byte; every bstack role loads it (lib/bstack.sh:BSTACK_PI_EMPHASIS). Upstream has no releases or tags: a newer commit is copied in whole, after reading its diff (bstack/pi/extensions/pi-emphasis/UPSTREAM.md)."
+    "notes": "Pills and icons in Pi replies, vendored from johnlindquist/pi-emphasis (MIT) byte for byte; every bstack role loads it (src/bstackProfile.ts:EMPHASIS). Upstream has no releases or tags: a newer commit is copied in whole, after reading its diff (bstack/pi/extensions/pi-emphasis/UPSTREAM.md)."
   },
   {
     "name": "@mdream/js",

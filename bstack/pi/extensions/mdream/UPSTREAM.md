@@ -23,7 +23,7 @@ cmp "$d/package/LICENSE.md" bstack/pi/extensions/mdream/LICENSE.md
 
 `npm pack` checks the tarball against npm's integrity. For a newer version, follow the
 imports from `dist/index.mjs` and `dist/plugins.mjs`: a chunk with a new name also goes in
-`BSTACK_PI_WEB_FETCH` (`lib/bstack.sh`) and `src/commands/doctor.ts`. Read the diff for a new
+`web` in `src/bstackProfile.ts`, shared by deploy and doctor. Read the diff for a new
 import or a network call, then update this file and `known` in `lib/deps.json`;
 `tests/web_fetch.test.ts` checks that they agree.
 

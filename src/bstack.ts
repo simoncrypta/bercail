@@ -4,7 +4,7 @@
 
 import deps from "../lib/deps.json" with { type: "json" };
 
-// lib/bstack.sh's BSTACK_PI_BRIDGE: the version lib/deps.json knows, exactly.
+// Use the exact version in lib/deps.json, not the newest installed bridge.
 export const BRIDGE = deps
   .filter((dep) => dep.name === "pi-claude-bridge")
   .map((dep) => `${dep.source}@${dep.known}`)

@@ -32,7 +32,7 @@ import manifest from "../manifest.json" with { type: "json" };
 import { catalog, known } from "../src/bstack.ts";
 import { claudeReady } from "../src/bstackLogins.ts";
 import { bercail } from "../src/cli.ts";
-import { bstackProfileFiles } from "../src/commands/doctor.ts";
+import { bstackProfileFiles } from "../src/bstackProfile.ts";
 import {
   AgentShell,
   Env,
@@ -534,7 +534,7 @@ describe("doctor", () => {
   const BRIDGE_MISSING = `  missing  bridge ${PIN} (bercail bstack setup)`;
   const CLAUDE_OK = "  ok  Claude auth (claude auth status --json)";
   const CLAUDE_NONE = "  --  Claude auth: no subscription login (claude auth login)";
-  // lib/bstack.sh's BSTACK_PI_RENDERED, then the files doctor names
+  // The rendered files, then the other files doctor names
   // after it, in its order, under the share root's pi folder.
   const EMPHASIS = "extensions/pi-emphasis/index.ts";
   const EMPHASIS_OK = `  ok  pi-emphasis ${deps.find((dep) => dep.name === "pi-emphasis")!.known!.slice(0, 12)} (reply pills and icons)`;
