@@ -1,6 +1,6 @@
 // bercail routine start and restart (src/routineLoop.ts), compiled, in this
 // process, on a stand-in hc and a private HOME: never the real loop.
-// tests/routine_loop.bats drives start through bin/bercail.
+// tests/routine_loop.test.ts drives start through bin/bercail.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, expect, vi } from "@effect/vitest";

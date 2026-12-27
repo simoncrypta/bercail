@@ -18,7 +18,7 @@ import {
 import { join } from "node:path";
 import { expect, type TestContext } from "vite-plus/test";
 import { config, home, posixOnly, ROOT } from "./routine_fixture.ts";
-import { isolate, writeJson } from "./shell.ts";
+import { isolate, json, writeJson } from "./shell.ts";
 
 const DAY = 1795478400; // 2026-11-24 00:00 UTC
 
@@ -102,17 +102,14 @@ case "$1" in
 esac`,
   );
 
-  execFileSync(
-    "bash",
-    [
-      "-ec",
-      'BATS_TEST_DIRNAME="$ROOT/tests"\nsource "$ROOT/tests/test_helper.bash"\ngit_init "$1"',
+  const gitInit = (path: string) =>
+    execFileSync(
       "bash",
-      join(cwd, "Work/app"),
-    ],
-    { cwd, env },
-  );
+      ["-ec", 'BATS_TEST_DIRNAME="$ROOT/tests"\nsource "$ROOT/tests/test_helper.bash"\ngit_init "$1"', "bash", path],
+      { cwd, env },
+    );
   const appPath = join(cwd, "Work/app");
+  gitInit(appPath);
   mkdirSync(join(appPath, ".beads/fake"), { recursive: true });
   writeFileSync(join(appPath, ".git/info/exclude"), ".beads/\n", { flag: "a" });
   writeJson(join(appPath, ".beads/fake/issues.json"), []);
@@ -167,6 +164,11 @@ esac`,
     const out = routine("run", "night");
     expect(out.status, out.stderr).toBe(0);
     expect(out.stdout.startsWith(`night: ${what}`), out.stdout).toBe(true);
+  };
+  const dryRun = () => {
+    const out = routine("run", "night", "--dry-run");
+    expect(out.status, out.stderr).toBe(0);
+    return out.stdout;
   };
   const appendConfig = (text: string) => writeFileSync(join(cwd, ".config/bercail/config.toml"), text, { flag: "a" });
   // card ISSUE TOPIC: a planning card on ISSUE of app, asked through the real
@@ -270,6 +272,9 @@ esac`,
     cli,
     routine,
     nightRun,
+    dryRun,
+    gitInit,
+    need,
     appendConfig,
     finds,
     quiet,
@@ -557,4 +562,113 @@ posixOnly("room refuses malformed memory and usage instead of printing a count",
   writeFileSync(join(usage, "claude.json"), '{"limits":"broken"}\n');
   fails(why, () => compiled("query", "issues", "offer"));
   fails(why);
+});
+
+posixOnly(
+  "with a desk working, positive room changes and midnight stay quiet, but room returning wakes Shep",
+  (ctx) => {
+    const { app, stateRoot, issue, desk, appendConfig, memory, clock, nightRun, dryRun } = night(ctx);
+    appendConfig('hours = "all"\n');
+    issue("app-1", 2, "2026-11-01T08:00:00Z");
+    desk("t2", app, "working", "app-2");
+    nightRun("emitted, 1 found (1 new, 0 changed)");
+    memory(4194304);
+    nightRun("skipped (quiet), 1 found");
+    clock(DAY + 86400);
+    nightRun("skipped (quiet), 1 found");
+    expect(dryRun()).toMatch(/1 ready issue at 00:00, room for 1 desk \(memory\)[\s\S]*app-1 \(P2\): Issue app-1/);
+    memory(3145728);
+    nightRun("skipped (load): 0 new desks: memory 3.0 GiB free of 32.0 GiB, under 4.0 GiB; run ");
+    memory(4194304);
+    nightRun("emitted, 1 found (0 new, 1 changed)");
+    expect(countRoutineEvents(join(stateRoot, "bercail/shep/inbox"))).toBe(2);
+  },
+);
+
+posixOnly("night wakes Shep every run until a desk works in this repo, even with another repo working", (ctx) => {
+  const { app, gitInit, issue, desk, hcData, nightRun } = night(ctx);
+  const other = join(home.dir, "Work/other");
+  gitInit(other);
+  issue("app-1", 2, "2026-11-01T08:00:00Z");
+  desk("t1", other, "working", "other-1");
+  desk("t2", app, "working", "app-2");
+  nightRun("emitted, 1 found (1 new, 0 changed)");
+  desk("t4", app, "working");
+  const file = join(hcData, "terminals.json");
+  const terms = json(file);
+  terms[1].status.state = "idle";
+  terms[2].labels["bercail.shep"] = "bg";
+  writeJson(file, terms);
+  nightRun("emitted, 1 found (0 new, 1 changed)");
+  nightRun("emitted, 1 found (0 new, 1 changed)");
+  desk("t3", app, "working", "app-3");
+  nightRun("skipped (quiet), 1 found");
+});
+
+posixOnly("night replaces a saved full-row hash once, then remembers departures without waking Shep", (ctx) => {
+  const { app, env, stateRoot, hcData, issue, desk, query, nightRun, need } = night(ctx);
+  need(ctx, "sha256sum");
+  desk("t1", app, "working", "app-1");
+  issue("app-2", 1, "2026-11-01T08:00:00Z");
+  issue("app-3", 2, "2026-11-01T08:00:00Z");
+  const out = query();
+  expect(out.status, out.stderr).toBe(0);
+  const row = execFileSync("jq", ["-cS", ". + {issue:null}"], { env, input: out.stdout });
+  const [hash] = execFileSync("sha256sum", { env, input: row, encoding: "utf8" }).split(" ");
+  const dir = join(stateRoot, "bercail/routines/night");
+  mkdirSync(dir, { recursive: true });
+  writeJson(join(dir, "state.json"), { sent: { "night:2026-11-24": hash } });
+  nightRun("emitted, 1 found (0 new, 1 changed)");
+  nightRun("skipped (quiet), 1 found");
+  desk("t2", app, "working", "app-2");
+  nightRun("skipped (quiet), 1 found");
+  const file = join(hcData, "terminals.json");
+  writeJson(file, json(file).slice(0, 1));
+  nightRun("emitted, 1 found (0 new, 1 changed)");
+});
+
+posixOnly("night stays quiet when an issue joins below the ten shown and wakes when it reaches tenth", (ctx) => {
+  const { app, issue, desk, nightRun, dryRun } = night(ctx);
+  desk("t1", app, "working", "app-1");
+  for (let i = 10; i <= 19; i++) issue(`app-${i}`, 2, `2026-11-${i}T08:00:00Z`);
+  nightRun("emitted, 1 found (1 new, 0 changed)");
+  issue("app-20", 2, "2026-11-20T08:00:00Z");
+  nightRun("skipped (quiet), 1 found");
+  expect(dryRun()).toMatch(/11 ready issues[\s\S]*app-19 \(P2\): Issue app-19; and 1 more/);
+  desk("t2", app, "working", "app-10");
+  nightRun("emitted, 1 found (0 new, 1 changed)");
+});
+
+posixOnly(
+  "the night routine keeps the hours its entry gives: all of them, keyed by each day, or a window within the day",
+  (ctx) => {
+    const { issue, appendConfig, clock, finds, quiet } = night(ctx);
+    issue("app-1", 2, "2026-11-01T08:00:00Z");
+    appendConfig('hours = "all"\n');
+    clock(DAY + 12 * 3600);
+    finds("2026-11-24", "1 ready issue at 12:00, room for 2 desks", "app-1 (P2): Issue app-1");
+    clock(DAY + 86400 + 1800);
+    finds("2026-11-25", "1 ready issue at 00:00, room for 2 desks", "app-1 (P2): Issue app-1");
+    config('[routine.night]\nrun = "night"\nevery = "1h"\nrepo = "~/Work/app"\nhours = "09-17"\n');
+    for (const at of [9 * 3600 - 1, 17 * 3600, 23 * 3600]) {
+      clock(DAY + at);
+      quiet();
+    }
+    clock(DAY + 9 * 3600);
+    finds("2026-11-24", "1 ready issue at 09:00, room for 2 desks", "app-1 (P2): Issue app-1");
+    clock(DAY + 17 * 3600 - 1);
+    finds("2026-11-24", "1 ready issue at 16:00, room for 2 desks", "app-1 (P2): Issue app-1");
+  },
+);
+
+posixOnly("all day every 30 minutes, a daytime dry run names the ready issues, and under load names none", (ctx) => {
+  const { issue, clock, memory, dryRun } = night(ctx);
+  config('[routine.night]\nrun = "night"\nevery = "30m"\nhours = "all"\nrepo = "~/Work/app"\n');
+  issue("app-1", 2, "2026-11-01T08:00:00Z");
+  clock(DAY + 14 * 3600 + 1800);
+  expect(dryRun()).toContain("1 ready issue at 14:00, room for 2 desks");
+  memory(3145728);
+  const loaded = dryRun();
+  expect(loaded).toContain("skipped (load): 0 new desks: memory 3.0 GiB free");
+  expect(loaded).not.toContain("ready issue");
 });
