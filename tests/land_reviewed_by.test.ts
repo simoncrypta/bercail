@@ -1,0 +1,218 @@
+// land --reviewed-by names a person in the commit. Exercise their answers through
+// the question CLI, including what still counts after the desk replays its patch.
+import { expect, it, type TestContext } from "vite-plus/test";
+import { isolate } from "./shell.ts";
+
+const lgtm = "LGTM, merge to master";
+const more = `echo more >>"$WT/file.txt"; git -C "$WT" add file.txt; described "$WT" 'file: add two lines'`;
+const pr = `printf 'push = "main"\\nintegrate = "pr"\\n' >"$WT/.bercail/policy.toml"
+git -C "$WT" add -f .bercail/policy.toml`;
+const hook = (body: string) =>
+  `printf '#!/bin/sh\\n%s\\n' '${body}' >"$MAIN/.git/hooks/pre-commit"; chmod +x "$MAIN/.git/hooks/pre-commit"`;
+const formatter = hook("printf formatted >file.txt && git add file.txt");
+
+function setup(ctx: TestContext) {
+  const { dir, env, run, need, needCompiled } = isolate();
+  need(ctx, "git", "jq", "flock");
+  needCompiled(ctx);
+  Object.assign(env, { BATS_TEST_TMPDIR: dir, BATS_TEST_DIRNAME: `${env.ROOT}/tests`, GIT_ALLOW_PROTOCOL: "file:ssh" });
+  const bash = (script: string, code = 0) => {
+    const prelude = `source "$ROOT/tests/test_helper.bash"; source "$ROOT/tests/land_card.bash"`;
+    const { status, output } = run(["bash", "-eo", "pipefail", "-c", `${prelude}; ${script}`]);
+    expect(status, output).toBe(code);
+    return output.replace(/\n$/, "");
+  };
+  bash(`TEST_REAL_HOME=$HOME TEST_REAL_PATH=$PATH
+    land_setup
+    declare -p BERCAIL_ROLE BERCAIL_LAND_POLL BERCAIL_LAND_TIMEOUT FAKE STATE LOG HERDR_APP_BIN HC_BIN BERCAIL_HERDR_LAYOUT MAIN WT BERCAIL >desk`);
+  const sh = (script: string, code = 0) => bash(`source ./desk; ${script}`, code);
+  const git = (args: string) => sh(`git -C "$WT" ${args}`);
+  const tree = () => git("write-tree");
+  const short = () => tree().slice(0, 12);
+  const ask = (kind: "review" | "planning" | "land" = "review") => {
+    const token =
+      kind === "land"
+        ? sh("ask")
+        : sh(String.raw`jq -nc --arg wt "$WT" --arg k ${kind} '{
+      requestId: "r-\($k)-\(now)", kind: $k, prompt: "Merge it?", options: ["LGTM, merge to master", "Not yet"],
+      origin: {event: "chat", session: "shep", entry: null}, repo: $wt, issue: "app-1", topic: "app-1-\($k)-\(now)",
+      desk: "t9", base: "origin/master", action: (if $k == "planning" then null else "merge" end)}' |
+      question create | jq -r '"\(.id)@\(.revision)"'`);
+    expect(token).toMatch(/^Q\d+@\d+$/);
+    return token;
+  };
+  const pick = (token = ask(), choice = lgtm) => {
+    expect(JSON.parse(sh(`pick ${token} '${choice}'`))).toMatchObject({ accepted: true });
+    return token;
+  };
+  const check = (token: string) => JSON.parse(sh(`question check ${token}`));
+  const restage = `git -C "$WT" merge -q --ff-only master; described "$WT" 'file: add a line'`;
+  const keepsPick = (highStakes = false) => {
+    sh(`printf 'rebase_keeps_pick = true\\n${highStakes ? 'high_stakes = ["file.txt"]\\n' : ""}' >>"$MAIN/.bercail/policy.toml"
+      git -C "$MAIN" commit -qam 'policy: keep picks'; git -C "$MAIN" push -q origin master
+      "$BERCAIL" policy trust "$MAIN" >/dev/null
+      ${restage}`);
+  };
+  const advance = (file: string) =>
+    sh(`echo trunk >"$MAIN/${file}"; git -C "$MAIN" add ${file}
+    git -C "$MAIN" commit -qm '${file}: add'; git -C "$MAIN" push -q origin master`);
+  const replay = (file = "other.txt") => {
+    advance(file);
+    sh(restage);
+  };
+  const land = `"$BERCAIL" land "$WT" --reviewed-by Simon`;
+  const starts = () => sh('cat "$STATE/starts"').split("\n");
+  const refused = (reason: string) => {
+    const head = git("rev-parse HEAD");
+    const output = sh(land, 1);
+    expect(output).toContain(reason);
+    expect(git("rev-parse HEAD")).toBe(head);
+    sh('[ ! -s "$STATE/starts" ]');
+    return output;
+  };
+  const denied = (reason: string) => {
+    const output = refused("bercail land: refusing --reviewed-by Simon:");
+    expect(output).toContain(reason);
+    expect(output).toMatch(/; ask them for their LGTM on a review card of this tree; nothing was committed$/);
+  };
+  const stale = (token: string, original: string) =>
+    denied(`${token} was answered on the staged tree ${original}, not ${short()}`);
+  const commit = () => {
+    const staged = tree();
+    sh(land);
+    const sha = git("rev-parse HEAD");
+    expect(git("rev-parse HEAD^{tree}")).toBe(staged);
+    expect(git("log -1 --format=%B")).toMatch(/; reviewed by Simon$/m);
+    expect(starts()).toEqual([expect.stringContaining(`land --wait ${sha} --branch login `)]);
+  };
+  return { sh, git, tree, short, ask, pick, check, keepsPick, advance, replay, starts, refused, denied, stale, commit };
+}
+
+it("refuses a missing, planning, withdrawn or different-tree LGTM", (ctx) => {
+  const { sh, short, denied, stale, ask, pick } = setup(ctx);
+  const original = short();
+  denied(
+    `refusing --reviewed-by Simon: no answered review, action or land card in this repo is the person's LGTM of the staged tree ${original}; ask them`,
+  );
+  const plan = pick(ask("planning"));
+  denied(`the newest on this worktree, ${plan} is a planning card, not a review of a staged tree; ask them`);
+  // Answer the older card last. Answer order wins, not question order.
+  const older = ask();
+  pick();
+  pick(older, "Not yet");
+  denied(`${older}, the newest answer on the staged tree ${original}, is "Not yet", not one of "LGTM"`);
+  const token = pick();
+  sh(more);
+  stale(token, original);
+});
+
+it("credits the reviewer after an LGTM on the staged tree", (ctx) => {
+  const { pick, commit } = setup(ctx);
+  pick();
+  commit();
+});
+
+it("carries an LGTM only for the same patch under a still trusted policy", (ctx) => {
+  const { sh, keepsPick, pick, replay, tree, short, check, stale, commit } = setup(ctx);
+  keepsPick();
+  const original = short();
+  const token = pick();
+  expect(JSON.parse(sh(`card ${token}`)).rebaseKeepsPick).toBe(true);
+  replay();
+  const staged = tree();
+  expect(check(token)).toMatchObject({ status: "fresh", rebased: { tree: staged } });
+  sh(more);
+  stale(token, original);
+  sh(`git -C "$WT" read-tree ${staged}; git -C "$WT" checkout -- file.txt
+    described "$WT" 'file: add a line'; "$BERCAIL" policy untrust "$MAIN"`);
+  stale(token, original);
+  sh('"$BERCAIL" policy trust "$MAIN"');
+  expect(tree()).toBe(staged);
+  commit();
+});
+
+it("accepts a rebased LGTM behind trunk but waits for the desk to catch up", (ctx) => {
+  const { keepsPick, pick, replay, advance, check, tree, refused, commit } = setup(ctx);
+  keepsPick();
+  const token = pick();
+  replay();
+  const staged = tree();
+  advance("more.txt");
+  expect(check(token)).toMatchObject({ status: "fresh", rebased: { tree: staged }, behind: { commits: 1 } });
+  const output = refused("bercail land: refusing to commit: the base moved:");
+  expect(output).toContain("no commit was made");
+  expect(output).not.toContain("refusing --reviewed-by");
+  replay("again.txt");
+  commit();
+});
+
+it("drops the carried LGTM when trunk later touches the patch's path", (ctx) => {
+  const { sh, keepsPick, short, pick, replay, check, stale } = setup(ctx);
+  keepsPick();
+  const original = short();
+  const token = pick();
+  replay();
+  sh(`echo 'the trunk has it too' >"$MAIN/file.txt"
+    git -C "$MAIN" commit -qam 'file.txt: another change'; git -C "$MAIN" push -q origin master`);
+  const result = check(token);
+  expect(result.status).toBe("stale");
+  expect(result).not.toHaveProperty("rebased");
+  expect(result).not.toHaveProperty("behind");
+  stale(token, original);
+});
+
+it("never carries a land card's LGTM across a replay", (ctx) => {
+  const { sh, keepsPick, short, pick, ask, starts, replay, stale } = setup(ctx);
+  keepsPick(true);
+  const original = short();
+  const token = pick(ask("land"), "LGTM, ship it");
+  // Separate the worker the pick starts from any CI wait the refusal might start.
+  expect(starts()).toEqual([expect.stringContaining(`land run ${token} `)]);
+  sh('mv "$STATE/starts" "$STATE/worker"');
+  replay();
+  stale(token, original);
+});
+
+it.for(["before a replay", "between two replays"])("keeps a Not yet %s", (when, ctx) => {
+  const { keepsPick, pick, replay, ask, short, denied } = setup(ctx);
+  keepsPick(true);
+  pick();
+  if (when === "between two replays") replay();
+  const original = short();
+  const token = pick(ask("land"), "Not yet");
+  replay(when === "before a replay" ? "other.txt" : "more.txt");
+  denied(`${token}, the newest answer on the staged tree ${original}, before the replay onto ${short()}, is "Not yet"`);
+});
+
+it("undoes a PR commit a hook changed after review and leaves the edit staged", (ctx) => {
+  const { sh, git, pick, refused } = setup(ctx);
+  sh(`${pr}; described "$WT" 'file: add a line'`);
+  pick();
+  sh(formatter);
+  expect(refused("a hook changed it")).toContain("no CI wait was started");
+  expect(git("show :file.txt")).toBe("formatted");
+});
+
+it("keeps a PR merge after a refusing or rewriting hook and commits both parents once reviewed", (ctx) => {
+  const { sh, git, pick, refused, commit } = setup(ctx);
+  sh(`git -C "$WT" commit -qm 'login: the change'
+    echo trunk >"$MAIN/other.txt"; git -C "$MAIN" add other.txt; git -C "$MAIN" commit -qm 'other: add'`);
+  const head = git("rev-parse HEAD");
+  const tip = git("rev-parse master");
+  sh(`git -C "$WT" merge -q --no-commit --no-ff master
+    ${pr}; described "$WT" 'login: merge master'`);
+  pick();
+  sh(hook("exit 1"));
+  const output = refused("git commit failed");
+  expect(output).toContain("nothing was committed");
+  expect(output).not.toContain("could not put");
+  expect(git("rev-parse MERGE_HEAD")).toBe(tip);
+  sh(formatter);
+  refused("a hook changed it");
+  expect(git("rev-parse MERGE_HEAD")).toBe(tip);
+  expect(git("show :file.txt")).toBe("formatted");
+  sh(`rm -f "$MAIN/.git/hooks/pre-commit"; described "$WT" 'login: merge master'`);
+  pick();
+  commit();
+  expect(git("rev-parse HEAD^@")).toBe(`${head}\n${tip}`);
+});

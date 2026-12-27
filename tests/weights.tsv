@@ -87,7 +87,7 @@ tests/land_checks.test.ts	4.067
 tests/land_gt.test.ts	11.808
 tests/land_push.test.ts	52.141
 tests/land_refused.test.ts	9.098
-tests/land_reviewed_by.bats	89.131
+tests/land_reviewed_by.test.ts	19.752
 tests/land_signals.test.ts	129.901
 tests/land_stacked.test.ts	53.007
 tests/land_wait.test.ts	25.666
