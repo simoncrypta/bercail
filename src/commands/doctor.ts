@@ -8,7 +8,7 @@ import manifest from "../../manifest.json" with { type: "json" };
 import type { ProcOptions } from "../platform/capabilities.ts";
 import { Env, Host, Hyprland, Paths, Proc, Processes, ShellProfile, Which } from "../platform/capabilities.ts";
 import { configValue, json, problems, text, UserConfig } from "../platform/config.ts";
-import { variable } from "../platform/env.ts";
+import { ambiguousEnv, variable } from "../platform/env.ts";
 import { records as tomlRecords } from "../platform/toml.ts";
 import {
   exists,
@@ -20,7 +20,8 @@ import {
   sourceTree,
 } from "../platform/posix/installSource.ts";
 import type { Catalog, Provider } from "../bstack.ts";
-import { BRIDGE, catalog, known, newest as newestOf, providers, releases, shepModel, variant } from "../bstack.ts";
+import { BRIDGE, known, newest as newestOf, providers, releases, shepModel, variant } from "../bstack.ts";
+import { bridgeDeclared, claudeReady, listModels, piReady } from "../bstackLogins.ts";
 import { octal, searchAccount, secretProblem, secretRows } from "../deskSecret.ts";
 import { projectTrust } from "../entireExtension.ts";
 import { HERDR_RESUME_MIN } from "../herdr.ts";
@@ -178,21 +179,9 @@ const FAMILIES = ["claude", "fable", "gpt"] as const;
 type Family = (typeof FAMILIES)[number];
 const isFamily = (spec: string): spec is Family => FAMILIES.some((family) => family === spec);
 const LOGIN = { claude: "claude auth login", gpt: "/login openai (inside pi)" };
-// _bstack_pi_connected_ids's verdict on pi auth check --json.
-const PI_READY = '.status == "ready"';
 
 // The vendored pi-emphasis commit lib/deps.json knows, as jq's .known[0:12].
 const EMPHASIS_REV = (deps.find((dep) => dep.name === "pi-emphasis")?.known ?? "").slice(0, 12);
-
-// _bstack_pi_bridge_pinned's jq -e on Pi's user settings: settings that are
-// not an object are left to Pi.
-const BRIDGE_SETTINGS = 'type != "object" or any(.packages[]?; (.source? // .) == $pin)';
-
-// API-key auth and the bridge's dummy key do not count as a subscription.
-const CLAUDE_READY = '.loggedIn == true and (.authMethod == "claude.ai" or .authMethod == "oauth_token")';
-// A lossy profile path could select someone else's login; the spawner also drops an own __proto__.
-const ambiguousEnv = (env: Readonly<Record<string, string>>) =>
-  Object.entries(env).some(([key, value]) => key === "__proto__" || key.includes("\uFFFD") || value.includes("\uFFFD"));
 
 // parse_version: the first x.y.z word, a leading v dropped.
 const parseVersion = (output: string) =>
@@ -566,60 +555,6 @@ const sections = Effect.gen(function* () {
     );
   });
 
-  // The declaration is checked before Pi is asked for models.
-  const piBridge = Effect.fn(function* (listing: Effect.Effect<Catalog>, dir: string) {
-    const jq = yield* found("jq");
-    const declared =
-      jq !== undefined &&
-      (yield* proc.run(jq, ["-e", "--arg", "pin", BRIDGE, BRIDGE_SETTINGS, `${dir}/settings.json`]).pipe(
-        Effect.map((result) => result.exitCode === 0),
-        Effect.orElseSucceed(() => false),
-      ));
-    const listed = declared && (yield* listing).bridge;
-    yield* listed ? log(`  ok  bridge ${BRIDGE}`) : fail(`  missing  bridge ${BRIDGE} (bercail bstack setup)`);
-  });
-
-  // _bstack_pi_claude_ready, asked once for its line and the automatic picks:
-  // only the status process loses the overrides. Its private response goes to
-  // jq on stdin, never into argv or doctor's output.
-  const claudeReady = yield* Effect.gen(function* () {
-    const claude = yield* found("claude");
-    const jq = yield* found("jq");
-    if (claude === undefined || jq === undefined) {
-      return false;
-    }
-    const env = { ...(yield* (yield* Env).vars) };
-    delete env.ANTHROPIC_API_KEY;
-    delete env.ANTHROPIC_BASE_URL;
-    delete env.ANTHROPIC_AUTH_TOKEN;
-    if (ambiguousEnv(env)) {
-      return false;
-    }
-    const status = yield* proc.run(claude, ["auth", "status", "--json"], { env, stdoutEncoding: "latin1" });
-    if (status.exitCode !== 0) {
-      return false;
-    }
-    const verdict = yield* proc.run(jq, ["-e", CLAUDE_READY], { stdin: Buffer.from(status.stdout, "latin1") });
-    return verdict.exitCode === 0;
-  }).pipe(
-    Effect.orElseSucceed(() => false),
-    Effect.cached,
-  );
-
-  // _bstack_pi_connected_ids under pipefail: pi exits 0 and jq -e, reading
-  // its private status on stdin, says ready. --no-refresh keeps it offline.
-  const piReady = (pi: string, provider: string) =>
-    Effect.gen(function* () {
-      const jq = yield* found("jq");
-      if (jq === undefined) {
-        return false;
-      }
-      const args = ["auth", "check", "--provider", provider, "--no-refresh", "--json"];
-      const status = yield* proc.run(pi, args, { stdoutEncoding: "latin1" });
-      const stdin = Buffer.from(status.stdout, "latin1");
-      return status.exitCode === 0 && (yield* proc.run(jq, ["-e", PI_READY], { stdin })).exitCode === 0;
-    }).pipe(Effect.orElseSucceed(() => false));
-
   // grep -E RELEASE | sort -V | tail -1 over the catalog's ids.
   const newest = Effect.fn(function* (rows: Catalog["rows"], release: RegExp) {
     const matched = rows.map((row) => row.id).filter((id) => release.test(id));
@@ -639,8 +574,8 @@ const sections = Effect.gen(function* () {
   // its variant. Only verdicts and the catalog's rows are kept.
   const automatic = Effect.fn(function* (
     family: string,
-    ready: (provider: Provider) => Effect.Effect<boolean, never, Env>,
-    listing: Effect.Effect<Catalog>,
+    ready: (provider: Provider) => Effect.Effect<boolean, never, Env | Proc | Which>,
+    listing: ReturnType<typeof listModels>,
     effort: string,
   ) {
     for (const provider of providers(family)) {
@@ -847,8 +782,8 @@ const sections = Effect.gen(function* () {
   // False when the file comparison is inconclusive. Never prints either side.
   const staleModels = Effect.fn(function* (
     file: string,
-    model: (family: Family) => Effect.Effect<string, never, Env>,
-    listing: Effect.Effect<Catalog>,
+    model: (family: Family) => Effect.Effect<string, never, Env | Proc | Which>,
+    listing: ReturnType<typeof listModels>,
     ambiguous: boolean,
   ) {
     const pins = FAMILIES.map(value);
@@ -949,18 +884,13 @@ const sections = Effect.gen(function* () {
     // Pi's offline catalog, listed once at most, for the bridge and the
     // automatic picks; a signal keeps its rows, as $(...) does.
     const gptOnly = setting("bstack", "gpt_only") === "true";
-    const args = gptOnly ? ["--offline", "-ne", "--list-models"] : ["--offline", "-ne", "-e", BRIDGE, "--list-models"];
-    const listing = yield* proc.run(pi, args, { stdoutEncoding: "latin1", keepOutputOnSignal: true }).pipe(
-      Effect.map(({ exitCode, stdout }) =>
-        catalog(exitCode, gptOnly && exitCode !== 0 ? "" : stdout.replaceAll("\0", "")),
-      ),
-      Effect.orElseSucceed(() => catalog(1, "")),
-      Effect.cached,
-    );
+    const listing = yield* Effect.cached(listModels(pi, gptOnly));
+    const claude = yield* Effect.cached(claudeReady);
     if (!gptOnly) {
-      yield* piBridge(listing, dir);
+      const listed = (yield* bridgeDeclared(dir)) && (yield* listing).bridge;
+      yield* listed ? log(`  ok  bridge ${BRIDGE}`) : fail(`  missing  bridge ${BRIDGE} (bercail bstack setup)`);
       yield* log(
-        (yield* claudeReady)
+        (yield* claude)
           ? "  ok  Claude auth (claude auth status --json)"
           : "  --  Claude auth: no subscription login (claude auth login)",
       );
@@ -986,10 +916,14 @@ const sections = Effect.gen(function* () {
     }
     // One answer per login and per family's model, for the stale file and
     // the verdicts after it, as bstack_load_state keeps them.
+    const check = Effect.fn(function* (provider: Provider) {
+      const jq = yield* found("jq");
+      return jq !== undefined && (yield* piReady(pi, provider, jq));
+    });
     const answers = {
-      "claude-bridge": claudeReady,
-      openai: yield* Effect.cached(piReady(pi, "openai")),
-      "openai-codex": yield* Effect.cached(piReady(pi, "openai-codex")),
+      "claude-bridge": claude,
+      openai: yield* Effect.cached(check("openai")),
+      "openai-codex": yield* Effect.cached(check("openai-codex")),
     };
     const ready = (provider: Provider) => answers[provider];
     const effort = value("effort") || "high";

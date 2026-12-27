@@ -4,7 +4,7 @@ import { Console, Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import type { Provider } from "../bstack.ts";
 import { BRIDGE, known, newestListed, providers, variant } from "../bstack.ts";
-import { bridgeCached, bridgeDeclared, claudeReady, listModels, piReady } from "../bstackLogins.ts";
+import { bridgeCached, bridgeDeclared, claudeLogin, listModels, piReady } from "../bstackLogins.ts";
 import { deployKeys, mergeModels, reserveBridge } from "../bstackPi.ts";
 import { Env, Paths, Proc, Which } from "../platform/capabilities.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
@@ -39,7 +39,7 @@ const status = Effect.gen(function* () {
 
   // Without Pi no login counts, not even Claude Code's.
   const pi = Option.getOrUndefined(yield* (yield* Which).find("pi"));
-  const claude = !gptOnly && (yield* claudeReady);
+  const claude = !gptOnly && (yield* claudeLogin) === true;
   const ready = new Set<Provider>();
   if (pi !== undefined) {
     for (const provider of [...providers("claude"), ...providers("gpt")]) {

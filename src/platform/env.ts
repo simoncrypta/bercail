@@ -17,6 +17,10 @@ export const EnvLive = Layer.succeed(
   }),
 );
 
+// A lossy profile path could select someone else's login; the spawner also drops an own __proto__.
+export const ambiguousEnv = (env: Readonly<Record<string, string>>) =>
+  Object.entries(env).some(([key, value]) => key === "__proto__" || key.includes("\uFFFD") || value.includes("\uFFFD"));
+
 // One variable. Empty is unset, as the old `process.env.X || fallback` read it.
 export const variable = (name: string): Effect.Effect<string | undefined> =>
   Config.option(Config.String(name)).pipe(Effect.map(Option.getOrUndefined), Effect.orDie);

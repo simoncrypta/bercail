@@ -30,6 +30,7 @@ import { TestClock, TestConsole } from "effect/testing";
 import deps from "../lib/deps.json" with { type: "json" };
 import manifest from "../manifest.json" with { type: "json" };
 import { catalog, known } from "../src/bstack.ts";
+import { claudeReady } from "../src/bstackLogins.ts";
 import { bercail } from "../src/cli.ts";
 import { bstackProfileFiles } from "../src/commands/doctor.ts";
 import {
@@ -2278,6 +2279,22 @@ esac
       }),
     );
   }
+
+  it.effect("the readiness probe skips Claude when it cannot check the answer or forward the profile", () =>
+    Effect.gen(function* () {
+      const spawned: Array<string> = [];
+      const env = { PATH: "/bin", HOME: scratchHome };
+      const files = { "/bin/claude": "" };
+      const check = (vars: Record<string, string>, tools: Record<string, string>) =>
+        claudeReady.pipe(
+          Effect.provideService(Env, stringEnv(vars)),
+          Effect.provide(hostWith(linux, env, tools, spawned)),
+        );
+      expect(yield* check(env, files)).toBe(false);
+      expect(yield* check({ ...env, CLAUDE_CONFIG_DIR: "profile-\uFFFD" }, { ...files, "/bin/jq": "" })).toBe(false);
+      expect(spawned).toEqual([]);
+    }),
+  );
 
   const LOGIN = '{"loggedIn":true,"authMethod":"claude.ai","email":"synthetic@example.invalid"}\n';
   // Name, what claude auth status --json prints and its status, what else the

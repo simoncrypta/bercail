@@ -4,6 +4,7 @@ import { Effect, Option } from "effect";
 import type { Provider } from "./bstack.ts";
 import { BRIDGE, catalog } from "./bstack.ts";
 import { Env, Proc, Which } from "./platform/capabilities.ts";
+import { ambiguousEnv } from "./platform/env.ts";
 
 const PI_READY = '.status == "ready"';
 // API-key auth and the bridge's dummy key do not count as a subscription.
@@ -13,22 +14,18 @@ const CLAUDE_OUT = `.loggedIn == false or (.loggedIn == true and (.authMethod | 
 // Settings that are not an object are left to Pi.
 const BRIDGE_SETTINGS = 'type != "object" or any(.packages[]?; (.source? // .) == $pin)';
 
-const jq = Effect.fn(function* (args: ReadonlyArray<string>, stdin?: Uint8Array) {
-  const found = yield* (yield* Which).find("jq");
-  return Option.isSome(found) && (yield* (yield* Proc).run(found.value, ["-e", ...args], { stdin })).exitCode === 0;
+const findJq = Effect.gen(function* () {
+  return Option.getOrUndefined(yield* (yield* Which).find("jq"));
+});
+const jq = Effect.fn(function* (args: ReadonlyArray<string>, stdin?: Uint8Array, path?: string) {
+  const command = path ?? (yield* findJq);
+  return command !== undefined && (yield* (yield* Proc).run(command, ["-e", ...args], { stdin })).exitCode === 0;
 });
 
-// COMMAND exits 0 and jq says yes to its answer, which is private: it goes to
-// jq on stdin, never into argv or output.
-const says = (command: string, args: ReadonlyArray<string>, filter: string) =>
-  Effect.gen(function* () {
-    const { exitCode, stdout } = yield* (yield* Proc).run(command, args, { stdoutEncoding: "latin1" });
-    return exitCode === 0 && (yield* jq([filter], Buffer.from(stdout, "latin1")));
-  }).pipe(Effect.orElseSucceed(() => false));
-
-// Whether Claude Code is on a plan login, or undefined when its check broke.
-// Only this process loses the overrides.
-export const claudeLogin = Effect.gen(function* () {
+// Doctor needs only a yes, and won't ask without jq or with a lossy
+// environment. Status warns but asks anyway. Routines distinguish a broken
+// check from a logout. Only the status process loses the overrides.
+const checkClaude = Effect.fn(function* (caller: "doctor" | "login") {
   const claude = yield* (yield* Which).find("claude");
   const {
     ANTHROPIC_API_KEY: _key,
@@ -39,21 +36,36 @@ export const claudeLogin = Effect.gen(function* () {
   if (Option.isNone(claude)) {
     return false;
   }
+  let path;
+  if (caller === "doctor") {
+    path = yield* findJq;
+    if (path === undefined || ambiguousEnv(env)) {
+      return false;
+    }
+  }
   const args = ["auth", "status", "--json"];
   const { exitCode, stdout } = yield* (yield* Proc).run(claude.value, args, { env, stdoutEncoding: "latin1" });
   const answer = Buffer.from(stdout, "latin1");
-  if (exitCode === 0 && (yield* jq([CLAUDE_READY], answer))) {
-    return true;
+  const ready = exitCode === 0 && (yield* jq([CLAUDE_READY], answer, path));
+  if (ready || caller === "doctor") {
+    return ready;
   }
   return exitCode <= 1 && (yield* jq([CLAUDE_OUT], answer)) ? false : undefined;
-}).pipe(Effect.orElseSucceed(() => undefined));
+});
 
-// _bstack_pi_claude_ready.
-export const claudeReady = Effect.map(claudeLogin, (ready) => ready === true);
+export const claudeLogin = checkClaude("login").pipe(Effect.orElseSucceed(() => undefined));
+export const claudeReady = checkClaude("doctor").pipe(
+  Effect.map((ready) => ready === true),
+  Effect.orElseSucceed(() => false),
+);
 
-// _bstack_pi_connected_ids, one provider. --no-refresh keeps it offline.
-export const piReady = (pi: string, provider: Provider) =>
-  says(pi, ["auth", "check", "--provider", provider, "--no-refresh", "--json"], PI_READY);
+// --no-refresh keeps it offline. The private answer goes to jq on stdin.
+export const piReady = (pi: string, provider: Provider, jqPath?: string) =>
+  Effect.gen(function* () {
+    const args = ["auth", "check", "--provider", provider, "--no-refresh", "--json"];
+    const { exitCode, stdout } = yield* (yield* Proc).run(pi, args, { stdoutEncoding: "latin1" });
+    return exitCode === 0 && (yield* jq([PI_READY], Buffer.from(stdout, "latin1"), jqPath));
+  }).pipe(Effect.orElseSucceed(() => false));
 
 // DIR is Pi's own folder, not the profile deployed by bercail.
 export const bridgeDeclared = (dir: string) =>
