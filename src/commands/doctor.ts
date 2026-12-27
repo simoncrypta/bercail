@@ -20,7 +20,7 @@ import {
   sourceTree,
 } from "../platform/posix/installSource.ts";
 import type { Catalog, Provider } from "../bstack.ts";
-import { BRIDGE, known, newest as newestOf, providers, releases, shepModel, variant } from "../bstack.ts";
+import { BRIDGE, known, modelsText, newest as newestOf, providers, releases, shepModel, variant } from "../bstack.ts";
 import { bridgeDeclared, claudeReady, listModels, piReady } from "../bstackLogins.ts";
 import { bstackProfileFiles, EMPHASIS } from "../bstackProfile.ts";
 import { octal, searchAccount, secretProblem, secretRows } from "../deskSecret.ts";
@@ -744,17 +744,19 @@ const sections = Effect.gen(function* () {
       yield* log("  unchecked  bstack models: config.toml's bytes are not UTF-8");
       return false;
     }
-    const expected: Array<string> = [];
-    for (const family of FAMILIES) {
-      expected.push(`${family}=${yield* model(family)}`);
-    }
+    const claude = yield* model("claude");
+    const fable = yield* model("fable");
+    const gpt = yield* model("gpt");
     const { rows } = yield* listing;
-    expected.push(
-      `opencode=${opencode || newestOf(rows, "kimi")}`,
-      `sonnet=${newestOf(rows, "sonnet")}`,
-      `glm=${newestOf(rows, "glm")}`,
-    );
-    if (!(yield* readsAs(file, Buffer.from(expected.join("\n"))))) {
+    const expected = modelsText(rows, {
+      claude,
+      fable,
+      gpt,
+      opencode: opencode || newestOf(rows, "kimi"),
+      sonnet: newestOf(rows, "sonnet"),
+      glm: newestOf(rows, "glm"),
+    });
+    if (!(yield* readsAs(file, Buffer.from(expected)))) {
       yield* fail("  stale  bstack models (a login or model changed since the last deploy; bercail update)");
     }
     return true;
@@ -891,7 +893,7 @@ const sections = Effect.gen(function* () {
         if (lead === undefined || judge === undefined || !(yield* ready(provider))) {
           continue;
         }
-        const expected = `gpt_only=true\ngpt=${pin(lead)}\njudge=${pin(judge)}`;
+        const expected = modelsText(rows, { lead: pin(lead), judge: pin(judge) });
         const file = paths.join(profile, "models");
         if ((yield* regular(file)) && !(yield* readsAs(file, Buffer.from(expected)))) {
           return yield* fail("  stale  bstack models (a login or model changed since the last deploy; bercail update)");

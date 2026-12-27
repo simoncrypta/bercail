@@ -35,6 +35,26 @@ export const catalog = (exitCode: number, stdout: string) => ({
 });
 export type Catalog = ReturnType<typeof catalog>;
 
+export const modelsText = (
+  rows: Catalog["rows"],
+  pins: { lead: string; judge: string } | Record<"claude" | "fable" | "gpt" | "opencode" | "sonnet" | "glm", string>,
+) => {
+  if ("judge" in pins) {
+    return `gpt_only=true\ngpt=${pins.lead}\njudge=${pins.judge}`;
+  }
+  // A blocked review takes this exact release, not the quota chain's newest GLM.
+  const blocked = "opencode-go/glm-5.3";
+  return [
+    `claude=${pins.claude}`,
+    `fable=${pins.fable}`,
+    `gpt=${pins.gpt}`,
+    `opencode=${pins.opencode}`,
+    ...(rows.some(({ id }) => id === blocked) ? [`blocked_review=${blocked}`] : []),
+    `sonnet=${pins.sonnet}`,
+    `glm=${pins.glm}`,
+  ].join("\n");
+};
+
 // The Pi providers behind a family, in login order.
 export type Provider = "claude-bridge" | "openai" | "openai-codex";
 export const providers = (family: string): ReadonlyArray<Provider> =>

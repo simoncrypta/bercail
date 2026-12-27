@@ -3,7 +3,7 @@
 import { Console, Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import type { Catalog, Provider } from "../bstack.ts";
-import { BRIDGE, known, NAMED, newestListed, providers, releases, variant } from "../bstack.ts";
+import { BRIDGE, known, modelsText, NAMED, newestListed, providers, releases, variant } from "../bstack.ts";
 import { bridgeCached, bridgeDeclared, claudeLogin, listModels, piReady } from "../bstackLogins.ts";
 import { deployKeys, mergeModels, reserveBridge } from "../bstackPi.ts";
 import { profile } from "../bstackProfile.ts";
@@ -212,7 +212,7 @@ const resolveModels = Effect.gen(function* () {
   const { value, gptOnly, rows, pair, resolve, roleModel } = yield* loadState("deploy");
   if (gptOnly) {
     const roles = yield* pair;
-    const models = `gpt_only=true\ngpt=${roles.lead}\njudge=${roles.judge}`;
+    const models = modelsText(rows, roles);
     return yield* log(JSON.stringify({ gptOnly, ...roles, gpt: roles.lead, fable: "", models }));
   }
   const newest = Effect.fn(function* (family: string) {
@@ -221,17 +221,14 @@ const resolveModels = Effect.gen(function* () {
   const claude = yield* resolve("claude");
   const fable = yield* resolve("fable");
   const gpt = yield* resolve("gpt");
-  // A blocked review takes this exact release, not the quota chain's newest GLM.
-  const blocked = "opencode-go/glm-5.3";
-  const models = [
-    `claude=${claude}`,
-    `fable=${fable}`,
-    `gpt=${gpt}`,
-    `opencode=${value("opencode") || (yield* newest("kimi"))}`,
-    ...(rows.some(({ id }) => id === blocked) ? [`blocked_review=${blocked}`] : []),
-    `sonnet=${yield* newest("sonnet")}`,
-    `glm=${yield* newest("glm")}`,
-  ].join("\n");
+  const models = modelsText(rows, {
+    claude,
+    fable,
+    gpt,
+    opencode: value("opencode") || (yield* newest("kimi")),
+    sonnet: yield* newest("sonnet"),
+    glm: yield* newest("glm"),
+  });
   const lead = yield* roleModel("lead");
   const judge = yield* roleModel("judge");
   const build = yield* roleModel("build");

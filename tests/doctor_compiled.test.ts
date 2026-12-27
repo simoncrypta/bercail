@@ -33,6 +33,7 @@ it("GPT-only doctor needs both models and the matching profile, not the Claude b
     "gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n",
   );
   env.FAKE_OPENAI_STATUS = '{"status":"ready"}';
+  env.FAKE_NEW_MODELS = "opencode-go glm-5.3 1 1 yes\\n";
   const ready = report();
   expect(ready.status, ready.output).toBe(0);
   expect(ready.output).toContain("ok  bstack (lead=openai/gpt-6.3-astra:high, shep=openai/gpt-6.3-astra:high)");
@@ -44,6 +45,22 @@ it("GPT-only doctor needs both models and the matching profile, not the Claude b
   expect(lost.output).toContain(
     "  missing  GPT-only needs a GPT Astra and a GPT Sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure",
   );
+});
+
+it("doctor accepts the deployed blocked-review pin but reports a changed pin as stale", (ctx) => {
+  const { healthyHost, env, profile, deploy, report } = doctorHost(ctx);
+  healthyHost();
+  env.FAKE_NEW_MODELS = "opencode-go glm-5.3 1 1 yes\\nopencode-go glm-5.10 1 1 yes\\n";
+  deploy();
+  const models = join(profile, "models");
+  const deployed = readFileSync(models, "utf8");
+  expect(deployed).toContain("blocked_review=opencode-go/glm-5.3\n");
+  const current = report();
+  expect(current.status, current.output).toBe(0);
+  writeFileSync(models, deployed.replace("blocked_review=opencode-go/glm-5.3", "blocked_review=opencode-go/glm-5.10"));
+  const changed = report();
+  expect(changed.status).toBe(1);
+  expect(changed.output).toContain("  stale  bstack models (");
 });
 
 it("doctor shows Shep's default and override separately from an Astra desk lead", (ctx) => {
