@@ -1,6 +1,6 @@
 // The deps routine's query, run = "deps" (docs/routines.md#the-deps-routine): the
-// dependency tracker's open GitHub issues, read with gh issue list only, each
-// with the beads issues that link it.
+// dependency tracker's open GitHub issues with the beads issues that link each,
+// and the nightly full CI run on master.
 //
 // A source that fails fails the run: a run that left its findings out would
 // drop their hashes, and the next one would send them again as new.
@@ -10,6 +10,7 @@ import { UPSTREAM } from "./land.ts";
 import { Proc } from "./platform/capabilities.ts";
 import { originUrl } from "./repo.ts";
 import { failed, out } from "./routineList.ts";
+import { now } from "./routineRun.ts";
 import { bd, directory, stateDir } from "./shep/context.ts";
 import { repoList } from "./shep/sources.ts";
 
@@ -65,18 +66,101 @@ const bercailCheckout = Effect.gen(function* () {
 });
 
 // gh's stderr goes to the query's own.
-const depsIssues = Effect.gen(function* () {
-  const filter = ["--repo", GITHUB, "--label", "deps", "--state", "open", "--limit", "500"];
-  const args = ["issue", "list", ...filter, "--json", "number,title,labels,url"];
-  const { exitCode, stdout } = yield* (yield* Proc).run("gh", args, { stderrFd: 2 });
-  return exitCode === 0 ? stdout : "";
-}).pipe(
-  Effect.flatMap(jsonOf),
-  Effect.flatMap(Schema.decodeUnknownEffect(Issues)),
-  Effect.mapError(() =>
-    failed(`gh did not list the open deps issues of ${GITHUB} (gh issue list --repo ${GITHUB} --label deps)`),
-  ),
+const gh = <S extends Schema.Decoder<unknown>>(args: ReadonlyArray<string>, schema: S, what: string) =>
+  Effect.gen(function* () {
+    const { exitCode, stdout } = yield* (yield* Proc).run("gh", args, { stderrFd: 2 });
+    return exitCode === 0 ? stdout : "";
+  }).pipe(
+    Effect.flatMap(jsonOf),
+    Effect.flatMap(Schema.decodeUnknownEffect(schema)),
+    Effect.mapError(() => failed(`gh did not list ${what} (gh ${args.join(" ")})`)),
+  );
+
+const filter = ["--repo", GITHUB, "--label", "deps", "--state", "open", "--limit", "500"];
+const depsIssues = gh(
+  ["issue", "list", ...filter, "--json", "number,title,labels,url"],
+  Issues,
+  `the open deps issues of ${GITHUB}`,
 );
+
+const Runs = Schema.Array(
+  Schema.Struct({
+    databaseId: Schema.Int.check(Schema.isGreaterThan(0)),
+    attempt: Schema.Int.check(Schema.isGreaterThan(0)),
+    status: Schema.NonEmptyString,
+    conclusion: Schema.NullOr(Schema.String),
+    createdAt: Schema.DateFromString,
+    headSha: Schema.NonEmptyString,
+    url: Schema.NonEmptyString,
+  }).check(Schema.makeFilter((run) => (run.status === "completed") === Boolean(run.conclusion))),
+);
+const Attempt = Schema.Struct({
+  conclusion: Schema.NonEmptyString,
+  jobs: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString, conclusion: Schema.NonEmptyString })),
+});
+const red = (conclusion: string | null) => conclusion === "failure" || conclusion === "timed_out";
+
+// A rerun keeps its ID. Look behind a pending or cancelled attempt before
+// falling back to an older night, or that older failure can look new again.
+const lastFailure = (runs: typeof Runs.Type) =>
+  Effect.gen(function* () {
+    for (const run of runs) {
+      if (run.conclusion === "success") {
+        return;
+      }
+      const from = red(run.conclusion) ? run.attempt : run.attempt - 1;
+      for (let n = from; n > 0; n--) {
+        const view = ["run", "view", String(run.databaseId), "--attempt", String(n), "--repo", GITHUB];
+        const { conclusion, jobs } = yield* gh(
+          [...view, "--json", "conclusion,jobs"],
+          Attempt,
+          `the jobs for ${run.url}`,
+        );
+        if (conclusion === "success") {
+          return;
+        }
+        if (red(conclusion)) {
+          return { run, jobs };
+        }
+      }
+    }
+  });
+
+const nightly = (repo: string) =>
+  Effect.gen(function* () {
+    const list = ["run", "list", "--repo", GITHUB, "--workflow", "ci.yml", "--branch", "master", "--event", "schedule"];
+    const runs = yield* gh(
+      [...list, "--limit", "7", "--json", "databaseId,attempt,status,conclusion,createdAt,headSha,url"],
+      Runs,
+      "the nightly CI runs",
+    );
+    const [latest] = runs;
+    if (!latest) {
+      return yield* failed(`no scheduled runs of ci.yml on master; check gh ${list.join(" ")}`);
+    }
+    const findings = [];
+    const failure = yield* lastFailure(runs);
+    if (failure) {
+      const { databaseId, headSha, url } = failure.run;
+      const names = failure.jobs
+        .filter((job) => red(job.conclusion))
+        .map((job) => job.name)
+        .sort(byBytes);
+      const key = `ci:nightly:${databaseId}`;
+      const title = "Nightly CI failed on master";
+      const detail = `${url}; commit ${headSha}; failed jobs: ${names.join(", ") || "none listed"}`;
+      findings.push(`${compact({ key, title, detail, repo })}\n`);
+    }
+    const stale = (yield* now) - latest.createdAt.getTime() / 1000 > 36 * 3600;
+    if (stale || (latest.conclusion !== "success" && !red(latest.conclusion))) {
+      const key = "ci:nightly:status";
+      const status = latest.conclusion || "pending";
+      const title = stale ? "No nightly CI run on master in 36 hours" : `Nightly CI on master: ${status}`;
+      const detail = `${latest.url}; ${latest.createdAt.toISOString()}; ${status}`;
+      findings.push(`${compact({ key, title, detail, repo })}\n`);
+    }
+    return findings;
+  });
 
 // A beads issue links a deps issue when its external ref is gh-<number> or the
 // URL, or its title or description holds the URL not followed by a digit:
@@ -130,5 +214,6 @@ export const routineDeps = Effect.gen(function* () {
       ].join("; ");
       return `${compact({ key, title, detail, repo, ...(named !== "" && { issue: linked[0].id }) })}\n`;
     });
+  findings.push(...(yield* nightly(repo)));
   yield* out(findings.join(""));
 });

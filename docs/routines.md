@@ -177,9 +177,15 @@ A job bd or Entire cannot read is not closed, and gives no finding. Each bd call
 
 ## The deps routine
 
-`run = "deps"` reads the open issues the [dependency tracker](development.md#dependency-tracker) keeps on bercail's GitHub repo, for whoever works on bercail. The tracker runs at 07:17 UTC, so schedule the routine after it, such as `at = "08:00"`. It only reads: `gh issue list --repo simoncrypta/bercail --label deps --state open`, and `bd list` in your bercail checkout: the one of [Shep's repos](shep.md#known-repos) whose `origin` is that GitHub repo, over https or ssh. It never opens, closes or comments on an issue, and keeps no state of its own.
+`run = "deps"` checks bercail's [dependency tracker](development.md#dependency-tracker) and [nightly CI](development.md#ci). It reads GitHub with `gh` and runs `bd list` in your bercail checkout: the one of [Shep's repos](shep.md#known-repos) whose `origin` is that GitHub repo, over https or ssh. It never opens, closes or comments on an issue, and keeps no state of its own.
+
+The tracker is scheduled for 07:17 UTC. The routine's default `08:00` is local time. GitHub can start the nightly hours late, so the morning check may report yesterday's run.
 
 Each open issue with a `deps:<name>` label is a finding keyed `deps:<name>`; when two have the label, the newest counts. Its title is the issue's (`deps: tuicr 0.30.0`), its `repo` is your bercail checkout, and its detail gives the issue's URL, the version (the title's last word: a release, a date, or a vendored copy's commit), and the beads issues there that link it, an open one first: `https://github.com/simoncrypta/bercail/issues/71; version 0.30.0; linked by bercail-12 (open)`, or `no beads issue links it`. A beads issue links it when its external ref is `gh-71` or the URL, or its title or description holds the URL; a bare `#71` or `tuicr 0.30.0` does not, since any issue that mentions the version reads so. The first one that links it is the finding's `issue`. A new version retitles the tracker's issue, so the finding counts as changed; a beads issue that links it, or one that closes, changes it too. `deps:tracker` is the tracker's own `deps: tracker failing` issue, with no version. [SHEP.md](../shep/SHEP.md#routine-events) says what Shep does with each.
+
+`gh run list` reads the last seven scheduled `ci.yml` runs on `master`. A push or manual run never counts. `ci:nightly:<run id>` names the latest failed or timed-out run, its commit, URL and the failed jobs from `gh run view`. The same failure stays quiet on the next check. A later green nightly clears it.
+
+`ci:nightly:status` warns when the newest run is over 36 hours old or has no verdict. If a run or rerun is still going or was cancelled, the check looks back through earlier attempts and nights for the last pass or failure. An empty list or a failed lookup fails the query and preserves the last findings.
 
 The run fails when no bercail checkout is among Shep's repos (add its path to `~/.local/state/bercail/shep/repos`), when there are two (each has its own beads, so a finding could not say which links it), when that checkout has no beads, or when `gh` or `bd` does not answer.
 

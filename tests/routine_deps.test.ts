@@ -1,12 +1,12 @@
 // The deps routine (src/routineDeps.ts): the deps tracker's open GitHub issues
-// as findings, from stand-ins for gh, bd and hc, and a bercail checkout Shep
+// and nightly CI, from stand-ins for gh, bd and hc, and a bercail checkout Shep
 // knows. Each test has its own HOME.
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, realpathSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type TestContext } from "vite-plus/test";
 import { config, home, posixOnly, ROOT } from "./routine_fixture.ts";
-import { isolate, writeJson } from "./shell.ts";
+import { isolate, json, writeJson } from "./shell.ts";
 
 const url = (number: number) => `https://github.com/simoncrypta/bercail/issues/${number}`;
 // The open deps issues gh lists.
@@ -18,6 +18,26 @@ const issue = (number: number, label: string, title: string) => ({
 });
 const tuicr = issue(71, "deps:tuicr", "deps: tuicr 0.30.0");
 const ghError = "error: gh did not list the open deps issues of simoncrypta/bercail";
+
+const listIssues =
+  "issue list --repo simoncrypta/bercail --label deps --state open --limit 500 --json number,title,labels,url";
+const listRuns =
+  "run list --repo simoncrypta/bercail --workflow ci.yml --branch master --event schedule --limit 7 --json databaseId,attempt,status,conclusion,createdAt,headSha,url";
+const nightly = (databaseId: number, conclusion: string, createdAt = "2026-12-27T13:00:00Z") => ({
+  databaseId,
+  attempt: 1,
+  conclusion,
+  createdAt,
+  status: conclusion ? "completed" : "in_progress",
+  headSha: "abcd".repeat(10),
+  url: `https://github.com/simoncrypta/bercail/actions/runs/${databaseId}`,
+});
+const red = nightly(51, "failure", "2026-12-26T15:00:00Z");
+const failedJobs = [
+  { name: "test (3/4)", conclusion: "timed_out" },
+  { name: "Windows", conclusion: "success" },
+  { name: "check", conclusion: "failure" },
+];
 
 function deps(ctx: TestContext) {
   const { dir, env, need, needNode, stub, run } = isolate();
@@ -38,15 +58,23 @@ function deps(ctx: TestContext) {
   env.HC_BIN = join(dir, "bin/hc");
   env.GH_ISSUES = join(dir, "gh.json");
   env.GH_LOG = join(dir, "gh.argv");
+  env.GH_RUNS = join(dir, "runs.json");
+  env.GH_VIEW = join(dir, "view.json");
+  stub("date", `[ "$1" = "+%s" ] && echo ${Date.parse("2026-12-27T16:00:00Z") / 1000} || exit 1`);
   env.BEADS = join(dir, "beads.json");
   // No desks: Shep's repos come from its extras file alone.
   stub("hc", `echo '{"terminals": []}'`);
-  // gh logs each call, and prints $GH_ISSUES for issue list; $GH_FAIL fails it.
+  // A command named by GH_FAIL exits nonzero even with a valid answer.
   stub(
     "gh",
     `printf '%s\\n' "$*" >>"$GH_LOG"
-[ -z "$GH_FAIL" ] && [ "$1 $2" = 'issue list' ] || exit 1
-cat "$GH_ISSUES"`,
+case "$1 $2" in
+  'issue list') cat "$GH_ISSUES" ;;
+  'run list') cat "$GH_RUNS" ;;
+  'run view') cat "$GH_VIEW" ;;
+  *) exit 1 ;;
+esac
+[ "$GH_FAIL" != "$1 $2" ]`,
   );
   // bd list prints $BEADS from the checkout it runs in; $STUB_BD_FAIL fails it.
   stub(
@@ -57,7 +85,12 @@ cat "$BEADS"`,
   const calls = () => readFileSync(env.GH_LOG!, "utf8").replace(/\n$/, "").split("\n");
   const issues = (...rows: unknown[]) => writeJson(env.GH_ISSUES!, rows);
   const beads = (...rows: unknown[]) => writeJson(env.BEADS!, rows);
+  const runs = (...rows: unknown[]) => writeJson(env.GH_RUNS!, rows);
+  const jobs = (...rows: unknown[]) => writeJson(env.GH_VIEW!, { conclusion: "failure", jobs: rows });
+  issues();
   beads();
+  runs(nightly(52, "success"));
+  jobs(...failedJobs);
 
   // The checkouts Shep knows: a fork and one on another host listed first, then bercail.
   function repo(name: string, origin: string) {
@@ -94,6 +127,7 @@ git -C "$1" remote add origin "$2"`,
     return stdout
       .trimEnd()
       .split("\n")
+      .filter(Boolean)
       .map((line): { key: string; title: string; detail: string; issue?: string } => JSON.parse(line));
   }
   const bdError = `error: bd did not list the issues in ${checkout}`;
@@ -103,7 +137,34 @@ git -C "$1" remote add origin "$2"`,
     if (message === bdError) expect(output.replace(/\n+$/, "")).toBe(message);
     else expect(output.startsWith(message), output).toBe(true);
   }
-  return { env, issues, beads, calls, inbox, repo, repos, fork, other, checkout, query, fails, bdError };
+  function runDeps(message: string, fail = "") {
+    const { status, stdout, stderr } = spawnSync(join(ROOT, "bin/bercail"), ["routine", "run", "deps"], {
+      cwd: ROOT,
+      env: { ...env, GH_FAIL: fail },
+      encoding: "utf8",
+    });
+    expect(status, stderr).toBe(fail ? 1 : 0);
+    expect(stdout).toContain(message);
+  }
+  const state = join(env.XDG_STATE_HOME, "bercail/routines/deps");
+  return {
+    issues,
+    beads,
+    calls,
+    inbox,
+    repo,
+    repos,
+    fork,
+    other,
+    checkout,
+    query,
+    fails,
+    bdError,
+    runs,
+    jobs,
+    runDeps,
+    state,
+  };
 }
 
 posixOnly("the deps routine finds each open deps issue, with its URL, version and bercail checkout", (ctx) => {
@@ -128,10 +189,7 @@ posixOnly("the deps routine finds each open deps issue, with its URL, version an
     `${url(74)}; version ${sha}; no beads issue links it`,
   );
   expect(findings.find((f) => f.key === "deps:tracker")?.detail).toBe(`${url(73)}; no beads issue links it`);
-  const [first] = calls();
-  expect(first).toMatch(/^issue list /);
-  for (const want of ["--repo simoncrypta/bercail", "--label deps", "--state open"])
-    expect(` ${first} `).toContain(` ${want} `);
+  expect(calls().sort()).toEqual([listIssues, listRuns]);
 });
 
 posixOnly("the deps routine names the beads issues that link a deps issue, an open one first", (ctx) => {
@@ -172,7 +230,7 @@ posixOnly("the deps routine fails without a bercail checkout, or when gh or bd f
   const { issues, fails, bdError, checkout, repos, fork, other, repo } = deps(ctx);
   issues(tuicr);
   fails(bdError, { STUB_BD_FAIL: "1" });
-  fails(ghError, { GH_FAIL: "1" });
+  fails(ghError, { GH_FAIL: "issue list" });
   rmdirSync(join(checkout, ".beads"));
   fails(`error: ${checkout} has no beads`);
   repos(fork, other);
@@ -196,24 +254,108 @@ posixOnly("the deps routine fails when gh or bd lists a row in a shape it does n
 posixOnly(
   "a deps run sends a deps issue once, again when its version moves on, and nothing after a failed run",
   (ctx) => {
-    const { env, issues, inbox, calls } = deps(ctx);
-    function run(message: string, fail = false) {
-      const { status, stdout, stderr } = spawnSync(join(ROOT, "bin/bercail"), ["routine", "run", "deps"], {
-        cwd: ROOT,
-        env: fail ? { ...env, GH_FAIL: "1" } : env,
-        encoding: "utf8",
-      });
-      expect(status, stderr).toBe(fail ? 1 : 0);
-      expect(stdout).toContain(message);
-    }
+    const { issues, inbox, calls, runDeps: run } = deps(ctx);
     issues(tuicr);
     run("emitted, 1 found (1 new, 0 changed)");
-    run("failed: exit 1: error: gh did not list", true);
+    run("failed: exit 1: error: gh did not list", "issue list");
     run("skipped (quiet), 1 found, nothing new or changed");
     issues(issue(71, "deps:tuicr", "deps: tuicr 0.31.0"));
     run("emitted, 1 found (0 new, 1 changed)");
     const events = readdirSync(inbox, { recursive: true, withFileTypes: true });
     expect(events.filter(({ name }) => /^routine_deps_.*\.json$/.test(name))).toHaveLength(2);
-    for (const call of calls()) expect(call).toMatch(/^issue list /);
+    for (const call of calls()) expect([listIssues, listRuns]).toContain(call);
   },
 );
+
+posixOnly("a failed nightly reaches Shep once per run until a later success clears it", (ctx) => {
+  const { runs, jobs, runDeps, state, inbox, checkout, calls } = deps(ctx);
+  runs(red, nightly(50, "failure"));
+  runDeps("emitted, 1 found (1 new, 0 changed)");
+  expect(calls()).toContain("run view 51 --attempt 1 --repo simoncrypta/bercail --json conclusion,jobs");
+  const [file] = readdirSync(inbox);
+  const event = json(join(inbox, file));
+  expect(event).toMatchObject({ routine: "deps", sink: "shep", outcome: "emitted" });
+  expect(json(join(state, "outputs", `${event.run}.jsonl`))).toMatchObject({
+    key: "ci:nightly:51",
+    title: "Nightly CI failed on master",
+    detail: `${red.url}; commit ${red.headSha}; failed jobs: check, test (3/4)`,
+    repo: checkout,
+    status: "new",
+  });
+  runDeps("failed: exit 1: error: gh did not list", "run list");
+  jobs(...failedJobs.toReversed());
+  runDeps("skipped (quiet), 1 found, nothing new or changed");
+  expect(readdirSync(inbox)).toEqual([file]);
+  runs(nightly(52, "failure"), red);
+  runDeps("emitted, 1 found (1 new, 0 changed)");
+  runs(nightly(53, "success"), nightly(52, "failure"), red);
+  runDeps("skipped (quiet), 0 found");
+  expect(json(join(state, "state.json")).sent).toEqual({});
+  expect(readdirSync(inbox)).toHaveLength(2);
+});
+
+posixOnly("retrying a failed nightly does not announce the previous night or the retry as new", (ctx) => {
+  const { runs, runDeps, state, calls } = deps(ctx);
+  const newer = nightly(52, "failure");
+  runs(red);
+  runDeps("emitted, 1 found (1 new, 0 changed)");
+  runs(newer, red);
+  runDeps("emitted, 1 found (1 new, 0 changed)");
+  runs({ ...nightly(52, ""), attempt: 2 }, red);
+  runDeps("emitted, 2 found (1 new, 0 changed)");
+  expect(Object.keys(json(join(state, "state.json")).sent).sort()).toEqual(["ci:nightly:52", "ci:nightly:status"]);
+  expect(calls().at(-1)).toContain("run view 52 --attempt 1 ");
+  runs({ ...nightly(52, "cancelled"), attempt: 2 }, red);
+  runDeps("emitted, 2 found (0 new, 1 changed)");
+  runs({ ...newer, attempt: 3 }, red);
+  runDeps("skipped (quiet), 1 found");
+  runs(nightly(53, "success"), newer, red);
+  runDeps("skipped (quiet), 0 found");
+});
+
+posixOnly("a pending or cancelled nightly has its own finding without hiding an earlier failure", (ctx) => {
+  const { runs, issues, query } = deps(ctx);
+  issues(tuicr);
+  runs(red);
+  const failure = query().find((f) => f.key === "ci:nightly:51");
+  expect(failure).toBeDefined();
+  for (const conclusion of ["", "cancelled", "skipped"]) {
+    const latest = nightly(53, conclusion);
+    runs(latest, nightly(52, "cancelled"), red);
+    const findings = query();
+    expect(findings.map((f) => f.key).sort()).toEqual(["ci:nightly:51", "ci:nightly:status", "deps:tuicr"]);
+    expect(findings).toContainEqual(failure);
+    const status = findings.find((f) => f.key === "ci:nightly:status");
+    expect(status?.title).toContain(conclusion || "pending");
+    expect(status?.detail).toContain(latest.url);
+  }
+});
+
+posixOnly("the last nightly going stale warns even on success and keeps a failure", (ctx) => {
+  const { runs, query } = deps(ctx);
+  runs(nightly(52, "success", "2026-12-26T04:00:00Z"));
+  expect(query()).toEqual([]);
+  const stale = "2026-12-26T03:59:59Z";
+  runs(nightly(52, "success", stale));
+  expect(query()).toEqual([
+    expect.objectContaining({ key: "ci:nightly:status", title: expect.stringContaining("36 hours") }),
+  ]);
+  runs(nightly(51, "failure", stale));
+  expect(
+    query()
+      .map((f) => f.key)
+      .sort(),
+  ).toEqual(["ci:nightly:51", "ci:nightly:status"]);
+});
+
+posixOnly("the deps query fails on missing or unreadable nightly runs or jobs", (ctx) => {
+  const { runs, jobs, fails } = deps(ctx);
+  runs();
+  fails("error: no scheduled runs");
+  runs({ ...red, createdAt: "bad" });
+  fails("error: gh did not list the nightly");
+  runs(red);
+  fails("error: gh did not list the jobs", { GH_FAIL: "run view" });
+  jobs({ conclusion: "failure" });
+  fails("error: gh did not list the jobs");
+});

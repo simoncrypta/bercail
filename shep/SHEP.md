@@ -425,6 +425,11 @@ bercail onto that version and use what it adds, with `--external-ref
 gh-<number>`. Then ask a card before you dispatch it. `deps:tracker` is the
 tracker failing: tell the person in one line, with its URL.
 
+For `ci:nightly:<run id>`, recheck the scheduled `ci.yml` runs on `master`.
+If the failure still holds, tell the person which jobs failed, on which
+commit, with the run URL. For `ci:nightly:status`, leave a run still going
+to finish. Report a cancelled or overdue nightly as a gap, not a pass.
+
 A `beads-copy:<repo>:private` or `:local` finding says a backup of that
 repo's beads is behind, and why. Run `bercail doctor` in the main checkout:
 a `broken` temp folder stops both copies, and its line has the fix. Never
