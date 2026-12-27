@@ -118,7 +118,7 @@ posixOnly(
     expect(await fromTerminal("enable", "nope")).toEqual({
       stdout: "",
       stderr:
-        "error: no built-in nope (lib/routine/<name>.sh); declare [routine.nope] with its command by hand (docs/routines.md)\n",
+        "error: no built-in nope (lib/routine/<name>.sh); use --at <when> --command <json> for a new routine (docs/routines.md)\n",
       status: 1,
     });
     expect(await fromTerminal("disable", "mine")).toEqual({
@@ -132,6 +132,68 @@ posixOnly(
     expect(read(), "your own routine takes a schedule").toBe(
       '[routine.mine]\ncommand = ["/bin/true", "mine"]\nat = "07:00"\n',
     );
+  },
+);
+
+posixOnly("enable --command validates the whole request before editing and never replaces a routine", async () => {
+  const args = ["enable", "copy", "--at", "13:00", "--command"];
+  const text = "[shep]\nrollover = false\n";
+  write(text);
+  const argv = '["copy"]';
+  expect((await noTerminal(...args, argv, "--dry-run")).status).toBe(0);
+  for (const bad of [
+    [],
+    ["copy"],
+    ["[]"],
+    ['[""]'],
+    ['["copy", 1]'],
+    ['[["copy"]]'],
+    ['["copy",\n"arg"]'],
+    ['["copy", "a\\nb"]'],
+    ['["copy", "\\u202e"]'],
+    [argv, "--command", argv],
+  ]) {
+    expect(await fromTerminal(...args, ...bad), JSON.stringify(bad)).toEqual(usage);
+  }
+  expect(await fromTerminal("enable", "copy", "--command", argv)).toEqual(usage);
+  expect(await fromTerminal("enable", "copy", "--at", "13:00\n", "--command", argv)).toEqual(usage);
+  expect(await fromTerminal("enable", "bad.name", "--at", "13:00", "--command", argv)).toEqual(usage);
+  expect(read()).toBe(text);
+  for (const existing of [
+    '[routine."copy"]\n',
+    '[routine.copy]\nrun = "deps"\nat = "08:00"\n',
+    '[routine.copy]\ncommand = ["old"]\ncommand = ["other"]\n',
+    '[routine.copy]\ncommand = """a\nb"""\n',
+  ]) {
+    write(existing);
+    expect((await fromTerminal(...args, argv)).status).toBe(1);
+    expect(read()).toBe(existing);
+  }
+});
+
+withFlock(
+  "enable --command needs a terminal or the card for this file, even when the added lines stay the same",
+  async () => {
+    const args = ["enable", "copy", "--at", "Mon 13:00", "--command", JSON.stringify(["copy", "a # b", '"', "\\", ""])];
+    const text = "[shep]\nrollover = false\n";
+    write(text);
+    const refused = await noTerminal(...args);
+    expect(refused.status).toBe(1);
+    expect(read()).toBe(text);
+    const lines = refused.stdout
+      .split("\n")
+      .filter((line) => /^[-+]/.test(line))
+      .join("\n");
+    const hash = createHash("sha256").update(lines).digest("hex");
+    const changed = `${text}# mine\n`;
+    write(changed);
+    const stale = await noTerminal(...args, "--expect", hash);
+    expect(stale.status).toBe(1);
+    expect(stale.stderr).toContain("changed since its card");
+    expect(read()).toBe(changed);
+    write(text);
+    expect((await noTerminal(...args, "--expect", hash)).status).toBe(0);
+    expect(read()).toBe(`${text}\n[routine.copy]\ncommand = ["copy", "a # b", "\\"", "\\\\", ""]\nat = "Mon 13:00"\n`);
   },
 );
 
@@ -266,7 +328,7 @@ posixOnly(
 posixOnly("a name config.toml quotes is written and named quoted, and its errors say so", async () => {
   write('[routine."a.b"]\ncommand = ["x"]\nat = "08:00"\n');
   expect((await fromTerminal("enable", "a b")).stderr).toBe(
-    "error: no built-in a b (lib/routine/<name>.sh); declare [routine.a b] with its command by hand (docs/routines.md)\n",
+    "error: no built-in a b (lib/routine/<name>.sh); use --at <when> --command <json> for a new routine (docs/routines.md)\n",
   );
   expect((await fromTerminal("enable", "a.b", "--at", "09:00")).stderr).toBe(
     'error: routine "a.b": a name is letters, digits, - and _, at most 64 of them\n',

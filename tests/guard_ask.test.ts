@@ -1325,6 +1325,43 @@ it("Shep's config change shows each line on its card, runs as bercail on an Allo
   );
 });
 
+it("Shep's command routine needs one Allow for the whole entry, and a Deny or an unrelated edit writes nothing", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  ln -s "$ROOT/bin/bercail" "$BATS_TEST_TMPDIR/bin/bercail"
+  config="$XDG_CONFIG_HOME/bercail/config.toml"
+  mkdir -p "$XDG_CONFIG_HOME/bercail"
+  echo '# original' >"$config"
+  argv='["bercail", "beads-copy", "~/Work/bercail", "simoncrypta/bercail-beads"]'
+  propose() {
+    id="$(ticket "cd $REPO && bercail routine enable beads-copy --at 13:00 --command '$argv'")"
+    BERCAIL_GUARD_ASK_POLL_MS=200 worker "$id"
+    token="$(card "$id")"
+  }
+
+  propose
+  pick "$token" Deny >/dev/null
+  event "$id" | jq -e '.outcome == "denied"' >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  diff -u - "$config" <<<'# original' || fail "written after Deny"
+
+  propose
+  echo '# personal' >"$config.tmp" && mv -f "$config.tmp" "$config"
+  event "$id" | jq -e '.outcome == "changed"' >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  diff -u - "$config" <<<'# personal' || fail "overwrote the person's edit"
+
+  propose
+  ledger "$id" | jq -e --arg argv "$argv" '(.guard | has("defaults") | not) and
+    (.brief | contains("\n+[routine.beads-copy]\n+command = \($argv)\n+at = \"13:00\"\n"))' >/dev/null || fail "card: $(ledger "$id")"
+  diff -u - "$config" <<<'# personal' || fail "written before Allow"
+  pick "$token" Allow >/dev/null
+  event "$id" | jq -e '.outcome == "ran" and .exit == 0' >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  printf '# personal\n\n[routine.beads-copy]\ncommand = %s\nat = "13:00"\n' "$argv" | diff -u - "$config"
+  bercail routine list --json | jq -e --argjson argv "$argv" '.routines | map({name, command, at, errors}) ==
+    [{name: "beads-copy", command: $argv, at: "13:00", errors: []}]' >/dev/null || fail "list: $(bercail routine list --json)"`,
+  );
+});
+
 it("Shep's policy trust goes on a card with the repo, the sha256 and the diff, waits for the person, and trusts only that file on an Allow", async (ctx) => {
   await askCase(
     ctx,

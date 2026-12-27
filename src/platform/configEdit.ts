@@ -8,6 +8,7 @@ import { get, records, section, tables } from "./toml.ts";
 
 export type ConfigChange =
   | { readonly op: "set"; readonly section: string; readonly key: string; readonly value: string }
+  | { readonly op: "add"; readonly section: string; readonly key: "command"; readonly value: ReadonlyArray<string> }
   | { readonly op: "unset"; readonly section: string; readonly key: string };
 
 const BARE = /^[A-Za-z0-9_-]+$/;
@@ -90,7 +91,7 @@ export const editConfig = (
   const want =
     change.op === "unset"
       ? ""
-      : /^(true|false|-?(0|[1-9][0-9]*))$/.test(change.value)
+      : change.op === "set" && /^(true|false|-?(0|[1-9][0-9]*))$/.test(change.value)
         ? change.value
         : json(change.value);
   const read = records(text);
@@ -99,6 +100,9 @@ export const editConfig = (
   const at = read.filter((r) => "key" in r && same(r.section, path) && r.key === key);
   if (headers.length > 1 || at.length > 1) {
     return { error: `[${header}] or its ${key} appears twice in ${file}; remove one by hand first` };
+  }
+  if (change.op === "add" && headers.length > 0) {
+    return { error: `[${header}] already exists in ${file}; use a new routine name` };
   }
   let next = text;
   const lines = split(text);
@@ -121,10 +125,11 @@ export const editConfig = (
     const last = read.findLast((r) => same(r.section, path))?.line ?? headers[0].line;
     lines.splice(last, 0, `${keytext} = ${want}`);
     next = join(lines);
-  } else if (change.op === "set") {
+  } else if (change.op !== "unset") {
+    const written = change.op === "add" ? `[${change.value.map(json).join(", ")}]` : want;
     // A blank line after what is there, which ends in a newline first.
     next = next === "" ? "" : `${next.replace(/([^\n])$/, "$1\n")}\n`;
-    next += `[${path.map(name).join(".")}]\n${keytext} = ${want}\n`;
+    next += `[${path.map(name).join(".")}]\n${keytext} = ${written}\n`;
   }
   if (change.op === "unset" && headers[0] !== undefined && !records(next).some((r) => same(r.section, path))) {
     const h = headers[0].line;

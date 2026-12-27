@@ -57,6 +57,7 @@ const search = Command.make("search", {}, () =>
 interface Flags {
   readonly dry: boolean;
   readonly expect: string | undefined;
+  readonly pinFile?: boolean;
 }
 
 // The guard reads these as flags anywhere, even after --. Never write them as data.
@@ -170,7 +171,11 @@ export const editConfigFile = (parsed: Flags, what: string, edit: Edit) =>
     if (changed && !isUtf8(was)) {
       return yield* die(`could not change ${what} alone in ${configFile}; change it by hand`);
     }
-    const label = target === configFile ? configFile : `${configFile} -> ${target}`;
+    const path = target === configFile ? configFile : `${configFile} -> ${target}`;
+    // An append can have the same added lines after an unrelated edit. Pin its base in the diff too.
+    const label = parsed.pinFile
+      ? `${path} (base: ${existed ? createHash("sha256").update(was).digest("hex") : "absent"})`
+      : path;
     const out = changed ? unifiedDiff(label, read, edited.text) : `unchanged: ${label}`;
     const lines = out.split("\n").filter((line) => /^[-+]/.test(line));
     const shown = lines.length > 0 ? lines.join("\n") : out;

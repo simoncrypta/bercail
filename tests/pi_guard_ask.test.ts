@@ -24,6 +24,7 @@ import { busyOnce } from "./bd_busy.ts";
 import guard, {
   argvText,
   changedFacts,
+  decideBash,
   guardDefault,
   guardOperation,
   landSweep,
@@ -1582,6 +1583,21 @@ test("any other one command is its words as written, quoted text and all, run in
   rmSync(join(dir, "here"));
   symlinkSync(dir, join(dir, "here"));
   expect(changedFacts(facts, await pin(`cd ${join(dir, "here")} && ${quoted}`))).toStrictEqual(["dir changed"]);
+});
+
+test("only Shep can propose a command routine, and its arguments are data, not preview flags", async () => {
+  vi.stubEnv("BERCAIL_BIN", join(process.cwd(), "bin/bercail"));
+  const command = `bercail routine enable mine --at 13:00 --command '["query", "--help", "--dry-run"]'`;
+  for (const role of ["shep", "lead", "builder", "judge", "autopilot", "shep-bg"]) {
+    const decision = decideBash(command, { role, hasUI: true, cwd: repo });
+    expect(decision.action, role).toBe(role === "shep" ? "ask" : "block");
+  }
+  expect(await pin(command, repo)).toMatchObject({
+    diff: expect.stringContaining('+command = ["query", "--help", "--dry-run"]'),
+  });
+  for (const flag of ["--version", "--help", "--completions bash"]) {
+    await expect(pin(`${command} ${flag}`, repo)).rejects.toThrow(/no config diff/);
+  }
 });
 
 test("a config change pins bercail itself, the lines its --dry-run changes and their hash, writes nothing, and is stale once they read otherwise", async () => {

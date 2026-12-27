@@ -3,7 +3,7 @@
 // (src/routineList.ts, src/routineShow.ts, src/routineWrite.ts), and a routine's entry in
 // config.toml, put in or taken out in one edit through config set's
 // (editConfigFile). The scheduler passes the slot after --.
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
@@ -22,12 +22,12 @@ import { routineRestart, routineStart } from "../routineLoop.ts";
 import { routineSchedule } from "../routineSchedule.ts";
 import { routineShow } from "../routineShow.ts";
 import { routineAsk, routinePause } from "../routineWrite.ts";
-import { AT, ROUTINE_BUILTINS, routineEntries, routineLabel } from "../routines.ts";
+import { AT, NAME, ROUTINE_BUILTINS, routineEntries, routineLabel } from "../routines.ts";
 import { die, editArg, editConfigFile, editFlags } from "./config.ts";
 import { ExitWith, Failed, usage as usageError } from "./failed.ts";
 
 const usage = usageError(
-  "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start",
+  "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when> [--command <json>]] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start",
 );
 
 // The schedule docs/routines.md gives each built-in, which enable sets when it is given none.
@@ -65,17 +65,43 @@ const editArgs = {
 
 const at = Flag.String("at").pipe(
   Flag.filter(
-    (when) => AT.test(when),
+    (when) => AT.test(when) && !when.includes("\n"),
     () => "HH:MM or a day and HH:MM, e.g. Mon 08:00",
   ),
   Flag.withDefault(undefined),
   Flag.withDescription("Replace the schedule with a time such as 09:00 or 'Mon 08:00'"),
 );
 
+// The card must show each argument as written, without line breaks or direction controls.
+const visible = (word: string) => !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(word);
+const argv = Flag.String("command").pipe(
+  Flag.filter(visible, () => "a one-line JSON array"),
+  Flag.withSchema(Schema.fromJsonString(Schema.Array(Schema.String))),
+  Flag.filter(
+    (args) => Boolean(args[0]) && args.every(visible),
+    () => "a program and its arguments without control characters",
+  ),
+  Flag.withDefault(undefined),
+  Flag.withDescription(
+    'Add a new routine with --at and a one-line JSON array of strings, e.g. \'["check", "--json"]\'',
+  ),
+);
+
 // Keep an existing schedule unless --at replaces it, even an interval.
-const enable = Command.make("enable", { ...editArgs, at }, ({ name, at: when, flags }) =>
+const enable = Command.make("enable", { ...editArgs, at, argv }, ({ name, at: when, argv: args, flags }) =>
   Effect.gen(function* () {
     const section = `routine.${routineLabel(name)}`;
+    if (args !== undefined) {
+      if (!NAME.test(name) || !visible(name) || when === undefined) {
+        return yield* usageError("bercail routine enable: --command needs a valid routine name and --at <when>");
+      }
+      return yield* editConfigFile({ ...flags, pinFile: true }, `[${section}]`, (text, file) =>
+        apply(text, file, [
+          { op: "add", section, key: "command", value: args },
+          { op: "set", section, key: "at", value: when },
+        ]),
+      );
+    }
     const set = (key: string, value: string): ConfigChange => ({ op: "set", section, key, value });
     yield* editConfigFile(flags, `[${section}]`, (text, file) => {
       const entry = entryOf(text, name);
@@ -90,7 +116,7 @@ const enable = Command.make("enable", { ...editArgs, at }, ({ name, at: when, fl
       if (!given(entry?.run) && !given(entry?.command)) {
         if (!ROUTINE_BUILTINS.includes(name)) {
           return {
-            error: `no built-in ${name} (lib/routine/<name>.sh); declare [routine.${name}] with its command by hand (docs/routines.md)`,
+            error: `no built-in ${name} (lib/routine/<name>.sh); use --at <when> --command <json> for a new routine (docs/routines.md)`,
           };
         }
         changes.push(set("run", name));
@@ -108,7 +134,7 @@ const enable = Command.make("enable", { ...editArgs, at }, ({ name, at: when, fl
       return errors.length > 0 ? { error: `routine ${routineLabel(name)}: ${said}` } : edit;
     });
   }),
-).pipe(Command.withDescription("Declare a built-in routine in config.toml"));
+).pipe(Command.withDescription("Declare a built-in or add a command routine in config.toml"));
 
 // disable NAME: take its entry out; its state stays, so enable brings it back
 // where it was. Your own command lives only in the entry, so that one stays, as

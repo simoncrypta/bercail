@@ -207,9 +207,10 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 review-pr close <PR url> removes the worktree, the run dir, and the space.
   routine       Your [routine.<name>] queries (docs/routines.md): list [--json] | show <name> [--run <id>] |
                 run <name> [--dry-run] (now, under its locks; new findings or a pause send Shep one event;
-                --dry-run prints what it found and writes nothing) |
-                pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run]
-                (declare a built-in in config.toml, or take it out; --dry-run previews the diff;
+                --dry-run still executes the query but prints findings without recording the run) |
+                pause <name> | resume <name> | enable <name> [--at <when> [--command <json>]] [--dry-run] |
+                disable <name> [--dry-run] (turn a built-in on or off, or add a new routine with --at and
+                --command, a one-line JSON array of strings; --dry-run previews the diff;
                 a write needs your terminal or Shep's card) |
                 ask <name> [<request>] (your request, else on stdin, to Shep's inbox;
                 the Routines panel's Ask Shep) | tick (start each one that is due) |

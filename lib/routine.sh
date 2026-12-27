@@ -147,7 +147,7 @@ routine_restart_loop() { run_compiled routine restart -- "$ROUTINE_LOOP_RUN" || 
 # show, pause, resume and ask are compiled too, sent from here.
 cmd_routine() {
   local sub="${1:-}" name="${2:-}"
-  local usage="usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when>] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start"
+  local usage="usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when> [--command <json>]] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start"
   case "$sub" in
     list) run_compiled routine list -- "${@:2}" ;;
     ask) run_compiled routine ask -- "${@:2}" ;;

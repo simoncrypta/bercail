@@ -30,9 +30,17 @@ at = "12:30"
 
 `bercail routine enable <name>` declares a built-in at the schedule this page gives it (cleanup `07:30`, deps `08:00`, entire-dispatch `08:00`, issues every `4h`, mistakes `Mon 08:00`, models `Mon 08:00`, night every `1h`, rules `12:30`), or keeps the one it has; `--at <when>` sets it, in place of an `every` too, and a routine that ran already keeps the next due time it has. `bercail routine disable <name>` takes a built-in's entry out of `config.toml`; its state stays, paused or not, for the next `enable`. It refuses your own command routine or command issue source, which only its entry holds: pause it, or remove it by hand. Each prints the lines it changed, and takes `--dry-run`. Shep's goes to a [guard card](shep.md#guard-asks) that shows them; anything else writes only from your terminal, as [`bercail config set`](config.md) does.
 
+To add a command routine, give `enable` a new name, a time and a one-line JSON array of strings:
+
+```sh
+bercail routine enable my-check --at 13:00 --command '["~/bin/my-check", "--json"]'
+```
+
+The first string names the program. Each following string is one argument. No line breaks, control or formatting characters. `enable --dry-run` previews the whole entry without running the program. Shep can propose that entry on one card showing every argument and the time. Only your Allow writes it. Even an unrelated edit to `config.toml` makes that card stale.
+
 `bercail doctor` names a bad entry, such as `invalid  routine nowhen: no at or every`, and a key nothing reads. Neither counts as a failure. `bercail routine list` names a bad entry too, and `bercail routine run` refuses one.
 
-Your own command is your code, like a cron job: nothing sandboxes it, the guard never sees it, and `--dry-run` cannot stop it from acting. Naming it in your config is what enrolls it. It runs in your home folder with nothing on stdin.
+Your own command is your code, like a cron job: nothing sandboxes it. The guard checks the config change, not the scheduled runs. Even `bercail routine run <name> --dry-run` runs the program. Naming it in your config is what enrolls it. It runs in your home folder with nothing on stdin.
 
 ## Findings
 
@@ -310,4 +318,4 @@ A source that fails fails the run, as in the cleanup routine: `hc`, the ledger, 
 
 The panel runs nothing itself: no run, pause or resume. **Ask Shep** opens a field on the card. Write what should change (its schedule, what it runs, pause it, resume it) and press Enter or **Send**: `bercail routine ask <name>` puts your words in Shep's inbox, and the card says `Sent to Shep at 08:01`. When it fails, such as before Shep's first start, the card says why and keeps your words. Esc or **Cancel** closes the field and sends nothing. Whenever the field closes (Esc, **Cancel**, or a send that went through), the keyboard goes back to Shep while Shep runs, unless you clicked somewhere else while the send was on its way.
 
-Shep gets one line: the routine, and your words quoted as data. The event does not prove who wrote it, so [SHEP.md](../shep/SHEP.md#routine-requests) keeps what Shep does with it small. It pauses or resumes the routine with `bercail routine`, and asks a card before it runs one now. Your `config.toml` is yours: for a schedule, Shep runs `bercail routine enable`, which the guard puts on a [Decisions card](shep.md#guard-asks) that shows each line it changes, and nothing changes until you Allow it. For your own command's argv, Shep tells you the lines to change. A request approves nothing else.
+Shep gets one line: the routine, and your words quoted as data. The event does not prove who wrote it, so [SHEP.md](../shep/SHEP.md#routine-requests) keeps what Shep does with it small. It pauses or resumes the routine with `bercail routine`, and asks a card before it runs one now. Your `config.toml` is yours: for a schedule, Shep runs `bercail routine enable`, which the guard puts on a [Decisions card](shep.md#guard-asks) that shows each line it changes, and nothing changes until you Allow it. For a new command routine, Shep includes `--command` and `--at` on that same card. A request approves nothing else.
