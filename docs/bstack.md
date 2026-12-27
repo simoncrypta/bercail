@@ -139,8 +139,11 @@ Records identify the session, episode, attempt, role, phase and candidate. Set
 An absent candidate is `unknown`, not an inferred approval target. Files and
 completed verification evidence stay in place with their original labels.
 In mixed mode the lead passes `--candidate TREE` from `validate.json` in
-every repo. Only an OpenAI safety block on that review makes the lead repeat
-`bercail sibling` automatically with `--after-block` and a new name. The same
+every repo. When OpenAI's safety check blocks that judge, its own extension
+runs `bercail sibling --after-block` at once: the lead has no step, and a model
+note in the job does not turn it off (`gpt_only` does). The new judge,
+`glm-<the blocked judge's terminal>`, is the lead's child, so it outlives the
+blocked one and reports to the lead, which gets a notice naming it. The same
 brief and tree go to paid OpenCode Go, including private code. The profile
 sets `blocked_review` only if Pi lists the chosen GLM release. A missing pin
 or any GLM author stops the review. The lead names both exact models in its

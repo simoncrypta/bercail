@@ -24,6 +24,8 @@ const BUILDER = ["env", "BERCAIL_ROLE=builder", "bercail", "scratch", "run", "--
 
 let calls: Array<{ command: string; args: ReadonlyArray<string> }> = [];
 let self = "{}";
+// hc run fails with no word on whether it started.
+let lost = false;
 let tree: string;
 // What hc get says of the sibling, one state a call, text as it is; the last one stays.
 let states: Array<object | string> = [];
@@ -32,6 +34,7 @@ beforeEach(() => {
   calls = [];
   tree = "a".repeat(40);
   self = "{}";
+  lost = false;
   states = [working];
   vi.stubEnv("HC_BIN", "hc-stand-in");
   vi.stubEnv("HC_TERMINAL_ID", "t657");
@@ -66,7 +69,7 @@ const hc = Layer.succeed(
           return { exitCode: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr };
         }
         calls.push({ command, args });
-        if (args[0] === "run" && args.includes("crash")) return { exitCode: 1, stderr: "hc lost", stdout: "" };
+        if (args[0] === "run" && lost) return { exitCode: 1, stderr: "hc lost", stdout: "" };
         const sibling = () => {
           const next = states.length > 1 ? states.shift() : states[0];
           return typeof next === "string" ? next : JSON.stringify(next);
@@ -228,16 +231,30 @@ const OPUS = on("judge", "claude-bridge/claude-opus-5-5:high");
 // The argv hc was asked to run, between -- and the brief.
 const ran = () => calls[1]?.args.slice(calls[1].args.indexOf("--") + 1, -1);
 
-// Drive the deployed role's actual stop handler with the environment hc received.
-async function block(args: readonly string[]) {
+// Run the deployed judge's own stop handler, in the environment and terminal hc gave it. What its
+// extension executes is the real launcher, so a review that starts had no lead turn. Gives back what
+// the lead was told. BRIEF is what reaches the launcher as the judge's first message.
+async function stop(args: readonly string[], message = "safety_block", brief = args.at(-1)!) {
+  const lead = { ...process.env };
+  vi.stubEnv("HC_TERMINAL_ID", "t658");
+  vi.stubEnv("PI_MODEL", undefined);
   for (const word of args) {
     const match = /^(BERCAIL_\w+)=(.*)$/.exec(word);
     if (match) vi.stubEnv(match[1]!, match[2]);
   }
+  states = [{ ...working, parent: "t657" }];
+  const [provider, model] = args[args.indexOf("--model") + 1]!.split(":", 1)[0]!.split("/");
+  const role = args.find((word) => word.startsWith("bercail.role="))!.slice("bercail.role=".length);
+  const told: string[] = [];
   const handlers = new Map<string, Function>();
-  const message = { role: "user", content: [{ type: "text", text: args.at(-1) }] };
+  const first = {
+    type: "message",
+    id: "first",
+    message: { role: "user", content: [{ type: "text", text: args.at(-1) }] },
+  };
   const ctx = {
-    sessionManager: { getBranch: () => [{ type: "message", id: "first", message }], getSessionId: () => "session" },
+    model: { provider, id: model },
+    sessionManager: { getBranch: () => [first], getEntries: () => [first], getSessionId: () => "session" },
     ui: { notify: vi.fn(), setStatus: vi.fn() },
   };
   fallback({
@@ -245,64 +262,137 @@ async function block(args: readonly string[]) {
     events: { on: vi.fn() },
     registerProvider: vi.fn(),
     appendEntry: vi.fn(),
-    exec: async () => ({ code: 1 }),
+    getThinkingLevel: () => "high",
+    exec: async (command: string, words: string[]) => {
+      if (command === "hc") {
+        if (words[0] === "send") told.push(words.slice(1).join(" "));
+        return { code: 0, stdout: JSON.stringify({ parent: "t657", labels: { "bercail.role": role } }), stderr: "" };
+      }
+      // A builder also reads where its session compacts.
+      if (words[0] === "config") return { code: 1, stdout: "", stderr: "" };
+      expect([command, words[0]]).toEqual(["bercail", "sibling"]);
+      const ran = await Effect.runPromise(sibling(...words.slice(1, -1), brief));
+      return { code: ran.ok ? 0 : 1, stdout: ran.stdout.join("\n"), stderr: ran.stderr.join("\n") };
+    },
   } as any);
-  const sol = { role: "assistant", provider: "openai", model: "gpt-6.2-sol" };
-  const failure = { ...sol, stopReason: "error", errorMessage: "safety_block" };
+  const failure = { role: "assistant", provider, model, stopReason: "error", errorMessage: message };
+  await handlers.get("session_start")!({ reason: "startup" }, ctx);
   await handlers.get("turn_end")!({ message: failure, messageEntryId: "attempt" }, ctx);
-  await handlers.get("agent_before_settle")!({ outcome: "error" }, ctx);
-  expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("--after-block"), "error");
-  vi.stubEnv("BERCAIL_ROLE", "lead");
+  expect(await handlers.get("agent_before_settle")!({ outcome: "error" }, ctx)).toEqual({ continue: false });
+  // Back in the lead's terminal.
+  for (const key of new Set([...Object.keys(process.env), ...Object.keys(lead)]))
+    if (process.env[key] !== lead[key]) vi.stubEnv(key, lead[key]);
+  states = [working];
+  return told.join("\n");
 }
 
-it.effect("one blocked review starts one independent GLM sibling for that tree and brief, even across restarts", () =>
-  Effect.gen(function* () {
-    const state = mkdtempSync(join(tmpdir(), "review-"));
-    onTestFinished(() => rmSync(state, { recursive: true, force: true }));
-    vi.stubEnv("XDG_STATE_HOME", state);
-    vi.stubEnv("PI_MODEL", "gpt-6.3-astra");
-    writeFileSync(ROLES, JSON.stringify({ "bstack-judge-sol": SOL }));
-    const replacement = "opencode-go/glm-5.3";
-    const models = join(dirname(ROLES), "models");
-    const review = (name: string, brief = "Review it.", candidate = tree) => {
-      const flags = name === "first" ? [] : ["--after-block"];
-      return sibling("bstack-judge-sol", "--candidate", candidate, "--name", name, ...flags, brief);
-    };
-    const starts = () => calls.filter(({ args }) => args[0] === "run").map(({ args }) => args);
-    expect(yield* review("first")).toMatchObject({ ok: true, stderr: [] });
-    expect((yield* review("no-block")).ok).toBe(false);
-    yield* Effect.promise(() => block(starts()[0]!));
-    writeFileSync(models, "glm=opencode-go/glm-5.4\n");
-    expect((yield* review("missing")).ok).toBe(false);
-    writeFileSync(models, `blocked_review=${replacement}-free\n`);
-    expect((yield* review("free")).ok).toBe(false);
-    writeFileSync(models, `glm=opencode-go/glm-5.4\nblocked_review=${replacement}\n`);
-    expect((yield* review("new-brief", "Different")).ok).toBe(false);
-    expect((yield* review("stale", undefined, "b".repeat(40))).ok).toBe(false);
-    caller({ "bercail.worked.t8": "glm-5.4" });
-    expect((yield* review("changed-authors")).ok).toBe(false);
-    caller({});
-    expect((yield* review("second")).ok).toBe(true);
-    expect((yield* review("again")).stderr.join()).toContain("one GLM try for this change was spent");
-    expect(starts()).toHaveLength(2);
-    expect(starts()[1]).toContain(`${replacement}:high`);
-    expect(starts()[1]!.at(-1)).toEqual(starts()[0]!.at(-1));
-    for (const args of starts()) expect(args).toContain(`BERCAIL_CANDIDATE=${tree}`);
+const GLM = "opencode-go/glm-5.3";
+const MODELS = join(dirname(ROLES), "models");
+const starts = () => calls.filter(({ args }) => args[0] === "run").map(({ args }) => args);
+const review = (...flags: string[]) =>
+  sibling("bstack-judge-sol", "--candidate", tree, "--name", "first", ...flags, "Review it.");
 
+// A mixed-mode desk on Astra whose blocked reviews go to GLM, with its own state folder.
+const reviewDesk = () => {
+  const state = mkdtempSync(join(tmpdir(), "review-"));
+  onTestFinished(() => rmSync(state, { recursive: true, force: true }));
+  vi.stubEnv("XDG_STATE_HOME", state);
+  vi.stubEnv("PI_MODEL", "gpt-6.3-astra");
+  writeFileSync(ROLES, JSON.stringify({ "bstack-judge-sol": SOL, "bstack-builder": BUILDER }));
+  writeFileSync(MODELS, `glm=opencode-go/glm-5.4\nblocked_review=${GLM}\n`);
+};
+
+it.effect(
+  "a blocked OpenAI judge starts one GLM judge on its tree and brief as the lead's own, with no lead turn",
+  () =>
+    Effect.gen(function* () {
+      reviewDesk();
+      caller({ "bercail.space": "s1", "bercail.worked.t657": "gpt-6.3-astra" });
+      expect((yield* review()).ok).toBe(true);
+      const told = yield* Effect.promise(() => stop(starts()[0]!));
+      const [sol, glm, ...more] = starts();
+      expect(more).toEqual([]);
+      expect(glm).toContain(`${GLM}:high`);
+      expect(glm!.at(-1)).toBe(sol!.at(-1));
+      for (const word of [`BERCAIL_CANDIDATE=${tree}`, "bercail.space=s1", "bercail.role=bstack-judge-sol"])
+        for (const args of [sol, glm]) expect(args).toContain(word);
+      // A child of the judge would end with it.
+      expect(glm!.slice(glm!.indexOf("--parent"), glm!.indexOf("--parent") + 2)).toEqual(["--parent", "t657"]);
+      expect(glm!.some((word) => word.startsWith("BERCAIL_SOL_JUDGE="))).toBe(false);
+      expect(told).toContain("t657 ");
+      expect(told).toContain("OpenAI blocked openai/gpt-6.2-sol");
+      expect(told).toContain("glm-t658");
+
+      // Neither the same judge's restart, GLM's own stop, nor another round buys a second one.
+      expect(yield* Effect.promise(() => stop(sol!))).toContain("one GLM try for this change was spent");
+      for (const message of ["safety_block", "429 OpenCode Go usage limit reached", "402 out of credits"])
+        expect(yield* Effect.promise(() => stop(glm!, message))).toContain("Simon decides");
+      expect((yield* review()).stderr.join()).toContain("one GLM try for this change was spent");
+      expect(starts()).toHaveLength(2);
+    }),
+);
+
+it.effect("a launch hc loses spends the one try", () =>
+  Effect.gen(function* () {
+    reviewDesk();
+    expect((yield* review()).ok).toBe(true);
+    lost = true;
+    expect(yield* Effect.promise(() => stop(starts()[0]!))).toContain("hc lost. Stop and ask Simon");
+    lost = false;
+    expect(starts()).toHaveLength(2);
+    expect(yield* Effect.promise(() => stop(starts()[0]!))).toContain("was spent");
+    expect((yield* review()).ok).toBe(false);
+    expect(starts()).toHaveLength(2);
+  }),
+);
+
+it.effect("a block starts no GLM judge that is unset, free, GPT-only, on another tree or among the authors", () =>
+  Effect.gen(function* () {
+    reviewDesk();
+    expect((yield* review()).ok).toBe(true);
+    const none = (why: string) =>
+      Effect.gen(function* () {
+        expect(yield* Effect.promise(() => stop(starts()[0]!))).toContain(why);
+        expect(starts()).toHaveLength(1);
+      });
+    const good = `blocked_review=${GLM}\n`;
+    for (const models of ["glm=opencode-go/glm-5.4\n", `blocked_review=${GLM}-free\n`, `gpt_only=true\n${good}`]) {
+      writeFileSync(MODELS, models);
+      yield* none("no independent paid reviewer");
+    }
+    writeFileSync(MODELS, good);
+    const staged = tree;
     tree = "b".repeat(40);
-    expect((yield* review("first")).ok).toBe(true);
-    yield* Effect.promise(() => block(starts()[2]!));
-    expect((yield* review("crash")).stderr.join()).toContain("hc lost");
-    expect((yield* review("restart")).stderr.join()).toContain("Simon decides");
-    expect((yield* review("first")).ok).toBe(false);
-    expect(starts()).toHaveLength(4);
+    yield* none("the staged tree changed");
+    tree = staged;
+    caller({ "bercail.worked.t8": "claude-opus-5-5" });
+    yield* none("no matching OpenAI judge block");
+    caller({});
+    const other = yield* Effect.promise(() => stop(starts()[0]!, undefined, "You are a judge. Review less."));
+    expect(other).toContain("no matching OpenAI judge block");
+    // None of those spent the try: the tree's next block still gets its review.
+    yield* Effect.promise(() => stop(starts()[0]!));
+    expect(starts()).toHaveLength(2);
 
     tree = "c".repeat(40);
+    calls = [];
     caller({ "bercail.worked.t8": "glm-5.2-flash" });
-    expect((yield* review("first")).ok).toBe(true);
-    yield* Effect.promise(() => block(starts()[4]!));
-    expect((yield* review("author")).stderr.join()).toContain("no independent paid reviewer");
-    expect(starts()).toHaveLength(5);
+    expect((yield* review()).ok).toBe(true);
+    yield* none("no independent paid reviewer");
+  }),
+);
+
+it.effect("a lead cannot start the review after a block itself, and a blocked builder starts none", () =>
+  Effect.gen(function* () {
+    reviewDesk();
+    expect((yield* review()).ok).toBe(true);
+    const blocked = starts()[0]!;
+    // A desk's parent is its space's shell.
+    self = JSON.stringify({ address: "t657", parent: "t656", labels: {} });
+    expect((yield* review("--after-block")).stderr.join()).toContain("only a blocked judge");
+    const builder = blocked.map((word) => (word === "BERCAIL_ROLE=judge" ? "BERCAIL_ROLE=builder" : word));
+    expect(yield* Effect.promise(() => stop(builder))).toContain("No replacement review");
+    expect(starts()).toHaveLength(1);
   }),
 );
 

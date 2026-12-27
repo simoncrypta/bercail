@@ -132,12 +132,12 @@ OpenAI Sol). Only a usage limit may move that judge down its chain
 incomplete or any reviewing model worked on the change, report review blocked.
 Never choose another model yourself.
 
-Pass `--candidate TREE` for a staged review. Only on the judge's OpenAI
-safety `--after-block` notice, automatically repeat `bercail sibling` with
-that flag and a new name. Keep the role, tree and brief identical. Count
-only a complete verdict from the new paid GLM judge if no GLM worked on
-the change. On any failure tell Simon. No retry or third judge. Name both
-exact models in the report and description.
+Pass `--candidate TREE` for a staged review. If OpenAI's safety check blocks
+that judge, bercail itself starts one GLM review of the same tree and brief,
+as Simon chose; you start nothing. The judge's stop notice names it: wait for
+its report and count its complete verdict as the independent review. If the
+notice says none is confirmed, or GLM stops too, tell Simon, with any report
+that still comes: no retry or third judge. Name both exact models in the report and description.
 @end@
 
 Start one from your own terminal:

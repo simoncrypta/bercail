@@ -310,7 +310,7 @@ export default function (pi: ExtensionAPI) {
     ctx.sessionManager
       .getBranch()
       .flatMap((entry) => (entry.type === "message" && entry.message.role === "user" ? [entry.message.content] : []));
-  const recoveryFor = (failure: Failure, ctx: ExtensionContext) => {
+  const recoveryFor = async (failure: Failure, ctx: ExtensionContext) => {
     if (replacement) return spent;
     if (failure.reason !== "provider_safety_block")
       return "Human attention is needed; no automatic continuation for this stop.";
@@ -320,19 +320,30 @@ export default function (pi: ExtensionAPI) {
       const [first, later] = requests(ctx);
       const text = typeof first === "string" ? first : first?.length === 1 && first[0].type === "text" && first[0].text;
       if (later !== undefined || !text || !reviewTask(text)) return "Not the launched review. Stop and ask Simon.";
+      // The lead has no step here: this judge starts the one GLM review as the lead's own sibling.
+      // The launcher claims the try, so a tree blocked again before any claim may be recorded again.
+      const blockedModel = `OpenAI blocked ${token(`${failure.provider}/${failure.model}`) ?? "the judge"}.`;
+      const name = `glm-${process.env.HC_TERMINAL_ID}`;
+      const judgeRole = labels["bercail.role"] ?? "bstack-judge";
+      const args = ["sibling", judgeRole, "--name", name, "--candidate", failure.candidate, "--after-block", text];
+      let error: string;
       try {
-        writeFileSync(record, binding, { flag: "wx", mode: 0o600 });
-        return `OpenAI blocked ${token(failure.model) ?? "the judge"}. Lead: use bercail sibling --after-block once with the same candidate and brief and a new name.`;
-      } catch {
-        return "Cannot reserve another review. Stop and ask Simon.";
+        writeFileSync(record, binding, { mode: 0o600 });
+        const out = await pi.exec(process.env.BERCAIL_BIN || "bercail", args, { timeout: 240_000 });
+        if (out.code === 0)
+          return `${blockedModel} bercail started ${routes().get("blocked_review")} as ${name} on the same tree and brief. Lead: nothing to start; wait for its report. Its complete verdict is the independent review.`;
+        error = out.stderr.trim().split("\n").at(-1)?.slice(0, 300) || "no answer";
+      } catch (cause) {
+        error = String(cause).slice(0, 300);
       }
+      return `${blockedModel} No GLM review is confirmed: ${error.replace(/\.$/, "")}. Stop and ask Simon.`;
     }
     return "No replacement review. Ask a person to check scope and provider access. Do not replay, rewrite, switch models, or substitute parent approval.";
   };
   const stopFailure = async (failure: Failure, ctx: ExtensionContext) => {
     const { reason, role, phase, candidate, issue, issue_title, session_id, episode_id } = failure;
     const job = issue ? `${issue}: ${issue_title || "title unknown"}; ` : "job unknown; ";
-    const recovery = recoveryFor(failure, ctx);
+    const recovery = await recoveryFor(failure, ctx);
     const review =
       role === "judge" ? " Unfinished review cannot approve shipping or be replaced by parent self-approval." : "";
     const text = `${job}${role} ${process.env.HC_TERMINAL_ID ?? "headless"} stopped: ${reason}; phase ${phase}; candidate ${candidate}; session ${session_id}; episode ${episode_id}. Work is incomplete; prior evidence retains its original candidate. ${recovery}${review}`;

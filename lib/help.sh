@@ -47,8 +47,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run] (in this order; no needs a reason)
   sibling       A bstack lead's helper: sibling ROLE --name NAME [--cwd DIR] BRIEF starts the bstack role
                 with this desk's space and issue labels and a line asking it to report back here.
-                For a staged review add --candidate TREE. Only after its OpenAI block notice,
-                repeat with --after-block and a fresh name for one paid GLM judge.
+                For a staged review add --candidate TREE. If OpenAI blocks that judge, bercail
+                starts one paid GLM judge itself, with --after-block.
   update        Re-sync configs, Herdr layout and mod, helper, and skills (a client: the
                 Herdr layout, mods and keys, and the CLI; from a clone, only a clean
                 checkout of the latest release, or BERCAIL_REF=<tag>|HEAD); then names each

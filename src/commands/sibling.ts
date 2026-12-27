@@ -43,13 +43,16 @@ export const siblingCommand = Command.make(
     name: Flag.String("name").pipe(Flag.withDescription("the sibling's terminal name")),
     cwd: Flag.String("cwd").pipe(Flag.optional, Flag.withDescription("its folder (default: here)")),
     candidate: Flag.String("candidate").pipe(Flag.optional, Flag.withDescription("the staged tree to review")),
-    afterBlock: Flag.Boolean("after-block").pipe(Flag.withDefault(false), Flag.withDescription("review after a block")),
+    afterBlock: Flag.Boolean("after-block").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("bercail's own: a blocked judge's one GLM review"),
+    ),
     brief: Argument.String("brief").pipe(Argument.withDescription("its task")),
   },
   ({ role: requested, name, cwd, brief, candidate, afterBlock }) =>
     Effect.gen(function* () {
-      const caller = yield* variable("HC_TERMINAL_ID");
-      if (!caller) {
+      const terminal = yield* variable("HC_TERMINAL_ID");
+      if (!terminal) {
         return yield* new SiblingError({
           message: "not in an hc terminal (HC_TERMINAL_ID is empty); ask the person to open a desk",
         });
@@ -62,8 +65,8 @@ export const siblingCommand = Command.make(
       );
       const known = isJsonObject(roles) ? Object.keys(roles).join(", ") : "";
       // Older leads still ask for the trial's Fable judge.
-      const lead = modelOf((yield* variable("PI_MODEL")) ?? "");
-      const author = (yield* variable("BERCAIL_GPT_AUTHOR")) ?? "";
+      const lead = afterBlock ? "" : modelOf((yield* variable("PI_MODEL")) ?? "");
+      const author = afterBlock ? "" : ((yield* variable("BERCAIL_GPT_AUTHOR")) ?? "");
       const solOnly = (isGpt(lead) || isGpt(author)) && /^bstack-judge(?:-(sol|fable|claude))?$/.test(requested);
       const role = solOnly ? solRole(roles) : requested;
       let argv: ReadonlyArray<string> = yield* Schema.decodeUnknownEffect(Argv)(at(roles, role)).pipe(
@@ -77,12 +80,19 @@ export const siblingCommand = Command.make(
         }
       }
       const hc = yield* bin("hc");
-      const self = yield* parseJson(yield* run(hc, ["get", caller, "--json"], undefined, 30_000));
-      const labels = at(self, "labels");
+      const get = (address: string) =>
+        run(hc, ["get", address, "--json"], undefined, 30_000).pipe(Effect.flatMap(parseJson));
+      // A blocked judge's extension runs this for its lead, whose child the review must be: the judge's
+      // own would end with it.
+      const caller = afterBlock ? at(yield* get(terminal), "parent") : terminal;
+      if (typeof caller !== "string" || !caller) {
+        return yield* new SiblingError({ message: `${terminal} has no lead to review for; review blocked` });
+      }
+      const labels = at(yield* get(caller), "labels");
       // No model judges its own work. The models that did it are not always the
       // profile's: a lead can switch, and a limit moves a builder down its chain.
       const isJudge = argv.includes("BERCAIL_ROLE=judge");
-      if (isJudge && !lead && !at(labels, `${WORKED}${caller}`)) {
+      if (isJudge && !afterBlock && !lead && !at(labels, `${WORKED}${caller}`)) {
         return yield* new SiblingError({
           message: `PI_MODEL is empty and ${caller} has no ${WORKED}${caller} label, so your own model is unknown; report review blocked`,
         });
@@ -90,8 +100,10 @@ export const siblingCommand = Command.make(
       const worked = Object.entries(isJsonObject(labels) ? labels : {}).flatMap(([key, value]) =>
         key.startsWith(WORKED) && typeof value === "string" ? value.split(",") : [],
       );
-      const authors = new Set([lead, author, ...worked].flatMap((model) => modelOf(model) || []));
-      const judge = eligible(roles, role, argv, authors, solOnly);
+      const told = afterBlock ? ((yield* variable("BERCAIL_AUTHOR_MODELS")) ?? "").split(",") : [];
+      const authors = new Set([lead, author, ...told, ...worked].flatMap((model) => modelOf(model) || []));
+      // GLM's own check is below.
+      const judge = afterBlock ? { argv } : eligible(roles, role, argv, authors, solOnly);
       if ("refused" in judge) {
         return yield* new SiblingError({ message: judge.refused });
       }
@@ -112,16 +124,23 @@ export const siblingCommand = Command.make(
       const tree = Option.getOrUndefined(candidate);
       if (
         (afterBlock || tree !== undefined) &&
-        (!isJudge || !tree || ((yield* variable("BERCAIL_ROLE")) || "lead") !== "lead")
+        (!isJudge || !tree || ((yield* variable("BERCAIL_ROLE")) || "lead") !== (afterBlock ? "judge" : "lead"))
       ) {
-        return yield* new SiblingError({ message: "only a lead can start a judge with --candidate TREE" });
+        return yield* new SiblingError({
+          message: "only a lead can start a judge with --candidate TREE, and only a blocked judge its --after-block",
+        });
       }
-      const task = [
-        `You are ${role}. Your rules are in your system prompt. Work only the task below.`,
-        ...(tree ? [`Review tree ${tree} only. Read files from that tree and check the index before reporting.`] : []),
-        brief,
-        `Report with hc send ${caller} when done or stuck.`,
-      ].join("\n\n");
+      // A blocked judge hands on its own first message, word for word.
+      const task = afterBlock
+        ? brief
+        : [
+            `You are ${role}. Your rules are in your system prompt. Work only the task below.`,
+            ...(tree
+              ? [`Review tree ${tree} only. Read files from that tree and check the index before reporting.`]
+              : []),
+            brief,
+            `Report with hc send ${caller} when done or stuck.`,
+          ].join("\n\n");
       // The judge must exclude the authors' models even on a later quota switch.
       const after = argv.indexOf("BERCAIL_ROLE=judge") + 1;
       if (after > 0) {
@@ -162,12 +181,15 @@ export const siblingCommand = Command.make(
             pins.push(`BERCAIL_REVIEW_RECORD=${record}`, `BERCAIL_REVIEW_BINDING=${binding}`);
           }
         }
-        if (solOnly && !afterBlock) {
+        if (solOnly) {
           pins.push(`BERCAIL_SOL_JUDGE=${pinOf(argv)}`);
         }
         argv = [...argv.slice(0, after), ...pins, ...argv.slice(after)];
       }
       const args = ["run", "--bg", "--json", "--name", name, "--cwd", dir];
+      if (afterBlock) {
+        args.push("--parent", caller);
+      }
       args.push("--label", `bercail.role=${role}`, ...copied, "--", ...argv, task);
       const started = yield* run(hc, args, undefined, 30_000);
       const address = at(yield* parseJson(started), "address");
@@ -181,10 +203,7 @@ export const siblingCommand = Command.make(
       });
       const deadline = (yield* Clock.currentTimeMillis) + 60_000;
       while ((yield* Clock.currentTimeMillis) < deadline) {
-        const now = yield* run(hc, ["get", address, "--json"], undefined, 30_000).pipe(
-          Effect.flatMap(parseJson),
-          Effect.mapError(() => unknown),
-        );
+        const now = yield* get(address).pipe(Effect.mapError(() => unknown));
         const turn = at(now, "turn");
         const status = at(at(now, "status"), "state");
         if (at(now, "state") !== "live") {
