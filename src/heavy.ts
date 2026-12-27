@@ -142,19 +142,37 @@ export const poll = (q: Queue, mine: string, count: number, who: string) =>
 // job's or an older checkout's, is one of PID's parents. The environment alone
 // does not say so: a process the job left behind, or a terminal it opened,
 // carries that too.
-export const inside = (slot: string, pid: number) =>
+export const heldBy = (slot: string, pid: number, parent: (pid: number) => Effect.Effect<number | undefined>) =>
   Effect.gen(function* () {
     const holder = Number(/, pid ([0-9]+), since [0-9:]+$/.exec(yield* firstLine(slot))?.[1]);
-    const processes = yield* Processes;
     let at = pid;
     while (holder > 0 && at > 1) {
       if (at === holder) {
         return true;
       }
-      at = yield* processes.parent(at).pipe(Effect.orElseSucceed(() => 0));
+      const next = yield* parent(at);
+      // A script with no way to read parents must not start itself again forever.
+      if (next === undefined) {
+        return true;
+      }
+      at = next;
     }
     return false;
   });
+
+export const inside = (slot: string, pid: number) =>
+  Effect.flatMap(Processes, (p) => heldBy(slot, pid, (at) => p.parent(at).pipe(Effect.orElseSucceed(() => 0))));
+
+export const slotCount = (records: UserConfig["Service"]["records"]) => {
+  const slots = Option.isSome(records) ? (configValue(records.value, ["tests"], "slots") ?? "2") : "2";
+  return /^[1-9][0-9]*$/.test(slots)
+    ? Effect.succeed(slots)
+    : Effect.fail(
+        new HeavyError({
+          message: `[tests] slots must be a whole number above 0, not ${slots} (~/.config/bercail/config.toml)`,
+        }),
+      );
+};
 
 // The line of each job in a slot: those whose file someone holds.
 const holders = (q: Queue, count: number) =>
@@ -239,14 +257,7 @@ export const heavy = (argv: readonly [string, ...Array<string>], name: string | 
       return yield* foreground(argv, env);
     }
 
-    const { records } = yield* UserConfig;
-    const slots = Option.isSome(records) ? (configValue(records.value, ["tests"], "slots") ?? "2") : "2";
-    if (!/^[1-9][0-9]*$/.test(slots)) {
-      return yield* new HeavyError({
-        message: `[tests] slots must be a whole number above 0, not ${slots} (~/.config/bercail/config.toml)`,
-      });
-    }
-    const count = Number(slots);
+    const count = Number(yield* slotCount((yield* UserConfig).records));
     const wait = env.BERCAIL_TEST_SLOT_WAIT || "1800";
     if (!/^[0-9]+$/.test(wait)) {
       return yield* new HeavyError({ message: `BERCAIL_TEST_SLOT_WAIT must be whole seconds, not ${wait}` });

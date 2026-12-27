@@ -116,7 +116,7 @@ tags='!live'
 jobs=() per_file=0
 # The machine's: in a job, nproc without --all is the share already.
 cores="$(nproc --all 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
-slots="$(slot_count)"
+slots="$(node tests/slots.ts count)"
 share=$((cores / slots))
 ((share >= 1)) || share=1
 count="${BATS_JOBS:-$((share * 2))}"

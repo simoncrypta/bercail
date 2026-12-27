@@ -8,6 +8,7 @@ import { alive } from "../posix/alive.ts";
 // parentheses: the state is field 3, so field n is at n - 3.
 const fields = (stat: string) => stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/);
 const field = (stat: string, n: number) => fields(stat)[n - 3];
+export const parentPid = (stat: string) => Number(field(stat, 4));
 
 // What LOOK finds, or nothing when a path or its process is gone (a closed fd, a
 // zombie) or not readable (a non-dumpable process). Any other error is thrown.
@@ -169,7 +170,7 @@ export const ProcessesLinux = Layer.effect(
       }).pipe(Effect.orElseSucceed(() => ({ all: false, found: [] })));
     return Processes.of({
       startTicks: (pid) => Effect.map(stat(pid), (text) => field(text, 22)),
-      parent: (pid) => Effect.map(stat(pid), (text) => Number(field(text, 4))),
+      parent: (pid) => Effect.map(stat(pid), parentPid),
       // An upgrade that removes the binary under a running process leaves its
       // exe link reading "…/pi (deleted)"; it is still that program.
       exe: (pid) => Effect.map(fs.readLink(`/proc/${pid}/exe`), (path) => path.replace(/ \(deleted\)$/, "")),

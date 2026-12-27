@@ -32,7 +32,7 @@ setup() {
   git_init "$tree"
   mkdir -p "$tree/tests" "$tree/lib" "$tree/docs"
   cp "$ROOT/tests/trace.sh" "$tree/tests/"
-  cp "$ROOT/lib/slots.sh" "$ROOT/lib/toml.sh" "$tree/lib/"
+  cp "$ROOT/lib/slots.sh" "$tree/lib/"
   printf 'x\n' >"$tree/lib/a.sh"
   printf 'x\n' >"$tree/lib/b.sh"
   printf 'x\n' >"$tree/docs/x.md"

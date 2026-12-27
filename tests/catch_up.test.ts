@@ -1549,7 +1549,8 @@ function recorderDesk(ctx: TestContext) {
     git -C trunk remote add origin https://github.com/simoncrypta/bercail.git
     mkdir -p trunk/bin trunk/lib trunk/tests/readers
     cp "$ROOT/tests/trace.sh" trunk/tests/
-    cp "$ROOT/lib/slots.sh" "$ROOT/lib/toml.sh" trunk/lib/
+    cp "$ROOT/lib/slots.sh" trunk/lib/
+    ln -s "$ROOT/tests/slots.ts" trunk/tests/slots.ts
     ln -s "$ROOT/bin/bercail" trunk/bin/bercail
     touch trunk/lib/dead.sh trunk/tests/{a,b,c}.bats
     echo lib/dead.sh tests/c.bats >trunk/tests/readers/c.bats.reads

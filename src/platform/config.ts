@@ -249,10 +249,8 @@ export class UserConfig extends Context.Service<
   }
 >()("bercail/UserConfig") {}
 
-export const UserConfigLive = Layer.effect(
-  UserConfig,
+export const readUserConfig = (configFile: string) =>
   Effect.gen(function* () {
-    const { configFile } = yield* Paths;
     const fs = yield* FileSystem.FileSystem;
     // Follow dotfile links, but do not open a FIFO: a read would wait for a writer.
     // Decoded as readFileString does, U+FFFD for bytes that are not UTF-8.
@@ -272,5 +270,9 @@ export const UserConfigLive = Layer.effect(
       config: decode(Option.getOrElse(found, () => [])),
       utf8: Option.exists(bytes, isUtf8),
     });
-  }),
+  });
+
+export const UserConfigLive = Layer.effect(
+  UserConfig,
+  Effect.flatMap(Paths, ({ configFile }) => readUserConfig(configFile)),
 );

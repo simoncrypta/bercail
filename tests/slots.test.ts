@@ -31,7 +31,8 @@ setup() {
   tree="$BATS_TEST_TMPDIR/tree"
   mkdir -p "$tree/tests" "$tree/lib" "$tree/node_modules/.bin"
   cp "$ROOT/tests/run.sh" "$tree/tests/"
-  cp "$ROOT/lib/slots.sh" "$ROOT/lib/toml.sh" "$tree/lib/"
+  cp "$ROOT/lib/slots.sh" "$tree/lib/"
+  ln -s "$ROOT/tests/slots.ts" "$tree/tests/slots.ts"
   mkdir "$tree/bin"
   printf '#!/bin/sh\nexec "$ROOT/bin/bercail" "$@"\n' >"$tree/bin/bercail"
   chmod +x "$tree/bin/bercail"
@@ -471,6 +472,38 @@ it("a run sizes bats and Vitest to its share of the cores, and BATS_JOBS still w
   grep -qx -- "--jobs 2 --filter-tags !live tests" "$MEET/bats.one" || fail "$(cat "$MEET/bats.one")"
   BATS_JOBS=3 RUN=set bash "$tree/tests/run.sh"
   grep -qx -- "--jobs 3 --filter-tags !live tests" "$MEET/bats.set" || fail "$(cat "$MEET/bats.set")"`);
+});
+
+it("an admitted run sizes bats from BERCAIL_USER_CONFIG without jq and rejects invalid slots", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  touch "$MEET/release"
+  mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
+  printf '#!/bin/sh\necho "jq unavailable" >&2\nexit 127\n' >"$BATS_TEST_TMPDIR/bin/jq"
+  chmod +x "$BATS_TEST_TMPDIR/bin/jq"
+  export BERCAIL_TEST_SLOT=none BERCAIL_USER_CONFIG="$MEET/override.toml"
+  printf '[tests]\nslots = 4\n' >"$BERCAIL_USER_CONFIG"
+  RUN=override run bash "$tree/tests/run.sh"
+  [[ $status == 0 ]] || fail "status $status: $output"
+  grep -qx -- "--jobs 8 --filter-tags !live tests" "$MEET/bats.override" || fail "$(cat "$MEET/bats.override")"
+  printf '[tests]\nslots = 0\n' >"$BERCAIL_USER_CONFIG"
+  RUN=invalid bash "$tree/tests/run.sh" 2>"$MEET/err" && status=0 || status=$?
+  [[ $status == 1 ]] || fail "status $status: $(cat "$MEET/err")"
+  cmp "$MEET/err" - <<<'bercail: [tests] slots must be a whole number above 0, not 0 (~/.config/bercail/config.toml)' || fail "$(cat "$MEET/err")"`);
+});
+
+it("the runner consumes exactly one leading BOM when sizing its workers", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  touch "$MEET/release"
+  local file="$HOME/.config/bercail/config.toml"
+  printf '\357\273\277[tests]\nslots = 4\n' >"$file"
+  RUN=one bash "$tree/tests/run.sh"
+  grep -qx -- "--jobs 8 --filter-tags !live tests" "$MEET/bats.one" || fail "$(cat "$MEET/bats.one")"
+  printf '\357\273\277\357\273\277[tests]\nslots = 4\n' >"$file"
+  RUN=two bash "$tree/tests/run.sh"
+  jq -se 'map(.slots) == [4, 2]' "$XDG_STATE_HOME/bercail/heavy.jsonl" || fail "unexpected queue capacity"
+  grep -qx -- "--jobs 16 --filter-tags !live tests" "$MEET/bats.two" || fail "$(cat "$MEET/bats.two")"`);
 });
 
 it("without GNU parallel, the files at once times their 4 jobs each is the run's count", async (ctx) => {

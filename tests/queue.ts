@@ -8,13 +8,14 @@ import { join } from "node:path";
 export default function queue() {
   if (process.platform === "win32" || process.env.TESTS_QUEUED) return;
   const root = join(import.meta.dirname, "..");
-  const held = spawnSync("bash", ["-c", 'source "$1/lib/slots.sh" && slot_held', "queue", root]);
-  if (held.status !== 0) {
+  const held = spawnSync(process.execPath, [join(root, "tests/slots.ts"), "held"], { stdio: "inherit" });
+  if (held.status === 3) {
     const vitest = [process.execPath, ...process.execArgv, ...process.argv.slice(1)];
     const job = spawnSync(join(root, "bin/bercail"), ["heavy", "--name", "vp test", "--", ...vitest], {
       stdio: "inherit",
     });
     process.exit(job.status ?? 1);
   }
+  if (held.status !== 0) process.exit(held.status ?? 1);
   process.env.TESTS_QUEUED = "1";
 }
