@@ -3,29 +3,39 @@ import { writeFileSync } from "node:fs";
 import { Console, Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { Processes } from "../platform/capabilities.ts";
-import { eachOld, ended, recordSweep, removeOld, size, writer } from "../scratch.ts";
+import { dropLease, eachOld, ended, recordSweep, removeEntry, size, writer } from "../scratch.ts";
 import { ExitWith, Failed, failAs, usage } from "./failed.ts";
 
-// Prints one pid a line. Bash removes only a folder whose pid it reads here,
-// so a check that fails, or never ran, keeps them all.
+// The first look and a dry run only print pids. With Bash's exclusive
+// lease fd, print the one pid only after removing its folder and lease.
 const endedCommand = Command.make(
   "ended",
   {
     root: Argument.String("root"),
     caller: Argument.Int("caller-pid"),
     pid: Argument.String("pid").pipe(Argument.optional),
+    drop: Flag.Int("drop-fd").pipe(Flag.optional),
   },
-  ({ root, caller, pid }) =>
+  ({ root, caller, pid, drop }) =>
     Effect.gen(function* () {
       // Node decoded argv: a root that is not UTF-8 would read as another folder's name.
       if (root.includes("�")) {
         yield* Console.error(`error: the scratch root's path is not UTF-8, so its folders stay: ${root}`);
         return yield* new Failed();
       }
-      const pids = yield* ended(root, caller, Option.getOrUndefined(pid)).pipe(
-        failAs(`error: cannot tell which scratch folders under ${root} have ended`),
-      );
-      yield* Effect.forEach(pids, (one) => Console.log(one));
+      const only = Option.getOrUndefined(pid);
+      if (Option.isNone(drop)) {
+        const pids = yield* ended(root, caller, only);
+        return yield* Effect.forEach(pids, (one) => Console.log(one), { discard: true });
+      }
+      // Only the waiting wrapper can end its own run without a pid check.
+      if (!root || only === undefined || !/^[0-9]+$/.test(only) || caller !== process.ppid || drop.value < 3) {
+        return yield* new Failed();
+      }
+      const removed = yield* dropLease(root, caller, only, drop.value).pipe(Effect.mapError(() => new Failed()));
+      if (removed) {
+        yield* Console.log(only);
+      }
     }),
 );
 
@@ -68,7 +78,7 @@ const oldCommand = Command.make(
             if (dry) {
               yield* line(Buffer.from(`would remove ${path} (${yield* size(path)})\n`, "latin1"));
             } else {
-              if (!(yield* removeOld(path, checkRoot, write))) {
+              if (!(yield* removeEntry(Buffer.from(path, "latin1"), checkRoot, write))) {
                 return;
               }
               yield* line(Buffer.concat([Buffer.from("→ removed "), Buffer.from(`${path}\n`, "latin1")]));

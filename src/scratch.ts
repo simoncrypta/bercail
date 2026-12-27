@@ -1,8 +1,8 @@
-// Bash removes the leased folders. Here we check their holders and sweep the temp dir.
+// Bash holds the lease lock through the last holder check and removal.
 import { isUtf8 } from "node:buffer";
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { fstatSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { Clock, Console, Effect, FileSystem, Schema } from "effect";
-import { ExitWith } from "./commands/failed.ts";
+import { ExitWith, failAs } from "./commands/failed.ts";
 import { isoNow, writeWhole } from "./notify/inbox.ts";
 import { Host, Paths, Proc, Processes } from "./platform/capabilities.ts";
 import { lockFd, openLock } from "./platform/flock.ts";
@@ -37,7 +37,7 @@ export const ended = (root: string, caller: number, only: string | undefined) =>
       .tmpdirs(gone.map(folder), caller)
       .pipe(Effect.catchTag("Unsupported", () => Effect.succeed(new Set<string>())));
     return gone.filter((pid) => !held.has(folder(pid)));
-  });
+  }).pipe(failAs(`error: cannot tell which scratch folders under ${root} have ended`));
 
 // Names that belong to a session or a service, whatever their age: the
 // desktop's sockets and locks, tmux's and ssh's folders, a JVM's perf data.
@@ -230,18 +230,17 @@ export const writer =
 
 // Node decodes argv as UTF-8. For other names pass one complete path on
 // stdin. exec preserves rm's exit code where xargs would substitute 123.
-export const removeOld = (path: string, checkRoot: Effect.Effect<void, LookFailed>, write: ReturnType<typeof writer>) =>
+export const removeEntry = (bytes: Buffer, check: Effect.Effect<void, LookFailed>, write: ReturnType<typeof writer>) =>
   Effect.gen(function* () {
     const proc = yield* Proc;
-    const bytes = Buffer.from(path, "latin1");
     const raw = !isUtf8(bytes);
-    const stdin = raw ? Buffer.from(`${path}\0`, "latin1") : undefined;
+    const stdin = raw ? Buffer.concat([bytes, Buffer.of(0)]) : undefined;
     const from = raw ? ["-files0-from", "-"] : [bytes.toString()];
     // Check again inside each write: even taking the share can take time.
     // Only chmod directories: a file may have hard links outside.
     const find = [...from, "-xdev", "-type", "d", "!", "-perm", "-u+w", "-exec", "chmod", "u+w", "{}", "+"];
     yield* write((inheritFd) =>
-      checkRoot.pipe(Effect.andThen(proc.run("find", find, { stdin, inheritFd }).pipe(Effect.ignore))),
+      check.pipe(Effect.andThen(proc.run("find", find, { stdin, inheritFd }).pipe(Effect.ignore))),
     );
     const args = ["-rf", "--one-file-system", "--"];
     const read = 'LC_ALL=C IFS= read -r -d "" name && exec "$@" "$name"';
@@ -250,7 +249,7 @@ export const removeOld = (path: string, checkRoot: Effect.Effect<void, LookFaile
       const rm = raw
         ? proc.run("bash", ["-c", read, "_", "rm", ...args], options)
         : proc.run("rm", [...args, bytes.toString()], options);
-      return checkRoot.pipe(
+      return check.pipe(
         Effect.andThen(
           rm.pipe(
             Effect.tapError(({ command }) =>
@@ -265,6 +264,67 @@ export const removeOld = (path: string, checkRoot: Effect.Effect<void, LookFaile
       return yield* new ExitWith({ code: exitCode });
     }
     return yield* looked(() => lstatSync(bytes, { throwIfNoEntry: false }) === undefined);
+  });
+
+// Bash passes its exclusive lease descriptor. Confirm the lock on that same
+// open file before checking holders, even when called outside the wrapper.
+export const dropLease = (root: string, caller: number, pid: string, fd: number) =>
+  Effect.gen(function* () {
+    const lease = `${root}/.${pid}`;
+    const uid = BigInt((yield* Host).uid ?? -1);
+    const base = root.replace(/\/+$/, "") || "/";
+    const original = yield* looked(() => lstatSync(base, { bigint: true }));
+    const locked = yield* looked(() => fstatSync(fd, { bigint: true }));
+    const checkLease = looked(() => {
+      const now = lstatSync(base, { bigint: true });
+      const file = lstatSync(lease, { bigint: true });
+      // A wrapper can exit during the holder check or a previous write.
+      if (
+        process.ppid !== caller ||
+        !now.isDirectory() ||
+        now.uid !== uid ||
+        (now.mode & 0o022n) !== 0n ||
+        now.dev !== original.dev ||
+        now.ino !== original.ino ||
+        !file.isFile() ||
+        file.dev !== locked.dev ||
+        file.ino !== locked.ino
+      ) {
+        throw new Error(`not a private, locked lease: ${lease}`);
+      }
+    });
+    yield* checkLease;
+    yield* lockFd("flock", fd, lease, ["-n", "-x"]);
+    const dir = `${root}/${pid}`;
+    const folder = () => lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+    const before = yield* looked(folder);
+    if (!(yield* ended(root, caller, pid)).includes(pid)) {
+      return false;
+    }
+    // A missing folder leaves just its lease. Never follow a link or take a
+    // replacement that appeared during the holder check or chmod.
+    if (before !== undefined) {
+      const checkFolder = looked(() => {
+        const now = folder();
+        if (!now?.isDirectory() || now.dev !== before.dev || now.ino !== before.ino) {
+          throw new Error(`the scratch folder changed: ${dir}`);
+        }
+      });
+      const check = checkLease.pipe(Effect.andThen(checkFolder));
+      const removed = yield* removeEntry(Buffer.from(dir), check, (write) => Effect.scoped(write(fd)));
+      if (!removed) {
+        return false;
+      }
+    }
+    yield* checkLease;
+    if ((yield* looked(folder)) !== undefined) {
+      return false;
+    }
+    const proc = yield* Proc;
+    const rm = yield* proc
+      .run("rm", ["-f", "--", lease], { inheritFd: fd, inheritOutput: true })
+      .pipe(Effect.tapError(() => Console.error(`error: could not run rm to remove ${lease}`)));
+    return rm.exitCode === 0;
   });
 
 export const recordSweep = (root: string, days: number, removed: number) =>

@@ -53,15 +53,6 @@ scratch_dir() {
   printf '%s' "$dir"
 }
 
-# rm -rf needs write access to each folder, and tests leave read-only ones.
-# Only folders: chmod on a file would change a hard-linked file outside too.
-# find does not follow links, and rm -rf removes a link, not its target. Neither
-# crosses into a file system mounted inside.
-_scratch_rm() {
-  find "$1" -xdev -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null || true
-  rm -rf --one-file-system "$1"
-}
-
 # Take a shared lock on DIR's lease, inherited by the command and its children.
 # An exec keeps the descriptor, even when /proc hides that process's environment.
 _scratch_share() {
@@ -119,11 +110,12 @@ _scratch_untake() {
 }
 
 # The pids under ROOT whose run has ended and whose folder no process has as
-# TMPDIR, one a line: every lease's, or PID's. Only for $(...): replace its shell
-# so it cannot hold the desk's TMPDIR. A run's release must survive a second
-# signal to the group, even though Node resets the signal the shell ignores.
+# TMPDIR, one a line. With --drop-fd, only the pid actually removed under
+# that lock. Replace the subshell so it cannot hold the desk's TMPDIR.
+# Node resets ignored signals. Only a run releasing its own pid needs
+# isolation from a second signal. Sweep writers stay in the sweep's group.
 _scratch_ended() {
-  if command -v setsid >/dev/null 2>&1; then
+  if [[ "${!#}" == "$$" ]] && command -v setsid >/dev/null 2>&1; then
     set +o posix # which refuses a function named exec
     # shellcheck disable=SC2120 # exec_compiled passes them
     exec() { builtin exec setsid "$@"; }
@@ -131,57 +123,34 @@ _scratch_ended() {
   exec_compiled scratch ended "$1" "$$" "${@:2}"
 }
 
-# Removes DIR and its lease, once the root is checked again: the run could have
-# swapped it for a link. A lease whose folder is gone goes too.
-_scratch_drop() {
-  local dir="$1" root="${1%/*}" lease="${1%/*}/.${1##*/}"
-  _scratch_root_ok "$root" && [[ -f "$lease" ]] || return 1
-  if [[ "${SCRATCH_DROP_FD:-}" =~ ^[0-9]+$ ]] && [[ ! "$lease" -ef "/dev/fd/$SCRATCH_DROP_FD" ]]; then
-    return 1
-  fi
-  if [[ -d "$dir" && ! -L "$dir" ]]; then
-    _scratch_rm "$dir"
-  elif [[ -e "$dir" || -L "$dir" ]]; then
-    return 1
-  fi
-  if [[ "${SCRATCH_DROP_FD:-}" =~ ^[0-9]+$ ]] && [[ ! "$lease" -ef "/dev/fd/$SCRATCH_DROP_FD" ]]; then
-    return 1
-  fi
-  rm -f "$lease"
-}
-
 # A run's own end: its folder goes unless something still holds it, which the
 # next sweep then removes once it has ended.
 _scratch_release() {
   _scratch_unshare
   _scratch_take "$1" || return 0
-  [[ "$(_scratch_ended "${1%/*}" "${1##*/}")" != "${1##*/}" ]] || _scratch_drop "$1" || true
+  # With job control, (...) leads a process group and setsid must fork,
+  # so the holder check would no longer see this wrapper as its parent.
+  : "$(_scratch_ended "${1%/*}" --drop-fd "$SCRATCH_DROP_FD" "${1##*/}")"
   _scratch_untake
 }
 
-# Calls FN with each leased folder whose run has ended. The first look, at all of
-# them, takes no lock: it only says which leases to lock and look at again.
+# The first look takes no lock: it only says which leases to lock and
+# look at again. Only a live sweep asks the second look to remove one.
 _scratch_each_ended() {
-  local fn="$1" root pids pid
+  local dry="$1" root pids pid
   root="$(scratch_root)"
   _scratch_root_ok "$root" || return 0
   pids="$(_scratch_ended "$root")" || return 1
   for pid in $pids; do
-    if _scratch_take "$root/$pid" && [[ "$(_scratch_ended "$root" "$pid")" == "$pid" ]]; then
-      "$fn" "$root/$pid"
+    _scratch_take "$root/$pid" || continue
+    if [[ "$dry" == 1 ]]; then
+      [[ "$(_scratch_ended "$root" "$pid")" != "$pid" ]] || log "would remove $root/$pid"
+    elif [[ "$(_scratch_ended "$root" --drop-fd "$SCRATCH_DROP_FD" "$pid")" == "$pid" ]]; then
+      info "removed $root/$pid"
     fi
     _scratch_untake
   done
   return 0
-}
-
-_scratch_remove() {
-  _scratch_drop "$1" && info "removed $1"
-  return 0
-}
-
-_scratch_would_remove() {
-  log "would remove $1"
 }
 
 # --- the temp dir ---
@@ -281,11 +250,7 @@ scratch_sweep() {
     esac
   done
   [[ "$days" =~ ^[1-9][0-9]{0,3}$ && "$days" -le 3650 ]] || usage "error: --days takes a whole number of days, 1 to 3650: $days"
-  if [[ "$dry" -eq 1 ]]; then
-    _scratch_each_ended _scratch_would_remove || rc=1
-  else
-    _scratch_each_ended _scratch_remove || rc=1
-  fi
+  _scratch_each_ended "$dry" || rc=1
   _scratch_tmp_sweep "$dry" "$days"
   return "$rc"
 }
