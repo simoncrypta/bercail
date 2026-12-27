@@ -35,6 +35,7 @@ source lib/slots.sh
 slot_enter tests/lint.sh
 # Another vp than the lockfile's formats differently from CI's.
 tests/node_modules_fresh.sh
+node tests/skill_hashes.mjs
 
 # Shell files by name, or by a bash or sh shebang.
 files=()
