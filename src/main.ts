@@ -2,7 +2,7 @@
 // builds it into a Node single executable per OS, with Node's services and
 // the capabilities of the platform it runs on.
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
-import { Effect, Layer, Stdio } from "effect";
+import { Effect, Layer, Runtime, Stdio } from "effect";
 import { initBackend } from "./commands/policy.ts";
 import { InterruptOnChildSigint } from "./git.ts";
 import { recordTiming } from "./heavyTiming.ts";
@@ -32,10 +32,27 @@ if (process.send && process.argv.length === 3 && process.argv[2] === "--heavy-re
     recordTiming(request).pipe(Effect.provide(NodeServices.layer), NodeRuntime.runMain);
   });
 } else {
+  // lib/todo.sh execs these commands. Remember TERM even during config loading,
+  // then let the runtime interrupt the backend and report any uncertain write.
+  let terminated = false;
+  if (process.argv[2] === "todo" && ["target", "route", "done", "supersede"].includes(process.argv[3] ?? "")) {
+    process.once("SIGTERM", () => {
+      terminated = true;
+    });
+  }
   Stdio.Stdio.use(({ args }) => Effect.flatMap(args, run)).pipe(
     // A git that SIGINT killed interrupts bercail, as it would a shell script.
     Effect.provideService(InterruptOnChildSigint, true),
     Effect.provide(Layer.unwrap(Effect.map(detect(), platformLayer)).pipe(Layer.provideMerge(NodeServices.layer))),
-    NodeRuntime.runMain,
+    NodeRuntime.runMain({
+      teardown(exit, onExit) {
+        // NodeRuntime has removed its listeners. Only Ctrl-C should get 130.
+        if (terminated) {
+          process.kill(process.pid, "SIGTERM");
+        } else {
+          Runtime.defaultTeardown(exit, onExit);
+        }
+      },
+    }),
   );
 }

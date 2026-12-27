@@ -1,14 +1,18 @@
 // Where a todo goes: the targets, routes and default of todo.json beside
 // config.toml, an old [todo] in config.toml, and the ledger of what bercail
 // added, marked done or superseded.
-import { dirname } from "node:path";
-import { Clock, Effect, Option, Schema } from "effect";
+import { Buffer, isUtf8 } from "node:buffer";
+import { realpath } from "node:fs/promises";
+import { dirname, posix } from "node:path";
+import { Clock, Effect, FileSystem, Option, Schema } from "effect";
 import { jqText } from "./desk/resume.ts";
-import { exists, makeDirectory, readText, writeText } from "./files.ts";
-import { byBytes, compact, isJsonObject, jqCompare, jqEqual, jsonOf, savedJson } from "./json.ts";
+import { entryAt, exists, makeDirectory, nodeMessage, readText, writeText } from "./files.ts";
+import { byBytes, compact, isJsonObject, jqCompare, jqEqual, jsonOf, pretty, savedJson } from "./json.ts";
+import { writeWhole } from "./notify/inbox.ts";
 import { Paths } from "./platform/capabilities.ts";
 import { configValue, text, UserConfig } from "./platform/config.ts";
-import { isFile } from "./repo.ts";
+import { variable } from "./platform/env.ts";
+import { isFile, mainCheckout } from "./repo.ts";
 import { short } from "./shep/context.ts";
 
 export class TodoError extends Schema.TaggedError<TodoError>()("TodoError", { message: Schema.String }) {}
@@ -16,17 +20,50 @@ export class TodoError extends Schema.TaggedError<TodoError>()("TodoError", { me
 // jq's //: null and false are no value.
 export const given = (value: Schema.Json | undefined) => (value === null || value === false ? undefined : value);
 
-// Every target, route and the default, with [todo] in config.toml as the
-// target "config" and the default when todo.json names none.
-export const todoState = Effect.gen(function* () {
+// Native realpath follows links before `..`. The final /. requires a directory.
+const folder = (path: string) =>
+  Effect.tryPromise(() => realpath(`${path}/.`)).pipe(Effect.orElseSucceed(() => undefined));
+
+// Routes name the main checkout, or the folder itself where git has none.
+export const todoRepo = (dir: string) =>
+  Effect.gen(function* () {
+    const main = yield* mainCheckout(dir);
+    if (main !== undefined || !dir) {
+      return main;
+    }
+    // Bash cd checks a directory before eliding it for `..`.
+    const pwd = yield* variable("PWD");
+    const cwd = pwd?.startsWith("/") && (yield* folder(pwd)) === process.cwd() ? pwd : process.cwd();
+    let logical = dir.startsWith("/") ? "/" : cwd;
+    for (const part of dir.split("/")) {
+      if (part === ".." && !(yield* folder(logical))) {
+        return yield* folder(dir);
+      }
+      logical = posix.join(logical, part);
+    }
+    return (yield* folder(logical)) ?? (yield* folder(dir));
+  });
+
+const invalid = (file: string) =>
+  new TodoError({
+    message: `${file} is not the JSON bercail todo writes; fix it, or move it away and add the targets again`,
+  });
+
+// Keep the file separate from the [todo] overlay: writing the latter would
+// leave a permanent "config" target even after the person removed [todo].
+const readTodo = Effect.gen(function* () {
   const user = yield* UserConfig;
   const file = `${dirname(user.file)}/todo.json`;
-  const written = (yield* isFile(file))
-    ? yield* readText(file).pipe(
-        Effect.flatMap(savedJson),
-        Effect.orElseSucceed(() => undefined),
-      )
-    : {};
+  const written = yield* Effect.gen(function* () {
+    if (!(yield* entryAt(file))) {
+      return {};
+    }
+    if (!(yield* isFile(file))) {
+      return undefined;
+    }
+    const bytes = yield* (yield* FileSystem.FileSystem).readFile(file);
+    return isUtf8(bytes) ? yield* savedJson(Buffer.from(bytes).toString()) : undefined;
+  }).pipe(Effect.orElseSucceed(() => undefined));
   const targets = isJsonObject(written) ? (given(written.targets) ?? {}) : undefined;
   const routes = isJsonObject(written) ? (given(written.routes) ?? {}) : undefined;
   if (
@@ -35,15 +72,14 @@ export const todoState = Effect.gen(function* () {
     !isJsonObject(routes) ||
     Object.values(targets).some((target) => target !== null && !isJsonObject(target))
   ) {
-    return yield* new TodoError({
-      message: `${file} is not the JSON bercail todo writes; fix it, or move it away and add the targets again`,
-    });
+    return yield* invalid(file);
   }
+  const document = { file, written, targets, routes };
   const state = { default: written.default ?? null, targets, routes };
   const records = Option.getOrElse(user.records, () => []);
   const backend = configValue(records, ["todo"], "backend") ?? "";
   if (backend === "") {
-    return state;
+    return { ...document, state };
   }
   // [todo.<backend>]'s values as jq's tostring gives them, a key's last one.
   const fields = Object.fromEntries(
@@ -55,11 +91,43 @@ export const todoState = Effect.gen(function* () {
   );
   const config = { ...fields, backend, from: "config.toml" };
   return {
-    default: given(state.default) ?? "config",
-    targets: Object.fromEntries([...Object.entries(targets), ["config", config]]),
-    routes,
+    ...document,
+    state: {
+      default: given(state.default) ?? "config",
+      targets: Object.fromEntries([...Object.entries(targets), ["config", config]]),
+      routes,
+    },
   };
 });
+
+// List can still show the other targets beside a null one. A writer must
+// never turn a malformed field into an empty collection or drop a bad entry.
+export const todoDocument = Effect.gen(function* () {
+  const { file, written, targets, routes, state } = yield* readTodo;
+  if (
+    (written.targets !== undefined && !isJsonObject(written.targets)) ||
+    (written.routes !== undefined && !isJsonObject(written.routes)) ||
+    (written.default !== undefined && typeof written.default !== "string") ||
+    Object.values(targets).includes(null) ||
+    Object.values(routes).some((to) => typeof to !== "string")
+  ) {
+    return yield* invalid(file);
+  }
+  const dir = dirname(file);
+  // These maps belong to this read. Only attach an absent map when the edit needs it.
+  type Fields = Record<string, Schema.Json>;
+  const raw: Fields = written;
+  const names: Fields = targets;
+  const paths: Fields = routes;
+  const save = () =>
+    FileSystem.FileSystem.use((fs) => fs.makeDirectory(dir, { recursive: true })).pipe(
+      Effect.andThen(writeWhole(dir, "todo.json.", file, `${pretty(raw)}\n`)),
+      Effect.mapError((error) => new TodoError({ message: `could not update ${file}: ${nodeMessage(error)}` })),
+    );
+  return { raw, targets: names, routes: paths, state, save };
+});
+
+export const todoState = Effect.map(readTodo, ({ state }) => state);
 export type State = Effect.Success<typeof todoState>;
 export const targetNames = (state: State) => Object.keys(state.targets).sort(byBytes);
 export const NO_TARGET = "no todo target yet: bercail todo target add <name> <to-do list URL> (docs/config.md#todos)";

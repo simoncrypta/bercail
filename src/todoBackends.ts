@@ -4,9 +4,10 @@ import { closeSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { Console, Effect, FileSystem } from "effect";
 import type { Schema } from "effect";
+import { Failed } from "./commands/failed.ts";
 import { jqText } from "./desk/resume.ts";
 import { nodeMessage, readText } from "./files.ts";
-import { at, compact, isJsonObject, jqCompare, jqEqual, literalAt, savedJson } from "./json.ts";
+import { at, compact, isJsonObject, jqCompare, jqEqual, literalAt, numberAs, savedJson } from "./json.ts";
 import { Proc } from "./platform/capabilities.ts";
 import { UserConfig } from "./platform/config.ts";
 import { variable } from "./platform/env.ts";
@@ -26,13 +27,13 @@ const fail = (message: string) => Effect.fail(new TodoError({ message }));
 export const head = (text: string, bytes: number) => Buffer.from(text).subarray(0, bytes).toString();
 const chomp = (text: string) => text.replace(/\n+$/, "");
 // jq's tostring: a number as it was written, past 2^53 too.
-const asText = (object: Schema.JsonObject, key: string) => literalAt(object, key) ?? jqText(object[key]);
+export const asText = (object: Schema.JsonObject, key: string) => literalAt(object, key) ?? jqText(object[key]);
 const fieldOf = ({ fields }: Target, key: string) =>
   given(fields[key]) === undefined ? "" : chomp(asText(fields, key));
 
 const unknownClose = "outcome unknown; check the card in Fizzy before retrying";
 const unknownSupersede = "outcome unknown; check the comment and card in Fizzy; do not repost or mark done to recover";
-type Command = "card list" | "card show" | "card close" | "comment create";
+type Command = "board show" | "card list" | "card show" | "card close" | "comment create";
 
 // The envelope's data. When it fails, why in one line: Fizzy's error and hint,
 // else the CLI's stderr, else its status. The answer is there once the CLI exits:
@@ -88,6 +89,48 @@ const ask = (account: string, command: Command, args: ReadonlyArray<string>, unc
     const text = chomp(said) || chomp(stderr) || `exit ${ran.exitCode}`;
     return yield* fail(`fizzy ${command} failed: ${head(text, 300).replaceAll("\n", " ")}`);
   }).pipe(Effect.scoped);
+
+// One operation gets SECONDS in all, including both the comment and the close.
+const timeout = (seconds: number, hint = "") =>
+  Effect.timeoutOrElse({
+    duration: seconds * 1000,
+    orElse: () => fail(`fizzy did not answer within ${seconds}s${hint}`),
+  });
+
+// Read the board to prove the account can see it before saving the target.
+export const boardTarget = (url: string, backend: string, seconds: number) =>
+  Effect.gen(function* () {
+    if (backend === "" && !/^https?:\/\/app\.fizzy\.do\//.test(url)) {
+      return yield* fail(`no backend knows ${url}; name one with --backend (bercail has: fizzy)`);
+    }
+    if (backend !== "" && backend !== "fizzy") {
+      return yield* fail(`unknown backend "${backend}"; bercail has: fizzy`);
+    }
+    const [, account, board] =
+      /^https?:\/\/app\.fizzy\.do\/([A-Za-z0-9][A-Za-z0-9._~-]*)\/boards\/([A-Za-z0-9]+)(?:[/?#].*)?$/s.exec(url) ?? [];
+    if (account === undefined || board === undefined) {
+      return yield* fail(
+        `${url} is not a Fizzy board: open the board and copy its URL, https://app.fizzy.do/<account>/boards/<board>`,
+      );
+    }
+    const data = (yield* ask(account, "board show", [board]).pipe(timeout(seconds))) ?? {};
+    if (!isJsonObject(data)) {
+      // The old board lookup surfaced jq's diagnostic directly, without a prefix.
+      const kind = Array.isArray(data) ? "array" : typeof data;
+      yield* Console.error(`jq: error (at <stdin>:1): Cannot index ${kind} with string ("url")`);
+      return yield* new Failed();
+    }
+    const name = given(data.name) === undefined ? board : asText(data, "name");
+    const digits = literalAt(data, "url");
+    return {
+      backend: "fizzy",
+      account,
+      board,
+      url: given(data.url) ?? url,
+      label: `board "${name}"`,
+      ...(digits === undefined ? null : numberAs("url", digits)),
+    } as const;
+  });
 
 // A Fizzy card as a todo, the due date taken off the description's first line
 // when that line is the date alone.
@@ -201,20 +244,12 @@ export const targetOf = (state: State, name: string, use: "read" | "write") =>
     return { name, backend, fields, from } as const;
   });
 
-// One operation gets SECONDS in all, including both the comment and the close.
 const within = <A, R>(
   target: Target,
   seconds: number,
   run: (list: Effect.Success<ReturnType<typeof fizzy>>) => Effect.Effect<A, TodoError, R>,
   timeoutHint = "",
-) =>
-  fizzy(target).pipe(
-    Effect.flatMap(run),
-    Effect.timeoutOrElse({
-      duration: seconds * 1000,
-      orElse: () => fail(`fizzy did not answer within ${seconds}s${timeoutHint}`),
-    }),
-  );
+) => fizzy(target).pipe(Effect.flatMap(run), timeout(seconds, timeoutHint));
 
 export const openTodos = (target: Target, seconds: number) => within(target, seconds, ({ open }) => open);
 export const todoItem = (target: Target, seconds: number, id: string) =>

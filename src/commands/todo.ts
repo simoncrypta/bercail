@@ -2,18 +2,27 @@
 // the targets and runbook step its own commands need.
 import { Console, Effect } from "effect";
 import { Argument, Command } from "effect/cli";
-import { compact, pretty } from "../json.ts";
-import { Paths } from "../platform/capabilities.ts";
-import { resolveTodo, targetLine, targetList, TodoError, todoState, todoTargets } from "../todo.ts";
+import { compact } from "../json.ts";
+import { resolveTodo, TodoError, todoRepo } from "../todo.ts";
 import { todoClose, todoList, todoShow } from "../todoList.ts";
-import { docStep, stepRef, stepRepo } from "../todoStep.ts";
+import { docStep, stepRef } from "../todoStep.ts";
+import { addTarget, removeTarget, routeTodo, showTarget } from "../todoTarget.ts";
 import { Failed, failAs, usage } from "./failed.ts";
 
 const say = failAs("bercail todo");
 
-const state = Command.make("state", {}, () =>
-  say(Effect.flatMap(todoState, (found) => Console.log(compact(found)))),
-).pipe(Command.withDescription("Every todo target, route and the default, as JSON"));
+const checkout = (dir: string, whose: "repo" | "job") =>
+  say(
+    Effect.flatMap(todoRepo(dir), (path) =>
+      path === undefined
+        ? new TodoError({ message: `no folder ${dir}; pass the ${whose}'s checkout with --repo` })
+        : Effect.succeed(path),
+    ),
+  );
+
+const repo = Command.make("repo", { dir: Argument.String("dir") }, ({ dir }) =>
+  Effect.flatMap(checkout(dir, "job"), Console.log),
+).pipe(Command.withDescription("The checkout for todo add --repo"));
 
 // For todo add: the target name and the state, a NUL between them.
 const resolve = Command.make(
@@ -26,27 +35,6 @@ const resolve = Command.make(
       ),
     ),
 ).pipe(Command.withDescription("The target a new todo goes to"));
-
-// lib/todo.sh has checked the words: NAME or none, and --json or none.
-const target = Command.make(
-  "target",
-  { name: Argument.String("name"), format: Argument.String("format") },
-  ({ name, format }) =>
-    say(
-      Effect.gen(function* () {
-        const { home } = yield* Paths;
-        const all = yield* todoTargets;
-        if (name === "") {
-          return yield* Console.log(format === "" ? targetList(all, home) : pretty(all));
-        }
-        const found = all.find((each) => each.name === name);
-        if (found === undefined) {
-          return yield* new TodoError({ message: `no todo target "${name}" (bercail todo target list)` });
-        }
-        yield* Console.log(format === "" ? targetLine(found, home) : pretty(found));
-      }),
-    ),
-).pipe(Command.withDescription("One todo target, or all of them, as text or JSON"));
 
 // bercail todo's own words, after SECONDS, the time one list gets.
 const words = { seconds: Argument.Int("seconds"), words: Argument.String("word").pipe(Argument.variadic()) };
@@ -103,34 +91,11 @@ const show = Command.make("show", words, ({ seconds, words }) =>
   }),
 ).pipe(Command.withDescription("One todo, and what the ledger says of it"));
 
-// NodeRuntime turns both TERM and Ctrl-C into 130. Let it interrupt the
-// writer and report any uncertain write, then give the caller TERM as Bash did.
-const close = (...args: Parameters<typeof todoClose>) =>
-  Effect.gen(function* () {
-    let terminated = false;
-    const remember = () => {
-      terminated = true;
-    };
-    process.prependOnceListener("SIGTERM", remember);
-    return yield* say(todoClose(...args)).pipe(
-      Effect.ensuring(
-        Effect.gen(function* () {
-          process.off("SIGTERM", remember);
-          if (terminated) {
-            process.removeAllListeners("SIGTERM");
-            process.kill(process.pid, "SIGTERM");
-            return yield* Effect.never;
-          }
-        }),
-      ),
-    );
-  });
-
 const done = Command.make("done", words, ({ seconds, words }) =>
   Effect.gen(function* () {
     const args = forId(words, "write");
     return yield* args
-      ? close(args.id, args.target, seconds)
+      ? say(todoClose(args.id, args.target, seconds))
       : usage("bercail todo: usage: bercail todo done ID [--target NAME]");
   }),
 ).pipe(Command.withDescription("Mark a todo done"));
@@ -162,9 +127,76 @@ const supersede = Command.make("supersede", words, ({ seconds, words }) =>
       }
     }
     const args = forId(rest, "write");
-    return yield* args && (by || reason) ? close(args.id, args.target, seconds, { by, reason }) : wrong;
+    return yield* args && (by || reason) ? say(todoClose(args.id, args.target, seconds, { by, reason })) : wrong;
   }),
 ).pipe(Command.withDescription("Close a todo with a note saying why it is no longer needed"));
+
+const target = Command.make("target", words, ({ seconds, words: [op, ...args] }) =>
+  Effect.gen(function* () {
+    const wrong = usage(
+      "bercail todo: usage: bercail todo target add NAME URL [--backend NAME] [--json] | list [--json] | show NAME [--json] | rm NAME",
+    );
+    const [first = "", format] = args;
+    if (op === "list") {
+      return yield* first === "" || first === "--json"
+        ? Effect.flatMap(say(showTarget("", first === "--json")), Console.log)
+        : usage("bercail todo: usage: bercail todo target list [--json]");
+    }
+    if (op === "show") {
+      return yield* first && !first.startsWith("-") && (args.length === 1 || (args.length === 2 && format === "--json"))
+        ? Effect.flatMap(say(showTarget(first, format === "--json")), Console.log)
+        : usage("bercail todo: usage: bercail todo target show NAME [--json]");
+    }
+    if (op === "rm") {
+      return yield* first && args.length === 1
+        ? Effect.flatMap(say(removeTarget(first)), Console.log)
+        : usage("bercail todo: usage: bercail todo target rm NAME");
+    }
+    if (op !== "add") {
+      return yield* wrong;
+    }
+    let name = "";
+    let url = "";
+    let backend = "";
+    let json = false;
+    for (let i = 0; i < args.length; i++) {
+      const word = args[i] ?? "";
+      if (word === "--json") {
+        json = true;
+      } else if (word === "--backend") {
+        backend = args[++i] ?? "";
+      } else if (word.startsWith("--backend=")) {
+        backend = word.slice("--backend=".length);
+      } else if (word === "--create" || word.startsWith("--create=")) {
+        return yield* usage("bercail todo: --create is no longer supported: pass the URL of an existing list or board");
+      } else if (word.startsWith("-") || url) {
+        return yield* wrong;
+      } else if (!name) {
+        name = word;
+      } else {
+        url = word;
+      }
+    }
+    return yield* name && url ? Effect.flatMap(say(addTarget(name, url, backend, json, seconds)), Console.log) : wrong;
+  }),
+).pipe(Command.withDescription("Add, list, show or remove todo targets"));
+
+const route = Command.make("route", words, ({ words }) =>
+  Effect.gen(function* () {
+    const [op, value] = words;
+    if (
+      !op ||
+      value === undefined ||
+      words.length !== 2 ||
+      (op.startsWith("-") && op !== "--default" && op !== "--rm")
+    ) {
+      return yield* usage(
+        "bercail todo: usage: bercail todo route REPO TARGET | route --default TARGET | route --rm REPO | route --rm --default",
+      );
+    }
+    yield* Console.log(yield* say(routeTodo(op, value)));
+  }),
+).pipe(Command.withDescription("Set or remove the default target or a repo's route"));
 
 const quoteFrom = (main: string, ref: string) =>
   Effect.gen(function* () {
@@ -203,11 +235,11 @@ const step = Command.make("step", { words: words.words }, ({ words }) =>
     if (ref === "") {
       return yield* wrong;
     }
-    yield* quoteFrom(yield* say(stepRepo(repo)), ref);
+    yield* quoteFrom(yield* checkout(repo, "repo"), ref);
   }),
 ).pipe(Command.withDescription("A runbook's step, as todo add --from-doc carries it"));
 
 export const todoCommand = Command.make("todo").pipe(
-  Command.withDescription("Read and close todos, find targets and quote a runbook step"),
-  Command.withSubcommands([state, resolve, target, list, show, done, supersede, quote, step]),
+  Command.withDescription("Read and close todos, manage targets and routes and quote a runbook step"),
+  Command.withSubcommands([repo, resolve, target, route, list, show, done, supersede, quote, step]),
 );

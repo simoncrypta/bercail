@@ -51,25 +51,6 @@ TODO_FIZZY_ITEM='def item: (.description // "") as $text
   | {id: (.number | tostring), title: (.title // ""), notes: ($d.rest | sub("\\s+$"; "")), due: $d.due,
      done: (.closed == true), url: .url};'
 
-TODO_FIZZY_URL='^https?://app\.fizzy\.do/([A-Za-z0-9][A-Za-z0-9._~-]*)/boards/([A-Za-z0-9]+)([/?#].*)?$'
-
-todo_fizzy_owns() {
-  [[ "$1" =~ ^https?://app\.fizzy\.do/ ]]
-}
-
-# URL: read the board to prove the login sees it, then print the target's fields.
-todo_fizzy_target() {
-  local url="$1" data
-  if [[ ! "$url" =~ $TODO_FIZZY_URL ]]; then
-    _todo_err "$url is not a Fizzy board: open the board and copy its URL, https://app.fizzy.do/<account>/boards/<board>"
-    return 1
-  fi
-  TODO_FIZZY_ACCOUNT="${BASH_REMATCH[1]}" TODO_FIZZY_BOARD="${BASH_REMATCH[2]}"
-  data="$(_todo_fizzy board show "$TODO_FIZZY_BOARD" </dev/null)" || return 1
-  jq -c --arg a "$TODO_FIZZY_ACCOUNT" --arg b "$TODO_FIZZY_BOARD" --arg url "$url" '
-    {account: $a, board: $b, url: (.url // $url), label: "board \"\(.name // $b)\""}' <<<"$data"
-}
-
 todo_fizzy_add() {
   local title="$1" notes="$2" due="$3" data
   local -a args

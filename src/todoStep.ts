@@ -2,7 +2,6 @@
 // step and todo add --from-doc.
 import { Console, Effect } from "effect";
 import { gitOk, gitOut } from "./git.ts";
-import { isDirectory, mainCheckout, physical } from "./repo.ts";
 import { TodoError } from "./todo.ts";
 
 // 4, 4.2 or 4a.1, up to the character that ends it.
@@ -82,19 +81,6 @@ export const stepRef = (ref: string) => {
   const [, path, step] = /^([^/].*)#([^#]+)$/s.exec(ref) ?? [];
   return path === undefined || step === undefined || path.split("/").includes("..") ? undefined : { path, step };
 };
-
-// The main checkout of DIR, or DIR itself where git has none.
-export const stepRepo = (dir: string) =>
-  Effect.gen(function* () {
-    const main = yield* mainCheckout(dir);
-    if (main !== undefined) {
-      return main;
-    }
-    if (!(yield* isDirectory(dir))) {
-      return yield* new TodoError({ message: `no folder ${dir}; pass the repo's checkout with --repo` });
-    }
-    return yield* physical(dir);
-  });
 
 // STEP of the doc PATH in the main checkout MAIN at HEAD, the commit the
 // person's checkout holds, with where it came from on the first line.

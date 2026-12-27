@@ -5,9 +5,8 @@
 # send a repo's todos to a target, and the default takes the rest. Targets and
 # routes live in todo.json beside config.toml, written only by `bercail todo
 # target` and `route`; an old [todo] backend in config.toml is the target
-# "config". lib/todo/fizzy.sh checks board URLs and adds cards.
-# src/todoBackends.ts reads and closes cards, and src/todoStep.ts reads a
-# runbook's step.
+# "config". lib/todo/fizzy.sh adds cards. src/todoBackends.ts checks board
+# URLs, reads and closes cards, and src/todoStep.ts reads a runbook's step.
 #
 #   bercail todo add "TITLE" [--notes TEXT] [--from-doc FILE#STEP] [--due YYYY-MM-DD] [--issue ID] [--repo DIR] [--target NAME]
 #   bercail todo step FILE#STEP [--repo DIR]
@@ -20,14 +19,11 @@
 #
 # A backend prints the todo it adds as JSON, as src/todoBackends.ts does those it reads:
 #   {id, title, notes, due, done, url}   (id a string, due YYYY-MM-DD or null)
-# its target op prints the target's fields ({label, url, ...its own}).
 
 # shellcheck source=lib/git-backend.sh
 source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
 
 TODO_USAGE='usage: bercail todo add "TITLE" [--notes TEXT] [--from-doc FILE#STEP] [--due YYYY-MM-DD] [--issue ID] [--repo DIR] [--target NAME] | step FILE#STEP [--repo DIR] | list [--target NAME] [--json] | show ID [--target NAME] | done ID [--target NAME] | supersede ID (--by ID | --reason TEXT | both) [--target NAME] | target add|list|show|rm | route REPO TARGET'
-TODO_TARGET_USAGE='usage: bercail todo target add NAME URL [--backend NAME] [--json] | list [--json] | show NAME [--json] | rm NAME'
-TODO_ROUTE_USAGE='usage: bercail todo route REPO TARGET | route --default TARGET | route --rm REPO | route --rm --default'
 # Seconds a backend call may take.
 TODO_TIMEOUT=30
 
@@ -67,44 +63,6 @@ _todo_source() {
   source "$file"
 }
 
-# todo.json as written, {} when there is none.
-_todo_file_json() {
-  local file
-  file="$(todo_targets_file)"
-  [[ -f "$file" ]] || { printf '{}'; return 0; }
-  jq -ce 'select(type == "object")' "$file" 2>/dev/null \
-    || { _todo_err "$file is not the JSON bercail todo writes; fix it, or move it away and add the targets again"; return 1; }
-}
-
-# What the compiled todo reads (src/commands/todo.ts), for callers that go on
-# with jq: without one that runs, they would find no target in it.
-_todo_read() {
-  command -v jq >/dev/null || { _todo_err 'jq: command not found'; return 1; }
-  jq -n empty || return 1
-  run_compiled todo "$@"
-}
-
-# Every target, route and the default, as JSON, with [todo] in config.toml as
-# the target "config".
-_todo_state() {
-  _todo_read state
-}
-
-# Writes todo.json through jq FILTER [ARGS...], whole or not at all.
-_todo_save() {
-  local file raw tmp
-  file="$(todo_targets_file)"
-  raw="$(_todo_file_json)" || return 1
-  mkdir -p "$(dirname "$file")"
-  tmp="$(mktemp "$file.XXXXXX")"
-  if jq "$@" <<<"$raw" >"$tmp"; then
-    mv "$tmp" "$file"
-  else
-    rm -f "$tmp"
-    return 1
-  fi
-}
-
 _todo_names() {
   jq -r '.targets | keys | if length == 0 then "none" else join(", ") end' <<<"$1"
 }
@@ -112,7 +70,7 @@ _todo_names() {
 # Loads target NAME from STATE: TODO_TARGET, TODO_BACKEND, TODO_TARGET_JSON,
 # TODO_TARGET_FROM, and its backend's functions.
 _todo_use() {
-  local state="$1" name="$2" target backend
+  local state="$1" name="$2" target backend from
   target="$(jq -c --arg n "$name" '.targets[$n] // empty' <<<"$state")"
   if [[ -z "$target" ]]; then
     _todo_err "no todo target \"$name\"; the targets are: $(_todo_names "$state") (bercail todo target list)"
@@ -120,14 +78,14 @@ _todo_use() {
   fi
   backend="$(jq -r '.backend // ""' <<<"$target")"
   if [[ "$(jq -r '.from // ""' <<<"$target")" == config.toml ]]; then
-    TODO_TARGET_FROM="[todo.$backend] in $BERCAIL_USER_CONFIG"
+    from="[todo.$backend] in $BERCAIL_USER_CONFIG"
     _todo_source "$backend" || { _todo_err "unknown [todo] backend \"$backend\" in $BERCAIL_USER_CONFIG; bercail has: $(_todo_backends)"; return 1; }
   else
-    TODO_TARGET_FROM="$(todo_targets_file)"
+    from="$(todo_targets_file)"
     _todo_source "$backend" || { _todo_err "todo target \"$name\" names backend \"$backend\", which bercail does not have (it has: $(_todo_backends))"; return 1; }
   fi
   # shellcheck disable=SC2034 # read by lib/todo/<backend>.sh
-  TODO_TARGET="$name" TODO_BACKEND="$backend" TODO_TARGET_JSON="$target"
+  TODO_TARGET="$name" TODO_BACKEND="$backend" TODO_TARGET_JSON="$target" TODO_TARGET_FROM="$from"
 }
 
 # The backend's OP, given at most SECONDS.
@@ -139,16 +97,12 @@ _todo_call() {
   return "$rc"
 }
 
-# The folder a route names: the main checkout of DIR, so a repo's worktrees
-# route with it, else DIR itself.
-_todo_repo_key() {
-  git_backend_main "$1" 2>/dev/null || (cd "$1" 2>/dev/null && pwd -P)
-}
-
 # The named target for a new todo, else the repo's route or the default.
 _todo_resolve() {
   local -a found
-  mapfile -d '' -t found < <(_todo_read resolve -- "$@")
+  command -v jq >/dev/null || { _todo_err 'jq: command not found'; return 1; }
+  jq -n empty || return 1
+  mapfile -d '' -t found < <(run_compiled todo resolve -- "$@")
   wait "$!" || return 1
   _todo_use "${found[1]}" "${found[0]}"
 }
@@ -195,7 +149,7 @@ todo_add() {
   # The issue's or doc's repo is the one it was asked from when --repo does not name it.
   [[ -z "$issue" && "$from_doc" -eq 0 ]] || repo="${repo:-$PWD}"
   if [[ -n "$repo" ]]; then
-    main="$(_todo_repo_key "$repo")" || { _todo_err "no folder $repo; pass the job's checkout with --repo"; return 1; }
+    main="$(run_compiled todo repo -- "$repo")" || return 1
   fi
   if [[ "$issue" =~ ^trail:[1-9][0-9]{0,8}$ ]]; then
     # Before the backend: a todo must not point at a trail that is not there.
@@ -247,126 +201,6 @@ _todo_line() {
   jq -r '[.title, (if .due then "due \(.due)" else empty end), (.url // empty)] | join(" · ")' <<<"$1"
 }
 
-# --- targets and routes -----------------------------------------------------------
-
-todo_target_list() {
-  case "${1:-}" in
-    --json | "") run_compiled todo target -- "" "${1:-}" ;;
-    *) usage "bercail todo: usage: bercail todo target list [--json]" ;;
-  esac
-}
-
-todo_target_show() {
-  local name="${1:-}"
-  case "$#:${2:-}" in
-    1: | 2:--json) ;;
-    *) name="" ;;
-  esac
-  [[ -n "$name" && "$name" != -* ]] || usage "bercail todo: usage: bercail todo target show NAME [--json]"
-  run_compiled todo target -- "$name" "${2:-}"
-}
-
-# NAME URL: read the list before saving target NAME. Its routes stay.
-todo_target_add() {
-  local name="" url="" backend="" json=0 b fields state
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --backend) backend="${2:-}"; shift 2 || shift $# ;;
-      --backend=*) backend="${1#*=}"; shift ;;
-      --create | --create=*) usage "bercail todo: --create is no longer supported: pass the URL of an existing list or board" ;;
-      --json) json=1; shift ;;
-      -*) usage "bercail todo: $TODO_TARGET_USAGE" ;;
-      *)
-        if [[ -z "$name" ]]; then name="$1"; elif [[ -z "$url" ]]; then url="$1"; else usage "bercail todo: $TODO_TARGET_USAGE"; fi
-        shift ;;
-    esac
-  done
-  [[ -n "$name" && -n "$url" ]] || usage "bercail todo: $TODO_TARGET_USAGE"
-  [[ "$name" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] \
-    || { _todo_err "a target name is 1-32 of a-z 0-9 - _, starting with a letter or digit: $name"; return 1; }
-  [[ "$name" != config ]] \
-    || { _todo_err "\"config\" is the list [todo] in config.toml names; pick another name"; return 1; }
-  state="$(_todo_state)" || return 1
-  if [[ -z "$backend" ]]; then
-    for b in $(_todo_backends); do
-      _todo_source "$b" && "todo_${b}_owns" "$url" && { backend="$b"; break; }
-    done
-    [[ -n "$backend" ]] || { _todo_err "no backend knows $url; name one with --backend (bercail has: $(_todo_backends))"; return 1; }
-  fi
-  _todo_source "$backend" || { _todo_err "unknown backend \"$backend\"; bercail has: $(_todo_backends)"; return 1; }
-  # shellcheck disable=SC2034 # read by lib/todo/<backend>.sh
-  TODO_TARGET="$name" TODO_BACKEND="$backend" TODO_TARGET_FROM="$(todo_targets_file)"
-  fields="$(_todo_call "$TODO_TIMEOUT" target "$url")" || return 1
-  jq -e 'type == "object"' <<<"$fields" >/dev/null 2>&1 \
-    || { _todo_err "$backend did not describe the list: $fields"; return 1; }
-  fields="$(jq -c --arg b "$backend" '{backend: $b} + del(.from, .backend)' <<<"$fields")"
-  _todo_save --arg n "$name" --argjson t "$fields" '.targets[$n] = $t' || return 1
-  if ((json)); then
-    todo_target_show "$name" --json
-  else
-    printf '%s %s: %s\n' "$(jq -e --arg n "$name" '.targets[$n]' <<<"$state" >/dev/null && echo updated || echo added)" \
-      "$name" "$(jq -r '"\(.backend), \(.label // "?")" + (if .url then " · \(.url)" else "" end)' <<<"$fields")"
-  fi
-}
-
-todo_target_rm() {
-  local name="${1:-}" state
-  [[ $# -eq 1 && -n "$name" ]] || usage "bercail todo: usage: bercail todo target rm NAME"
-  state="$(_todo_state)" || return 1
-  [[ "$name" != config || "$(jq -r '.targets.config.from // ""' <<<"$state")" != config.toml ]] \
-    || { _todo_err "\"config\" is [todo] in $BERCAIL_USER_CONFIG; delete [todo] and its table there to remove it"; return 1; }
-  jq -e --arg n "$name" '.targets[$n]' <<<"$state" >/dev/null \
-    || { _todo_err "no todo target \"$name\" (bercail todo target list)"; return 1; }
-  _todo_save --arg n "$name" 'del(.targets[$n]) | .routes = ((.routes // {}) | with_entries(select(.value != $n)))
-    | if .default == $n then del(.default) else . end' || return 1
-  printf 'removed %s, and its routes\n' "$name"
-}
-
-todo_route() {
-  local state key
-  case "${1:-}" in
-    --default)
-      [[ $# -eq 2 ]] || usage "bercail todo: $TODO_ROUTE_USAGE"
-      state="$(_todo_state)" || return 1
-      _todo_use "$state" "$2" || return 1
-      _todo_save --arg t "$2" '.default = $t' || return 1
-      printf 'default: %s\n' "$2"
-      ;;
-    --rm)
-      [[ $# -eq 2 ]] || usage "bercail todo: $TODO_ROUTE_USAGE"
-      if [[ "$2" == --default ]]; then
-        _todo_save 'del(.default)' || return 1
-        printf 'no default\n'
-        return 0
-      fi
-      key="$(_todo_repo_key "$2")" || key="$2"
-      _todo_save --arg r "$key" 'if .routes then del(.routes[$r]) else . end' || return 1
-      printf 'no route for %s\n' "$key"
-      ;;
-    -* | "") usage "bercail todo: $TODO_ROUTE_USAGE" ;;
-    *)
-      [[ $# -eq 2 ]] || usage "bercail todo: $TODO_ROUTE_USAGE"
-      key="$(_todo_repo_key "$1")" || { _todo_err "no folder $1: route a repo's checkout"; return 1; }
-      state="$(_todo_state)" || return 1
-      _todo_use "$state" "$2" || return 1
-      _todo_save --arg r "$key" --arg t "$2" '.routes[$r] = $t' || return 1
-      printf '%s → %s\n' "$key" "$2"
-      ;;
-  esac
-}
-
-cmd_todo_target() {
-  local op="${1:-}"
-  shift || true
-  case "$op" in
-    add) todo_target_add "$@" ;;
-    list) todo_target_list "$@" ;;
-    show) todo_target_show "$@" ;;
-    rm) todo_target_rm "$@" ;;
-    *) usage "bercail todo: $TODO_TARGET_USAGE" ;;
-  esac
-}
-
 cmd_todo() {
   local op="${1:-}"
   shift || true
@@ -374,9 +208,7 @@ cmd_todo() {
     add) todo_add "$@" ;;
     step) run_compiled todo step -- "$@" ;;
     list | show) run_compiled todo "$op" -- "$TODO_TIMEOUT" "$@" ;;
-    done | supersede) exec_compiled todo "$op" -- "$TODO_TIMEOUT" "$@" ;;
-    target) cmd_todo_target "$@" ;;
-    route) todo_route "$@" ;;
+    done | supersede | target | route) exec_compiled todo "$op" -- "$TODO_TIMEOUT" "$@" ;;
     *) usage "bercail todo: $TODO_USAGE" ;;
   esac
 }

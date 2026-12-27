@@ -1,9 +1,10 @@
 // Which target a todo is in or goes to (src/todo.ts), as bercail todo asks it.
 // fizzy is a stand-in that knows no card: its account says which target was asked.
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
-import { cli, LIBS, read, todo, writeJson } from "./todo.ts";
+import { cli, fizzyBoard, json, LIBS, read, todo, writeJson } from "./todo.ts";
 
 const fizzy = (account: unknown) => ({ backend: "fizzy", account, board: "3" });
 
@@ -102,6 +103,135 @@ it("a newline-only write target never falls back to the default board", (ctx) =>
   usage("done", "41", "--target", "\n");
   usage("supersede", "41", "--target=\n", "--reason", "changed");
   nothingAdded();
+});
+
+it("target and route take names literally, even newlines, without relying on jq", (ctx) => {
+  const { stub, fail, targets, bercailBoard, ok, nothingAdded } = todo(ctx);
+  bercailBoard();
+  stub("jq", "exit 127");
+  expect(fail("target", "add", "\n", fizzyBoard)).toContain("a target name is 1-32");
+  expect(fail("target", "rm", "\n")).toContain('no todo target "\n"');
+  expect(fail("route", "--default", "\n")).toContain('no todo target "\n"');
+  expect(json(targets).default).toBe("bercail");
+  nothingAdded();
+  stub("fizzy", `echo '{"ok":true,"data":{"name":"Home"}}'`);
+  expect(ok("target", "add", "home", fizzyBoard)).toBe(`added home: fizzy, board "Home" · ${fizzyBoard}`);
+  expect(ok("route", "--default", "home")).toBe("default: home");
+  expect(ok("target", "rm", "home")).toBe("removed home, and its routes");
+  expect(json(targets)).toEqual({ targets: { bercail: { ...fizzy("6102600"), board: "03fboard1" } }, routes: {} });
+});
+
+it("route removes the same checkout Bash saved through a symlink followed by ..", (ctx) => {
+  const { targets, ok, fail, checked } = todo(ctx);
+  const dir = checked(["bash", "-c", "pwd -P"]);
+  const repo = join(dir, "outer/repo");
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(join(dir, "second/child"), { recursive: true });
+  symlinkSync("../second/child", join(dir, "outer/link"));
+  writeJson(targets, { targets: { home: fizzy("1") }, routes: { [repo]: "home" } });
+  const path = "outer/link/../repo";
+  expect(ok("route", "--rm", path)).toBe(`no route for ${repo}`);
+  expect(json(targets).routes).toEqual({});
+  expect(ok("route", path, "home")).toBe(`${repo} → home`);
+  expect(json(targets).routes).toEqual({ [repo]: "home" });
+  expect(fail("route", "outer/missing/../repo", "home")).toContain("no folder");
+
+  const other = join(dir, "second/repo");
+  mkdirSync(other);
+  mkdirSync(join(dir, "second/middle"));
+  const both = { targets: { home: fizzy("1") }, routes: { [repo]: "home", [other]: "home" } };
+  writeJson(targets, both);
+  const fromLink = ["bash", "-c", 'cd outer/link && exec "$@"', "cwd", ...cli];
+  expect(checked([...fromLink, "route", "--rm", "../repo"])).toBe(`no route for ${repo}`);
+  expect(json(targets).routes).toEqual({ [other]: "home" });
+  writeJson(targets, both);
+  expect(ok("route", "--rm", "outer/link/../middle/../repo")).toBe(`no route for ${other}`);
+  expect(json(targets).routes).toEqual({ [repo]: "home" });
+});
+
+it("a malformed todo.json stops every writer, even removing a route", (ctx) => {
+  const { targets, fail, nothingAdded } = todo(ctx);
+  const broken = `bercail todo: ${targets} is not the JSON bercail todo writes; fix it, or move it away and add the targets again`;
+  for (const args of [
+    ["target", "add", "home", fizzyBoard],
+    ["target", "rm", "home"],
+    ["route", "--default", "home"],
+    ["route", ".", "home"],
+    ["route", "--rm", "gone"],
+    ["route", "--rm", "--default"],
+  ]) {
+    const raw = '{"targets":[],"default":"home","routes":{"gone":"home"}}';
+    writeFileSync(targets, raw);
+    expect(fail(...args)).toBe(broken);
+    expect(read(targets)).toBe(raw);
+  }
+  nothingAdded();
+});
+
+it("removing a default never rewrites invalid target or route records", (ctx) => {
+  const { targets, fail } = todo(ctx);
+  for (const raw of ['{"targets":false}', '{"targets":{"a":null}}', '{"routes":{"/app":[]}}', '{"default":{}}']) {
+    writeFileSync(targets, raw);
+    expect(fail("route", "--rm", "--default")).toContain("is not the JSON bercail todo writes");
+    expect(read(targets)).toBe(raw);
+  }
+});
+
+it("a target label with invalid UTF-8 stops writes without replacing any bytes", (ctx) => {
+  const { targets, fail, nothingAdded } = todo(ctx);
+  const raw = Buffer.from('{"default":"a","targets":{"a":{"backend":"fizzy","label":"\xff"}}}', "latin1");
+  writeFileSync(targets, raw);
+  expect(fail("route", "--rm", "--default")).toContain("is not the JSON bercail todo writes");
+  expect(fail("target", "add", "home", fizzyBoard)).toContain("is not the JSON bercail todo writes");
+  expect(readFileSync(targets)).toEqual(raw);
+  nothingAdded();
+});
+
+it("target add rechecks the file after board show and preserves unrelated fields, not the config overlay", (ctx) => {
+  const { targets, stub, legacy, ok, fail } = todo(ctx);
+  legacy();
+  const lookup = (text: string) => stub("fizzy", `echo '${text}' >"${targets}"; echo '{"ok":true,"data":{}}'`);
+  lookup('{"other":12345678901234567891,"routes":{"/work":"home"}}');
+  expect(JSON.parse(ok("target", "add", "home", fizzyBoard, "--json"))).toMatchObject({ routes: ["/work"] });
+  expect(read(targets)).toContain("12345678901234567891");
+  expect(Object.keys(json(targets))).toEqual(["other", "routes", "targets"]);
+  expect(Object.keys(json(targets).targets)).toEqual(["home"]);
+  expect(statSync(targets).mode & 0o777).toBe(0o600);
+  lookup('{"routes":[]}');
+  expect(fail("target", "add", "home", fizzyBoard)).toContain("is not the JSON bercail todo writes");
+  expect(read(targets)).toBe('{"routes":[]}\n');
+});
+
+it.skipIf(process.getuid?.() === 0)("a failed route write leaves the old todo.json whole", (ctx) => {
+  const { targets, fail, bercailBoard } = todo(ctx);
+  bercailBoard();
+  const raw = read(targets);
+  chmodSync(dirname(targets), 0o500);
+  try {
+    expect(fail("route", "--rm", "--default")).toContain(`could not update ${targets}`);
+    expect(read(targets)).toBe(raw);
+  } finally {
+    chmodSync(dirname(targets), 0o700);
+  }
+});
+
+it("SIGTERM to the public target add PID stops the board lookup without saving", async (ctx) => {
+  const { dir, targets, start, stub, bercailBoard } = todo(ctx);
+  bercailBoard();
+  const before = read(targets);
+  stub("fizzy", `echo $$ >ready; until [ -f release ]; do sleep 0.02; done; echo '{"ok":true,"data":{}}'`);
+  const child = start([...cli, "target", "add", "home", fizzyBoard]);
+  const exited = once(child, "exit");
+  const ready = join(dir, "ready");
+  await expect.poll(() => existsSync(ready) && Number(read(ready)) > 0, { timeout: 20_000 }).toBe(true);
+  child.kill("SIGTERM");
+  try {
+    expect(await exited).toEqual([null, "SIGTERM"]);
+    expect(() => process.kill(Number(read(ready)), 0)).toThrow(/ESRCH/);
+    expect(read(targets)).toBe(before);
+  } finally {
+    writeFileSync(join(dir, "release"), "");
+  }
 });
 
 it("without a jq that runs, the commands say so, not that there is no target", (ctx) => {

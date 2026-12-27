@@ -16,6 +16,7 @@ export function todo(ctx: TestContext) {
   const shell = isolateCli(ctx);
   shell.needCompiled(ctx);
   const { dir, home, env, run, stub, log } = shell;
+  stub("op", 'echo op >>"$LOG"; exit 127');
   const configDir = join(home, ".config/bercail");
   const config = join(configDir, "config.toml");
   const targets = join(configDir, "todo.json");
