@@ -1,4 +1,4 @@
-// lib/bstack.sh's automatic model picks, the parts that run no process: what
+// Bstack's automatic model picks, the parts that run no process: what
 // Pi's offline catalog lists, each family's plain releases, and the variant
 // [bstack] effort asks for. Deployment and doctor order the releases with sort -V.
 
@@ -13,14 +13,13 @@ export const BRIDGE = deps
 export const modelId = (model: string) =>
   model.split("#", 1)[0].replace(/:(?:off|minimal|low|medium|high|xhigh|max)$/, "");
 
-// _bstack_variant's levels, lowest first.
+// Thinking levels, lowest first.
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 // pi --offline -ne -e BRIDGE --list-models, from its status and its stdout less
 // NULs, as $(...) reads it, kept as the doctor asks of it. The bridge is
 // there when the run succeeded and lists a row whose first field, after
-// spaces and tabs only, is claude-bridge. The
-// rows are _bstack_pi_load_models's, read whatever the status: past the first
+// spaces and tabs only, is claude-bridge. Read rows whatever the status: past the first
 // line, each of five or more fields split on spaces and tabs, as
 // provider/model and whether it thinks.
 export const catalog = (exitCode: number, stdout: string) => ({
@@ -36,12 +35,12 @@ export const catalog = (exitCode: number, stdout: string) => ({
 });
 export type Catalog = ReturnType<typeof catalog>;
 
-// _bstack_pi_providers: the Pi providers behind a family, in login order.
+// The Pi providers behind a family, in login order.
 export type Provider = "claude-bridge" | "openai" | "openai-codex";
 export const providers = (family: string): ReadonlyArray<Provider> =>
   ["gpt", "astra", "sol"].includes(family) ? ["openai", "openai-codex"] : ["claude-bridge"];
 
-// _bstack_pi_pick_model's plain releases from one provider, in the order it
+// Plain releases from one provider, in the order bstack
 // tries them: GPT's astra, then sol, then a plain release.
 export const releases = (family: string, provider: string) => {
   switch (family) {
@@ -59,8 +58,8 @@ export const releases = (family: string, provider: string) => {
   }
 };
 
-// _bstack_newest's models for a catalog that lists no release of a family.
-const NAMED: Readonly<Record<string, string>> = {
+// Pins for a catalog that lists no release of a family.
+export const NAMED: Readonly<Record<string, string>> = {
   claude: "claude-bridge/claude-opus-5-5",
   opus: "claude-bridge/claude-opus-5-5",
   sonnet: "claude-bridge/claude-sonnet-5-5",
@@ -72,10 +71,8 @@ const NAMED: Readonly<Record<string, string>> = {
   glm: "opencode-go/glm-5.4",
 };
 
-// _bstack_pi_pick_model, over the providers in FROM. Per provider, the first
-// pattern in releases() that matches
-// anything wins (GPT's astra, else sol, else plain), then its numerically
-// highest id, as sort -V does. Never a higher-numbered release of a later pattern.
+// Per provider the first matching pattern wins, then its numerically highest
+// id. Status and Shep use numeric collation, not deployment's sort -V.
 export const newestListed = (rows: Catalog["rows"], family: string, from: ReadonlyArray<Provider>) => {
   const collator = new Intl.Collator("en", { numeric: true });
   for (const provider of from) {
@@ -90,7 +87,6 @@ export const newestListed = (rows: Catalog["rows"], family: string, from: Readon
   return undefined;
 };
 
-// _bstack_newest.
 export const newest = (rows: Catalog["rows"], family: string) =>
   newestListed(rows, family, providers(family)) ?? NAMED[family] ?? "";
 
@@ -104,15 +100,18 @@ export const shepModel = (setting: string, rows: Catalog["rows"]) => {
     : `${newest(rows, family)}${setting.slice(family.length).replace("#", ":") || ":high"}`;
 };
 
-// _bstack_variant: the highest level up to EFFORT that MODEL offers. $(...)
+// The highest level up to EFFORT that MODEL offers. Bash's $(...)
 // joins awk's line for each of its rows, so a row that does not think, before
 // one that does, hides low.
 export const variant = (rows: Catalog["rows"], model: string, effort: string) => {
   const lines = rows.filter((row) => row.id === model).map((row) => (row.thinks ? EFFORTS.join(",") : ""));
-  const offered = `,${lines.join("\n").replace(/\n+$/, "")},`;
+  return bestEffort(lines.join("\n").replace(/\n+$/, ""), effort);
+};
+
+export const bestEffort = (offered: string, effort: string) => {
   let best = "";
   for (const level of effort === "none" ? [] : EFFORTS) {
-    best = offered.includes(`,${level},`) ? level : best;
+    best = `,${offered},`.includes(`,${level},`) ? level : best;
     if (level === effort) {
       break;
     }

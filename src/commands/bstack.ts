@@ -1,9 +1,9 @@
-// bstack status, and the steps of lib/bstack.sh's deploy that touch Pi's own folder.
+// Bstack status, deployment's launcher inputs and the steps that touch Pi's own folder.
 // None calls a model.
 import { Console, Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import type { Provider } from "../bstack.ts";
-import { BRIDGE, known, newestListed, providers, variant } from "../bstack.ts";
+import type { Catalog, Provider } from "../bstack.ts";
+import { BRIDGE, known, NAMED, newestListed, providers, releases, variant } from "../bstack.ts";
 import { bridgeCached, bridgeDeclared, claudeLogin, listModels, piReady } from "../bstackLogins.ts";
 import { deployKeys, mergeModels, reserveBridge } from "../bstackPi.ts";
 import { Env, Paths, Proc, Which } from "../platform/capabilities.ts";
@@ -22,24 +22,54 @@ const warn = (line: string) => Console.error(`warning: ${line}`);
 // config.toml writes a level as model#high; Pi's --model takes model:high.
 const shown = (model: string) => model.replace("#", ":");
 
-const status = Effect.gen(function* () {
-  const paths = yield* Paths;
-  const user = yield* UserConfig;
-  if (paths.piAgent === undefined) {
-    yield* Console.error("error: bercail bstack is not on this OS yet");
-    return yield* new Failed();
+// Deployment uses sort -V, including its tie-break on zero-padded releases.
+// Keep the last row even on failure: with pipefail, GPT then tries the next flavor too.
+const versionListed = Effect.fn(function* (rows: Catalog["rows"], family: string, from: ReadonlyArray<Provider>) {
+  const proc = yield* Proc;
+  for (const provider of from) {
+    const picks: Array<string> = [];
+    for (const pattern of releases(family, provider)) {
+      const ids = rows.map((row) => row.id).filter((id) => pattern.test(id));
+      if (ids.length === 0) {
+        continue;
+      }
+      const { stdout, exitCode } = yield* proc
+        .run("sort", ["-V"], {
+          stdin: Buffer.from(`${ids.join("\n")}\n`),
+          keepOutputOnSignal: true,
+          stderrFd: 2,
+        })
+        .pipe(Effect.orElseSucceed(() => ({ stdout: "", exitCode: 1 })));
+      const last = stdout.replace(/\n$/, "").split("\n").at(-1);
+      if (last) {
+        picks.push(last);
+        if (exitCode === 0) {
+          break;
+        }
+      }
+    }
+    if (picks.length > 0) {
+      return picks.join("\n");
+    }
   }
-  const records = Option.getOrElse(user.records, () => []);
+  return undefined;
+});
+
+// Ask for logins and the offline catalog once, even with neither login: the
+// fallback pins still follow the catalog. Status keeps its own numeric ordering.
+const loadState = Effect.fn(function* (caller: "deploy" | "status") {
+  const records = Option.getOrElse((yield* UserConfig).records, () => []);
   const value = (key: string) => configValue(records, ["bstack"], key) ?? "";
   const gptOnly = value("gpt_only") === "true";
   // Node reads bytes that are not UTF-8 as U+FFFD and passes that on; the variable may name a login's folder.
   if (Object.values(yield* (yield* Env).vars).some((text) => text.includes("\uFFFD"))) {
-    yield* warn("an environment variable may not be UTF-8, so the logins below may be wrong");
+    const which = caller === "status" ? "below" : "used to pick models";
+    yield* warn(`an environment variable may not be UTF-8, so the logins ${which} may be wrong`);
   }
 
   // Without Pi no login counts, not even Claude Code's.
   const pi = Option.getOrUndefined(yield* (yield* Which).find("pi"));
-  const claude = !gptOnly && (yield* claudeLogin) === true;
+  const claude = !gptOnly && (pi !== undefined || caller === "status") && (yield* claudeLogin) === true;
   const ready = new Set<Provider>();
   if (pi !== undefined) {
     for (const provider of [...providers("claude"), ...providers("gpt")]) {
@@ -50,13 +80,58 @@ const status = Effect.gen(function* () {
   }
   const { bridge, rows } = pi === undefined ? { bridge: false, rows: [] } : yield* listModels(pi, gptOnly);
   const loggedIn = (family: string) => providers(family).filter((provider) => ready.has(provider));
-  // _bstack_pick_model: the newest release FROM lists, at the level [bstack] effort asks for.
-  const pick = (family: string, from = loggedIn(family)) => {
-    const model = newestListed(rows, family, from);
+  const pick = Effect.fn(function* (family: string, from: ReadonlyArray<Provider> = loggedIn(family)) {
+    const model = caller === "status" ? newestListed(rows, family, from) : yield* versionListed(rows, family, from);
     const level = model === undefined ? "" : variant(rows, model, value("effort") || "high");
     return level === "" ? (model ?? "") : `${model}#${level}`;
-  };
+  });
+  // GPT-only ignores pins and overrides. Both releases must come from one login.
+  const pair = Effect.gen(function* () {
+    for (const provider of loggedIn("gpt")) {
+      const astra = yield* pick("astra", [provider]);
+      const sol = yield* pick("sol", [provider]);
+      if (astra && sol) {
+        return { lead: astra, build: astra, judge: sol };
+      }
+    }
+    yield* warn(
+      "GPT-only needs a GPT Astra and a GPT Sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure",
+    );
+    return yield* new Failed();
+  });
+  const resolve = Effect.fn(function* (spec: string) {
+    const [, name, level] =
+      /^(claude|fable|gpt|opus|sonnet|astra|sol)(?:[:#](off|minimal|low|medium|high|xhigh|max))?$/.exec(spec) ?? [];
+    if (name === undefined) {
+      return spec;
+    }
+    const pinned = ["claude", "fable", "gpt"].includes(name) ? value(name) : "";
+    const model = pinned || (yield* pick(name));
+    return pinned || model === "" || level === undefined ? model : `${model.split("#", 1)[0]}#${level}`;
+  });
+  // An old grok means the default. Only the judge tries other families.
+  const roleModel = Effect.fn(function* (role: (typeof ROLES)[number]) {
+    const set = value(role);
+    const spec = set === "" || set === "grok" ? "gpt" : set;
+    for (const family of role === "judge" ? [spec, "gpt", "fable", "claude"] : [spec]) {
+      const model = yield* resolve(family);
+      if (model) {
+        return model;
+      }
+    }
+    return "";
+  });
+  return { value, gptOnly, pi, claude, bridge, rows, loggedIn, pair, resolve, roleModel };
+});
 
+const status = Effect.gen(function* () {
+  const paths = yield* Paths;
+  const user = yield* UserConfig;
+  if (paths.piAgent === undefined) {
+    yield* Console.error("error: bercail bstack is not on this OS yet");
+    return yield* new Failed();
+  }
+  const { value, gptOnly, pi, claude, bridge, rows, loggedIn, pair, resolve, roleModel } = yield* loadState("status");
   yield* log("bstack:");
   if (pi === undefined) {
     yield* log("  pi: missing (bercail bstack setup installs it)");
@@ -70,42 +145,12 @@ const status = Effect.gen(function* () {
 
   if (gptOnly) {
     yield* log("  GPT-only dispatch ignores pins and role overrides. Sessions can switch models manually.");
-    // _bstack_gpt_pair: Astra and Sol, both from one login.
-    const pair = loggedIn("gpt")
-      .map((provider) => [pick("astra", [provider]), pick("sol", [provider])] as const)
-      .find((both) => both.every(Boolean));
-    if (pair === undefined) {
-      yield* warn(
-        "GPT-only needs a GPT Astra and a GPT Sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure",
-      );
-      return yield* new Failed();
-    }
-    const [astra, sol] = pair.map(shown);
+    const models = yield* pair;
     for (const role of ROLES) {
-      yield* log(`    ${role} = ${role === "judge" ? sol : astra}`);
+      yield* log(`    ${role} = ${shown(models[role])}`);
     }
     return;
   }
-
-  // bstack_resolve_model: a family's pin, else the pick when its login is
-  // ready, at the level the spec names. Any other spec is a Pi model id.
-  const resolve = (spec: string) => {
-    const [, name, level] =
-      /^(claude|fable|gpt|opus|sonnet|astra|sol)(?:[:#](off|minimal|low|medium|high|xhigh|max))?$/.exec(spec) ?? [];
-    if (name === undefined) {
-      return spec;
-    }
-    const pinned = ["claude", "fable", "gpt"].includes(name) ? value(name) : "";
-    const model = pinned || pick(name);
-    return pinned || model === "" || level === undefined ? model : `${model.split("#", 1)[0]}#${level}`;
-  };
-  // bstack_role_model: an old grok means the default, and only the judge tries
-  // other families.
-  const roleModel = (role: (typeof ROLES)[number]) => {
-    const set = value(role);
-    const spec = set === "" || set === "grok" ? "gpt" : set;
-    return (role === "judge" ? [spec, "gpt", "fable", "claude"] : [spec]).map(resolve).find(Boolean) ?? "";
-  };
   const source = (family: string) => (value(family) === "" ? "auto" : "pinned");
 
   yield* log(
@@ -123,7 +168,7 @@ const status = Effect.gen(function* () {
   );
   yield* log("  logins:");
   for (const family of ["claude", "gpt"] as const) {
-    const model = resolve(family);
+    const model = yield* resolve(family);
     if (loggedIn(family).length > 0) {
       yield* log(`    ok  ${family}  ${PLAN[family]}  ${shown(model || "no model listed")} (${source(family)})`);
     } else if (model !== "") {
@@ -132,7 +177,7 @@ const status = Effect.gen(function* () {
       yield* log(`    --  ${family}  ${PLAN[family]}  log in: ${LOGIN[family]}`);
     }
   }
-  const fable = resolve("fable");
+  const fable = yield* resolve("fable");
   if (fable !== "") {
     yield* log(
       `    ok  fable  ${shown(fable)} (${source("fable")}): the lead trial's judge, and background Shep without a GPT model`,
@@ -140,7 +185,7 @@ const status = Effect.gen(function* () {
   }
   yield* log("  roles:");
   for (const role of ROLES) {
-    const model = roleModel(role);
+    const model = yield* roleModel(role);
     const note = model === "" || known(rows, model, false) ? "" : "  (not in pi --list-models)";
     yield* log(`    ${role} = ${shown(model || "(the default model in Pi)")}${note}`);
   }
@@ -160,6 +205,37 @@ const status = Effect.gen(function* () {
   for (const role of ROLES.filter((role) => value(role) === "grok")) {
     yield* warn(`[bstack] ${role} = "grok" is ignored: ${role} uses gpt; set it to claude or gpt`);
   }
+});
+
+const resolveModels = Effect.gen(function* () {
+  const { value, gptOnly, rows, pair, resolve, roleModel } = yield* loadState("deploy");
+  if (gptOnly) {
+    const roles = yield* pair;
+    const models = `gpt_only=true\ngpt=${roles.lead}\njudge=${roles.judge}`;
+    return yield* log(JSON.stringify({ gptOnly, ...roles, gpt: roles.lead, fable: "", models }));
+  }
+  const newest = Effect.fn(function* (family: string) {
+    return (yield* versionListed(rows, family, providers(family))) ?? NAMED[family];
+  });
+  const claude = yield* resolve("claude");
+  const fable = yield* resolve("fable");
+  const gpt = yield* resolve("gpt");
+  // A blocked review takes this exact release, not the quota chain's newest GLM.
+  const blocked = "opencode-go/glm-5.3";
+  const models = [
+    `claude=${claude}`,
+    `fable=${fable}`,
+    `gpt=${gpt}`,
+    `opencode=${value("opencode") || (yield* newest("kimi"))}`,
+    ...(rows.some(({ id }) => id === blocked) ? [`blocked_review=${blocked}`] : []),
+    `sonnet=${yield* newest("sonnet")}`,
+    `glm=${yield* newest("glm")}`,
+  ].join("\n");
+  const lead = yield* roleModel("lead");
+  const judge = yield* roleModel("judge");
+  const build = yield* roleModel("build");
+  const sol = yield* resolve("sol");
+  yield* log(JSON.stringify({ gptOnly, lead, build, judge, claude, fable, gpt, sol, models }));
 });
 
 // A banner can contain several versions. Take the first, even if Pi exited nonzero.
@@ -261,6 +337,7 @@ export const bstackCommand = Command.make("bstack").pipe(
   Command.withSubcommands([
     preparePi,
     piModels,
+    Command.make("resolve-models", {}, () => resolveModels),
     bridgeReserve,
     piKeys,
     Command.make("status", {}, () => status).pipe(

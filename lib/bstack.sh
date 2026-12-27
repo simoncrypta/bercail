@@ -44,23 +44,6 @@ _bstack_gpt_only() {
   [[ "$(toml_value "$BERCAIL_USER_CONFIG" bstack gpt_only false)" == true ]]
 }
 
-# No family fallback or pins here: different providers or efforts on Astra
-# would still have Astra judging its own work.
-_bstack_gpt_pair() {
-  local provider lead judge effort
-  for provider in openai openai-codex; do
-    grep -qxF "$provider" <<<"$BSTACK_CONNECTED" || continue
-    lead="$(BSTACK_CONNECTED="$provider"; _bstack_pi_pick_model astra <<<"$BSTACK_MODELS")"
-    judge="$(BSTACK_CONNECTED="$provider"; _bstack_pi_pick_model sol <<<"$BSTACK_MODELS")"
-    [[ -n "$lead" && -n "$judge" ]] || continue
-    effort="$(_bstack_variant "$lead")"
-    BSTACK_ASTRA="$lead${effort:+#$effort}"
-    effort="$(_bstack_variant "$judge")"
-    BSTACK_SOL="$judge${effort:+#$effort}"
-    break
-  done
-}
-
 # Keys and values from before v0.18, when Grok and a fallback list existed:
 # each one is ignored, and said so, rather than refused.
 bstack_warn_old_config() {
@@ -73,207 +56,6 @@ bstack_warn_old_config() {
     [[ "$(toml_value "$BERCAIL_USER_CONFIG" bstack "$role")" != grok ]] \
       || warn "[bstack] $role = \"grok\" is ignored: $role uses gpt; set it to claude or gpt"
   done
-}
-
-# A spec (claude, fable, gpt) resolves to its model: the one set in config.toml
-# (pinned), else bercail's pick from Pi's catalog when the login is ready
-# (auto). opus, sonnet, astra and sol are always bercail's pick. A name takes a
-# thinking level (sonnet:medium), which a pinned model ignores. Anything else is a
-# full Pi model id. Empty: the agent uses Pi's default model.
-bstack_resolve_model() {
-  local spec="$1" level="" model
-  if [[ ${BSTACK_GPT_ONLY:-0} == 1 ]]; then
-    [[ "$spec" != gpt ]] || printf '%s' "$BSTACK_ASTRA"
-    return 0
-  fi
-  if [[ "$spec" =~ ^([a-z]+)[:#](off|minimal|low|medium|high|xhigh|max)$ ]]; then
-    spec="${BASH_REMATCH[1]}" level="${BASH_REMATCH[2]}"
-  fi
-  case "$spec" in
-    claude|fable|gpt) model="$(toml_value "$BERCAIL_USER_CONFIG" bstack "$spec")" ;;
-    opus|sonnet|astra|sol) model="" ;;
-    *) printf '%s' "$1"; return 0 ;;
-  esac
-  if [[ -n "$model" ]]; then
-    printf '%s' "$model"
-    return 0
-  fi
-  bstack_family_connected "$spec" || return 0
-  model="$(_bstack_pick_model "$spec" <<<"$BSTACK_MODELS" || true)"
-  [[ -z "$model" || -z "$level" ]] || model="${model%%#*}#$level"
-  printf '%s' "$model"
-}
-
-# Only the judge tries other families. A lead or builder without a model
-# leaves the choice to Pi rather than switching to Claude.
-bstack_role_model() {
-  local role="$1" spec family model
-  if [[ ${BSTACK_GPT_ONLY:-0} == 1 ]]; then
-    if [[ "$role" == judge ]]; then printf '%s' "$BSTACK_SOL"; else printf '%s' "$BSTACK_ASTRA"; fi
-    return 0
-  fi
-  spec="$(toml_value "$BERCAIL_USER_CONFIG" bstack "$role")"
-  [[ -n "$spec" && "$spec" != grok ]] || spec=gpt
-  if [[ "$role" != judge ]]; then
-    bstack_resolve_model "$spec"
-    return
-  fi
-  for family in "$spec" gpt fable claude; do
-    model="$(bstack_resolve_model "$family")"
-    if [[ -n "$model" ]]; then
-      printf '%s' "$model"
-      return 0
-    fi
-  done
-}
-
-# --- logins and models --------------------------------------------------------
-
-# Ask Pi once what is logged in and which models it lists. Callers load this in
-# their own shell, so the many $(...) lookups after it reuse the answer.
-bstack_load_state() {
-  [[ "${1:-}" == reload ]] && BSTACK_STATE_LOADED=0
-  [[ "${BSTACK_STATE_LOADED:-0}" -eq 1 ]] && return 0
-  BSTACK_GPT_ONLY=0 BSTACK_ASTRA='' BSTACK_SOL=''
-  _bstack_gpt_only && BSTACK_GPT_ONLY=1
-  BSTACK_CONNECTED="$(_bstack_pi_connected_ids)"
-  BSTACK_MODELS=""
-  BSTACK_VARIANTS=""
-  # Even with neither login: Shep's model and the OpenCode Go steps are read from it.
-  _bstack_pi_load_models
-  if [[ $BSTACK_GPT_ONLY == 1 ]]; then _bstack_gpt_pair; fi
-  BSTACK_STATE_LOADED=1
-}
-
-bstack_family_connected() {
-  local provider
-  bstack_load_state
-  for provider in $(_bstack_pi_providers "$1"); do
-    grep -qxF "$provider" <<<"$BSTACK_CONNECTED" && return 0
-  done
-  return 1
-}
-
-BSTACK_EFFORTS=(low medium high xhigh max)
-
-# The reasoning variant for MODEL: [bstack] effort (default high), or the highest
-# level below it that the model offers. Without a variant list, none.
-_bstack_variant() {
-  local model="$1" want offered level best=""
-  want="$(toml_value "$BERCAIL_USER_CONFIG" bstack effort)"
-  want="${want:-high}"
-  [[ "$want" == none ]] && return 0
-  [[ -n "${BSTACK_VARIANTS:-}" ]] || return 0
-  offered="$(awk -v m="$model" '$1 == m { print $2 }' <<<"$BSTACK_VARIANTS")"
-  for level in "${BSTACK_EFFORTS[@]}"; do
-    [[ ",$offered," == *",$level,"* ]] && best="$level"
-    [[ "$level" == "$want" ]] && break
-  done
-  printf '%s' "$best"
-}
-
-# The recommended model of a family from Pi's catalog (stdin), with its variant.
-_bstack_pick_model() {
-  local model variant
-  model="$(_bstack_pi_pick_model "$1")"
-  [[ -n "$model" ]] || return 1
-  variant="$(_bstack_variant "$model")"
-  printf '%s%s' "$model" "${variant:+#$variant}"
-}
-
-# --- pi -----------------------------------------------------------------------
-
-# The bridge's dummy key and Claude Code's API-key auth are not plan logins.
-_bstack_pi_claude_ready() {
-  dep_present claude || return 1
-  env -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN \
-    claude auth status --json 2>/dev/null \
-    | jq -e '.loggedIn == true and (.authMethod == "claude.ai" or .authMethod == "oauth_token")' >/dev/null 2>&1
-}
-
-# The Pi providers behind a family, the one to log in to first.
-_bstack_pi_providers() {
-  case "$1" in
-    claude|opus|fable|sonnet) printf '%s\n' claude-bridge ;;
-    gpt|astra|sol) printf '%s\n' openai openai-codex ;;
-  esac
-}
-
-# Providers with a usable login, one per line. --no-refresh keeps this offline;
-# never --credentials, which prints the secret.
-_bstack_pi_connected_ids() {
-  local provider
-  dep_present pi || return 0
-  [[ ${BSTACK_GPT_ONLY:-0} == 0 ]] && _bstack_pi_claude_ready && printf '%s\n' claude-bridge
-  for provider in openai openai-codex; do
-    if pi auth check --provider "$provider" --no-refresh --json 2>/dev/null \
-      | jq -e '.status == "ready"' >/dev/null 2>&1; then
-      printf '%s\n' "$provider"
-    fi
-  done
-}
-
-# From Pi's offline catalog: provider model context max-out thinking images.
-# With -ne, as the roles run: no other extension adds or hides a model.
-# Pi clamps a thinking level the model lacks, so a model that thinks offers them all.
-_bstack_pi_load_models() {
-  local table
-  if [[ ${BSTACK_GPT_ONLY:-0} == 1 ]]; then
-    table="$(pi --offline -ne --list-models 2>/dev/null)" || return 0
-  else
-    table="$(pi --offline -ne -e "$BSTACK_PI_BRIDGE" --list-models 2>/dev/null || true)"
-  fi
-  BSTACK_MODELS="$(awk 'NR > 1 && NF >= 5 { print $1 "/" $2 }' <<<"$table")"
-  BSTACK_VARIANTS="$(awk 'NR > 1 && NF >= 5 { print $1 "/" $2, ($5 == "yes" ? "low,medium,high,xhigh,max" : "") }' <<<"$table")"
-}
-
-# The newest plain release of a spec in the catalog on stdin, or nothing. GPT
-# takes astra, then sol, then a plain release. The patterns are anchored: never a
-# -free, -fast, -flash or -healthcare variant.
-_bstack_pi_pick_model() {
-  local list provider model=""
-  list="$(cat)"
-  case "$1" in
-    claude|opus) model="$(grep -E '^claude-bridge/claude-opus-[0-9]+(-[0-9]{1,2})?$' <<<"$list" | sort -V | tail -1)" ;;
-    fable|sonnet) model="$(grep -E "^claude-bridge/claude-$1-[0-9]+(-[0-9]{1,2})?\$" <<<"$list" | sort -V | tail -1)" ;;
-    kimi) model="$(grep -E '^opencode-go/kimi-k[0-9][0-9.]*-pro$' <<<"$list" | sort -V | tail -1)" ;;
-    glm) model="$(grep -E '^opencode-go/glm-[0-9][0-9.]*$' <<<"$list" | sort -V | tail -1)" ;;
-    gpt)
-      for provider in openai openai-codex; do
-        grep -qxF "$provider" <<<"$BSTACK_CONNECTED" || continue
-        model="$(grep -E "^$provider/gpt-[0-9][0-9.]*-astra\$" <<<"$list" | sort -V | tail -1 | grep . \
-          || grep -E "^$provider/gpt-[0-9][0-9.]*-sol\$" <<<"$list" | sort -V | tail -1 | grep . \
-          || grep -E "^$provider/gpt-[0-9][0-9.]*\$" <<<"$list" | sort -V | tail -1)"
-        [[ -z "$model" ]] || break
-      done
-      ;;
-    astra|sol)
-      for provider in openai openai-codex; do
-        grep -qxF "$provider" <<<"$BSTACK_CONNECTED" || continue
-        model="$(grep -E "^$provider/gpt-[0-9][0-9.]*-$1\$" <<<"$list" | sort -V | tail -1)"
-        [[ -z "$model" ]] || break
-      done
-      ;;
-  esac
-  printf '%s' "$model"
-}
-
-# A family's newest release, or the one named here when the loaded catalog has none.
-_bstack_newest() {
-  local model
-  model="$(_bstack_pi_pick_model "$1" <<<"$BSTACK_MODELS")"
-  if [[ -z "$model" ]]; then
-    case "$1" in
-      claude|opus) model="claude-bridge/claude-opus-5-5" ;;
-      sonnet) model="claude-bridge/claude-sonnet-5-5" ;;
-      fable) model="claude-bridge/claude-fable-5-2" ;;
-      gpt|astra) model="openai/gpt-6.3-astra" ;;
-      sol) model="openai/gpt-6.2-sol" ;;
-      kimi) model="opencode-go/kimi-k3.1-pro" ;;
-      glm) model="opencode-go/glm-5.4" ;;
-    esac
-  fi
-  printf '%s' "$model"
 }
 
 # config.toml writes a variant as model#high; Pi's --model takes model:high.
@@ -376,7 +158,7 @@ bstack_guard_worker() {
 }
 
 _bstack_deploy_pi() {
-  local work="$1" rel name fable gpt model
+  local work="$1" rel name lead build judge fable gpt model
   # The guard puts op-shim/op first on PATH in a repo with a desk secret (lib/desk-secret.sh).
   local -a copied=(extensions/fallback.ts extensions/model-pin.ts extensions/provider-error.ts extensions/exa.ts extensions/web-search.ts extensions/guard.ts guard-ask.ts web-holder.ts
     extensions/siblings.ts extensions/actor.ts extensions/review.ts "$BSTACK_PI_EMPHASIS" extensions/pi-emphasis/LICENSE op-shim/op
@@ -390,7 +172,7 @@ _bstack_deploy_pi() {
   done
   # Before the extensions: fallback.ts reads the judge's steps from it, so a deploy
   # that stops halfway still leaves the judge its stand-ins.
-  _bstack_resolved_text >"$work/models" || return 1
+  jq -er .models "$work/resolved.json" >"$work/models" || return 1
   [[ $BSTACK_GPT_ONLY == 1 ]] || copy_file "$work/models" "$BSTACK_PI_DIR/models" || return 1
   for rel in "${copied[@]}"; do
     copy_file "$work/src/pi/$rel" "$BSTACK_PI_DIR/$rel" || return 1
@@ -398,9 +180,12 @@ _bstack_deploy_pi() {
   run chmod 755 "$BSTACK_PI_DIR/op-shim/op" || return 1
   # The desk's lead, as a JSON argv: bercail-desk-agent runs it with the
   # Anthropic env unset.
-  _bstack_pi_argv "$(bstack_role_model lead)"
+  lead="$(jq -er .lead "$work/resolved.json")" || return 1
+  build="$(jq -er .build "$work/resolved.json")" || return 1
+  judge="$(jq -er .judge "$work/resolved.json")" || return 1
+  _bstack_pi_argv "$lead"
   jq -n '$ARGS.positional' --args -- "${BSTACK_PI_ARGV[@]}" >"$work/lead.json" || return 1
-  _bstack_pi_review_argv "$(bstack_role_model judge)"
+  _bstack_pi_review_argv "$judge"
   jq -n '$ARGS.positional' --args -- "${BSTACK_PI_ARGV[@]}" >"$work/review.json" || return 1
   _bstack_pi_reader_argv "$work/models"
   jq -n '$ARGS.positional' --args -- "${BSTACK_PI_ARGV[@]}" >"$work/web-reader.json" || return 1
@@ -410,16 +195,16 @@ _bstack_deploy_pi() {
   # The roles a lead starts with bercail sibling: code from a brief, a read-only
   # second opinion from another provider, and a PR driven to green.
   : >"$work/roles.jsonl" || return 1
-  _bstack_pi_role "$work" bstack-builder builder "$(bstack_role_model build)" || return 1
-  _bstack_pi_role "$work" bstack-judge judge "$(bstack_role_model judge)" || return 1
-  _bstack_pi_role "$work" bstack-autopilot autopilot "$(bstack_role_model lead)" || return 1
+  _bstack_pi_role "$work" bstack-builder builder "$build" || return 1
+  _bstack_pi_role "$work" bstack-judge judge "$judge" || return 1
+  _bstack_pi_role "$work" bstack-autopilot autopilot "$lead" || return 1
   # The builder trial's builder, on Fable; with no Fable model it would run Pi's default.
-  fable="$(bstack_resolve_model fable)"
+  fable="$(jq -er .fable "$work/resolved.json")" || return 1
   [[ -z "$fable" ]] || _bstack_pi_role "$work" bstack-builder-fable builder "$fable" || return 1
   # The lead trial's pair: a low-stakes build on gpt-6.3-astra, and a judge on Fable
   # for it and for a lead on GPT, so no model judges its own work. Both or neither,
   # and only on that model.
-  gpt="$(bstack_resolve_model gpt)"
+  gpt="$(jq -er .gpt "$work/resolved.json")" || return 1
   if [[ "${gpt%%[#:]*}" == */gpt-6.3-astra && "${fable%%[#:]*}" == */claude-fable-* ]]; then
     _bstack_pi_role "$work" bstack-builder-gpt builder "$gpt" || return 1
     _bstack_pi_role "$work" bstack-judge-fable judge "$fable" || return 1
@@ -427,9 +212,9 @@ _bstack_deploy_pi() {
   # The judges bercail sibling starts instead of one on the lead's own model:
   # Sol, then Claude. GPT-only has neither: its judge is Sol already.
   if [[ $BSTACK_GPT_ONLY != 1 ]]; then
-    model="$(_bstack_pick_model sol <<<"$BSTACK_MODELS" || true)"
+    model="$(jq -er .sol "$work/resolved.json")" || return 1
     [[ -z "$model" ]] || _bstack_pi_role "$work" bstack-judge-sol judge "$model" || return 1
-    model="$(bstack_resolve_model claude)"
+    model="$(jq -er .claude "$work/resolved.json")" || return 1
     [[ -z "$model" ]] || _bstack_pi_role "$work" bstack-judge-claude judge "$model" || return 1
   fi
   jq -s add "$work/roles.jsonl" >"$work/roles.json" || return 1
@@ -442,7 +227,7 @@ _bstack_deploy_pi() {
   # Publish the GPT-only pair last. A failed rollback can leave argv behind,
   # but launchers cannot use it without this marker.
   [[ $BSTACK_GPT_ONLY != 1 ]] || copy_file "$work/models" "$BSTACK_PI_DIR/models" || return 1
-  info "bstack (pi): lead=$(bstack_role_model lead || true) build=$(bstack_role_model build || true) judge=$(bstack_role_model judge || true) (empty: Pi's default model)"
+  info "bstack (pi): lead=$lead build=$build judge=$judge (empty: Pi's default model)"
 }
 
 _bstack_pi_template_paths() {
@@ -548,25 +333,6 @@ _bstack_remove_ours() {
   run rm -f "$dest"
 }
 
-# The role models and their fallback pins, as deploy would render them now.
-_bstack_resolved_text() {
-  local spec opencode blocked_review=opencode-go/glm-5.3
-  if [[ $BSTACK_GPT_ONLY == 1 ]]; then
-    printf 'gpt_only=true\ngpt=%s\njudge=%s\n' "$BSTACK_ASTRA" "$BSTACK_SOL"
-    return
-  fi
-  for spec in claude fable gpt; do
-    printf '%s=%s\n' "$spec" "$(bstack_resolve_model "$spec")"
-  done
-  opencode="$(toml_value "$BERCAIL_USER_CONFIG" bstack opencode)"
-  printf 'opencode=%s\n' "${opencode:-$(_bstack_newest kimi)}"
-  # A blocked review uses this exact release, not the quota chain's newest GLM.
-  grep -qxF "$blocked_review" <<<"$BSTACK_MODELS" && printf 'blocked_review=%s\n' "$blocked_review"
-  printf 'sonnet=%s\nglm=%s\n' "$(_bstack_newest sonnet)" "$(_bstack_newest glm)"
-}
-
-BSTACK_PAIR_MISSING='GPT-only needs a GPT Astra and a GPT Sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure'
-
 # Neither yesterday's Claude roles nor a partially published profile may run.
 _bstack_disable_pi() {
   local work="$1"
@@ -599,9 +365,8 @@ deploy_bstack() {
   # Before the catalog is read, so the families see these models. TMPDIR: without
   # one, Node looks for a scratch folder in places mktemp does not.
   TMPDIR="$work" run_compiled bstack pi-models "$work/src/pi-models.json" "${flags[@]}" || true
-  bstack_load_state reload
-  if [[ $BSTACK_GPT_ONLY == 1 && -z "$BSTACK_SOL" ]]; then
-    warn "$BSTACK_PAIR_MISSING"
+  if ! run_compiled bstack resolve-models >"$work/resolved.json" ||
+      ! BSTACK_GPT_ONLY="$(jq -er 'if .gptOnly then 1 else 0 end' "$work/resolved.json")"; then
     rm -rf "$work"
     return 1
   fi

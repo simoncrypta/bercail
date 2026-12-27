@@ -105,6 +105,7 @@ EOF
     jq -r '.providers | to_entries[] | .key as $p | .value.models[]? | "\($p) \(.id) 272K 128K yes yes"' \
       "$HOME/.pi/agent/models.json" 2>/dev/null || true
     for id in ${FAKE_NEW_MODELS:-}; do printf '%s 1M 128K yes yes\n' "${id/\// }"; done
+    [[ -z "${FAKE_PI_LAST_ROW:-}" ]] || printf '%s\n' "$FAKE_PI_LAST_ROW"
     ;;
   *)
     [[ -n "${FAKE_PI_LAUNCH_LOG:-}" ]] || exit 2
@@ -141,7 +142,6 @@ assert_eq() {
 reset_home() {
   rm -rf "$HOME"
   mkdir -p "$HOME"
-  BSTACK_STATE_LOADED=0
 }
 
 write_config() {
@@ -269,7 +269,41 @@ EOF
   fi
 }
 
+# An empty model is a valid answer. Don't mistake a failed command for one.
+resolved() {
+  run_compiled bstack resolve-models | jq -er ".$1" || printf 'resolution failed'
+}
+
+@test "deployment orders releases with sort -V and keeps the blocked review pin separate from the newest GLM" {
+  reset_home
+  write_pi_config
+  export FAKE_PI_READY='openai openai-codex'
+  export FAKE_NEW_MODELS='openai/gpt-7-astra openai/gpt-07-astra openai-codex/gpt-9-astra opencode-go/glm-5.10 opencode-go/glm-5.3'
+  _bstack_install_pi >/dev/null
+  local result
+  result="$(run_compiled bstack resolve-models)" || fail "could not resolve launcher inputs: $result"
+  assert_eq 'openai/gpt-7-astra#high' "$(jq -r .lead <<<"$result")"
+  assert_eq 'openai/gpt-6.1-sol#high' "$(jq -r .sol <<<"$result")"
+  assert_eq $'claude=\nfable=\ngpt=openai/gpt-7-astra#high\nopencode=opencode-go/kimi-k3.1-pro\nblocked_review=opencode-go/glm-5.3\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.10' "$(jq -r .models <<<"$result")"
+}
+
+@test "deployment warns when Node cannot pass the Claude login folder intact" {
+  reset_home
+  write_pi_config
+  _bstack_install_pi >/dev/null
+  cat >"$FAKE_BIN/claude" <<'SH'
+#!/usr/bin/env bash
+[[ $CLAUDE_CONFIG_DIR == "$HOME/"$'claude-\xff' ]] || exit 1
+printf '%s\n' '{"loggedIn":true,"authMethod":"claude.ai"}'
+SH
+  local result err="$BATS_TEST_TMPDIR/resolve.err"
+  result="$(CLAUDE_CONFIG_DIR="$HOME/"$'claude-\xff' run_compiled bstack resolve-models 2>"$err")"
+  jq -e '.lead == "" and .judge == ""' <<<"$result" >/dev/null || fail "unexpected login: $result"
+  grep -q 'logins.*may be wrong' "$err" || fail "no warning for an ambiguous login: $(cat "$err")"
+}
+
 @test "roles resolve through families or full ids: only the judge falls back from GPT to Fable then Claude" {
+  need_compiled
   reset_home
   write_config <<'EOF'
 [bstack]
@@ -277,22 +311,22 @@ claude = "claude-bridge/claude-opus-5-5#high"
 gpt = "openai/gpt-6.1-sol"
 lead = "openai/gpt-6.2-astra#fast"
 EOF
-  assert_eq "openai/gpt-6.1-sol" "$(bstack_role_model build)" "build takes the gpt pin"
-  assert_eq "openai/gpt-6.1-sol" "$(bstack_role_model judge)" "judge defaults to gpt"
-  assert_eq "openai/gpt-6.2-astra#fast" "$(bstack_role_model lead)" "a full id is used as is"
+  assert_eq "openai/gpt-6.1-sol" "$(resolved build)" "build takes the gpt pin"
+  assert_eq "openai/gpt-6.1-sol" "$(resolved judge)" "judge defaults to gpt"
+  assert_eq "openai/gpt-6.2-astra#fast" "$(resolved lead)" "a full id is used as is"
   set_bstack gpt '""'
   set_bstack lead '"gpt"'
-  assert_eq "" "$(bstack_role_model lead)" "lead does not fall back to the Claude pin"
-  assert_eq "" "$(bstack_role_model build)" "build does not fall back to the Claude pin"
-  assert_eq "claude-bridge/claude-opus-5-5#high" "$(bstack_role_model judge)" "no gpt or fable model: the judge takes claude"
+  assert_eq "" "$(resolved lead)" "lead does not fall back to the Claude pin"
+  assert_eq "" "$(resolved build)" "build does not fall back to the Claude pin"
+  assert_eq "claude-bridge/claude-opus-5-5#high" "$(resolved judge)" "no gpt or fable model: the judge takes claude"
   set_bstack fable '"claude-bridge/claude-fable-5-2#high"'
-  assert_eq "claude-bridge/claude-fable-5-2#high" "$(bstack_role_model judge)" "no gpt model: the judge takes fable before claude"
+  assert_eq "claude-bridge/claude-fable-5-2#high" "$(resolved judge)" "no gpt model: the judge takes fable before claude"
   set_bstack build '"fable"'
-  assert_eq "claude-bridge/claude-fable-5-2#high" "$(bstack_role_model build)" "a role set to fable runs on it"
+  assert_eq "claude-bridge/claude-fable-5-2#high" "$(resolved build)" "a role set to fable runs on it"
   set_bstack build '"claude"'
   set_bstack claude '""'
   set_bstack gpt '"openai/gpt-6.1-sol"'
-  assert_eq "" "$(bstack_role_model build)" "no claude model: build has no other family, so Pi's default model"
+  assert_eq "" "$(resolved build)" "no claude model: build has no other family, so Pi's default model"
 }
 
 @test "an old grok or fallback in config is ignored with a warning, not refused" {
@@ -308,8 +342,8 @@ EOF
   grep -q 'fallback is ignored: a limited role now pauses' "$err" || fail "fallback warning: $(cat "$err")"
   grep -q 'build = "grok" is ignored: build uses gpt' "$err" || fail "build warning: $(cat "$err")"
   grep -q 'judge = "grok" is ignored: judge uses gpt' "$err" || fail "judge warning: $(cat "$err")"
-  assert_eq "openai/gpt-6.3-astra#high" "$(FAKE_PI_READY="claude-bridge openai xai" bstack_role_model build)" "build = grok takes build's default"
-  assert_eq "openai/gpt-6.3-astra#high" "$(FAKE_PI_READY="claude-bridge openai xai" bstack_role_model judge)" "judge = grok takes judge's default"
+  assert_eq "openai/gpt-6.3-astra#high" "$(FAKE_PI_READY="claude-bridge openai xai" resolved build)" "build = grok takes build's default"
+  assert_eq "openai/gpt-6.3-astra#high" "$(FAKE_PI_READY="claude-bridge openai xai" resolved judge)" "judge = grok takes judge's default"
   [[ ! -e "$(PI_DIR)/fallback" ]] || fail "no fallback list is deployed"
   local out
   out="$(FAKE_PI_READY="claude-bridge openai xai" bstack_status 2>&1)"
@@ -348,20 +382,18 @@ EOF
 
 @test "auto adds the [bstack] effort variant each model offers" {
   reset_home
-  mkdir -p "$(dirname "$BERCAIL_USER_CONFIG")"
-  local m='openai/gpt-6.1-sol
-claude-bridge/claude-opus-5-5'
-  local BSTACK_CONNECTED='claude-bridge
-openai'
-  local BSTACK_VARIANTS='openai/gpt-6.1-sol low,medium,high,xhigh
-claude-bridge/claude-opus-5-5 low,medium,high,xhigh,max'
-  printf '[bstack]\n' >"$BERCAIL_USER_CONFIG"
-  assert_eq "openai/gpt-6.1-sol#high" "$(_bstack_pick_model gpt <<<"$m")" "high by default"
-  printf '[bstack]\neffort = "max"\n' >"$BERCAIL_USER_CONFIG"
-  assert_eq "openai/gpt-6.1-sol#xhigh" "$(_bstack_pick_model gpt <<<"$m")" "no max offered: the next level down"
-  assert_eq "claude-bridge/claude-opus-5-5#max" "$(_bstack_pick_model claude <<<"$m")" "claude at max"
-  printf '[bstack]\neffort = "none"\n' >"$BERCAIL_USER_CONFIG"
-  assert_eq "openai/gpt-6.1-sol" "$(_bstack_pick_model gpt <<<"$m")" "none: the provider default"
+  write_pi_config
+  export FAKE_PI_READY='claude-bridge openai'
+  _bstack_install_pi >/dev/null
+  assert_eq 'openai/gpt-6.1-sol#high' "$(resolved sol)" 'high by default'
+  set_bstack effort '"max"'
+  # Pi only reports yes/no. Exercise a partial offer at the level selector.
+  assert_eq xhigh "$(node --input-type=module -e '
+    const { bestEffort } = await import(process.argv[1]);
+    console.log(bestEffort("low,medium,high,xhigh", "max"));' "$ROOT/src/bstack.ts")" 'no max offered: the next level down'
+  assert_eq 'claude-bridge/claude-opus-5-5#max' "$(resolved claude)" 'claude at max'
+  set_bstack effort '"none"'
+  assert_eq 'openai/gpt-6.1-sol' "$(resolved sol)" 'none: the provider default'
 }
 
 # Inspect the model passed to Pi, not the desk model written by deploy_bstack.
@@ -402,9 +434,10 @@ shep_launch_model() {
   assert_eq $'opencode=opencode-go/kimi-k3.10-pro\nsonnet=claude-bridge/claude-sonnet-5-6\nglm=opencode-go/glm-5.10' \
     "$(grep -E '^(opencode|sonnet|glm)=' "$(PI_DIR)/models")" "the chain steps"
   assert_eq 'blocked_review=opencode-go/glm-5.3' "$(grep '^blocked_review=' "$(PI_DIR)/models")" "blocked review pin"
-  BSTACK_MODELS=$'opencode-go/glm-5.4\nopencode-go/glm-5.3-free\nopencode/glm-5.3'
+  export FAKE_NEW_MODELS='opencode-go/glm-5.4 opencode-go/glm-5.3-free opencode/glm-5.3'
   local profile
-  profile="$(_bstack_resolved_text)"
+  profile="$(resolved models)"
+  [[ "$profile" == *glm=opencode-go/glm-5.4 ]] || fail "missing chain: $profile"
   [[ "$profile" != *blocked_review=* ]] || fail "missing pin got a substitute: $profile"
 }
 
@@ -414,7 +447,7 @@ shep_launch_model() {
   export FAKE_PI_READY="claude-bridge openai" FAKE_NEW_MODELS="claude-bridge/claude-sonnet-5-6"
   set_bstack judge '"sonnet:medium"'
   deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
-  assert_eq 'claude-bridge/claude-sonnet-5-6#medium' "$(bstack_role_model judge)"
+  assert_eq 'claude-bridge/claude-sonnet-5-6#medium' "$(resolved judge)"
 }
 
 @test "a deploy that stops after the extensions leaves the judge its fallback steps" {
@@ -461,39 +494,29 @@ shep_launch_model() {
   write_pi_config
   export FAKE_PI_READY="claude-bridge openai xai"
   _bstack_install_pi >/dev/null
-  bstack_load_state reload
-  assert_eq "claude-bridge/claude-opus-5-5#high" "$(bstack_resolve_model claude)" "newest plain opus"
-  assert_eq "openai/gpt-6.1-astra#high" "$(bstack_resolve_model gpt)" "newest astra, before sol"
-  assert_eq "claude-bridge/claude-fable-5-2#high" "$(bstack_resolve_model fable)" "newest fable"
-  assert_eq "openai/gpt-6.1-astra:high" "$(_bstack_pi_model_id "$(bstack_role_model lead)")" "lead defaults to gpt and #high maps to :high"
-  assert_eq "openai/gpt-6.1-astra#high" "$(bstack_role_model build)" "build defaults to gpt"
-  assert_eq "openai/gpt-6.1-astra#high" "$(bstack_role_model judge)" "judge defaults to gpt"
+  assert_eq "claude-bridge/claude-opus-5-5#high" "$(resolved claude)" "newest plain opus"
+  assert_eq "openai/gpt-6.1-astra#high" "$(resolved gpt)" "newest astra, before sol"
+  assert_eq "claude-bridge/claude-fable-5-2#high" "$(resolved fable)" "newest fable"
+  assert_eq "openai/gpt-6.1-astra:high" "$(_bstack_pi_model_id "$(resolved lead)")" "lead defaults to gpt and #high maps to :high"
+  assert_eq "openai/gpt-6.1-astra#high" "$(resolved build)" "build defaults to gpt"
+  assert_eq "openai/gpt-6.1-astra#high" "$(resolved judge)" "judge defaults to gpt"
 
-  FAKE_PI_READY="claude-bridge openai-codex" bstack_load_state reload
-  assert_eq "openai-codex/gpt-6.1#high" "$(FAKE_PI_READY="claude-bridge openai-codex" bstack_resolve_model gpt)" "openai-codex stands in for openai"
-  FAKE_PI_READY="claude-bridge" bstack_load_state reload
-  assert_eq "claude-bridge/claude-fable-5-2#high" "$(FAKE_PI_READY="claude-bridge" bstack_role_model judge)" "no ChatGPT login: the judge resolves to Fable"
-  FAKE_PI_READY="openai" bstack_load_state reload
-  assert_eq "openai/gpt-6.1-astra#high" "$(FAKE_PI_READY="openai" bstack_role_model build)" "build needs no Claude login"
-  assert_eq "" "$(FAKE_PI_READY="openai" bstack_resolve_model fable)" "no Claude login: no Fable"
+  assert_eq "openai-codex/gpt-6.1#high" "$(FAKE_PI_READY="claude-bridge openai-codex" resolved gpt)" "openai-codex stands in for openai"
+  assert_eq "claude-bridge/claude-fable-5-2#high" "$(FAKE_PI_READY="claude-bridge" resolved judge)" "no ChatGPT login: the judge resolves to Fable"
+  assert_eq "openai/gpt-6.1-astra#high" "$(FAKE_PI_READY="openai" resolved build)" "build needs no Claude login"
+  assert_eq "" "$(FAKE_PI_READY="openai" resolved fable)" "no Claude login: no Fable"
 
-  FAKE_PI_READY="" bstack_load_state reload
-  assert_eq "" "$(FAKE_PI_READY="" bstack_role_model lead)" "no login at all: Pi's default"
+  assert_eq "" "$(FAKE_PI_READY="" resolved lead)" "no login at all: Pi's default"
 
   set_bstack gpt '"openai/gpt-6.1-sol:xhigh"'
-  FAKE_PI_READY="claude-bridge openai" bstack_load_state reload
-  assert_eq "openai/gpt-6.1-sol:xhigh" "$(_bstack_pi_model_id "$(FAKE_PI_READY="claude-bridge openai" bstack_resolve_model gpt)")" "a pin written :level reaches Pi as written"
+  assert_eq "openai/gpt-6.1-sol:xhigh" "$(_bstack_pi_model_id "$(FAKE_PI_READY="claude-bridge openai" resolved gpt)")" "a pin written :level reaches Pi as written"
   set_bstack gpt '""'
 
   set_bstack effort '"none"'
-  FAKE_PI_READY="claude-bridge" bstack_load_state reload
-  assert_eq "claude-bridge/claude-opus-5-5" "$(FAKE_PI_READY="claude-bridge" bstack_resolve_model claude)" "effort none: no suffix"
+  assert_eq "claude-bridge/claude-opus-5-5" "$(FAKE_PI_READY="claude-bridge" resolved claude)" "effort none: no suffix"
   set_bstack effort '"max"'
-  assert_eq "claude-bridge/claude-opus-5-5#max" "$(FAKE_PI_READY="claude-bridge" bstack_resolve_model claude)" "effort max"
-  local BSTACK_MODELS BSTACK_VARIANTS
-  BSTACK_MODELS="openai/gpt-plain"
-  BSTACK_VARIANTS="openai/gpt-plain "
-  assert_eq "" "$(_bstack_variant openai/gpt-plain)" "a model that does not think gets no level"
+  assert_eq "claude-bridge/claude-opus-5-5#max" "$(FAKE_PI_READY="claude-bridge" resolved claude)" "effort max"
+  assert_eq 'openai/gpt-8-astra' "$(FAKE_PI_LAST_ROW='openai gpt-8-astra 1M 128K no yes' resolved gpt)" 'a model that does not think gets no level'
   unset FAKE_PI_READY
 }
 
@@ -1324,9 +1347,9 @@ gpt_only = true'
     mapfile -t argv < <(jq -r --arg n "$name" '.[$n][]' "$p/roles.json")
     launched "$name" "${argv[@]}"
   done
-  bstack_pi_command '' "$(bstack_role_model lead)"
+  bstack_pi_command '' "$(resolved lead)"
   launched lead "${BSTACK_PI_COMMAND[@]}"
-  _bstack_pi_claude_ready || fail "Claude auth probe also sanitizes env"
+  assert_eq 'claude-bridge/claude-opus-5-5#high' "$(resolved claude)" 'Claude auth probe also sanitizes env'
   unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN FAKE_PI_LAUNCH_LOG FAKE_PI_READY
 }
 
@@ -1631,16 +1654,14 @@ SH
   grep -q 'bridge: missing' <<<"$out" || fail "status broken bridge: $out"
   local method
   for method in api_key api_key_helper third_party; do
-    if FAKE_CLAUDE_AUTH_METHOD="$method" _bstack_pi_claude_ready; then
-      fail "$method is not a Claude plan"
-    fi
+    assert_eq '' "$(FAKE_CLAUDE_AUTH_METHOD="$method" resolved claude)" "$method is not a Claude plan"
     out="$(FAKE_CLAUDE_AUTH_METHOD="$method" bstack_status)"
     grep -q 'Claude auth: no subscription login' <<<"$out" || fail "status rejects $method: $out"
   done
-  FAKE_CLAUDE_AUTH_METHOD=oauth_token _bstack_pi_claude_ready || fail "oauth_token is a Claude plan"
+  assert_eq 'claude-bridge/claude-opus-5-5#high' "$(FAKE_CLAUDE_AUTH_METHOD=oauth_token resolved claude)" 'oauth_token is a Claude plan'
   grep -q 'Claude auth: ready' <<<"$(FAKE_CLAUDE_AUTH_METHOD=oauth_token bstack_status)" || fail "status accepts oauth_token"
   unset FAKE_CLAUDE_AUTH_METHOD
-  [[ "$(FAKE_PI_READY=anthropic _bstack_pi_connected_ids)" != *claude-bridge* ]] || fail "Pi anthropic login must not imply Claude Code login"
+  assert_eq '' "$(FAKE_PI_READY=anthropic resolved claude)" 'Pi anthropic login must not imply Claude Code login'
   if FAKE_PI_VERSION=1.5.0 deploy_bstack >/dev/null 2>&1; then fail "deploy old Pi"; fi
   unset FAKE_PI_READY
 }
