@@ -96,21 +96,40 @@ it("a todo.json bercail did not write stops every reader with one line, and reac
     expect(fail(...args)).toBe(broken);
 });
 
+it("a newline-only write target never falls back to the default board", (ctx) => {
+  const { bercailBoard, usage, nothingAdded } = todo(ctx);
+  bercailBoard();
+  usage("done", "41", "--target", "\n");
+  usage("supersede", "41", "--target=\n", "--reason", "changed");
+  nothingAdded();
+});
+
 it("without a jq that runs, the commands say so, not that there is no target", (ctx) => {
-  const { dir, targets, checked } = setup(ctx);
+  const { dir, targets, checked, entries } = setup(ctx);
   writeJson(targets, { default: "home", targets: { home: fizzy("1") } });
   const tools = join(dir, "tools");
   mkdirSync(tools);
-  for (const tool of ["/bin/sh", "/usr/bin/dirname", "/usr/bin/sed", join(dir, "bin/node")])
+  for (const tool of ["/bin/sh", "/usr/bin/dirname", "/usr/bin/sed", "/usr/bin/tr", join(dir, "bin/node")])
     symlinkSync(tool, join(tools, basename(tool)));
   const said = (call: string, status: number) =>
     checked(["bash", "-c", `${LIBS}; PATH="$1"; ${call}`, "no-jq", tools], status);
-  expect(said("todo_done 41 --target home", 1)).toBe("bercail todo: jq: command not found");
-  // list and show need none, only the CLI.
-  for (const call of ["list", "show 41"])
+  expect(said("cmd_todo add title --target home", 1)).toBe("bercail todo: jq: command not found");
+  // The compiled commands need only the CLI.
+  for (const call of ["list", "show 41", "done 41 --target home", "supersede 41 --reason changed"])
     expect(said(`cmd_todo ${call}`, 1)).toMatch(/^bercail todo: fizzy card (list|show) failed: cannot run fizzy$/);
   writeFileSync(join(tools, "jq"), "#!/bin/sh\necho 'jq: boom' >&2\nexit 127\n", { mode: 0o755 });
-  expect(said("todo_done 41 --target home", 1)).toBe("jq: boom");
+  expect(said("cmd_todo add title --target home", 1)).toBe("jq: boom");
+  writeFileSync(
+    join(tools, "fizzy"),
+    `#!/bin/sh
+    case "$2" in
+      show) echo '{"ok":true,"data":{"number":41,"title":"Plug in","board":{"id":"3"}}}' ;;
+      close) echo '{"ok":true,"data":{}}' ;;
+    esac`,
+    { mode: 0o755 },
+  );
+  expect(said("cmd_todo done 41 --target $'home\\n'", 0)).toBe("done in home: Plug in");
+  expect(entries()).toMatchObject([{ target: "home", id: "41", done: true }]);
 });
 
 it("the board reads the targets, or says why it cannot, when Node warns on stderr", (ctx) => {

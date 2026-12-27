@@ -81,16 +81,3 @@ todo_fizzy_add() {
   data="$(_todo_fizzy "${args[@]}" </dev/null)" || return 1
   jq -c "$TODO_FIZZY_ITEM"'item' <<<"$data"
 }
-
-todo_fizzy_complete() {
-  _todo_fizzy_conf || return 1
-  _todo_fizzy card close "$1" </dev/null >/dev/null
-}
-
-# ID NOTE: NOTE as a comment on the card, then the card closed, off the board.
-# Fizzy has no trash to restore from; the comment says it was not done.
-todo_fizzy_supersede() {
-  _todo_fizzy_conf || return 1
-  _todo_fizzy comment create --card "$1" "--body=$2" </dev/null >/dev/null || return 1
-  _todo_fizzy card close "$1" </dev/null >/dev/null
-}

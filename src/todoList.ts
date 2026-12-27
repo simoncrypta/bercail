@@ -1,31 +1,19 @@
-// bercail todo list and show, the todos on Shep's board, and what lib/todo.sh reads
-// for done and supersede: the todos of a list, with what the ledger knows of them.
+// The todos of a list, with what the ledger knows of them.
 import { Clock, Console, Effect } from "effect";
 import type { Schema } from "effect";
 import { jqText } from "./desk/resume.ts";
-import { isJsonObject, jqCompare, pretty } from "./json.ts";
-import type { State } from "./todo.ts";
-import { given, ledgerOf, NO_TARGET, resolveTodo, targetNames, TodoError, todoState } from "./todo.ts";
-import { backendOf, head, openTodos, todoItem } from "./todoBackends.ts";
-
-const fieldsOf = (state: State, name: string) =>
-  Effect.gen(function* () {
-    const fields = Object.hasOwn(state.targets, name) ? state.targets[name] : undefined;
-    if (!isJsonObject(fields)) {
-      return yield* new TodoError({
-        message: `no todo target "${name}"; the targets are: ${targetNames(state).join(", ") || "none"} (bercail todo target list)`,
-      });
-    }
-    return fields;
-  });
+import { jqCompare, pretty } from "./json.ts";
+import { given, ledgerOf, NO_TARGET, recordClose, resolveTodo, targetNames, TodoError, todoState } from "./todo.ts";
+import type { Target } from "./todoBackends.ts";
+import { closeCard, head, openTodos, targetOf, todoItem } from "./todoBackends.ts";
 
 // The open todos of a target, each with the issue and repo bercail linked it to,
 // if any, and the target's own lines of the ledger. A ledger that cannot be read
 // is named on stderr: it costs the links, not the todos.
-const openList = (name: string, fields: Schema.JsonObject, seconds: number) =>
+const openList = (target: Target, seconds: number) =>
   Effect.gen(function* () {
-    const todos = yield* openTodos(name, fields, seconds);
-    const ledger = yield* ledgerOf(name, backendOf(fields)).pipe(
+    const todos = yield* openTodos(target, seconds);
+    const ledger = yield* ledgerOf(target.name, target.backend).pipe(
       Effect.catch(({ message }) => Effect.as(Console.error(`bercail todo: ${message}`), { open: [], closed: [] })),
     );
     const added = new Map(ledger.open.map((line) => [line.id, line]));
@@ -49,8 +37,8 @@ export const todoList = (only: string, json: boolean, seconds: number) =>
     const all: Array<object> = [];
     let whole = true;
     for (const target of names) {
-      const read = yield* fieldsOf(state, target).pipe(
-        Effect.flatMap((fields) => openList(target, fields, seconds)),
+      const read = yield* targetOf(state, target, "read").pipe(
+        Effect.flatMap((board) => openList(board, seconds)),
         Effect.catch(({ message }) => Effect.as(Console.error(`bercail todo: ${message}`), undefined)),
       );
       if (read === undefined) {
@@ -87,8 +75,8 @@ export const todoBoard = (seconds: number) =>
     return yield* Effect.forEach(
       targetNames(state),
       (target) =>
-        fieldsOf(state, target).pipe(
-          Effect.flatMap((fields) => openList(target, fields, seconds)),
+        targetOf(state, target, "read").pipe(
+          Effect.flatMap((board) => openList(board, seconds)),
           Effect.map(({ open, ledger }) => {
             const listed = new Set<Schema.Json | undefined>(open.map((todo) => todo.id));
             const finished = ledger.open.filter((line) => !listed.has(line.id));
@@ -107,15 +95,16 @@ export const todoBoard = (seconds: number) =>
 // URL, what the ledger has for it, it must be that todo: a target pointed at
 // another list since may hold another one with that id. A ledger that cannot be
 // read fails it: done may not be the person's, and nothing could be recorded.
-export const listedTodo = (name: string, fields: Schema.JsonObject, seconds: number, id: string, url: string) =>
+const listedTodo = (target: Target, seconds: number, id: string, url: string) =>
   Effect.gen(function* () {
-    const todo = yield* todoItem(name, fields, seconds, id);
+    const { name, backend } = target;
+    const todo = yield* todoItem(target, seconds, id);
     if (url !== "" && jqText(given(todo.url) ?? "") !== url) {
       return yield* new TodoError({
         message: `${id} in ${name} is not the todo bercail added there (${url}): ${name} names another list now; pass --target`,
       });
     }
-    const { open, closed } = yield* ledgerOf(name, backendOf(fields));
+    const { open, closed } = yield* ledgerOf(name, backend);
     const added = open.find((line) => line.id === todo.id);
     const superseded = closed.find((line) => line.id === todo.id && line.superseded !== undefined);
     return { todo, added, superseded };
@@ -124,13 +113,73 @@ export const listedTodo = (name: string, fields: Schema.JsonObject, seconds: num
 // jq -r's text of a value: anything but text as JSON, over lines.
 const said = (value: Schema.Json) => (typeof value === "string" ? value : pretty(value));
 
-// One todo as text: TARGET when it is named, else the target bercail added it
-// to, else the default.
-export const todoShow = (id: string, target: string, seconds: number) =>
+const findTodo = (id: string, target: string, seconds: number, use: "read" | "write") =>
   Effect.gen(function* () {
     const { name, url, state } = yield* resolveTodo(id, target, "");
-    const fields = yield* fieldsOf(state, name);
-    const { todo, added, superseded } = yield* listedTodo(name, fields, seconds, id, url);
+    const board = yield* targetOf(state, name, use);
+    return { board, ...(yield* listedTodo(board, seconds, id, url)) };
+  });
+
+// Once a card is closed, only the ledger distinguishes a change of plan
+// from work the person did. A reopened card can be closed either way again.
+export const todoClose = (id: string, target: string, seconds: number, change?: { by: string; reason: string }) =>
+  Effect.gen(function* () {
+    const { board, todo, superseded } = yield* findTodo(id, target, seconds, "write");
+    const { name, backend } = board;
+    const title = said(todo.title).replace(/\n+$/, "");
+    if (change === undefined) {
+      if (!todo.done) {
+        yield* closeCard(board, seconds, todo.id);
+      } else if (superseded) {
+        return yield* new TodoError({ message: `"${title}" was superseded in ${name}, not done; nothing to do` });
+      }
+      yield* recordClose(name, backend, todo.id, { done: true });
+    } else {
+      if (todo.done) {
+        return yield* new TodoError({
+          message: superseded
+            ? `"${title}" is already superseded in ${name}`
+            : `"${title}" is done in ${name}: the person did it, so run bercail todo done ${todo.id}`,
+        });
+      }
+      let note = "bercail: superseded, not done";
+      let by = change.by;
+      if (by !== "") {
+        const { todo: replacement } = yield* listedTodo(board, seconds, by, "");
+        by = replacement.id;
+        if (by === todo.id) {
+          return yield* new TodoError({
+            message: `--by names the todo itself (${by}): name the one that replaces it, or give --reason alone`,
+          });
+        }
+        note += `; replaced by "${jqText(replacement.title)}"`;
+        if (given(replacement.url) !== undefined) {
+          note += ` (${jqText(replacement.url)})`;
+        }
+      }
+      const { reason } = change;
+      if (reason !== "") {
+        note += `. ${reason}`;
+      }
+      yield* closeCard(board, seconds, todo.id, note);
+      yield* recordClose(name, backend, todo.id, {
+        title,
+        superseded: true,
+        ...(by && { by }),
+        ...(reason && { reason }),
+      });
+    }
+    const parts = [todo.title, todo.due === null ? undefined : `due ${todo.due}`, given(todo.url)];
+    const line = parts
+      .flatMap((part) => (part === undefined ? [] : [jqText(part)]))
+      .join(" · ")
+      .replace(/\n+$/, "");
+    yield* Console.log(`${change ? "superseded" : "done"} in ${name}: ${line}`);
+  });
+
+export const todoShow = (id: string, target: string, seconds: number) =>
+  Effect.gen(function* () {
+    const { board, todo, added, superseded } = yield* findTodo(id, target, seconds, "read");
     const by = superseded?.by === undefined ? "" : ` by ${jqText(superseded.by)}`;
     const status = superseded ? `superseded${by}` : todo.done ? "done" : "open";
     const due = given(todo.due) === undefined ? "" : ` · due ${jqText(todo.due)}`;
@@ -138,7 +187,7 @@ export const todoShow = (id: string, target: string, seconds: number) =>
     yield* Console.log(
       [
         said(todo.title),
-        `${status} in ${name}${due}${issue}`,
+        `${status} in ${board.name}${due}${issue}`,
         ...(given(todo.url) === undefined ? [] : [said(todo.url)]),
         ...(superseded?.reason === undefined ? [] : [`why: ${jqText(superseded.reason)}`]),
         ...(todo.notes === "" ? [] : ["", todo.notes]),

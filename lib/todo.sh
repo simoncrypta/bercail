@@ -5,13 +5,9 @@
 # send a repo's todos to a target, and the default takes the rest. Targets and
 # routes live in todo.json beside config.toml, written only by `bercail todo
 # target` and `route`; an old [todo] backend in config.toml is the target
-# "config". lib/todo/<backend>.sh defines todo_<backend>_owns, _target, _add,
-# _complete and _supersede, and reads its target's fields from
-# TODO_TARGET_JSON. src/todoBackends.ts reads the lists, and src/todoStep.ts a
-# runbook's step. Callers go through _todo_call, or _todo_item for a read, so a
-# new backend touches no caller.
-# _supersede ID NOTE takes a todo off the list with NOTE on it, without marking
-# it done.
+# "config". lib/todo/fizzy.sh checks board URLs and adds cards.
+# src/todoBackends.ts reads and closes cards, and src/todoStep.ts reads a
+# runbook's step.
 #
 #   bercail todo add "TITLE" [--notes TEXT] [--from-doc FILE#STEP] [--due YYYY-MM-DD] [--issue ID] [--repo DIR] [--target NAME]
 #   bercail todo step FILE#STEP [--repo DIR]
@@ -143,28 +139,18 @@ _todo_call() {
   return "$rc"
 }
 
-# Todo ID of the loaded target, as JSON, and whether bercail superseded it. URL is
-# what the ledger has for ID, or empty.
-_todo_item() {
-  _todo_read item -- "$TODO_TIMEOUT" "$TODO_TARGET" "$TODO_TARGET_JSON" "$1" "$2"
-}
-
 # The folder a route names: the main checkout of DIR, so a repo's worktrees
 # route with it, else DIR itself.
 _todo_repo_key() {
   git_backend_main "$1" 2>/dev/null || (cd "$1" 2>/dev/null && pwd -P)
 }
 
-# Loads the target of todo ID (or its URL), as _todo_use does: TARGET when it is
-# named, else the one bercail added ID to, with the URL it had there in
-# TODO_LEDGER_URL, else the route of REPO (a key from _todo_repo_key, or empty)
-# or the default. ID is empty for a todo to add.
+# The named target for a new todo, else the repo's route or the default.
 _todo_resolve() {
   local -a found
   mapfile -d '' -t found < <(_todo_read resolve -- "$@")
   wait "$!" || return 1
-  TODO_LEDGER_URL="${found[1]}"
-  _todo_use "${found[2]}" "${found[0]}"
+  _todo_use "${found[1]}" "${found[0]}"
 }
 
 _todo_ledger_add() {
@@ -230,7 +216,7 @@ todo_add() {
   fi
   # The job is local to the person's machine: the backend's reader gets the id only as a last line.
   [[ -z "$issue" ]] || notes="${notes:+$notes$'\n\n'}bercail: $issue in $(basename "$main")"
-  _todo_resolve "" "$target" "$main" || return 1
+  _todo_resolve "$target" "$main" || return 1
   item="$(_todo_call "$TODO_TIMEOUT" add "$title" "$notes" "$due")" || return 1
   jq -e '(.id | type) == "string" and .id != ""' <<<"$item" >/dev/null 2>&1 \
     || { _todo_err "$TODO_BACKEND did not return the todo it made: $item"; return 1; }
@@ -259,105 +245,6 @@ todo_add() {
 # One todo as a line: title, due date, link.
 _todo_line() {
   jq -r '[.title, (if .due then "due \(.due)" else empty end), (.url // empty)] | join(" · ")' <<<"$1"
-}
-
-# --target NAME, the one option done and supersede take besides theirs.
-_todo_target_opt() {
-  case "$1" in
-    --target) [[ -n "${2:-}" ]] && printf '%s' "$2" ;;
-    --target=?*) printf '%s' "${1#*=}" ;;
-    *) return 1 ;;
-  esac
-}
-
-# ID [--target NAME]: the todo's target is NAME, else the one bercail added it
-# to, else the default.
-_todo_for_id() {
-  local id="" target="" opt
-  while [[ $# -gt 0 ]]; do
-    if opt="$(_todo_target_opt "$@")"; then
-      target="$opt"
-      if [[ "$1" == *=* ]]; then shift; else shift 2; fi
-    elif [[ -z "$id" && "$1" != -* ]]; then
-      id="$1"
-      shift
-    else
-      return 2
-    fi
-  done
-  [[ -n "$id" ]] || return 2
-  _todo_resolve "$id" "$target" "" || return 1
-  TODO_ID="$id"
-}
-
-# Completes the todo in the backend, and marks it done in the ledger so the
-# board stops asking Shep to pick it up.
-todo_done() {
-  local item id rc=0
-  _todo_for_id "$@" || rc=$?
-  ((rc != 2)) || usage "bercail todo: usage: bercail todo done ID [--target NAME]"
-  ((rc == 0)) || return 1
-  item="$(_todo_item "$TODO_ID" "$TODO_LEDGER_URL")" || return 1
-  id="$(jq -r .id <<<"$item")"
-  if ! jq -e .done <<<"$item" >/dev/null; then
-    _todo_call "$TODO_TIMEOUT" complete "$id" || return 1
-  elif jq -e .superseded <<<"$item" >/dev/null; then
-    _todo_err "\"$(jq -r .title <<<"$item")\" was superseded in $TODO_TARGET, not done; nothing to do"
-    return 1
-  fi
-  _todo_ledger_add -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg t "$TODO_TARGET" --arg b "$TODO_BACKEND" --arg id "$id" \
-    '{at: $at, target: $t, backend: $b, id: $id, done: true}'
-  printf 'done in %s: %s\n' "$TODO_TARGET" "$(_todo_line "$item")"
-}
-
-# A todo the plan changed: off the person's list with a note that says why,
-# and closed in the ledger as superseded, so nothing says the person did it.
-todo_supersede() {
-  local by="" reason="" item id byitem note rc=0
-  local -a rest=()
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      # A missing value is a usage error, not the next option: --reason=TEXT for text that starts with -.
-      --by | --reason)
-        [[ -n "${2:-}" && "$2" != -* ]] || { rc=2; break; }
-        if [[ "$1" == --by ]]; then by="$2"; else reason="$2"; fi
-        shift 2 ;;
-      --by=* | --reason=*)
-        [[ -n "${1#*=}" ]] || { rc=2; break; }
-        if [[ "$1" == --by=* ]]; then by="${1#*=}"; else reason="${1#*=}"; fi
-        shift ;;
-      *) rest+=("$1"); shift ;;
-    esac
-  done
-  reason="$(printf '%s' "$reason" | tr '\n\t\r' '   ' | sed 's/  */ /g; s/^ //; s/ $//')"
-  [[ -n "$by$reason" ]] || rc=2
-  ((rc == 2)) || _todo_for_id "${rest[@]}" || rc=$?
-  ((rc != 2)) || usage "bercail todo: usage: bercail todo supersede ID (--by ID | --reason TEXT | both) [--target NAME]"
-  ((rc == 0)) || return 1
-  item="$(_todo_item "$TODO_ID" "$TODO_LEDGER_URL")" || return 1
-  id="$(jq -r .id <<<"$item")"
-  if jq -e .done <<<"$item" >/dev/null; then
-    if jq -e .superseded <<<"$item" >/dev/null; then
-      _todo_err "\"$(jq -r .title <<<"$item")\" is already superseded in $TODO_TARGET"
-      return 1
-    fi
-    _todo_err "\"$(jq -r .title <<<"$item")\" is done in $TODO_TARGET: the person did it, so run bercail todo done $id"
-    return 1
-  fi
-  note="bercail: superseded, not done"
-  if [[ -n "$by" ]]; then
-    byitem="$(_todo_item "$by" "")" || return 1
-    by="$(jq -r .id <<<"$byitem")"
-    [[ "$by" != "$id" ]] || { _todo_err "--by names the todo itself ($id): name the one that replaces it, or give --reason alone"; return 1; }
-    note+="; replaced by $(jq -r '"\"\(.title)\"" + (if .url then " (\(.url))" else "" end)' <<<"$byitem")"
-  fi
-  [[ -z "$reason" ]] || note+=". $reason"
-  _todo_call "$TODO_TIMEOUT" supersede "$id" "$note" || return 1
-  _todo_ledger_add -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg t "$TODO_TARGET" --arg b "$TODO_BACKEND" --arg id "$id" \
-    --arg title "$(jq -r .title <<<"$item")" --arg by "$by" --arg why "$reason" \
-    '{at: $at, target: $t, backend: $b, id: $id, title: $title, superseded: true}
-     + (if $by == "" then {} else {by: $by} end) + (if $why == "" then {} else {reason: $why} end)'
-  printf 'superseded in %s: %s\n' "$TODO_TARGET" "$(_todo_line "$item")"
 }
 
 # --- targets and routes -----------------------------------------------------------
@@ -487,8 +374,7 @@ cmd_todo() {
     add) todo_add "$@" ;;
     step) run_compiled todo step -- "$@" ;;
     list | show) run_compiled todo "$op" -- "$TODO_TIMEOUT" "$@" ;;
-    done) todo_done "$@" ;;
-    supersede) todo_supersede "$@" ;;
+    done | supersede) exec_compiled todo "$op" -- "$TODO_TIMEOUT" "$@" ;;
     target) cmd_todo_target "$@" ;;
     route) todo_route "$@" ;;
     *) usage "bercail todo: $TODO_USAGE" ;;

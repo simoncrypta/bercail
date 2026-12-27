@@ -1,8 +1,8 @@
-// Read a board through fizzy 4.1 and its --json envelope ({ok, data}, or ok
-// false and an error). Bash writes cards and returns the same todo fields.
+// Read and close cards through fizzy 4.1 and its --json envelope ({ok, data},
+// or ok false and an error). Bash adds cards with the same todo fields.
 import { closeSync, openSync } from "node:fs";
 import { dirname } from "node:path";
-import { Effect, FileSystem } from "effect";
+import { Console, Effect, FileSystem } from "effect";
 import type { Schema } from "effect";
 import { jqText } from "./desk/resume.ts";
 import { nodeMessage, readText } from "./files.ts";
@@ -11,11 +11,13 @@ import { Proc } from "./platform/capabilities.ts";
 import { UserConfig } from "./platform/config.ts";
 import { variable } from "./platform/env.ts";
 import { killOnSignal } from "./platform/signals.ts";
-import { given, TodoError } from "./todo.ts";
+import type { State } from "./todo.ts";
+import { given, targetNames, TodoError } from "./todo.ts";
 
 // A target as todoState has it, and where its fields are kept, for an error to name.
-interface Target {
+export interface Target {
   readonly name: string;
+  readonly backend: "fizzy";
   readonly fields: Schema.JsonObject;
   readonly from: string;
 }
@@ -28,14 +30,18 @@ const asText = (object: Schema.JsonObject, key: string) => literalAt(object, key
 const fieldOf = ({ fields }: Target, key: string) =>
   given(fields[key]) === undefined ? "" : chomp(asText(fields, key));
 
+const unknownClose = "outcome unknown; check the card in Fizzy before retrying";
+const unknownSupersede = "outcome unknown; check the comment and card in Fizzy; do not repost or mark done to recover";
+type Command = "card list" | "card show" | "card close" | "comment create";
+
 // The envelope's data. When it fails, why in one line: Fizzy's error and hint,
 // else the CLI's stderr, else its status. The answer is there once the CLI exits:
 // a helper it left in its process group is killed, not waited for, and stderr is
 // a file, which one outside the group can hold.
-const ask = (account: string, command: "list" | "show", ...args: ReadonlyArray<string>) =>
+const ask = (account: string, command: Command, args: ReadonlyArray<string>, uncertain?: string) =>
   Effect.gen(function* () {
     const bin = (yield* variable("FIZZY_BIN")) ?? "fizzy";
-    const argv = ["card", command, ...args, "--profile", account, "--json"];
+    const argv = [...command.split(" "), ...args, "--profile", account, "--json"];
     const errors = yield* FileSystem.FileSystem.use((fs) => fs.makeTempFileScoped()).pipe(
       Effect.catch((error) => fail(`cannot make a temporary file: ${nodeMessage(error)}`)),
     );
@@ -45,7 +51,13 @@ const ask = (account: string, command: "list" | "show", ...args: ReadonlyArray<s
     yield* killOnSignal(() => group);
     const options = { killGroup: true, killAfter: 1000, boundChild: true, keepOutputOnSignal: true, stderrFd, started };
     const ran = yield* (yield* Proc).run(bin, argv, options).pipe(
-      Effect.orElseSucceed(() => undefined),
+      Effect.catch(() =>
+        fail(
+          uncertain && group !== undefined
+            ? `fizzy ${command}: ${uncertain}`
+            : `fizzy ${command} failed: cannot run ${bin}`,
+        ),
+      ),
       Effect.ensuring(
         Effect.sync(() => {
           group = undefined;
@@ -53,19 +65,28 @@ const ask = (account: string, command: "list" | "show", ...args: ReadonlyArray<s
         }),
       ),
     );
-    if (ran === undefined) {
-      return yield* fail(`fizzy card ${command} failed: cannot run ${bin}`);
-    }
     const answer = yield* savedJson(ran.stdout);
-    if (ran.exitCode === 0 && isJsonObject(answer) && answer.ok !== false && answer.data !== undefined) {
+    if (
+      ran.exitCode === 0 &&
+      isJsonObject(answer) &&
+      (uncertain ? answer.ok === true : answer.ok !== false) &&
+      answer.data !== undefined
+    ) {
       return answer.data;
+    }
+    // Fizzy also prints ok:false for network (6) and server (7) errors.
+    // Only its usage, not found, auth, permission, rate and match refusals
+    // rule out a write. A killed process or a lost reply cannot.
+    const refused = at(answer, "ok") === false && [1, 2, 3, 4, 5, 8].includes(ran.exitCode);
+    if (uncertain && !refused) {
+      return yield* fail(`fizzy ${command}: ${uncertain}`);
     }
     const said = [given(at(at(answer, "error"), "message")) ?? at(answer, "error"), at(answer, "hint")]
       .flatMap((text) => (typeof text === "string" && text !== "" ? [text] : []))
       .join(". ");
     const stderr = yield* readText(errors).pipe(Effect.orElseSucceed(() => ""));
     const text = chomp(said) || chomp(stderr) || `exit ${ran.exitCode}`;
-    return yield* fail(`fizzy card ${command} failed: ${head(text, 300).replaceAll("\n", " ")}`);
+    return yield* fail(`fizzy ${command} failed: ${head(text, 300).replaceAll("\n", " ")}`);
   }).pipe(Effect.scoped);
 
 // A Fizzy card as a todo, the due date taken off the description's first line
@@ -99,8 +120,8 @@ const fizzy = (target: Target) =>
     // The board's cards that are not closed: the open ones, and the ones Fizzy put
     // in Not Now when nobody touched them for a while. Those are not done.
     const open = Effect.gen(function* () {
-      const cards = yield* ask(account, "list", "--board", board, "--all");
-      const later = yield* ask(account, "list", "--board", board, "--indexed-by", "not_now", "--all");
+      const cards = yield* ask(account, "card list", ["--board", board, "--all"]);
+      const later = yield* ask(account, "card list", ["--board", board, "--indexed-by", "not_now", "--all"]);
       const all = [cards, later].every((data) => Array.isArray(data))
         ? [cards, later]
             .flat()
@@ -128,7 +149,7 @@ const fizzy = (target: Target) =>
         if (!/^[0-9]+$/.test(number)) {
           return yield* fail(`${id} is not a Fizzy card: pass its number or its URL`);
         }
-        const card = yield* ask(account, "show", number);
+        const card = yield* ask(account, "card show", [number]);
         if (at(at(card, "board"), "id") !== board) {
           return yield* fail(
             `card ${number} is on board "${jqText(given(at(at(card, "board"), "name")) ?? "?")}", not ${target.name}'s; pass --target with the target of its board`,
@@ -136,24 +157,33 @@ const fizzy = (target: Target) =>
         }
         return fizzyTodo(card) ?? (yield* fail(`fizzy card show did not return a card: ${head(compact(card), 200)}`));
       });
-    return { open, item };
+    const close = (id: string, note?: string) =>
+      Effect.gen(function* () {
+        if (note !== undefined) {
+          yield* ask(account, "comment create", ["--card", id, `--body=${note}`], unknownSupersede);
+        }
+        yield* ask(
+          account,
+          "card close",
+          [id],
+          note === undefined ? unknownClose : `comment posted; ${unknownSupersede}`,
+        );
+      });
+    return { open, item, close };
   });
 
-export const backendOf = (fields: Schema.JsonObject) => jqText(given(fields.backend) ?? "");
-
-// What READ takes from the list of target NAME, all its calls together given at
-// most SECONDS.
-const within = <A, R>(
-  name: string,
-  fields: Schema.JsonObject,
-  seconds: number,
-  read: (list: Effect.Success<ReturnType<typeof fizzy>>) => Effect.Effect<A, TodoError, R>,
-) =>
+export const targetOf = (state: State, name: string, use: "read" | "write") =>
   Effect.gen(function* () {
+    const fields = Object.hasOwn(state.targets, name) ? state.targets[name] : undefined;
+    if (!isJsonObject(fields)) {
+      return yield* fail(
+        `no todo target "${name}"; the targets are: ${targetNames(state).join(", ") || "none"} (bercail todo target list)`,
+      );
+    }
     const { file } = yield* UserConfig;
-    const backend = backendOf(fields);
+    const backend = jqText(given(fields.backend) ?? "");
     const old = fields.from === "config.toml";
-    if (backend === "basecamp") {
+    if (use === "read" && backend === "basecamp") {
       return yield* fail(
         old
           ? `Basecamp is no longer supported. Run bercail todo target add NAME <Fizzy board URL>, then remove [todo] and [todo.basecamp] from ${file}. To set a default, run bercail todo route --default NAME`
@@ -168,16 +198,30 @@ const within = <A, R>(
       );
     }
     const from = old ? `[todo.${backend}] in ${file}` : `${dirname(file)}/todo.json`;
-    return yield* fizzy({ name, fields, from }).pipe(
-      Effect.flatMap(read),
-      Effect.timeoutOrElse({
-        duration: seconds * 1000,
-        orElse: () => fail(`${backend} did not answer within ${seconds}s`),
-      }),
-    );
+    return { name, backend, fields, from } as const;
   });
 
-export const openTodos = (name: string, fields: Schema.JsonObject, seconds: number) =>
-  within(name, fields, seconds, ({ open }) => open);
-export const todoItem = (name: string, fields: Schema.JsonObject, seconds: number, id: string) =>
-  within(name, fields, seconds, ({ item }) => item(id));
+// One operation gets SECONDS in all, including both the comment and the close.
+const within = <A, R>(
+  target: Target,
+  seconds: number,
+  run: (list: Effect.Success<ReturnType<typeof fizzy>>) => Effect.Effect<A, TodoError, R>,
+  timeoutHint = "",
+) =>
+  fizzy(target).pipe(
+    Effect.flatMap(run),
+    Effect.timeoutOrElse({
+      duration: seconds * 1000,
+      orElse: () => fail(`fizzy did not answer within ${seconds}s${timeoutHint}`),
+    }),
+  );
+
+export const openTodos = (target: Target, seconds: number) => within(target, seconds, ({ open }) => open);
+export const todoItem = (target: Target, seconds: number, id: string) =>
+  within(target, seconds, ({ item }) => item(id));
+export const closeCard = (target: Target, seconds: number, id: string, note?: string) => {
+  const hint = note === undefined ? unknownClose : unknownSupersede;
+  return within(target, seconds, ({ close }) => close(id, note), `; ${hint}`).pipe(
+    Effect.onInterrupt(() => Console.error(`bercail todo: fizzy: ${hint}`)),
+  );
+};

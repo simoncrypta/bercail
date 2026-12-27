@@ -1,11 +1,11 @@
 // Where a todo goes: the targets, routes and default of todo.json beside
 // config.toml, an old [todo] in config.toml, and the ledger of what bercail
-// added. lib/todo.sh loads the target's backend and talks to it.
+// added, marked done or superseded.
 import { dirname } from "node:path";
-import { Effect, Option, Schema } from "effect";
+import { Clock, Effect, Option, Schema } from "effect";
 import { jqText } from "./desk/resume.ts";
-import { exists, readText } from "./files.ts";
-import { byBytes, isJsonObject, jqCompare, jqEqual, jsonOf, savedJson } from "./json.ts";
+import { exists, makeDirectory, readText, writeText } from "./files.ts";
+import { byBytes, compact, isJsonObject, jqCompare, jqEqual, jsonOf, savedJson } from "./json.ts";
 import { Paths } from "./platform/capabilities.ts";
 import { configValue, text, UserConfig } from "./platform/config.ts";
 import { isFile } from "./repo.ts";
@@ -101,6 +101,26 @@ export const targetList = (targets: ReadonlyArray<Schema.JsonObject>, home: stri
 // What bercail did with todos, a JSON line each (todo_ledger_file in
 // lib/todo.sh): one it added, or one Shep marked done or superseded.
 const ledgerFile = Effect.map(Paths, ({ bstackState }) => `${bstackState}/todos.jsonl`);
+
+export const recordClose = (
+  target: string,
+  backend: string,
+  id: string,
+  result: { done: true } | { title: string; superseded: true; by?: string; reason?: string },
+) =>
+  Effect.gen(function* () {
+    const file = yield* ledgerFile;
+    const at = new Date(yield* Clock.currentTimeMillis).toISOString().replace(/\.\d+Z$/, "Z");
+    const line = compact({ at, target, backend, id, ...result });
+    yield* makeDirectory(dirname(file), { recursive: true }).pipe(
+      Effect.andThen(writeText(file, `${line}\n`, { flag: "a" })),
+      Effect.mapError(
+        ({ message }) =>
+          new TodoError({ message: `card ${id} is closed in ${target}, but could not update ${file}: ${message}` }),
+      ),
+    );
+  });
+
 const ledgerLines = (file: string) =>
   readText(file).pipe(
     Effect.flatMap((text) => Effect.forEach(text.split("\n"), jsonOf)),

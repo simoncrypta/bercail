@@ -1,7 +1,8 @@
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vite-plus/test";
-import { fizzyBoard, fizzyCard, json, todo, url, writeJson } from "./todo.ts";
+import { expect, it, type TestContext } from "vite-plus/test";
+import { cli, fizzyBoard, fizzyCard, json, todo, url, writeJson } from "./todo.ts";
 
 it("a Fizzy board is a target: add makes a card with the due date on top, list reads open and Not Now cards, done closes it", (ctx) => {
   const { fizzy, targets, calls, entries, ok } = todo(ctx);
@@ -83,6 +84,110 @@ it("supersede on Fizzy comments why on the card, then closes it, and the ledger 
   expect(fail("supersede", "40", "--reason", "again")).toBe(
     'bercail todo: "Old step" is already superseded in bercail',
   );
+});
+
+function lostReply(ctx: TestContext, command: string, reply = `printf '%.12s' "$reply"`) {
+  const t = todo(ctx);
+  t.bercailBoard();
+  const { cards } = t.fizzy();
+  const url = `${fizzyCard}/7`;
+  const added = { target: "bercail", backend: "fizzy", id: "7", url, issue: "app-1" };
+  writeFileSync(t.ledger, `${JSON.stringify(added)}\n`);
+  writeJson(cards, [{ number: 7, title: "Old step", closed: false, board: { id: "03fboard1" }, url }]);
+  t.stub(
+    "fizzy",
+    `reply=$(bash "$ROOT/tests/fixtures/fizzy.sh" "$@") || exit $?
+    if [ "$1 $2" = "${command}" ]; then ${reply}; else printf '%s' "$reply"; fi`,
+  );
+  return { ...t, cards, added };
+}
+
+it("done retries a cut-off Fizzy close reply without closing or creating another card", (ctx) => {
+  const { cards, added, calls, entries, fail, ok } = lostReply(ctx, "card close");
+  const message = fail("done", "7");
+  expect(json(cards)[0].closed).toBe(true);
+  expect(entries()).toEqual([added]);
+
+  expect(ok("done", "7")).toBe(`done in bercail: Old step · ${added.url}`);
+  expect(calls().filter((call) => /^fizzy card (close|create) /.test(call))).toEqual([
+    "fizzy card close 7 --profile 6102600 --json",
+  ]);
+  expect(entries()).toEqual([
+    added,
+    {
+      at: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/),
+      target: "bercail",
+      backend: "fizzy",
+      id: "7",
+      done: true,
+    },
+  ]);
+  expect(ok("show", "7")).toBe(`Old step\ndone in bercail\n${added.url}`);
+  expect(message).toContain("outcome unknown");
+});
+
+it.for([0, 6, 7])(
+  "supersede stops on a lost Fizzy comment reply (exit %s) before closing the card or changing the ledger",
+  (status, ctx) => {
+    const { cards, added, calls, entries, fail } = lostReply(
+      ctx,
+      "comment create",
+      status === 0
+        ? undefined
+        : `echo '{"ok":false,"code":"api_error","error":"EOF reading response"}'; exit ${status}`,
+    );
+    const message = fail("supersede", "7", "--reason", "plan changed");
+    expect(json(cards)[0]).toMatchObject({ closed: false, comments: ["bercail: superseded, not done. plan changed"] });
+    expect(calls().join("\n")).not.toContain("card close");
+    expect(entries()).toEqual([added]);
+    expect(message).toContain("outcome unknown");
+  },
+);
+
+it("a lost supersede close reports the posted comment and warns against marking the card done", (ctx) => {
+  const { cards, added, entries, fail } = lostReply(ctx, "card close");
+  const message = fail("supersede", "7", "--reason", "changed");
+  expect(json(cards)[0]).toMatchObject({ closed: true, comments: ["bercail: superseded, not done. changed"] });
+  expect(entries()).toEqual([added]);
+  expect(message).toMatch(/comment posted.*outcome unknown.*do not .*done/);
+});
+
+it("a ledger failure after a confirmed close says the card is closed", (ctx) => {
+  const { stub, bercailBoard, fail, ledger } = todo(ctx);
+  bercailBoard();
+  stub(
+    "fizzy",
+    `case "$2" in
+    show) echo '{"ok":true,"data":{"number":7,"board":{"id":"03fboard1"}}}' ;;
+    close) mkdir "${ledger}" && echo '{"ok":true,"data":{}}' ;;
+  esac`,
+  );
+  expect(fail("done", "7")).toContain(`card 7 is closed in bercail, but could not update ${ledger}`);
+});
+
+it("stopping the public todo PID during close reports uncertainty and leaves no done row", async (ctx) => {
+  const { dir, stub, bercailBoard, start, ledger } = todo(ctx);
+  bercailBoard();
+  stub(
+    "fizzy",
+    `if [ "$2" = show ]; then echo '{"ok":true,"data":{"number":7,"board":{"id":"03fboard1"}}}'; exit; fi
+    : >ready
+    until [ -f release ]; do sleep 0.02; done
+    echo '{"ok":true,"data":{}}'`,
+  );
+  const child = start([...cli, "done", "7"]);
+  let output = "";
+  child.stdout.on("data", (data: Buffer) => {
+    output += data.toString();
+  });
+  const closed = once(child, "close");
+  child.once("exit", () => writeFileSync(join(dir, "release"), ""));
+  await expect.poll(() => existsSync(join(dir, "ready")), { timeout: 20_000 }).toBe(true);
+  child.kill("SIGTERM");
+  const status = await closed;
+  expect(existsSync(ledger)).toBe(false);
+  expect(output).toContain("outcome unknown");
+  expect(status).toEqual([null, "SIGTERM"]);
 });
 
 it("a supersede whose comment Fizzy refuses leaves the card open and the ledger unchanged", (ctx) => {
