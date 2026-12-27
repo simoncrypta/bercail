@@ -1228,6 +1228,247 @@ it("no card is chosen until the person chooses one, and when the chosen card lea
   expect(answers(), "keys after the chosen card left").toEqual([]);
 });
 
+// An open panel with the keyboard on the first card.
+const choosing = async (cards = [card("Q1@1"), card("Q2@1"), card("Q3@1")]) => {
+  const d = await shown(cards);
+  find(herdr.layout, "shep-side").hidden = false;
+  find(herdr.layout, "shep-decisions").hidden = false;
+  clickOn(`decision-${cards[0].token}`);
+  settle(d);
+  return d;
+};
+const chosen = () =>
+  herdr.els.filter((e) => /^decision-Q\d+@\d+$/.test(e.id) && e.styles.border_color[0] === "solid").map((e) => e.id);
+
+it("an accepted pick reveals the next pickable card before the refresh, without answering it", async () => {
+  const next = card("Q3@1", { change: { stakes: "high" } });
+  const d = await choosing([card("Q1@1"), card("Q2@1", { status: "stale" }), next]);
+  const refresh = Promise.withResolvers<void>();
+  herdr.exec = async (cmd, args) => {
+    if (said([cmd, ...args]) === "shep question panel") await refresh.promise;
+    return panelExec({ ...PANEL_VIEW, cards: [next] })(cmd, args);
+  };
+  herdr.scrolls = [];
+  press(d, "enter");
+  await tick();
+  draw(d);
+  expect(herdr.execs.filter((e) => said(e) === "shep question panel")).toHaveLength(2);
+  expect([chosen(), herdr.scrolls]).toEqual([["decision-Q3@1"], [2]]);
+  expect(reads("Q3@1")).toContain("Pick a choice");
+  press(d, "enter");
+  refresh.resolve();
+  await tick();
+  draw(d);
+  expect(chosen()).toEqual(["decision-Q3@1"]);
+  expect(answers().map((a) => a.token)).toEqual(["Q1@1"]);
+  expect(calls("pane.focus")).toEqual([]);
+});
+
+it("an accepted pick wraps past busy cards and preserves the next card's earlier choice", async () => {
+  const d = await choosing();
+  const first = Promise.withResolvers<void>();
+  herdr.exec = async (cmd, args) => {
+    if (said([cmd, ...args]).startsWith("shep question answer ") && JSON.parse(args.at(-1)!).token === "Q1@1")
+      await first.promise;
+    return panelExec({ ...PANEL_VIEW, cards: [card("Q1@1"), card("Q2@1")] })(cmd, args);
+  };
+  press(d, "enter", "down", "2", "down");
+  clickOn("decision-accept-Q3@1");
+  await tick();
+  draw(d);
+  expect(chosen()).toEqual(["decision-Q2@1"]);
+  expect(reads("Q2@1")).toContain("Answer Not yet");
+  first.resolve();
+  await tick();
+  draw(d);
+  expect(chosen()).toEqual(["decision-Q2@1"]);
+  expect(answers().map((a) => a.token)).toEqual(["Q1@1", "Q3@1"]);
+});
+
+it("a press after acceptance but before redraw keeps the old frame still under the pointer", async () => {
+  const d = await choosing();
+  L().view = 150;
+  draw(d);
+  press(d, "enter");
+  await tick();
+  root().on["on_mouse_down:left"]({}, cx);
+  draw(d);
+  expect([L().y, chosen()]).toEqual([0, ["decision-Q1@1"]]);
+  root().on.on_window_mouse_up({}, cx);
+  draw(d);
+  expect(answers().map((a) => a.token)).toEqual(["Q1@1"]);
+});
+
+it("switching to a draft between acceptance and redraw cancels the move", async () => {
+  const d = await choosing();
+  press(d, "enter");
+  await tick();
+  leave();
+  draw(d);
+  expect(herdr.panelFocused).toBe(false);
+  clickIn();
+  draw(d);
+  expect(chosen()).toEqual(["decision-Q1@1"]);
+});
+
+it("two manual Down presses before redraw still move two cards", async () => {
+  const d = await choosing();
+  for (let i = 0; i < 2; i++) {
+    later += 50;
+    root().on.on_key_down({ key: "down", keystroke: "down", is_held: false }, cx);
+    up(d, "down");
+  }
+  draw(d);
+  expect(chosen()).toEqual(["decision-Q3@1"]);
+  expect(answers()).toEqual([]);
+});
+
+it("a choice key before redraw cannot pick an answer on the next card", async () => {
+  const d = await choosing([card("Q1@1"), card("Q2@1", { change: { stakes: "high" } })]);
+  press(d, "enter");
+  await tick();
+  root().on.on_key_down({ key: "1", keystroke: "1", is_held: false }, cx);
+  up(d, "1");
+  draw(d);
+  expect(chosen()).toEqual(["decision-Q2@1"]);
+  expect(reads("Q2@1")).toContain("Pick a choice");
+  press(d, "enter");
+  await tick();
+  expect(answers().map((a) => a.token)).toEqual(["Q1@1"]);
+});
+
+it.each(["before acceptance", "before redraw"])(
+  "an accepted pick needs a fresh press on the next visible card, not one begun %s",
+  async (when) => {
+    const d = await choosing();
+    press(d, "enter");
+    if (when === "before redraw") await tick();
+    // Deliver the press to the frame still showing Q1 as chosen, then draw and release on Q2.
+    later += 50;
+    root().on.on_key_down({ key: "enter", keystroke: "enter", is_held: false }, cx);
+    await tick();
+    draw(d);
+    expect(chosen()).toEqual(["decision-Q2@1"]);
+    up(d, "enter");
+    await tick();
+    expect(answers().map((a) => a.token)).toEqual(["Q1@1"]);
+    down(d, "enter");
+    await tick();
+    expect(answers()).toHaveLength(1);
+    up(d, "enter");
+    await tick();
+    expect(answers().map((a) => a.token)).toEqual(["Q1@1", "Q2@1"]);
+  },
+);
+
+it.each(["draft", "inactive window", "hidden panel", "pointer down", "another card", "another choice"])(
+  "an accepted pick leaves the person's selection and focus alone: %s",
+  async (change) => {
+    const d = await choosing();
+    press(d, "enter");
+    if (change === "draft") leave();
+    if (change === "inactive window") windowActive = false;
+    if (change === "hidden panel") find(herdr.layout, "shep-decisions").hidden = true;
+    if (change === "pointer down") root().on["on_mouse_down:left"]({}, cx);
+    if (change === "another card") press(d, "down", "down");
+    if (change === "another choice") press(d, "2");
+    await tick();
+    expect(herdr.panelFocused).toBe(change !== "draft");
+    expect(calls("pane.focus")).toEqual([]);
+    windowActive = true;
+    find(herdr.layout, "shep-decisions").hidden = false;
+    if (change === "pointer down") root().on.on_window_mouse_up({}, cx);
+    if (change === "draft") clickIn();
+    draw(d);
+    expect(chosen()).toEqual([change === "another card" ? "decision-Q3@1" : "decision-Q1@1"]);
+    expect(answers().map((a) => a.token)).toEqual(["Q1@1"]);
+  },
+);
+
+it("a reload that replaces the submitted revision cannot hand its keys to another card, even on acceptance", async () => {
+  const d = await choosing();
+  const reply = Promise.withResolvers<void>();
+  herdr.exec = async (cmd, args) => {
+    if (said([cmd, ...args]).startsWith("shep question answer ")) await reply.promise;
+    return panelExec({ ...PANEL_VIEW, cards: [card("Q1@2"), card("Q2@1")] })(cmd, args);
+  };
+  press(d, "enter");
+  await loadDecisions();
+  reply.resolve();
+  await tick();
+  press(d, "enter");
+  await tick();
+  expect([chosen(), answers().map((a) => a.token)]).toEqual([[], ["Q1@1"]]);
+});
+
+it.each(["before acceptance", "before redraw"])("a default reversed %s is not an available card", async (when) => {
+  // The ledger can be on a backend whose clock has passed the deadline before ours.
+  const deadline = new Date(Date.now() + 60000).toISOString();
+  const fields = { deadline, defaulted: { choice: "LGTM", at: deadline } };
+  const reversed = card("Q2@1", { ...fields, reversed: { choice: "Not yet", at: deadline } });
+  const open = card("Q3@1", fields);
+  const already = when === "before acceptance";
+  const d = await choosing([card("Q1@1"), already ? reversed : card("Q2@1", fields), open]);
+  herdr.exec = panelExec({ ...PANEL_VIEW, cards: [reversed, open] });
+  press(d, "enter");
+  await tick();
+  draw(d);
+  expect(chosen()).toEqual(already ? ["decision-Q3@1"] : []);
+  expect(answers().map((a) => a.token)).toEqual(["Q1@1"]);
+});
+
+it("a card that goes stale before redraw cancels the advance without selecting a replacement", async () => {
+  const d = await choosing();
+  herdr.exec = panelExec({ ...PANEL_VIEW, cards: [card("Q2@1", { status: "stale" }), card("Q3@1")] });
+  press(d, "enter");
+  await tick();
+  draw(d);
+  expect(reads("Q2@1").join(" ")).toMatch(/\bstale\b/i);
+  expect(chosen()).toEqual([]);
+  expect(answers().map((a) => a.token)).toEqual(["Q1@1"]);
+});
+
+it("an accepted pick with no available neighbour does not select a card arriving in the refresh", async () => {
+  const d = await choosing([card("Q1@1"), card("Q2@1", { options: [] })]);
+  herdr.exec = panelExec({ ...PANEL_VIEW, cards: [card("Q2@1"), card("Q3@1")] });
+  press(d, "enter");
+  await tick();
+  draw(d);
+  expect([chosen(), answers().map((a) => a.token)]).toEqual([[], ["Q1@1"]]);
+});
+
+it.each([
+  ["refusal", 0, '{"accepted":false,"reason":"stale"}', "Not recorded: stale."],
+  ["malformed JSON", 0, "{", "Couldn't confirm:"],
+  ["non-boolean acceptance", 0, '{"accepted":"true"}', "Couldn't confirm: no answer from bercail"],
+  ["failed delivery", 1, '{"accepted":true}', "Couldn't confirm: offline"],
+] as const)("a pick with %s keeps the selection and shows the error", async (_why, code, stdout, error) => {
+  const d = await choosing();
+  herdr.exec = (cmd, args) =>
+    said([cmd, ...args]).startsWith("shep question answer ")
+      ? { code, stdout, stderr: "offline" }
+      : panelExec({ ...PANEL_VIEW, cards: [card("Q1@1"), card("Q2@1")] })(cmd, args);
+  press(d, "enter");
+  await tick();
+  draw(d);
+  expect(chosen()).toEqual(["decision-Q1@1"]);
+  expect(reads("Q1@1").join(" ")).toContain(error);
+});
+
+it.each([
+  ["closed", "x", {}],
+  ["reask", "a", { status: "stale" }],
+  ["ok", "o", { defaulted: { choice: "LGTM", at: PANEL_VIEW.at } }],
+  ["reversed", "r", { defaulted: { choice: "LGTM", at: PANEL_VIEW.at } }],
+] as const)("an accepted %s outcome is not a pick and does not advance", async (outcome, key, fields) => {
+  const d = await choosing([card("Q1@1", fields), card("Q2@1")]);
+  press(d, "2", key);
+  await tick();
+  draw(d);
+  expect(answers().map((a) => a.outcome)).toEqual([outcome]);
+  expect(chosen()).toEqual(["decision-Q1@1"]);
+});
+
 it("a card above the chosen one leaving keeps the keys on it; moved out of view, Enter reveals it first", async () => {
   const plan = (token: any, choice: any) =>
     card(token, {

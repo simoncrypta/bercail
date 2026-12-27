@@ -710,6 +710,8 @@ const vetoable = (card) => Boolean(card.guard) && card.options?.includes("Deny")
 export const takes = (card, choice) => answerable(card) || (vetoable(card) && choice === "Deny");
 // A card whose choices the keys and clicks move: one to answer, or a default to reverse.
 const pickable = (card) => answerable(card) || confirmable(card) || vetoable(card);
+// A default can still be fresh after reversal, but it no longer takes OK or Reverse.
+const available = (card) => !records.get(card.token)?.busy && (card.defaulted ? confirmable(card) : pickable(card));
 
 // The keys the card takes now, as the panel's hint: what picks or records on it, then
 // what any card takes. `at`: the picked choice's index; `busy`: a record on its way
@@ -1026,9 +1028,10 @@ export default class BercailShep extends View {
     }
     if (this.role === "decisions") {
       this.h = cx.focus_handle();
-      // The keys act on the card the person chose, by token: a reload never moves it to
-      // another, and when the card leaves nothing is chosen.
+      // A reload never moves the keys to another card. Only the person or an accepted
+      // pick can choose one.
       this.sel = null;
+      this.advanceTo = null; // next card after acceptance, until the panel draws it or a click wins
       this.reveal = false; // the chosen card is to be scrolled into view on the next render
       this.scroll = ScrollHandle.new();
       // token -> its card's height, and the height of its title and prompt, in the scroll's
@@ -1644,6 +1647,11 @@ export default class BercailShep extends View {
   // from the header leaves the keyboard where it was. Keys never come from a command
   // (nextCommand): only this panel.
   decisions(t) {
+    if (this.advanceTo) {
+      const next = D.view.cards.find((c) => c.token === this.advanceTo);
+      if (next && available(next) && this.canAdvance()) this.choose(next.token);
+      this.advanceTo = null;
+    }
     // While the left button is down nothing here moves: a reload's cards and lines, and the
     // cue and its hints, wait for the release, so the chip or button pressed stays under the
     // pointer.
@@ -1683,6 +1691,7 @@ export default class BercailShep extends View {
         // Nothing moves while the button is down: the cue and a reveal wait for the release,
         // so the chip or button pressed is still under the pointer when its click lands.
         this.at = e.bounds ?? this.at;
+        this.advanceTo = null;
         if (!this.h.is_focused()) this.unsettle();
         this.h.focus();
         this.pointer = true;
@@ -1818,10 +1827,29 @@ export default class BercailShep extends View {
     };
   }
 
-  // The person chose a card (a key, a click on it): the keys act on it, once it shows.
+  // The keys act on the chosen card once it shows.
   choose(token) {
     this.sel = token;
     this.reveal = true;
+  }
+
+  // Focus can leave between the reply and the next frame.
+  canAdvance() {
+    return !this.pointer && this.h.is_focused() && window.is_window_active() && decisionsShown();
+  }
+
+  // Choose from the cards already here, never one arriving in the refresh.
+  advance(aim) {
+    if (this.aim() !== aim || !this.canAdvance()) return;
+    const cards = D.view.cards;
+    const at = cards.findIndex((c) => c.token === this.sel);
+    for (let i = 1; i < cards.length; i++) {
+      const next = cards[(at + i) % cards.length];
+      if (available(next)) {
+        this.advanceTo = next.token;
+        return;
+      }
+    }
   }
 
   // Whether a key may record on the card at `at`: only while it shows, by the cards'
@@ -1901,7 +1929,9 @@ export default class BercailShep extends View {
     const was = this.presses[e.key] ?? { down: false, up: 0 };
     const repeat = e.is_held || was.down || Date.now() - was.up < REPEAT_MS;
     const a = this.action(e.keystroke, cx);
-    const acts = a && !repeat && (this.settled || e.keystroke === "escape");
+    // Between acceptance and redraw the old card still looks chosen. A key pressed
+    // then must not change a choice or record on the new card.
+    const acts = a && !repeat && ((this.settled && !this.advanceTo) || e.keystroke === "escape");
     // A key that records waits for its release: what it was pressed for, to check then.
     const pressed = acts && a.records ? { stroke: e.keystroke, aim: this.aim(), at: Date.now() } : null;
     this.presses[e.key] = { down: true, up: was.up, pressed };
@@ -2174,6 +2204,7 @@ export default class BercailShep extends View {
     if (!fields.outcome && (current.defaulted || !takes(current, fields.choice))) return;
     if (fields.outcome === "reask" && !reaskable(current)) return;
     if ((fields.outcome === "ok" || fields.outcome === "reversed") && !confirmable(current)) return;
+    const aim = !fields.outcome && this.sel === c.token ? this.aim() : null;
     records.set(c.token, { busy: fields.outcome ?? "answer" });
     D.note = null;
     decisionsChanged();
@@ -2201,8 +2232,10 @@ export default class BercailShep extends View {
           failure = `${cardWords(c).title}: couldn't confirm “${c.prompt}”: ${reason}`;
       }
       D.done = !note && done ? { token: c.token, text: done } : null;
-      if (records.has(c.token)) records.set(c.token, { busy: "checking", note, failure });
-      else if (failure) failures.set(c.token, failure); // the watcher saw the card leave before the reply
+      if (records.has(c.token)) {
+        records.set(c.token, { busy: "checking", note, failure });
+        if (!note && aim) this.advance(aim);
+      } else if (failure) failures.set(c.token, failure); // the watcher saw the card leave before the reply
       decisionsChanged();
       await loadDecisions();
       cx.notify();
