@@ -325,9 +325,9 @@ if [[ "$(basename "${argv[0]}")" == pi ]]; then
   # changing any appends the caller supplied. Restore goes through here too.
   argv=("${argv[0]}" --append-system-prompt "" "${argv[@]:1}")
   # After the record, which a resume replays: each start asks again.
-  # shellcheck source=lib/omarchy.sh
-  if source "$lib/omarchy.sh" 2>/dev/null && [[ -n "$THEME_DIR" ]] && omarchy_pi_theme_in "$THEME_DIR"; then
-    argv=("${argv[0]}" --use-theme "$OMARCHY_PI_THEME" "${argv[@]:1}")
+  if [[ -n "$THEME_DIR" && -f "$HOME/.local/state/omarchy/current/theme/pi.json" ]] &&
+    theme="$(desk_words theme "$THEME_DIR" 2>/dev/null)" && [[ -n "$theme" ]]; then
+    argv=("${argv[0]}" --use-theme "$theme" "${argv[@]:1}")
   fi
   # A saved or custom command may predate the flag or leave it out.
   [[ -n "$HAS_NO_EXTENSIONS" ]] || argv=("${argv[0]}" --no-extensions "${argv[@]:1}")

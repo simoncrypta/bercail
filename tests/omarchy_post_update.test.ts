@@ -50,10 +50,50 @@ it("no hook outside Omarchy", () => {
   expect(existsSync(hook)).toBe(false);
 });
 
+it("a source-only upgrade warns and leaves desktop files alone without Node", () => {
+  const { home, tools, hook, libs } = installer();
+  mkdirSync(join(home, ".local/share/omarchy"), { recursive: true });
+  const bindings = join(home, ".config/hypr/bindings.conf");
+  mkdirSync(dirname(bindings), { recursive: true });
+  writeFileSync(bindings, "# keep\n");
+  unlinkSync(join(tools, "node"));
+  const out = libs("sync_omarchy_default_agent; deploy_omarchy_integration");
+  expect(out).toContain("warning: skipping omarchy default agent: the compiled bercail is unavailable");
+  expect(out).toContain("warning: skipping desktop integration: the compiled bercail is unavailable");
+  expect(readFileSync(bindings, "utf8")).toBe("# keep\n");
+  expect(existsSync(join(home, ".config/omarchy/defaults/agent"))).toBe(false);
+  expect(existsSync(hook)).toBe(false);
+});
+
+it("an upgrade warns and continues when the CLI predates Omarchy setup", () => {
+  const { dir, home, libs } = installer();
+  mkdirSync(join(home, ".local/share/omarchy"), { recursive: true });
+  mkdirSync(join(dir, "libexec"));
+  writeFileSync(
+    join(dir, "libexec/bercail"),
+    `#!/bin/bash
+    [[ $1 == version || $* == *--help ]] && exit 0
+    exit 2\n`,
+    { mode: 0o755 },
+  );
+  const out = libs(`mkdir lib; cp "$ROOT/lib/common.sh" lib/
+    source ./lib/common.sh
+    sync_omarchy_default_agent; deploy_omarchy_integration`);
+  expect(out).toContain("warning: skipping omarchy default agent");
+  expect(out).toContain("warning: skipping desktop integration");
+});
+
 it("Omarchy gets the post-update hook", () => {
   const { hook } = installed();
   expect(readFileSync(hook)).toEqual(readFileSync(shipped));
   expect(statSync(hook).mode & 0o100).not.toBe(0);
+});
+
+it("compiled deploy propagates the Omarchy hook installer's exit status", () => {
+  const { hook, stub, libs } = installed();
+  writeFileSync(hook, "stale\n");
+  stub("omarchy-hook-install", "exit 23");
+  libs("run_compiled install omarchy hook", 23);
 });
 
 it("bercail update keeps one hook in place", () => {

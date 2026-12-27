@@ -6,6 +6,7 @@ import { Argument, Command } from "effect/cli";
 import { deskRoom, roomAndCards } from "../deskRoom.ts";
 import { OptionalLocks } from "../git.ts";
 import { compact } from "../json.ts";
+import { omarchyTheme } from "../omarchy.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { startBackground } from "../shep/background.ts";
@@ -222,7 +223,7 @@ const context = (verb: string, args: ReadonlyArray<string>) =>
       case "start": {
         // Load the CLI once. Neither write may keep the other or Pi from starting.
         const state = yield* stateDir;
-        const launch = yield* prepareRun(state, args[1] ?? "");
+        const launch = yield* prepareRun(state, yield* omarchyTheme());
         if (!launch) {
           return;
         }

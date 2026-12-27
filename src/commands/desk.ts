@@ -19,6 +19,7 @@ import { bdEnv } from "../bd.ts";
 import { makeDirectory, readText, realPath, remove, rename, writeText } from "../files.ts";
 import { isPi } from "../dispatch/owner.ts";
 import { at } from "../json.ts";
+import { omarchyTheme } from "../omarchy.ts";
 import { Env, Paths, Proc, Processes, Which } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { holdFlock } from "../platform/flock.ts";
@@ -1698,6 +1699,12 @@ const input = (encoding: "utf8" | "latin1" = "utf8") =>
     ),
   );
 const gate = Command.make("gate", {}, () => input().pipe(Effect.flatMap(deskGate), Effect.flatMap(words)));
+const theme = Command.make("theme", {}, () =>
+  input().pipe(
+    Effect.flatMap(([dir]) => omarchyTheme(dir)),
+    Effect.flatMap(Console.log),
+  ),
+);
 const remember = Command.make("remember", {}, () => input().pipe(Effect.flatMap(rememberDesk), Effect.flatMap(words)));
 const signed = Command.make("report-resume", {}, () =>
   input("latin1").pipe(Effect.flatMap(reportResume), Effect.flatMap(Console.log)),
@@ -1729,5 +1736,17 @@ export const deskCommand = Command.make("desk", {}, () =>
   ),
 ).pipe(
   Command.withDescription("bercail's desks: restart, restore, model, prompt, answer"),
-  Command.withSubcommands([restart, restore, model, prompt, answer, resumePlan, transcript, gate, remember, signed]),
+  Command.withSubcommands([
+    restart,
+    restore,
+    model,
+    prompt,
+    answer,
+    resumePlan,
+    transcript,
+    gate,
+    theme,
+    remember,
+    signed,
+  ]),
 );

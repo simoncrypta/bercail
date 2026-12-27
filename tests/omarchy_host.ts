@@ -5,6 +5,7 @@ import { isolate, ROOT } from "./shell.ts";
 
 export function omarchyHost() {
   const shell = isolate();
+  shell.needNode();
   const { dir, env, run } = shell;
   env.OMARCHY_PATH = "";
   // PATH can't hide detect.sh's absolute probe. Give it a system tree of its own.
@@ -17,7 +18,7 @@ export function omarchyHost() {
     "bash",
     "-ec",
     `source "$ROOT/tests/tool_path.sh"
-    tool_path tools bash cat tr grep mktemp mkdir dirname cmp cp mv rm chmod`,
+    tool_path tools bash node cat tr grep mktemp mkdir dirname cmp cp mv rm chmod`,
   ]);
   expect(linked.status, linked.output).toBe(0);
   function libs(script: string, status = 0) {

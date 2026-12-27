@@ -8,6 +8,7 @@
 import { Console, Effect, FileSystem, Option, Schema, Terminal } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
+import { bindings, defaultAgent, postUpdateHook } from "../omarchy.ts";
 import { Env, Host, Proc, Which } from "../platform/capabilities.ts";
 import type { Os } from "../platform/Platform.ts";
 import { Platform } from "../platform/Platform.ts";
@@ -150,6 +151,34 @@ const links = Command.make(
     }).pipe(failAs("error: installing skill links")),
 ).pipe(Command.withDescription("Link deployed skills for Pi without replacing existing entries"));
 
+const omarchy = Command.make(
+  "omarchy",
+  {
+    step: Argument.Literals("step", ["probe", "agent", "bindings", "lua", "conf", "hook"]),
+    dry: preview,
+    reconfigure: Flag.Boolean("reconfigure").pipe(Flag.withDefault(false)),
+    focus: Flag.Boolean("launch-or-focus").pipe(Flag.withDefault(false)),
+  },
+  ({ step, dry, reconfigure, focus }) =>
+    Effect.gen(function* () {
+      if (step === "probe") {
+        return;
+      }
+      const { HOME: home } = yield* (yield* Env).vars;
+      if (!home || home.includes("\uFFFD")) {
+        yield* Console.error("error: check HOME for non-UTF-8 bytes before setting up Omarchy");
+        return yield* new Failed();
+      }
+      if (step === "agent") {
+        return yield* defaultAgent(home, dry, reconfigure).pipe(failAs("error: setting the Omarchy agent"));
+      }
+      if (step === "hook") {
+        return yield* postUpdateHook(home, dry);
+      }
+      return yield* bindings(home, step, focus, dry).pipe(failAs("error: patching Hyprland bindings"));
+    }),
+).pipe(Command.withDescription("Set up the Omarchy agent, Hyprland bindings and update hook"));
+
 export const install = Command.make(
   "install",
   {
@@ -230,5 +259,5 @@ export const install = Command.make(
     }),
 ).pipe(
   Command.withDescription("Install the tools bercail needs, asking first (the part ported so far)"),
-  Command.withSubcommands([selected, copy, links, retire, remove]),
+  Command.withSubcommands([selected, copy, links, retire, remove, omarchy]),
 );

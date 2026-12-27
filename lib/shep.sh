@@ -173,7 +173,7 @@ _shep_pi_job() {
 
 # What the Shep view's terminal runs.
 shep_run() {
-  local state dir="" code=0 i theme=""
+  local state dir="" code=0 i
   local -a argv
   if ! command -v pi >/dev/null 2>&1; then
     _shep_err "Pi is not installed; install it with: mise use -g pi (or run: bercail bstack setup)"
@@ -181,9 +181,8 @@ shep_run() {
     return 0
   fi
   state="$(shep_state_dir)"
-  if omarchy_pi_theme_in "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"; then theme="$OMARCHY_PI_THEME"; fi
   # Only argv goes through the pipe. An empty result leaves the profile error on screen.
-  mapfile -d '' -t argv < <(_shep_context start "$BSTACK_PI_BRIDGE_RESERVE" "$theme")
+  mapfile -d '' -t argv < <(_shep_context start "$BSTACK_PI_BRIDGE_RESERVE")
   wait "$!" || return $?
   if [[ ${#argv[@]} -eq 0 ]]; then
     _shep_ended 1
