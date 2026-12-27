@@ -13,6 +13,7 @@ import { Env, Host, Proc, Which } from "../platform/capabilities.ts";
 import type { Os } from "../platform/Platform.ts";
 import { Platform } from "../platform/Platform.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
+import { shellRc } from "../shellRc.ts";
 import { skillCopy } from "../skillCopy.ts";
 import { skillRetire } from "../skillRetire.ts";
 import { skillIds, skillLink } from "../skills.ts";
@@ -179,6 +180,12 @@ const omarchy = Command.make(
     }),
 ).pipe(Command.withDescription("Set up the Omarchy agent, Hyprland bindings and update hook"));
 
+const rc = Command.make(
+  "shell-rc",
+  { step: Argument.Literals("step", ["probe", "upsert", "remove"]), dry: preview },
+  ({ step, dry }) => shellRc(step, dry).pipe(failAs("error: editing shell startup file")),
+).pipe(Command.withDescription("Install or remove the bercail shell marker block"));
+
 export const install = Command.make(
   "install",
   {
@@ -259,5 +266,5 @@ export const install = Command.make(
     }),
 ).pipe(
   Command.withDescription("Install the tools bercail needs, asking first (the part ported so far)"),
-  Command.withSubcommands([selected, copy, links, retire, remove, omarchy]),
+  Command.withSubcommands([selected, copy, links, retire, remove, omarchy, rc]),
 );

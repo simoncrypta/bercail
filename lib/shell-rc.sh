@@ -1,84 +1,73 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 
+# A source archive has no compiled CLI. It still needs PATH on first install
+# and must remove the source lines before uninstall deletes their targets.
 marker_block_content() {
-  local shell_name="$1"
-  local brew_env=""
-  # Keep brew on PATH as a fallback (macOS /opt/homebrew is not default PATH),
-  # then prepend mise shims so they always win.
-  if brew_line="$(brew_shellenv_snippet 2>/dev/null)" && [[ -n "$brew_line" ]]; then
-    brew_env="${brew_line}"$'\n'
-  fi
-  case "$shell_name" in
-    zsh)
-      cat <<EOF
+  local suffix=sh brew
+  [[ "$1" != zsh ]] || suffix=zsh
+  brew="$(brew_shellenv_snippet 2>/dev/null)" || brew=""
+  [[ -z "$brew" ]] || brew+=$'\n'
+  cat <<EOF
 ${BERCAIL_MARKER_START} v${BERCAIL_VERSION}
-${brew_env}export PATH="\$HOME/.local/share/mise/shims:\$HOME/.local/bin:\$PATH"
-source "\$HOME/.config/bercail/shell/bercail.zsh"
+${brew}export PATH="\$HOME/.local/share/mise/shims:\$HOME/.local/bin:\$PATH"
+source "\$HOME/.config/bercail/shell/bercail.${suffix}"
 ${BERCAIL_MARKER_END}
 EOF
-      ;;
-    bash|*)
-      cat <<EOF
-${BERCAIL_MARKER_START} v${BERCAIL_VERSION}
-${brew_env}export PATH="\$HOME/.local/share/mise/shims:\$HOME/.local/bin:\$PATH"
-source "\$HOME/.config/bercail/shell/bercail.sh"
-${BERCAIL_MARKER_END}
-EOF
-      ;;
-  esac
 }
 
-upsert_marker_block() {
-  local rc="$1" shell_name="$2"
-  local tmp content
-  content="$(marker_block_content "$shell_name")"
-  ensure_dir "$(dirname "$rc")"
-  touch "$rc"
-
-  if has_marker_block "$rc"; then
+_bootstrap_marker() {
+  local action="$1" rc="$2" tmp content
+  if [[ "$action" == upsert ]]; then
+    content="$(marker_block_content "$3")" || return
+    ensure_dir "$(dirname "$rc")" || return
+    if ! has_marker_block "$rc"; then
+      info "adding marker block to $rc"
+      [[ "$DRY_RUN" -ne 1 ]] || return 0
+      printf '\n%s\n' "$content" >>"$rc"
+      return
+    fi
     info "amending marker block in $rc"
-    if [[ "$DRY_RUN" -eq 1 ]]; then
-      return 0
-    fi
-    tmp="$(mktemp)"
-    awk -v start="$BERCAIL_MARKER_START" -v end="$BERCAIL_MARKER_END" '
-      $0 ~ start { skip=1 }
-      # Hold blank lines until more text follows, so the blank line written
-      # before the block is not kept again on every amend.
-      !skip && $0 == "" { blank++ }
-      !skip && $0 != "" { for (; blank > 0; blank--) print ""; print }
-      $0 ~ end { skip=0 }
-    ' "$rc" >"$tmp"
-    printf '\n%s\n' "$content" >>"$tmp"
-    mv "$tmp" "$rc"
   else
-    info "adding marker block to $rc"
-    if [[ "$DRY_RUN" -eq 1 ]]; then
-      return 0
-    fi
-    printf '\n%s\n' "$content" >>"$rc"
+    has_marker_block "$rc" || return 0
+    info "removing marker block from $rc"
   fi
+  [[ "$DRY_RUN" -ne 1 ]] || return 0
+  tmp="$(mktemp)" || return
+  # Only an amendment supplies a fresh separator: drop trailing blanks there.
+  awk -v start="$BERCAIL_MARKER_START" -v end="$BERCAIL_MARKER_END" -v action="$action" '
+    action == "remove" && $0 ~ start { skip=1; next }
+    action == "remove" && $0 ~ end { skip=0; next }
+    $0 ~ start { skip=1 }
+    !skip && action == "upsert" && $0 == "" { blank++; next }
+    !skip { for (; blank > 0; blank--) print ""; print }
+    $0 ~ end { skip=0 }
+  ' "$rc" >"$tmp" || { rm -f "$tmp"; return 1; }
+  if [[ "$action" == upsert ]]; then
+    printf '\n%s\n' "$content" >>"$tmp" || { rm -f "$tmp"; return 1; }
+  fi
+  mv "$tmp" "$rc"
 }
+
+_edit_marker() {
+  # Probe with the actual paths: Node can lose bytes in either of them.
+  local -x BERCAIL_RC="$2" BERCAIL_RC_BREW=""
+  if [[ "$1" == upsert ]]; then BERCAIL_RC_BREW="$(brew_shellenv_snippet 2>/dev/null)" || BERCAIL_RC_BREW=""; fi
+  if ! run_compiled install shell-rc probe </dev/null >/dev/null 2>&1; then
+    _bootstrap_marker "$@"
+    return
+  fi
+  local -a args=()
+  [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
+  BERCAIL_RC_SHELL="${3:-}" BERCAIL_RC_VERSION="$BERCAIL_VERSION" \
+    run_compiled install shell-rc "$1" "${args[@]}"
+}
+
+upsert_marker_block() { _edit_marker upsert "$@"; }
 
 remove_marker_block() {
-  local rc="$1"
-  [[ -f "$rc" ]] || return 0
-  if ! has_marker_block "$rc"; then
-    return 0
-  fi
-  info "removing marker block from $rc"
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    return 0
-  fi
-  local tmp
-  tmp="$(mktemp)"
-  awk -v start="$BERCAIL_MARKER_START" -v end="$BERCAIL_MARKER_END" '
-    $0 ~ start { skip=1; next }
-    $0 ~ end { skip=0; next }
-    !skip { print }
-  ' "$rc" >"$tmp"
-  mv "$tmp" "$rc"
+  [[ -f "$1" ]] || return 0
+  _edit_marker remove "$1"
 }
 
 install_shell_integration() {
@@ -98,20 +87,14 @@ install_shell_integration() {
     fi
   fi
 
-  upsert_marker_block "$rc" "$primary"
+  upsert_marker_block "$rc" "$primary" || return
 
-  if [[ "$DRY_RUN" -eq 1 || "$YES" -eq 1 ]]; then
-    return 0
-  fi
-
-  if [[ "$primary" != "bash" && -f "${HOME}/.bashrc" ]]; then
-    if confirm "Also install bash integration (~/.bashrc)?"; then
-      upsert_marker_block "${HOME}/.bashrc" "bash"
+  [[ "$DRY_RUN" -ne 1 && "$YES" -ne 1 ]] || return 0
+  local shell
+  for shell in bash zsh; do
+    rc="$(shell_rc_for "$shell")"
+    if [[ "$primary" != "$shell" && -f "$rc" ]] && confirm "Also install $shell integration (~/.${shell}rc)?"; then
+      upsert_marker_block "$rc" "$shell" || return
     fi
-  fi
-  if [[ "$primary" != "zsh" && -f "${HOME}/.zshrc" ]]; then
-    if confirm "Also install zsh integration (~/.zshrc)?"; then
-      upsert_marker_block "${HOME}/.zshrc" "zsh"
-    fi
-  fi
+  done
 }
