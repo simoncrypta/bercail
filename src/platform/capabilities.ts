@@ -179,13 +179,19 @@ export class Env extends Context.Service<
 // What processes hold could not be read whole: MESSAGE names the process and the path.
 export class HeldUnknown extends Schema.TaggedError<HeldUnknown>()("HeldUnknown", { message: Schema.String }) {}
 
-// A process as one read of the kernel's list had it.
+// A process as one read of the kernel's list had it. A pid is given out again: start
+// (clock ticks after boot) tells this one from another that has its pid since.
 export interface Running {
   readonly pid: number;
+  readonly start: string;
   readonly parent: number;
+  readonly session: number;
   // The folder it works in now, a character a byte, and the name the kernel has for
   // it. None when it is gone or not this user's.
   readonly at: Effect.Effect<{ readonly folder: string; readonly name: Uint8Array } | undefined>;
+  readonly still: Effect.Effect<boolean>;
+  // Signals it, only while its pid is still this process: whether the signal went.
+  signal(name: "SIGTERM" | "SIGKILL"): Effect.Effect<boolean>;
 }
 
 // Other processes, as the kernel describes them: dispatch tells a live desk

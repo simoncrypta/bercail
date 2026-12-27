@@ -6,7 +6,8 @@ import { alive } from "../posix/alive.ts";
 
 // /proc/<pid>/stat's fields after the command, whose name may hold spaces and
 // parentheses: the state is field 3, so field n is at n - 3.
-const field = (stat: string, n: number) => stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/)[n - 3];
+const fields = (stat: string) => stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/);
+const field = (stat: string, n: number) => fields(stat)[n - 3];
 
 // What LOOK finds, or nothing when a path or its process is gone (a closed fd, a
 // zombie) or not readable (a non-dumpable process). Any other error is thrown.
@@ -81,11 +82,23 @@ const heldBy = (proc: string) => {
   ].filter((id) => id !== undefined);
 };
 
-// The parent of a process that has not ended. EPERM: a /proc mounted hidepid=1
-// refuses another user's.
-const parentOf = (proc: string, pid: number) => {
+// /proc/<pid>/stat's fields for a process that has not ended. EPERM: a /proc mounted
+// hidepid=1 refuses another user's.
+const statOf = (proc: string, pid: number) => {
   const stat = look(() => readFileSync(`${proc}/${pid}/stat`, "latin1"), /^(ENOENT|ESRCH|EACCES|EPERM)$/);
-  return stat && field(stat, 3) !== "Z" ? Number(field(stat, 4)) : undefined;
+  if (stat === undefined) {
+    return undefined;
+  }
+  const f = fields(stat);
+  // While Linux reaps a process, its session can already read as -1.
+  if (f[0] === "Z" || f[0] === "X") {
+    return undefined;
+  }
+  const start = f[19];
+  if (!stat.startsWith(`${pid} (`) || !start || ![f[1], f[3], start].every((n) => /^\d+$/.test(n ?? ""))) {
+    throw new Error(`cannot read process ${pid}'s stat`);
+  }
+  return { start, parent: Number(f[1]), session: Number(f[3]) };
 };
 
 const runningIn = (proc: string): ReadonlyArray<Running> =>
@@ -94,13 +107,14 @@ const runningIn = (proc: string): ReadonlyArray<Running> =>
     .map(Number)
     .sort((a, b) => a - b)
     .flatMap((pid) => {
-      const parent = parentOf(proc, pid);
-      if (parent === undefined) {
+      const stat = statOf(proc, pid);
+      if (!stat) {
         return [];
       }
+      const isStill = () => statOf(proc, pid)?.start === stat.start;
       return {
         pid,
-        parent,
+        ...stat,
         at: Effect.sync(() =>
           look(() => {
             const cwd = `${proc}/${pid}/cwd`;
@@ -109,6 +123,19 @@ const runningIn = (proc: string): ReadonlyArray<Running> =>
               : undefined;
           }),
         ),
+        still: Effect.sync(isStill),
+        // No pidfd in Node. Keep the final start check and kill synchronous.
+        signal: (name) =>
+          Effect.sync(() => {
+            if (!isStill()) {
+              return false;
+            }
+            try {
+              return process.kill(pid, name);
+            } catch {
+              return false;
+            }
+          }),
       };
     });
 

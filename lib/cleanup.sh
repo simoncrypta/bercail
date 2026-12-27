@@ -67,14 +67,31 @@ _cleanup_archive() {
   printf '%s' "$dest"
 }
 
-# What changed for worktree $1 since its first look, which answered $2, as
-# src/cleanupLook.ts reads it: {ended, spared, problems}. Or what it could not
-# read, with status 1. No answer at all must not pass for one with no problems.
+# What changed on $1 since the first look $2, or why the read failed (status 1).
+# stop also stops what runs there. Compare the original bytes to compact JSON
+# (src/json.ts): jq repairs invalid UTF-8 and keeps only the last duplicate key.
 _cleanup_recheck() {
-  local out what="its look at what Herdr shows"
+  local out reply step="${3:-look-again}" what="its look at what Herdr shows"
   # would-stop reads Herdr again only if the first look found no space.
   [[ -z "${4:-}" ]] || what="cleanup's would-stop"
-  out="$(run_compiled cleanup "${3:-look-again}" -- "$1" <<<"$2")" && [[ -n "$out" ]] && printf '%s' "$out" && return
+  [[ "$step" != stop ]] || what="its last look, and its stop of what runs in $1,"
+  # Keep the reader outside the worktree. Reject NUL before Bash drops it
+  # in command substitution. bin/bercail sets pipefail for the helper's status.
+  if out="$(run_compiled cleanup "$step" -- "$1" <<<"$2" | (
+    cd / || exit 1
+    LC_ALL=C IFS= read -r -d '' reply && exit 1
+    printf '%s' "$reply"
+  ))"; then
+    reply="$(jq -ces --arg step "$step" '
+      def line: type == "string" and (test("[[:cntrl:]]") | not);
+      select(length == 1) | .[0] | select(
+        if $step == "would-stop" then (.found | line)
+        else (.ended | type == "array" and all(.[]; line and length > 0))
+          and (.problems | type == "array" and all(.[]; type == "string" and test("[^[:cntrl:][:space:]]")))
+          and ($step != "stop" or ((.stopped | line) and (.left | line)))
+        end)' <<<"$out" 2>/dev/null)" && [[ -n "$reply" && "$reply" == "$out" ]] && printf '%s' "$reply" && return
+    out=""
+  fi
   printf '%s' "${out:-$what did not finish}"
   return 1
 }
@@ -96,133 +113,6 @@ _cleanup_wait_dying() {
     | def grow: . as $s | [$all[] | select(.live and .dies and (.parent | IN($s[])) and (.address | IN($s[]) | not)) | .address] as $n
       | if $n == [] then $s else $s + $n | grow end;
     [$t] | grow | .[1:][]' <<<"$2")
-}
-
-# Field $2 of process $1's stat after its name (0 its state, 1 its parent, 3
-# its session, 19 its start); status 1 once it is gone, or a zombie, which has
-# no folder.
-_cleanup_proc_field() {
-  local stat
-  local -a f
-  { stat="$(<"${BERCAIL_PROC_DIR:-/proc}/$1/stat")"; } 2>/dev/null || return 1
-  read -ra f <<<"${stat##*) }"
-  [[ "${f[0]}" != Z ]] && printf '%s' "${f[$2]}"
-}
-
-# This user's processes whose folder is worktree $1 or in it, as "<pid> <start>
-# <name>" lines: a dev server a desk started detached, which no hc terminal
-# holds, writes there while git removes it. It spares itself and what it runs
-# under, the pids in $2 (the terminals left for the space's close; not what
-# they run), and pids $3... with all they run: the terminals live at the last
-# look, whatever space they claim, are hc's. The name is the kernel's, cut to
-# safe characters: argv may hold a secret, or a newline that would make
-# another line. --check asks src/cleanupStop.ts, which has the same rule.
-_cleanup_procs() {
-  local wt="$1" dir cwd pid p start name
-  local -A spared=() owns=() up
-  p="$BASHPID"
-  while [[ "$p" =~ ^[1-9][0-9]*$ && -z "${spared[$p]:-}" ]]; do
-    spared[$p]=1
-    p="$(_cleanup_proc_field "$p" 1)" || break
-  done
-  for p in $2; do spared[$p]=1; done
-  shift 2
-  for p in "$@"; do [[ -z "$p" ]] || owns[$p]=1; done
-  # find runs from /, so it is not one of them.
-  while IFS= read -r -d '' dir && IFS= read -r -d '' cwd; do
-    pid="${dir##*/}"
-    [[ "$pid" =~ ^[1-9][0-9]*$ && -z "${spared[$pid]:-}" && ("$cwd" == "$wt" || "$cwd" == "$wt/"*) ]] || continue
-    p="$pid" up=()
-    while [[ "$p" =~ ^[1-9][0-9]*$ && -z "${up[$p]:-}" ]]; do
-      [[ -z "${owns[$p]:-}" ]] || continue 2
-      up[$p]=1
-      p="$(_cleanup_proc_field "$p" 1)" || break
-    done
-    start="$(_cleanup_proc_field "$pid" 19)" && [[ "$start" =~ ^[0-9]+$ ]] || continue
-    { name="$(<"$dir/comm")"; } 2>/dev/null || continue
-    printf '%s %s %s\n' "$pid" "$start" "${name//[^[:alnum:]._+:@-]/?}"
-  done < <(cd / && exec find "${BERCAIL_PROC_DIR:-/proc}/" -mindepth 2 -maxdepth 2 -name cwd -uid "$(id -u)" -printf '%h\0%l\0' 2>/dev/null)
-}
-
-# "process <pid> (<name>), ..." for the _cleanup_procs lines $1, or for its
-# lines that start with $2 and a space.
-_cleanup_named() {
-  local pid start name out="" lines="$1"
-  [[ -z "${2:-}" ]] || lines="$(sed -n "s/^$2 //p" <<<"$1")"
-  while read -r pid start name; do
-    [[ -z "$pid" ]] || out+="${out:+, }process $pid ($name)"
-  done <<<"$lines"
-  printf '%s' "$out"
-}
-
-# True while a process of the _cleanup_procs lines $1 runs, the same one by its start.
-_cleanup_running() {
-  local pid start name
-  while read -r pid start name; do
-    [[ -z "$pid" || "$(_cleanup_proc_field "$pid" 19)" != "$start" ]] || return 0
-  done <<<"$1"
-  return 1
-}
-
-# Stops what _cleanup_procs finds in worktree $1, sparing as $2... say: TERM,
-# then KILL to those still there 5 seconds on, each only while its pid has the
-# start time it was found with. Prints "stopped <line>" for each it sent TERM;
-# status 1, adding "left <line>" for what runs there then, when one outlives
-# KILL by 2 seconds or one it did not find started there: that one is not
-# signalled unseen. Each still there gets 5 seconds to end first when its
-# session held only those it found, as a trap's rm on its way out does.
-_cleanup_stop() {
-  local list pid start name sig wait deadline sids="" sent=""
-  list="$(_cleanup_procs "$@")"
-  [[ -z "$list" ]] || sids=" $(_cleanup_sessions "$list")"
-  for sig in TERM:5 KILL:2; do
-    wait="${sig#*:}" sig="${sig%:*}"
-    _cleanup_running "$list" || break
-    while read -r pid start name; do
-      [[ -n "$pid" && "$(_cleanup_proc_field "$pid" 19)" == "$start" ]] && kill -s "$sig" "$pid" 2>/dev/null || continue
-      [[ "$sig" == KILL ]] || sent+="stopped $pid $start $name"$'\n'
-    done <<<"$list"
-    deadline=$((SECONDS + wait))
-    while _cleanup_running "$list" && ((SECONDS < deadline)); do sleep 0.1; done
-  done
-  printf '%s' "$sent"
-  deadline=$((SECONDS + 5))
-  while list="$(_cleanup_procs "$@")" && [[ -n "$list" ]]; do
-    ((SECONDS < deadline)) && _cleanup_kin "$list" "$sids" || { sed 's/^/left /' <<<"$list"; return 1; }
-    sleep 0.1
-  done
-}
-
-# The sessions of the _cleanup_procs lines $1 that no other process, of any
-# user, was seen in: one that starts in such a session later descends from
-# them, even once its parent has exited. A session that also holds a sibling
-# job, a terminal, cleanup itself, or a child newer than the list is not one.
-# One walk of /proc, so best effort: a member that exits during it unseen
-# could leave a successor.
-_cleanup_sessions() {
-  local dir stat pid start name
-  local -a f
-  local -A found=() own=() shared=()
-  while read -r pid start name; do [[ -z "$pid" ]] || found[$pid]="$start"; done <<<"$1"
-  for dir in "${BERCAIL_PROC_DIR:-/proc}"/[0-9]*; do
-    stat=""
-    { IFS= read -r -d '' stat <"$dir/stat" || [[ -n "$stat" ]]; } 2>/dev/null || continue
-    read -ra f <<<"${stat##*) }"
-    [[ "${f[0]:-Z}" != Z && "${f[3]:-}" =~ ^[0-9]+$ && "${f[19]:-}" =~ ^[0-9]+$ ]] || continue
-    pid="${dir##*/}"
-    if [[ "${found[$pid]:-}" == "${f[19]:-}" ]]; then own[${f[3]}]=1; else shared[${f[3]}]=1; fi
-  done
-  for pid in "${!own[@]}"; do [[ -n "${shared[$pid]:-}" ]] || printf '%s ' "$pid"; done
-}
-
-# True when each process of the _cleanup_procs lines $1 still there is in one
-# of the sessions $2 lists.
-_cleanup_kin() {
-  local pid start name sid
-  while read -r pid start name; do
-    sid="$(_cleanup_proc_field "$pid" 3)" || continue
-    [[ "$2 " == *" $sid "* ]] || return 1
-  done <<<"$1"
 }
 
 # What a cleanup that stops partway leaves: the terminals it ended ($2...),
@@ -277,8 +167,8 @@ _cleanup_gone() {
 
 cmd_cleanup() {
   local usage="usage: bercail cleanup [--check] <worktree> | bercail cleanup --gone <path>" wt main common repo branch dest="" space t out keep check=0
-  local look snap tree window got procs wpids='[]' tip
-  local -a ends=() ended=() killed=() owners=()
+  local look snap tree window got procs tip step
+  local -a ends=() ended=() killed=()
   [[ "${1:-}" != --check ]] || { check=1; shift; }
   if [[ "${1:-}" == --gone && "$check" -eq 0 ]]; then
     [[ $# -eq 2 && "$2" == /* ]] || die "--gone takes the checkout's absolute path, as its handoff names it; $usage"
@@ -317,14 +207,13 @@ cmd_cleanup() {
     out="$(jq -r --argjson tree "$tree" '[.[] | select((.address | IN($tree.end[], $tree.close[]))
       and (.status | IN("working", "blocked", "unknown"))) | "terminal \(.address) is \(.status)"] + $tree.problems | join("; ")' <<<"$snap")"
     [[ -z "$out" ]] || die "refusing to clean up $wt: $out; nothing was removed"
-    ((check)) || wpids="$(jq -c --argjson tree "$tree" '[.[] | select(.live and (.address | IN($tree.close[]))) | .pid]' <<<"$snap")"
   fi
   _cleanup_ask check-questions "$wt" <<<"$look"
 
   [[ ! -d "$wt/.bercail" ]] || _cleanup_ask check-archive "$wt" "$(_cleanup_archive_root "$repo")"
   if ((check)); then
     got="$(_cleanup_recheck "$wt" "$look" would-stop "$space")" || _cleanup_unread "$got; nothing was removed"
-    procs="$(jq -ers '.[0].found' <<<"$got")" || _cleanup_unread "cleanup's would-stop did not finish; nothing was removed"
+    procs="$(jq -er .found <<<"$got")" || _cleanup_unread "cleanup's would-stop did not finish; nothing was removed"
     info "cleanup would retire $wt: $([[ -d "$wt/.bercail" ]] && printf 'archive its .bercail/, ')${ends[*]:+end ${ends[*]}, }${procs:+stop $procs, }remove the worktree${space:+, close Herdr space $space}"
     [[ -z "$branch" ]] || run_compiled cleanup branch --preview "$wt" -- "$main" "$branch" "$tip" || warn "branch $branch stays: cannot check it"
     return 0
@@ -338,16 +227,15 @@ cmd_cleanup() {
   # Each kill, the removal and the close wait on a fresh look at the whole
   # tree: an end wakes a parent outside it, hc brings one back, an agent
   # starts another. A member that ended with its parent is not ended again.
+  # The final look and the signals run in the same process.
   for t in "${ends[@]}" ""; do
     [[ -z "$t" || " ${ended[*]} " != *" $t "* ]] || continue
-    got="$(_cleanup_recheck "$wt" "$look")" \
+    step="look-again"
+    [[ -n "$t" ]] || step=stop
+    got="$(_cleanup_recheck "$wt" "$look" "$step")" \
       || _cleanup_unread "cleanup stopped: $got; $(_cleanup_left "$dest" "${killed[@]}")"
     out="$(jq -r '.problems | join("; ")' <<<"$got")"
     [[ -z "$out" ]] || die "cleanup stopped: $out; $(_cleanup_left "$dest" "${killed[@]}")"
-    owners=()
-    out="$(jq -r --argjson w "$wpids" '.spared[] | select(IN($w[]) | not)' <<<"$got")" \
-      || _cleanup_unread "cleanup stopped: could not read the terminals' pids; $(_cleanup_left "$dest" "${killed[@]}")"
-    [[ -z "$out" ]] || mapfile -t owners <<<"$out"
     while IFS= read -r out; do
       [[ " ${ended[*]} " != *" $out "* ]] || continue
       ended+=("$out")
@@ -364,12 +252,10 @@ cmd_cleanup() {
   done
   # Off the worktree before it goes; cleanup may run from inside it.
   cd /
-  # It spares what the last look saw live; one it saw at work stopped it there.
-  out="$(_cleanup_stop "$wt" "$(jq -r 'join(" ")' <<<"$wpids")" "${owners[@]}")" || {
-    procs="$(_cleanup_named "$out" stopped)"
-    die "cleanup stopped: $(_cleanup_named "$out" left) still runs in $wt${procs:+ after it sent TERM to $procs}; $(_cleanup_left "$dest" "${killed[@]}")"
-  }
-  procs="$(_cleanup_named "$out" stopped)"
+  procs="$(jq -er .stopped <<<"$got")" && out="$(jq -er .left <<<"$got")" \
+    || _cleanup_unread "cleanup stopped: could not read what runs in $wt; $(_cleanup_left "$dest" "${killed[@]}")"
+  [[ -z "$out" ]] \
+    || die "cleanup stopped: $out still runs in $wt${procs:+ after it sent TERM to $procs}; $(_cleanup_left "$dest" "${killed[@]}")"
   [[ -z "$procs" ]] || info "stopped $procs, which ran in $wt"
   # A terminal that came since the last look, spared or not, keeps the worktree.
   got="$(_cleanup_recheck "$wt" "$look")" \

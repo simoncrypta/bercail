@@ -542,23 +542,58 @@ it("cleanup ends nothing and exits 2 when its look before the first kill does no
     done`);
 });
 
-it("cleanup --check exits 2 when its list of what runs in the worktree does not run, says nothing or is killed", async (ctx) => {
+it("cleanup keeps the worktree and exits 2 on a failed or malformed stop or preview", async (ctx) => {
   const { direct, localOut } = await fixture(ctx);
   await localOut("child");
-  await direct(String.raw`declare rc status
+  await direct(String.raw`declare rc status wt="$WORK/widgets.alpha"
     desk_space alpha
-    sed -i '2i case "$*" in *"cleanup would-stop "*) exit "$STATUS" ;; esac' "$FAKE_BIN/node"
+    sed -i '2i case "$*" in *"cleanup $BROKEN "*) printf "%b" "$SAYS"; exit "$STATUS" ;; esac' "$FAKE_BIN/node"
     for status in 0 1 130 137; do
       rc=0
-      out="$(STATUS="$status" "$BERCAIL" cleanup --check "$WORK/widgets.alpha" 2>&1)" || rc=$?
+      out="$(BROKEN=would-stop SAYS="" STATUS="$status" "$BERCAIL" cleanup --check "$wt" 2>&1)" || rc=$?
       assert_eq 2 "$rc" "--check whose list exits $status: $out"
       assert_has "$out" "cleanup's would-stop did not finish; nothing was removed" "the error"
+      rc=0
+      out="$(BROKEN=stop SAYS="" STATUS="$status" "$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
+      assert_eq 2 "$rc" "cleanup whose stop exits $status: $out"
+      assert_has "$out" "its last look, and its stop of what runs in $wt, did not finish" "the error"
+      [[ -d "$wt/.bercail" ]] || fail "exit $status: the worktree stays"
+      rm -rf "$ARCHIVE"
     done
+    while read -r answer; do
+      rc=0
+      out="$(BROKEN=stop SAYS="$answer" STATUS=0 "$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
+      assert_eq 2 "$rc" "bad stop answer $answer: $out"
+      git -C "$WORK/widgets" worktree list | grep -F "$wt" >/dev/null || fail "bad stop answer: worktree removed"
+      if grep -q 'space.close' "$CALLS"; then fail "bad stop answer: space closed"; fi
+      rm -rf "$ARCHIVE"
+    done <<'EOF'
+{"ended":[],"problems":[],"stopped":"process 7 (\0377)","left":""}
+{"ended":[],"problems":[],"stopped":"","left":"\000"}
+{"ended":[],"problems":["\\u0000"],"stopped":"","left":""}
+{"ended":[],"problems":[],"stopped":"","left":"process 7 (x)","left":""}
+{"ended":[],"problems":[],"stopped":""}
+{"ended":[],"problems":[],"stopped":true,"left":""}
+{"ended":[],"stopped":"","left":""}
+{"ended":[],"problems":[],"stopped":"","left":"\\n"}
+{} {"ended":[],"problems":[],"stopped":"","left":""}
+EOF
     git -C "$WORK/widgets" worktree add -q -b bravo "$WORK/widgets.bravo" master
     rc=0
-    out="$(STATUS=130 "$BERCAIL" cleanup --check "$WORK/widgets.bravo" 2>&1)" || rc=$?
+    out="$(BROKEN=would-stop SAYS="" STATUS=130 "$BERCAIL" cleanup --check "$WORK/widgets.bravo" 2>&1)" || rc=$?
     assert_eq 2 "$rc" "interrupted second look without a space: $out"
     assert_has "$out" "its look at what Herdr shows did not finish; nothing was removed" "the error"`);
+});
+
+it("cleanup reports a changed space label containing a tab as a refusal, not a failed read", async (ctx) => {
+  const { direct, localOut } = await fixture(ctx);
+  await localOut("child");
+  await direct(String.raw`declare rc=0
+    desk_space alpha
+    printf '%s\n' 'map(if .address == "b-alpha" then .labels["bercail.space"] = "sp-alpha\tother" else . end)' >"$STATE/on-kill-d-alpha"
+    out="$("$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || rc=$?
+    assert_eq 1 "$rc" "the terminal changed: $out"
+    assert_has "$out" $'terminal b-alpha has another parent or space now (parent none, space sp-alpha\tother)' "the reason"`);
 });
 
 it("cleanup --check prints process names by byte in C and by character in UTF-8, unless the kernel cut one short", async (ctx) => {
@@ -953,7 +988,9 @@ it("cleanup stops a dev server still writing in the worktree, which no terminal 
   await check('running "$writer" || fail "--check stops nothing"');
   await check('out="$("$BERCAIL" cleanup "$wt" 2>&1)" || fail "cleanup: $out"');
   await direct('assert_has "$out" "process $writer (timeout)" "the report names what it stopped"');
-  await direct('assert_has "$out" "process $deaf (timeout)" "the report names the one KILL stopped"');
+  await direct(
+    'assert_eq "process $deaf (timeout)" "$(grep -oF "process $deaf (timeout)" <<<"$out")" "the report names the one KILL stopped, once"',
+  );
   await check('[[ "$out" != *s3cr3t* && "$out" != *"process 1 "* ]] || fail "the report shows no argv: $out"');
   await check(
     String.raw`[[ "$out" != *"process $shell "* ]] || fail "the window's shell, which closing the space ends, is not named: $out"`,
@@ -1033,16 +1070,20 @@ it("cleanup refuses at once one that starts as it stops the rest, in a session a
   await check('[[ -d "$wt/.bercail" ]] || fail "the worktree stays"');
 });
 
-it("cleanup's session census takes no process that vanished as it read /proc for a member", async (ctx) => {
+it("cleanup does not send KILL to a process that left the worktree on TERM", async (ctx) => {
   const { direct, localOut } = await fixture(ctx);
   await localOut("child");
-  await direct(String.raw`declare proc="$BATS_TEST_TMPDIR/proc" rest
-    rest="$(printf '0 %.0s' {1..15})"
-    # 100 leads its session alone; 101 ended between the folder list and its stat.
-    mkdir -p "$proc/100" "$proc/101"
-    printf '100 (bash) S 1 100 100 %s5000 0\n' "$rest" >"$proc/100/stat"
-    out="$(BERCAIL_PROC_DIR="$proc" bash -c 'source "$1/lib/cleanup.sh" && _cleanup_sessions "100 5000 bash"' census "$ROOT")"`);
-  await direct('assert_eq "100 " "$out" "the session 100 alone is in"');
+  await direct(String.raw`declare wt="$WORK/widgets.alpha" pid
+    desk_space alpha
+    export BERCAIL_PROC_DIR=/proc
+    pid="$(in_worktree "$wt" bash -c '
+      trap "cd ..; exec sleep 60" TERM
+      sleep 30 & echo $! >"$1/ready.pid"
+      wait' worker "$BATS_TEST_TMPDIR")"
+    pid_of ready >/dev/null
+    out="$("$BERCAIL" cleanup "$wt" 2>&1)" || fail "cleanup: $out"
+    assert_has "$out" "process $pid (bash)" "the process received TERM"
+    assert_eq "$WORK" "$(readlink "/proc/$pid/cwd")" "it lives outside the worktree"`);
 });
 
 it("cleanup spares every live terminal's process in the worktree, with no space on it, or one that came as it ended the last", async (ctx) => {

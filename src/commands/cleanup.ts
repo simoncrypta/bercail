@@ -4,7 +4,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import { archiveRefusal, backlog, isMisread, MISREAD, questionRefusal, retire, worktreeRefusal } from "../cleanup.ts";
 import type { TwoSpaces, Unread } from "../cleanupLook.ts";
 import { firstLook, laterLook, Look, worktreeSpace } from "../cleanupLook.ts";
-import { wouldStop } from "../cleanupStop.ts";
+import { lookThenStop, wouldStop } from "../cleanupStop.ts";
 import { compact } from "../json.ts";
 import { ExitWith } from "./failed.ts";
 
@@ -106,5 +106,6 @@ export const cleanupCommand = Command.make("cleanup").pipe(
     questions,
     again("would-stop", wouldStop),
     again("look-again", laterLook),
+    again("stop", lookThenStop),
   ]),
 );
