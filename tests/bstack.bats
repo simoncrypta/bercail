@@ -918,6 +918,97 @@ PI_KEYS() { printf '%s' "$HOME/.pi/agent/keybindings.json"; }
     || fail "uninstall took their keys: $(cat "$(PI_KEYS)" 2>&1)"
 }
 
+@test "a Pi keys preview reports the merge but writes neither the keys nor their record" {
+  need node
+  local out file record
+  file="$(PI_KEYS)"
+  record="$XDG_STATE_HOME/bercail/pi-keybindings.json"
+  mkdir -p "$(dirname "$file")"
+  printf '%s\n' '{"app.message.dequeue":"alt+q"}' >"$file"
+  out="$(run_compiled bstack pi-keys --dry-run)"
+  [[ "$out" == *"[dry-run] cp "*" -> $file"* && "$out" != *"$record"* ]]
+  [[ "$out" == *'keeping your Pi key app.message.dequeue = "alt+q"'* ]]
+  assert_eq '{"app.message.dequeue":"alt+q"}' "$(<"$file")"
+  [[ ! -e "$record" ]]
+}
+
+@test "Pi keys update only recorded defaults and keep the logical path for uninstall" {
+  need node
+  local file record
+  mkdir -p "$HOME/real/agent" "$XDG_STATE_HOME/bercail"
+  ln -s real "$HOME/link"
+  file="$HOME/link/agent/keybindings.json"
+  record="$XDG_STATE_HOME/bercail/pi-keybindings.json"
+  printf '%s\n' '{"app.message.dequeue":"alt+d","app.models.reorderUp":[],"app.models.reorderDown":"shift+down"}' >"$file"
+  jq -n --arg f "$file" '{($f): {created: true, keys: {"app.message.dequeue":"alt+d","app.models.reorderUp":"ctrl+u"}}}' >"$record"
+  (cd "$HOME/link" && PI_CODING_AGENT_DIR=agent run_compiled bstack pi-keys)
+  jq -e --arg f "$file" '. == {($f): {created:true, keys:{"app.message.dequeue":"alt+q"}}}' "$record"
+  jq -e '.["app.message.dequeue"] == "alt+q"' "$file"
+  remove_bstack >/dev/null
+  jq -e '. == {"app.models.reorderUp":[],"app.models.reorderDown":"shift+down"}' "$file"
+}
+
+@test "Pi keys still install and report kept bindings when the record folder is a file" {
+  need node
+  local out
+  mkdir -p "$HOME/.pi/agent"
+  printf '%s\n' '{"app.message.dequeue":"alt+w"}' >"$(PI_KEYS)"
+  printf 'mine' >"$HOME/not-a-folder"
+  out="$(XDG_STATE_HOME="$HOME/not-a-folder" run_compiled bstack pi-keys 2>&1)"
+  [[ "$out" == *"not-a-folder"* && "$out" == *'keeping your Pi key app.message.dequeue = "alt+w"'* ]]
+  jq -e '.["app.message.dequeue"] == "alt+w" and .["app.models.reorderUp"] == "shift+up"' "$(PI_KEYS)"
+  assert_eq mine "$(<"$HOME/not-a-folder")"
+}
+
+@test "Pi keys tolerate an interrupted record read but not an interrupted bindings read" {
+  need node
+  local record file out warning rc=0
+  file="$(PI_KEYS)"
+  record="$XDG_STATE_HOME/bercail/pi-keybindings.json"
+  mkdir -p "$HOME/.pi/agent" "$XDG_STATE_HOME/bercail"
+  printf '%s\n' '{"app.message.dequeue":"alt+w"}' >"$file"
+  printf '{}\n' >"$record"
+  export REAL_JQ
+  REAL_JQ="$(command -v jq)"
+  cat >"$FAKE_BIN/jq" <<'SH'
+#!/usr/bin/env bash
+for arg; do
+  if [[ "$arg" == "$INTERRUPT_READ" ]]; then kill -TERM "$$"; fi
+done
+exec "$REAL_JQ" "$@"
+SH
+  chmod +x "$FAKE_BIN/jq"
+  warning="$(INTERRUPT_READ="$file" run_compiled bstack pi-keys 2>&1)" || rc=$?
+  assert_eq 1 "$rc"
+  assert_eq '{"app.message.dequeue":"alt+w"}' "$(<"$file")"
+  assert_eq '{}' "$(<"$record")"
+  out="$(INTERRUPT_READ="$record" run_compiled bstack pi-keys)"
+  [[ "$warning" == *'set these Pi keys there by hand'* ]]
+  [[ "$out" == *'keeping your Pi key app.message.dequeue = "alt+w"'* ]]
+  jq -e '.["app.models.reorderUp"] == "shift+up"' "$file"
+}
+
+@test "relative Pi keys refuse a misdecoded logical directory rather than recording its target" {
+  need node
+  local alias="$HOME/"$'link-\xff' out rc=0
+  mkdir -p "$HOME/real"
+  ln -s real "$alias"
+  cd -L "$alias"
+  out="$(PI_CODING_AGENT_DIR=agent run_compiled bstack pi-keys 2>&1)" || rc=$?
+  assert_eq 1 "$rc"
+  [[ "$out" == *PWD* && ! -e "$HOME/real/agent" && ! -e "$XDG_STATE_HOME/bercail/pi-keybindings.json" ]]
+  PI_CODING_AGENT_DIR="$HOME/absolute" run_compiled bstack pi-keys
+  [[ -f "$HOME/absolute/keybindings.json" ]]
+}
+
+@test "Pi keys refuse an ambiguous state folder before writing keys or ownership" {
+  need node
+  local out rc=0
+  out="$(XDG_STATE_HOME="$HOME/"$'state\xff' run_compiled bstack pi-keys 2>&1)" || rc=$?
+  assert_eq 1 "$rc"
+  [[ "$out" == *XDG_STATE_HOME* && ! -e "$(PI_KEYS)" && ! -e "$HOME/state�" ]]
+}
+
 @test "uninstall takes back only the Pi keys bercail added" {
   reset_home
   write_pi_config

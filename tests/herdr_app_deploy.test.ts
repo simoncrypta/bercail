@@ -173,9 +173,7 @@ it("doctor names each Pi app key the bercail layout takes before Pi sees it", as
 it("bercail's Pi keys leave no Pi app key shadowed by the shipped layout", async () => {
   const { deploy, direct, bash, reported } = await fixture();
   await deploy();
-  await direct(`source "$ROOT/lib/bstack.sh"
-    mkdir -p "$HOME/.pi/agent"
-    printf '%s\\n' "$BSTACK_PI_KEYS" >"$HOME/.pi/agent/keybindings.json"`);
+  await direct('"$1" "$ROOT/src/main.ts" bstack pi-keys', process.execPath);
   const { output } = await bash(DOCTOR);
   expect(await reported(output, "ok  Herdr keys layout:bercail"), output).toBe(true);
   expect(await reported(output, "shadowed"), output).toBe(false);

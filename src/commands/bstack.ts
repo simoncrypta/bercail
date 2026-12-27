@@ -5,7 +5,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import type { Provider } from "../bstack.ts";
 import { BRIDGE, known, newestListed, providers, variant } from "../bstack.ts";
 import { bridgeCached, bridgeDeclared, claudeReady, listModels, piReady } from "../bstackLogins.ts";
-import { mergeModels, reserveBridge } from "../bstackPi.ts";
+import { deployKeys, mergeModels, reserveBridge } from "../bstackPi.ts";
 import { Env, Paths, Proc, Which } from "../platform/capabilities.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
 import { foreground } from "../platform/foreground.ts";
@@ -252,12 +252,17 @@ const bridgeReserve = Command.make("bridge-reserve", { tokens: Argument.Int("tok
   Effect.flatMap(piFolder, (dir) => reserveBridge(dir, tokens, dryRun).pipe(failAs("error"))),
 );
 
+const piKeys = Command.make("pi-keys", { dryRun }, ({ dryRun }) =>
+  Effect.flatMap(piFolder, (dir) => deployKeys(dir, dryRun).pipe(failAs("error"))),
+);
+
 export const bstackCommand = Command.make("bstack").pipe(
   Command.withDescription("The logins and models behind bstack's roles"),
   Command.withSubcommands([
     preparePi,
     piModels,
     bridgeReserve,
+    piKeys,
     Command.make("status", {}, () => status).pipe(
       Command.withDescription("What is logged in, and which model each role gets"),
     ),

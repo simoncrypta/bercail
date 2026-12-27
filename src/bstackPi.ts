@@ -4,7 +4,7 @@ import { Buffer } from "node:buffer";
 import { Console, Effect, FileSystem } from "effect";
 import { BRIDGE, catalog } from "./bstack.ts";
 import { Failed } from "./commands/failed.ts";
-import { Env, Proc } from "./platform/capabilities.ts";
+import { Env, Paths, Proc } from "./platform/capabilities.ts";
 import { copier, kind } from "./skillCopy.ts";
 
 const refuse = (line: string) => Console.error(`warning: ${line}`).pipe(Effect.andThen(Effect.fail(new Failed())));
@@ -16,8 +16,8 @@ const jq = Effect.fn(function* (args: ReadonlyArray<string>, input: string) {
 });
 
 // FILE as jq prints its one JSON object, {} when it is missing or empty. A file
-// that is anything else is not one bercail edits: the warning says what to do by hand.
-const readObject = Effect.fn(function* (file: string, warning: string) {
+// that is anything else needs a hand edit. Only the ownership record can start over.
+const readObject = Effect.fn(function* (file: string, warning: string | null) {
   const size = yield* (yield* FileSystem.FileSystem).stat(file).pipe(
     Effect.map((info) => Number(info.size)),
     Effect.catchIf(
@@ -29,8 +29,11 @@ const readObject = Effect.fn(function* (file: string, warning: string) {
     return "{}\n";
   }
   const one = 'select(length == 1 and (.[0] | type) == "object") | .[0]';
-  const { exitCode, stdout } = yield* (yield* Proc).run("jq", ["-e", "-s", one, file]);
-  return exitCode === 0 ? stdout : yield* refuse(`${file} ${warning}`);
+  const { exitCode, stdout } = yield* (yield* Proc).run("jq", ["-e", "-s", one, file], { keepOutputOnSignal: true });
+  if (exitCode === 0) {
+    return stdout;
+  }
+  return warning === null ? yield* new Failed() : yield* refuse(`${file} ${warning}`);
 });
 
 const install = Effect.fn(function* (file: string, text: string, dryRun: boolean) {
@@ -124,4 +127,63 @@ export const reserveBridge = Effect.fn(function* (dir: string, reserve: number, 
     .compaction.modelOverrides[$m].reserveTokens |= ([. // 0, $r] | max))`;
   const result = yield* jq(["--argjson", "r", `${reserve}`, raise, "--args", ...models], current);
   yield* install(file, result, dryRun);
+});
+
+// Pi keys the layout's Alt+Up/Down take before Pi sees them.
+const PI_KEYS =
+  '{"app.message.dequeue":"alt+q","app.models.reorderUp":"shift+up","app.models.reorderDown":"shift+down"}';
+
+// A key is ours only when absent or still as we added it to this file. Even a
+// binding equal to our default is the person's if we never recorded adding it.
+const MERGE_KEYS = String.raw`
+  . as [$cur, $prior]
+  | ($prior[$file] // {}) as $was
+  | ($was.keys // {}) as $added
+  | ($ours | with_entries(.key as $k | select(
+      ($cur | has($k) | not) or ($added | has($k) and .[$k] == $cur[$k])))) as $mine
+  | {file: ($cur + $mine),
+     record: ($prior + {($file): {created: (($was.created // false) or ($exists | not)), keys: $mine}}),
+     kept: [$ours | keys_unsorted[] as $k | select($mine | has($k) | not)
+       | "keeping your Pi key \($k) = \($cur[$k] | tojson) in \($file) (bercail sets \($ours[$k] | tojson))"]}`;
+
+export const deployKeys = Effect.fn(function* (dir: string, dryRun: boolean) {
+  const state = (yield* Paths).bstackState;
+  // Check the logical PWD before pwd -L can fall back to the physical one.
+  // They name different entries in the uninstall record.
+  const relative = !dir.startsWith("/");
+  const pwd = relative ? (yield* (yield* Env).vars).PWD : undefined;
+  if (state === undefined || state.includes("\uFFFD") || pwd?.includes("\uFFFD")) {
+    return yield* refuse("check PWD and XDG_STATE_HOME for non-UTF-8 bytes before deploying Pi keys");
+  }
+  if (relative) {
+    const { stdout, exitCode } = yield* (yield* Proc).run("pwd", ["-L"], { stderrFd: 2 });
+    if (exitCode !== 0 || !stdout.startsWith("/") || stdout.includes("\uFFFD")) {
+      return yield* refuse("could not find the absolute Pi folder; set PI_CODING_AGENT_DIR to an absolute path");
+    }
+    dir = `${stdout.slice(0, -1)}/${dir}`;
+  }
+  const file = `${dir}/keybindings.json`;
+  const record = `${state}/pi-keybindings.json`;
+  const current = yield* readObject(file, `is not one JSON object; set these Pi keys there by hand: ${PI_KEYS}`);
+  const exists = (yield* kind(file)) !== undefined;
+  const prior = yield* readObject(record, null).pipe(Effect.orElseSucceed(() => "{}\n"));
+  const result = yield* jq(
+    ["-s", "--argjson", "ours", PI_KEYS, "--arg", "file", file, "--argjson", "exists", `${exists}`, MERGE_KEYS],
+    current + prior,
+  );
+  const keys = yield* jq([".file"], result);
+  if (keys === current) {
+    yield* Console.log(`→ unchanged: ${file}`);
+  } else {
+    yield* install(file, keys, dryRun);
+  }
+  // The record copy is quiet, and a failure doesn't hide the keys we kept.
+  yield* install(record, yield* jq([".record"], result), dryRun).pipe(
+    Effect.updateService(Console.Console, (current) => Object.assign({}, current, { log: () => undefined })),
+    Effect.catch((error) => Console.error(`error: ${error.message}`)),
+  );
+  const kept = yield* jq(["-r", ".kept[]"], result);
+  for (const line of kept.split("\n").slice(0, -1)) {
+    yield* Console.log(`→ ${line}`);
+  }
 });
