@@ -92,8 +92,8 @@ _compiled_skill_ids() {
 }
 
 deploy_skills() {
-  local skill_id ids src compiled=0
-  local -a skills=() args=() retire_source=()
+  local skill_id ids src status compiled=0
+  local -a skills=() args=() retire_source=() stale=()
   if src="$(_skill_source)"; then
     retire_source=("$src")
   else
@@ -101,24 +101,36 @@ deploy_skills() {
     src="${src:-$BERCAIL_RELEASE_DIR/skills}"
   fi
   ensure_dir "$AGENTS_SKILLS_DIR"
-  # Folded into the handoff skill; a copy left behind would be read as current.
-  run rm -f "$(skill_canonical_dir handoff)/resources/handoff.md" "$(skill_canonical_dir handoff)/resources/keys.md"
-  if ids="$(_compiled_skill_ids "$src")"; then compiled=1; else ids="$(_skill_ids)"; fi
-  while IFS= read -r skill_id; do
-    [[ -n "$skill_id" ]] || continue
-    if [[ "$skill_id" == statechart ]] && ! _statechart_skill_ours; then
-      warn "keeping $(skill_canonical_dir statechart): another statechart skill is there; move it to use bercail's"
-      continue
-    fi
-    skills+=("$skill_id")
-  done <<<"$ids"
-  if ((compiled)); then
+  if ids="$(_compiled_skill_ids "$src")"; then
+    compiled=1
+    mapfile -t skills <<<"$ids"
     [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
     run_compiled install skill-copy "${args[@]}" -- "$src" "$AGENTS_SKILLS_DIR" "${skills[@]}" || return
-    run_compiled install skill-links "${args[@]}" -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR" "${skills[@]}" || return
+    run_compiled install skill-links "${args[@]}" --source="$src" -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR" "${skills[@]}" || return
   else
+    while IFS= read -r skill_id; do
+      case "$skill_id" in
+        handoff)
+          if ! _handoff_resources "$src" stale; then
+            warn "keeping $AGENTS_SKILLS_DIR/handoff: linked path or unrecognized handoff skill"
+            continue
+          fi
+          if ((${#stale[@]})); then run rm -f "${stale[@]}" || return; fi
+          ;;
+        statechart)
+          if ! _deployable_statechart "$src"; then
+            warn "keeping $AGENTS_SKILLS_DIR/statechart: another statechart skill is there; move it to use bercail's"
+            continue
+          fi
+          ;;
+      esac
+      skills+=("$skill_id")
+    done < <(_skill_ids)
     for skill_id in "${skills[@]}"; do
+      # An || here would disable errexit inside deploy_tree's copy loop.
       deploy_skill_tree "$skill_id" "$src"
+      status=$?
+      ((status == 0)) || return "$status"
     done
     for skill_id in "${skills[@]}"; do
       ensure_skill_symlink "$PI_SKILLS_DIR" "$skill_id" || return
@@ -135,12 +147,48 @@ deploy_skills() {
   remove_retired_skills
 }
 
+# Walk back to HOME without resolving link/.. or overlooking a link before /.
+_canonical_skills_unlinked() {
+  local root="$AGENTS_SKILLS_DIR"
+  [[ "/$root/" != */../* ]] || return 1
+  while [[ -n "$root" && "$root" != "$HOME" ]]; do
+    [[ ! -L "$root" ]] || return 1
+    [[ "$root" == */* ]] || break
+    root="${root%/*}"
+  done
+  return 0
+}
+
+# Check the old marker even if both documents were edited. An older source
+# could also write through a link or overwrite an edit in the copy pass.
+_handoff_resources() {
+  local dest="$AGENTS_SKILLS_DIR/handoff" src="$1/handoff" paths path legacy=0
+  local -n files="$2"
+  _canonical_skills_unlinked && [[ ! -L "$dest" && ! -L "$dest/resources" && ! -L "$dest/SKILL.md" ]] || return 1
+  paths="$(jq -er '.handoff | del(.["SKILL.md"]) | keys_unsorted[]' <<<"$BERCAIL_RETIRED_SKILLS")" || return 1
+  while IFS= read -r path; do
+    [[ -L "$dest/$path" || -e "$dest/$path" ]] || continue
+    legacy=1
+    if [[ -e "$src/$path" || -L "$src/$path" ]]; then
+      [[ ! -L "$dest/$path" && -f "$dest/$path" && ! -L "$src/$path" && -f "$src/$path" ]] || return 1
+      cmp -s "$dest/$path" "$src/$path" || return 1
+    elif [[ ! -L "$dest/$path" && -f "$dest/$path" ]] && _retired_skill_file_shipped handoff "$path"; then
+      files+=("$dest/$path")
+    fi
+  done <<<"$paths"
+  ((legacy)) || return 0
+  [[ -f "$dest/SKILL.md" ]] || return 1
+  _retired_skill_file_shipped handoff SKILL.md && return 0
+  # A local clone's own marker can authorize its Pi link, not a removal.
+  [[ ${#files[@]} == 0 && ! -L "$src/SKILL.md" && -f "$src/SKILL.md" ]] && cmp -s "$dest/SKILL.md" "$src/SKILL.md"
+}
+
 # sha256 of a file, hex. macOS has shasum, not sha256sum.
 _skill_sha256() {
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
+    sha256sum <"$1" | cut -d' ' -f1
   else
-    shasum -a 256 "$1" | cut -d' ' -f1
+    shasum -a 256 <"$1" | cut -d' ' -f1
   fi
 }
 
@@ -190,6 +238,30 @@ _statechart_skill_ours() {
   wrapper="$dest/scripts/statechart-bstack"
   [[ ! -L "$dest" && ! -L "$dest/scripts" && ! -L "$wrapper" ]] || return 1
   [[ ! -e "$dest" || -f "$wrapper" ]]
+}
+
+# A partial upgrade mixes shipped versions. Check each path, and require
+# find's empty end record before trusting that we saw them all.
+_deployable_statechart() {
+  local dest="$AGENTS_SKILLS_DIR/statechart" src="$1/statechart" file path
+  _canonical_skills_unlinked && _statechart_skill_ours || return 1
+  [[ -e "$dest" ]] || return 0
+  [[ -f "$dest/SKILL.md" ]] || return 1
+  _skill_copy_unchanged "$1" statechart && return 0
+  while IFS= read -r -d '' file; do
+    [[ -n "$file" ]] || return 0
+    path="${file#"$dest"/}"
+    [[ ! -L "$file" && ! -L "$src/$path" ]] || return 1
+    if [[ -d "$file" ]]; then
+      [[ -d "$src/$path" ]] && continue
+      [[ ! -e "$src/$path" ]] && jq -e --arg dir "$path/" '.statechart | any(keys[]; startswith($dir))' \
+        <<<"$BERCAIL_RETIRED_SKILLS" >/dev/null || return 1
+    else
+      [[ -f "$file" && ( ! -e "$src/$path" || -f "$src/$path" ) ]] || return 1
+      cmp -s "$file" "$src/$path" || _retired_skill_file_shipped statechart "$path" || return 1
+    fi
+  done < <(find "$dest" -mindepth 1 -print0 && printf '\0')
+  return 1
 }
 
 # bercail's statechart skill and its link.

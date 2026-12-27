@@ -1,8 +1,7 @@
-import { createHash } from "node:crypto";
-import { Console, Effect, FileSystem, Stream } from "effect";
-import retired from "../lib/retired-skills.json" with { type: "json" };
+import { Console, Effect, FileSystem } from "effect";
 import { FileError } from "./files.ts";
 import { Proc } from "./platform/capabilities.ts";
+import { installedKind as kind, retired, shipped, unchanged } from "./skillOwnership.ts";
 import { skillIds, skillLink } from "./skills.ts";
 
 type Scope = "retired" | { action: "deploy" | "uninstall"; source: string };
@@ -15,23 +14,6 @@ export const skillRetire = (dir: string, pi: string, dryRun: boolean, scope: Sco
     const fs = yield* FileSystem.FileSystem;
     const proc = yield* Proc;
     const checkLink = yield* skillLink("install");
-    const kind = (path: string) =>
-      fs.lstat(path).pipe(
-        Effect.map((info) => info.type),
-        Effect.orElseSucceed(() => undefined),
-      );
-    const shipped = Effect.fn(function* (file: string, hashes: ReadonlyArray<string>) {
-      if ((yield* kind(file)) !== "File") {
-        return false;
-      }
-      const hash = createHash("sha256");
-      return yield* Stream.runForEach(fs.stream(file), (bytes) => Effect.sync(() => hash.update(bytes))).pipe(
-        Effect.map(() => hashes.includes(hash.digest("hex"))),
-        Effect.catch((error) =>
-          Console.error(`warning: cannot read ${file}: ${error.reason._tag}`).pipe(Effect.as(false)),
-        ),
-      );
-    });
     const unlink = Effect.fn(function* (file: string) {
       yield* Console.log(`→ remove: ${file}`);
       if (dryRun) {
@@ -62,22 +44,6 @@ export const skillRetire = (dir: string, pi: string, dryRun: boolean, scope: Sco
         yield* fs.remove(dest, { recursive: true, force: true });
       }
     });
-    // Deploy copies regular files. diff alone would follow links, including a
-    // link back to a shipped file. A missing source or a failed check proves nothing.
-    const unchanged = Effect.fn(
-      function* (src: string, dest: string) {
-        if ((yield* kind(`${src}/SKILL.md`)) !== "File" || (yield* fs.realPath(src)) === (yield* fs.realPath(dest))) {
-          return false;
-        }
-        const special = yield* proc.run("find", [src, dest, "!", "-type", "f", "!", "-type", "d", "-print", "-quit"]);
-        return (
-          special.exitCode === 0 &&
-          special.stdout === "" &&
-          (yield* proc.run("diff", ["-qr", "--", src, dest])).exitCode === 0
-        );
-      },
-      Effect.orElseSucceed(() => false),
-    );
     if ((yield* kind(dir)) !== "Directory" || (yield* kind(pi)) === "SymbolicLink") {
       return;
     }

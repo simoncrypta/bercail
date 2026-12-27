@@ -15,6 +15,7 @@ import { Platform } from "../platform/Platform.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
 import { shellRc } from "../shellRc.ts";
 import { skillCopy } from "../skillCopy.ts";
+import { skillPlan } from "../skillOwnership.ts";
 import { skillRetire } from "../skillRetire.ts";
 import { skillIds, skillLink } from "../skills.ts";
 import { Failed, failAs } from "./failed.ts";
@@ -115,9 +116,10 @@ const links = Command.make(
     dryRun: preview,
     dir: canonical,
     pi: piRoot,
+    source: Flag.String("source").pipe(Flag.optional),
     ids: names,
   },
-  ({ dryRun, dir, pi, ids }) =>
+  ({ dryRun, dir, pi, source, ids }) =>
     Effect.gen(function* () {
       if (pi === dir) {
         return;
@@ -130,6 +132,9 @@ const links = Command.make(
         yield* fs.makeDirectory(pi, { recursive: true });
       }
       for (const id of ids) {
+        if (!(yield* skillPlan(dir, Option.getOrUndefined(source), id))) {
+          continue;
+        }
         const link = `${pi}/${id}`;
         const dest = `${dir}/${id}`;
         const state = yield* checkLink(link, dest);

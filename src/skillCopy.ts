@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { Console, Effect, FileSystem } from "effect";
 import { FileError } from "./files.ts";
 import { Proc } from "./platform/capabilities.ts";
+import { skillPlan } from "./skillOwnership.ts";
 
 const fail = (message: string) => Effect.fail(new FileError({ message }));
 const preview = (line: string) => Console.log(`→ [dry-run] ${line}`);
@@ -106,7 +107,28 @@ export const skillCopy = (source: string, dir: string, ids: ReadonlyArray<string
       return yield* fail("ambiguous skill directory name; use the Bash installer");
     }
     const { run, paths, mkdir, copy } = yield* copier(dryRun);
+    const selected: Array<string> = [];
     for (const id of ids) {
+      const dest = `${dir}/${id}`;
+      const plan = yield* skillPlan(dir, source, id);
+      if (!plan) {
+        yield* Console.error(
+          id === "statechart"
+            ? `warning: keeping ${dest}: another statechart skill is there; move it to use bercail's`
+            : `warning: keeping ${dest}: linked path or unrecognized handoff skill`,
+        );
+        continue;
+      }
+      if (plan.stale.length > 0) {
+        if (dryRun) {
+          yield* preview(`rm -f ${plan.stale.join(" ")}`);
+        } else {
+          yield* run("rm", "-f", "--", ...plan.stale);
+        }
+      }
+      selected.push(id);
+    }
+    for (const id of selected) {
       const src = `${source}/${id}`;
       const dest = `${dir}/${id}`;
       yield* mkdir(dest);
