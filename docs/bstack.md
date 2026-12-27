@@ -356,6 +356,25 @@ What to look at cutting, in a separate issue:
 
 In the billing task's full arm, the judge diffed the installed `provider-error.ts`, which holds the landed fix, after the lead had written its own fix. The hand-in kept the lead's version. Raw sessions and reports are in the private archive `replay-agent-arms-2026-12-14/MANIFEST.md`.
 
+### Benchmarks: which model reviews best
+
+`benchmarks/judge/` gives several models the same past changes to review and counts the known defects each one finds. A case is a staged change of bercail's own where a judge reproduced a defect or a later commit fixed one, or a landed change with none known, to count false alarms. `scoring.md` is the rule, fixed before the first run.
+
+```sh
+node benchmarks/judge/run.ts --archive DIR --model claude-bridge/claude-sonnet-5-6 --pilot ID
+node benchmarks/judge/score.ts blind DIR     # then fill DIR/labels.json by scoring.md
+node benchmarks/judge/score.ts table DIR
+```
+
+- **The archive** holds the cases, their known defects and every raw run. Keep it out of Git and out of the checkout: a public list of the answers spoils the set. Each case is `cases/<id>.json` (the `Case` type in `run.ts`) and `<id>.patch`.
+- **A contestant** is a plain Pi with one tool: a bash in a `bwrap` sandbox with no network, on a copy whose only commit is the base. It gets the prompt in `judge.md`, the goal of the change, and 30 bash calls. It is not `bstack-judge`: that role reads the job, the tests and the description too.
+- **Paid runs.** `openai/gpt-6.2-sol` needs `--cap` (at most $25 per archive) and `--key op://…`. The runner asks through 1Password and starts one Pi at a time with a fresh config folder and no plan login. Each request reserves the full 272K input window and 32K output until usage comes back. An API error stops further Sol runs. After the `--pilot` cases the runner prints an estimate and cuts whole cases if the projected total exceeds 90% of the cap.
+- **Plan runs.** Claude uses the bridge. The runner starts no new reviews once a reported plan window reaches `--hold` (default 0.75). Other work shares the same windows. OpenCode Go still needs a way to check remaining plan credit before a call.
+- **Resume** with the same archive. The runner skips completed reviews. If a paid worker died, check that its Pi has stopped before removing `paid.lock`. Run `blind` again after collecting more reviews. It keeps earlier labels.
+- **The table** charges every attempt to its model, interrupted ones included. `unreported` is the most that requests without a token report could add. Plan share and the split by who found the defect are not in it: read them from the logs and the cases.
+
+In the December 2026 pilot (25 changes twice each), Sonnet 5.6 found the most known defects per list-price dollar ($0.66 per hit), ahead of GPT-6.2 Sol ($0.79, or up to $0.99 with the requests that never reported their tokens) and Opus 5.6 ($1.17). Opus found the most overall (32 of 58 opportunities). The order depends on the cases: without the five changes whose defects were found after review, Sol costs $0.62 to $0.79 per hit and Sonnet $0.76. GPT models had reviewed four of those five changes. The scores exclude novel findings, and the clean cases are still under review.
+
 ## Where to find what
 
 [The bstack guide](bstack/README.md) is the full story, with prompts to copy. Each fact lives on one page:

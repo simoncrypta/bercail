@@ -22,6 +22,7 @@ desk agent per space, review in tuicr. Bash CLI plus Herdr mods, skills, and doc
 - `.agents/behaviors/`: Shep's behavior specs, for reviewing its traces; not
   loaded into its prompt.
 - `benchmarks/replay/`: replays past bercail jobs against their landed tests, and has a lead work them under two arms of instructions (`agent.sh`; `docs/bstack.md#benchmarks-replaying-past-jobs`).
+- `benchmarks/judge/`: has several models review the same past changes and counts the known defects each finds (`docs/bstack.md#benchmarks-which-model-reviews-best`). The cases stay in a private archive, never in Git.
 - `docs/`: the reference (`docs/README.md` is the index). `site/` is the bercail.dev
   site and its Worker.
 
