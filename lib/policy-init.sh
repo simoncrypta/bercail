@@ -76,33 +76,8 @@ _policy_init_preflight() {
   fi
 }
 
-# Runtime ignores invalid overrides; scaffolding must not silently choose around one.
-_policy_init_check_override() {
-  local main="$1" config records record key matches=0
-  config="$(_git_backend_config_file)"
-  [[ -e "$config" ]] || return 0
-  [[ -f "$config" ]] \
-    || { _policy_err "invalid git backend configuration: not a file: $config"; return 1; }
-  records="$(toml_records "$config")" || return 1
-  # A parser error in [git], or an unreadable table header, cannot be matched safely.
-  if jq -e 'select(has("error") and (.section == ["git"] or .section == null))' <<<"$records" >/dev/null; then
-    _policy_err "invalid git backend configuration in $config; review it separately"
-    return 1
-  fi
-  while IFS= read -r record; do
-    key="$(jq -r '.key' <<<"$record")"
-    [[ "$key" != \~/* ]] || key="$HOME/${key#\~/}"
-    [[ "$(_git_backend_realpath "$key")" == "$main" ]] || continue
-    matches=$((matches + 1))
-    [[ "$matches" -eq 1 ]] \
-      || { _policy_err "multiple git backend entries match $main in $config; review conflicting or duplicate settings separately"; return 1; }
-    jq -e 'has("value") and (.value | type == "string" and IN("gh", "gt", "origin", "entire"))' <<<"$record" >/dev/null \
-      || { _policy_err "invalid git backend configuration for $main in $config; review it separately"; return 1; }
-  done < <(jq -c 'select(.section == ["git"] and has("key"))' <<<"$records")
-}
-
 _policy_init() {
-  local repo="" profile="" backend="" verify="" write=0 option root main override input
+  local repo="" profile="" backend="" verify="" write=0 option root main input
   local policy skill="" path relative content hash rc i
   local -a destinations=("$POLICY_FILE") contents=() seen=()
   while (($#)); do
@@ -157,21 +132,13 @@ _policy_init() {
     || { _policy_err "cannot resolve main checkout for $root"; return 1; }
   [[ "$main" != *[[:cntrl:]]* ]] \
     || { _policy_err "main checkout path must not contain control characters"; return 1; }
-  _policy_init_check_override "$main" || return 1
-  override="$(git_backend_override "$root" || true)"
-  [[ -z "$override" || "$override" == "$backend" ]] \
-    || { _policy_err "configured backend is $override for $main; $backend scaffold conflicts (review backend configuration separately)"; return 1; }
-  if [[ -z "$override" ]]; then
-    if git_backend_origin_remote "$root" || git_backend_graphite_config "$root" >/dev/null \
-      || { [[ "$backend" == gh ]] && git_backend_entire_remote "$root"; }; then
-      _policy_err "offline backend evidence outside $backend-only scaffold support; use manual setup or have the owner review the existing backend choice separately (no detection or configuration performed)"
-      return 1
-    fi
-    if [[ "$backend" == entire ]] && ! git_backend_entire_remote "$root"; then
-      _policy_err "entire scaffold requires offline et/ hosting evidence or an existing matching [git] override; review backend configuration separately"
-      return 1
-    fi
+  if shopt -q nocasematch; then
+    _policy_err "case-insensitive matching can change backend selection; disable nocasematch before init"
+    return 1
   fi
+  local logical_pwd="$PWD"
+  [[ ! -o physical ]] || logical_pwd=""
+  run_compiled policy --init-backend "$root" "$main" "$backend" "$logical_pwd" || return 1
   policy="$(_policy_init_policy "$profile" "$backend")"
   contents+=("$policy")
   if [[ -n "$verify" ]]; then

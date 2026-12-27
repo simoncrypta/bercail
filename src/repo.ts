@@ -133,7 +133,7 @@ export const entireCapture = (root: string) =>
 // to bash's while bash still has it.
 const BACKENDS = ["gh", "gt", "origin", "entire"] as const;
 export type Backend = (typeof BACKENDS)[number];
-const isBackend = (value: unknown): value is Backend => BACKENDS.some((name) => name === value);
+export const isBackend = (value: unknown): value is Backend => BACKENDS.some((name) => name === value);
 
 const decodeUtf8 = (bytes: Uint8Array) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
 
@@ -191,15 +191,18 @@ const warn = (text: string) => Console.error(`handoff-spawn: ${text}`);
 // jq -r's text of one output: a string as it is, anything else as JSON, pretty.
 const jqRaw = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value, null, 2));
 
+// Linked worktrees share the main checkout's Graphite configuration.
+export const graphiteConfigPath = (root: string) =>
+  gitOut(["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"], { quiet: true }).pipe(
+    Effect.map(({ ok, out }) => (ok && out !== "" ? `${out}/.graphite_repo_config` : undefined)),
+  );
+
 // git_backend_graphite_tracks: a non-trunk refs/branch-metadata ref, or a
 // parented row in .graphite_metadata.db, is Graphite. No gt command.
 const graphiteTracks = (root: string) =>
   Effect.gen(function* () {
-    const common = yield* gitOut(["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
-      quiet: true,
-    });
-    const cfg = `${common.out}/.graphite_repo_config`;
-    if (!common.ok || common.out === "" || !(yield* isFile(cfg))) {
+    const cfg = yield* graphiteConfigPath(root);
+    if (!cfg || !(yield* isFile(cfg))) {
       return false;
     }
     const main = (yield* mainCheckout(root)) ?? "";
@@ -258,8 +261,8 @@ export const originUrl = (root: string) =>
   );
 
 // git_backend_entire_remote: origin is a repo hosted on Entire (et/), not a mirror.
-const entireRemote = (root: string) =>
-  Effect.map(originUrl(root), (url) => url !== undefined && /^entire:\/\/[^/]+\/et\/[^/]+\/[^/]+$/s.test(url));
+export const entireRemote = (url: string | undefined) =>
+  url !== undefined && /^entire:\/\/[^/]+\/et\/[^/]+\/[^/]+$/s.test(url);
 
 // bash's [[:space:]] in a UTF-8 locale: glibc's iswspace, whose class is ASCII's
 // six and Unicode's Zl, Zp and Zs but the <noBreak> ones (U+00A0, U+2007, U+202F),
@@ -363,7 +366,7 @@ export const gitBackend = (root: string) =>
     if (yield* graphiteTracks(root)) {
       return "gt" as const;
     }
-    if (yield* entireRemote(root)) {
+    if (entireRemote(yield* originUrl(root))) {
       return "entire" as const;
     }
     const url = yield* originUrl(root);

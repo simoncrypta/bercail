@@ -388,6 +388,146 @@ it("canonical subdirectory and relative inputs target only the current worktree 
   );
 });
 
+it("init honors a main checkout override without jq or hosting evidence", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`declare before
+    printf '[git]\n"%s/./" = "entire"\n' "$REPO" >"$CONFIG"
+    before="$(sha256sum "$CONFIG" "$TRUST")"
+    printf '#!/bin/sh\necho jq >>"$TOOL_CALLS"\nexit 91\n' >"$BATS_TEST_TMPDIR/bin/jq"
+    chmod +x "$BATS_TEST_TMPDIR/bin/jq"
+    capture init_entire --write`);
+  await check('[[ "$status" -eq 0 && -f "$REPO/.bercail/policy.toml" ]]', "lost override: $output");
+  await check('[[ ! -e "$TOOL_CALLS" && "$(sha256sum "$CONFIG" "$TRUST")" == "$before" ]]');
+});
+
+it("init refuses undecodable backend configuration before writing either target", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`printf '[git]\n"%s\377" = "origin"\n' "$REPO" >"$CONFIG"
+    capture init_guarded --verify sample --write`);
+  await check(`[[ "$status" -eq 1 && "$output" == *'invalid git backend configuration'* ]]`, "$output");
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+});
+
+it("init refuses a split backend key that could hide a conflicting override", async () => {
+  const { direct, check } = await fixture();
+  for (const suffix of ["\\t", "\\nother"]) {
+    await direct(
+      String.raw`printf '[git]\n"%s%s" = "gh"\n"%s" = "origin"\n' "$REPO" "$1" "$REPO" >"$CONFIG"
+        capture init_guarded --write`,
+      suffix,
+    );
+    await check(`[[ "$status" -eq 1 && "$output" == *'invalid git backend configuration'* ]]`, "$output");
+    await check('[[ ! -e "$REPO/.bercail" ]]');
+  }
+});
+
+it("init resolves a relative override from the caller's logical directory", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`declare other="$BATS_TEST_TMPDIR/other"
+    mkdir -p "$other/start"
+    ln -s "$other/start" "$BATS_TEST_TMPDIR/start"
+    git init -q "$other/repo with spaces"
+    cd "$BATS_TEST_TMPDIR/start"
+    printf '[git]\n"../repo with spaces" = "origin"\n' >"$CONFIG"
+    capture init_guarded --verify sample --write`);
+  await check(`[[ "$status" -eq 1 && "$output" == *'configured backend is origin'* ]]`, "$output");
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+  await direct(String.raw`REPO="$other/repo with spaces"
+    git -C "$REPO" remote add origin entire://example.com/et/project/repo
+    printf '[git]\n"../repo with spaces" = "gh"\n' >"$CONFIG"
+    capture init_guarded --verify sample --write`);
+  await check(`[[ "$status" -eq 1 && "$output" == *'offline backend evidence'* ]]`, "$output");
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+});
+
+it("init follows symlinks before .. when Bash uses physical cd", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`mkdir "$REPO/sub" "$BATS_TEST_TMPDIR/other"
+    ln -s "$REPO/sub" "$BATS_TEST_TMPDIR/other/alias"
+    printf '[git]\n"%s/other/alias/.." = "origin"\n' "$BATS_TEST_TMPDIR" >"$CONFIG"
+    capture init_guarded`);
+  await check('[[ "$status" -eq 0 ]]', "$output");
+  await direct(`capture env SHELLOPTS=physical "$ROOT/bin/bercail" policy init --repo "$REPO" \
+    --profile guarded --backend gh --verify sample --write`);
+  await check('[[ "$status" -eq 1 && "$output" == *"configured backend is origin"* ]]', "$output");
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+});
+
+it("init does not discard a conflict when Bash matches keys without case", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`printf '[git]\n"%s" = "origin"\n' "$BATS_TEST_TMPDIR/REPO WITH SPACES" >"$CONFIG"
+    capture env BASHOPTS=nocasematch "$ROOT/bin/bercail" policy init --repo "$REPO" \
+      --profile guarded --backend gh --verify sample --write`);
+  await check('[[ "$status" -eq 1 && "$output" == *"bercail policy:"* ]]', "$output");
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+});
+
+it("init does not let a CDPATH-sensitive override bypass offline evidence", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`entire_remote
+    cd "$BATS_TEST_TMPDIR"
+    printf '[git]\n"repo with spaces" = "gh"\n' >"$CONFIG"
+    unset CDPATH
+    capture init_guarded`);
+  await check('[[ "$status" -eq 0 ]]', "$output");
+  await direct(`export CDPATH=.
+    capture init_guarded --verify sample --write`);
+  await check('[[ "$status" -eq 1 && "$output" == *"bercail policy:"* ]]', "$output");
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+});
+
+it("init refuses an option-like key before discarding its literal directory", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`cd "$BATS_TEST_TMPDIR"
+    mkdir -- -P
+    export HOME="$REPO"
+    printf '[git]\n"-P" = "origin"\n' >"$CONFIG"
+    capture init_guarded --verify sample --write`);
+  await check('[[ "$status" -eq 1 && "$output" == *"bercail policy:"* ]]', "$output");
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+});
+
+it("init refuses an Origin path whose git prefix depends on how I folds", async () => {
+  const { direct, check } = await fixture();
+  await direct(`git -C "$REPO" remote set-url origin https://origin.cursor.com/gIt/repo
+    export LC_ALL=C
+    capture init_guarded --verify sample --write`);
+  await check('[[ "$status" -eq 1 && "$output" == *"offline backend evidence"* ]]', "$output");
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+});
+
+it("init refuses a lossy Git config path that could hide an Entire rewrite", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`export GIT_CONFIG_GLOBAL="$BATS_TEST_TMPDIR/"$'gitconfig-\xff'
+    git config --global url.entire://example.com/et/sample/repo.insteadOf https://example.com/repo.git
+    capture init_guarded --verify sample --write`);
+  await check('[[ "$status" -eq 1 && "$output" == *"bercail policy:"* ]]', "$output");
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+});
+
+it("init refuses a locale-sensitive Origin host even under C collation", async () => {
+  const { direct, check } = await fixture();
+  await direct(`git -C "$REPO" remote set-url origin https://origin-é.cursor.com/owner/repo
+    export LC_ALL=C
+    capture init_guarded --verify sample --write`);
+  await check('[[ "$status" -eq 1 && "$output" == *"offline backend evidence"* ]]', "$output");
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+});
+
+it("init does not count an undecodable remote URL as Entire hosting evidence", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`git -C "$REPO" remote set-url origin $'entire://example.com/et/project/repo\xff'
+    capture init_entire --verify sample --write`);
+  await check('[[ "$status" -eq 1 && "$output" == *"bercail policy:"* ]]', "$output");
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" && ! -e "$TOOL_CALLS" ]]');
+});
+
+it("the compiled policy CLI does not advertise the internal init check", async () => {
+  const { direct, check } = await fixture();
+  await direct('capture node "$ROOT/src/main.ts" policy --help');
+  await check('[[ "$status" -eq 0 && "$output" == *trust-pinned* && "$output" != *init-backend* ]]', "$output");
+});
+
 it("init rejects an explicit non-gh override without changing owner configuration", async () => {
   const { direct, check } = await fixture();
   await direct(String.raw`declare before

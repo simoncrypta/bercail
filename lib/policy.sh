@@ -14,8 +14,6 @@
 
 # shellcheck source=lib/git-backend.sh
 source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
-# shellcheck source=lib/toml.sh
-source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
 
 POLICY_FILE=".bercail/policy.toml"
 

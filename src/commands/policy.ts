@@ -6,7 +6,21 @@ import { Argument, Command } from "effect/cli";
 import { childEnv, git, gitOut, heedSigint } from "../git.ts";
 import { compact, isJsonObject, pretty, savedJson } from "../json.ts";
 import { isoNow, writeWhole } from "../notify/inbox.ts";
-import { Proc } from "../platform/capabilities.ts";
+import { Paths, Proc } from "../platform/capabilities.ts";
+import { variable } from "../platform/env.ts";
+import { records } from "../platform/toml.ts";
+import type { Backend } from "../repo.ts";
+import {
+  configFile,
+  entireRemote,
+  graphiteConfigPath,
+  isBackend,
+  isFile,
+  originRemote,
+  originUrl,
+  physical,
+  tilde,
+} from "../repo.ts";
 import type { PolicyJson } from "../policy.ts";
 import {
   POLICY_FILE,
@@ -358,6 +372,125 @@ const trustPinned = Command.make(
       yield* grant(dir || ".", { hash, main });
     }),
 );
+
+// Runtime can ignore a bad override. Init must validate and select from the same read.
+const initOverride = (main: string, pwd: string) =>
+  Effect.gen(function* () {
+    const config = chomp(yield* configFile);
+    const invalid = refuse(`invalid git backend configuration in ${config}; review it separately`);
+    if (config.includes("\uFFFD")) {
+      return yield* invalid;
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const info = yield* fs
+      .stat(config)
+      .pipe(Effect.catch((error) => (error.reason._tag === "NotFound" ? Effect.undefined : invalid)));
+    if (!info) {
+      return undefined;
+    }
+    if (info.type !== "File") {
+      return yield* refuse(`invalid git backend configuration: not a file: ${config}`);
+    }
+    const bytes = yield* fs.readFile(config).pipe(Effect.catch(() => invalid));
+    if (!isUtf8(bytes)) {
+      return yield* invalid;
+    }
+    const gitRecords = records(Buffer.from(bytes).toString()).filter(
+      ({ section }) => section === null || (section.length === 1 && section[0] === "git"),
+    );
+    // A malformed header can hide a matching entry anywhere in the file.
+    if (gitRecords.some((record) => "error" in record)) {
+      return yield* invalid;
+    }
+    const { home } = yield* Paths;
+    let override: Backend | undefined;
+    for (const record of gitRecords) {
+      if (!("key" in record)) {
+        continue;
+      }
+      // Bash can split the key, drop bytes, or take it as a cd option before matching.
+      const key = record.key;
+      if (/^[-\t]|\t$|[\n\0]/.test(key) || (key.startsWith("~/") && home.includes("\uFFFD"))) {
+        return yield* invalid;
+      }
+      // An empty logical PWD means cd -P: follow symlinks before resolving parent segments.
+      const path = tilde(home, key);
+      const relative = path !== "" && !path.startsWith("/");
+      if (relative && pwd.includes("\uFFFD")) {
+        return yield* invalid;
+      }
+      const resolved =
+        pwd === ""
+          ? yield* fs.realPath(path).pipe(Effect.orElseSucceed(() => path))
+          : yield* physical(relative ? `${pwd}/${path}` : path);
+      if (chomp(resolved) !== main) {
+        continue;
+      }
+      // A bare name can send Bash cd through CDPATH.
+      if (relative && !/^\.\.?(\/|$)/.test(path) && (yield* variable("CDPATH"))) {
+        return yield* refuse(`ambiguous git backend entry for ${main} in ${config}; use an absolute checkout path`);
+      }
+      if (override) {
+        return yield* refuse(
+          `multiple git backend entries match ${main} in ${config}; review conflicting or duplicate settings separately`,
+        );
+      }
+      if (!("value" in record) || !isBackend(record.value)) {
+        return yield* refuse(`invalid git backend configuration for ${main} in ${config}; review it separately`);
+      }
+      override = record.value;
+    }
+    return override;
+  });
+
+// Private to lib/policy-init.sh. Never call gitBackend here: it can probe the host.
+export const initBackend = (root: string, main: string, backend: string, pwd: string) =>
+  Effect.gen(function* () {
+    if (root.includes("\uFFFD") || main.includes("\uFFFD")) {
+      return yield* refuse("ambiguous checkout path; use a UTF-8 name without U+FFFD");
+    }
+    const override = yield* initOverride(main, pwd);
+    if (override) {
+      if (override !== backend) {
+        return yield* refuse(
+          `configured backend is ${override} for ${main}; ${backend} scaffold conflicts (review backend configuration separately)`,
+        );
+      }
+      return;
+    }
+    // Git can silently skip a config file (and its URL rewrites) if Node changed its name.
+    for (const [name, value] of Object.entries(yield* childEnv)) {
+      if (/^(GIT_|HOME$|XDG_CONFIG_HOME$|PATH$)/.test(name) && value.includes("\uFFFD")) {
+        return yield* refuse("ambiguous Git environment; use UTF-8 paths and settings without U+FFFD");
+      }
+    }
+    const url = yield* originUrl(root);
+    if (url?.includes("\uFFFD")) {
+      return yield* refuse("ambiguous origin URL; use a UTF-8 URL without U+FFFD");
+    }
+    const conflict = refuse(
+      `offline backend evidence outside ${backend}-only scaffold support; use manual setup or have the owner review the existing backend choice separately (no detection or configuration performed)`,
+    );
+    // Bash's [a-z] can include accents. Turkish case folding changes both the host and /gIt/.
+    const localeSensitive =
+      url && /\P{ASCII}|[:/][gG]I[tT]\//u.test(url) && /or[iİ]g[iİ]n(-[^/:]+)?\.cursor\.com[/:]/i.test(url);
+    if (url && (originRemote(url) || localeSensitive)) {
+      return yield* conflict;
+    }
+    const cfg = yield* graphiteConfigPath(root);
+    if (cfg?.includes("\uFFFD")) {
+      return yield* refuse("ambiguous git directory; use a UTF-8 name without U+FFFD");
+    }
+    const entire = entireRemote(url);
+    if ((cfg && (yield* isFile(cfg))) || (backend === "gh" && entire)) {
+      return yield* conflict;
+    }
+    if (backend === "entire" && !entire) {
+      return yield* refuse(
+        "entire scaffold requires offline et/ hosting evidence or an existing matching [git] override; review backend configuration separately",
+      );
+    }
+  });
 
 export const policyCommand = Command.make("policy").pipe(
   Command.withSubcommands([show, preview, untrust, trust, trustPinned]),
