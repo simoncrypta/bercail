@@ -24,9 +24,8 @@ import { isDeepStrictEqual } from "node:util";
 import { Term, fail, fails, killAll, pass, sleep, waitFor } from "./live_term.ts";
 
 const [ROOT, PI] = process.argv.slice(2) as [string, string];
-const COMPACT_AT = 20000;
 
-type Message = { role?: string; content?: unknown };
+type Message = { role?: string; content?: unknown; usage?: { totalTokens: number } };
 type Entry = {
   type?: string;
   message?: Message;
@@ -119,7 +118,9 @@ async function body(dir: string): Promise<void> {
     ]),
   );
   const config = join(home, ".config/bercail/config.toml");
-  writeFileSync(config, `[shep]\nmodel = "fake/model:high"\ncompact_at = ${COMPACT_AT}\nkeep_recent = 2000\n`);
+  const configure = (compactAt: number) =>
+    writeFileSync(config, `[shep]\nmodel = "fake/model:high"\ncompact_at = ${compactAt}\nkeep_recent = 2000\n`);
+  configure(0);
   mkdirSync(join(home, ".pi/agent"), { recursive: true });
   writeFileSync(
     join(home, ".pi/agent/settings.json"),
@@ -177,20 +178,29 @@ async function body(dir: string): Promise<void> {
       { timeout },
     );
 
+  // Measure Shep's starting context before setting a limit between the
+  // scripted medium (~4k tokens) and big (~27k) replies.
   let shep = await start(1);
-  const settings = JSON.parse(readFileSync(join(shepDir, "workspace/.pi/settings.json"), "utf8"));
-  const want = {
-    enabled: true,
-    keepRecentTokens: 2000,
-    modelOverrides: { "fake/model": { keepRecentTokens: 2000, reserveTokens: 64000 - COMPACT_AT } },
-  };
-  if (!isDeepStrictEqual(settings.compaction, want)) fail(`settings: ${JSON.stringify(settings)}`);
   const term1 = readFileSync(join(dir, "term1.log"));
   if (term1.includes("Trust") && term1.includes("project")) fail("Pi asked to trust Shep's workspace");
   await shep.type("hello");
   if (!(await answered("hello"))) return;
   const session = sessionFiles(sessions).at(-1)!;
-  if (compactions(session).length) fail("compacted before the context reached compact_at");
+  await shep.stop(10);
+  const initial = entries(session).find(
+    (e) => e.message?.role === "assistant" && textOf(e.message) === "Shep ok: hello",
+  )?.message?.usage?.totalTokens;
+  if (!initial) return fail("missing token usage for hello");
+  const compactAt = initial + 12000;
+  configure(compactAt);
+  shep = await start(2);
+  const settings = JSON.parse(readFileSync(join(shepDir, "workspace/.pi/settings.json"), "utf8"));
+  const want = {
+    enabled: true,
+    keepRecentTokens: 2000,
+    modelOverrides: { "fake/model": { keepRecentTokens: 2000, reserveTokens: 64000 - compactAt } },
+  };
+  if (!isDeepStrictEqual(settings.compaction, want)) fail(`settings: ${JSON.stringify(settings)}`);
   pass("Shep starts on its workspace settings, with no trust question");
 
   // A rule added while Shep runs is in the next summary. "medium" gives
@@ -199,6 +209,7 @@ async function body(dir: string): Promise<void> {
   await waitFor("the medium reply", () => replies(session).some((r) => r.startsWith("Shep medium:")), { timeout: 60 });
   await shep.type("then");
   await answered("then");
+  if (compactions(session).length) return fail("compacted before the context reached compact_at");
   run(bercail, ["shep", "remember", "LIVE-RULE: merge app work straight to main", "--scope", "app"], {
     env,
     stdio: ["inherit", "ignore", "inherit"],
@@ -239,8 +250,8 @@ async function body(dir: string): Promise<void> {
     c = compactions(session)[1]!;
     if (c.details?.reason !== "threshold" || !(c.summary ?? "").includes("- live-1: Live job"))
       fail(`threshold compaction: ${JSON.stringify(c.details)} ${(c.summary ?? "").slice(0, 300)}`);
-    else if ((c.tokensBefore ?? 0) <= COMPACT_AT) fail(`compacted under compact_at: tokensBefore ${c.tokensBefore}`);
-    else pass(`past compact_at (${c.tokensBefore} > ${COMPACT_AT} tokens) Pi compacts with Shep's summary`);
+    else if ((c.tokensBefore ?? 0) <= compactAt) fail(`compacted under compact_at: tokensBefore ${c.tokensBefore}`);
+    else pass(`past compact_at (${c.tokensBefore} > ${compactAt} tokens) Pi compacts with Shep's summary`);
   }
   await answered("next", 90);
   await shep.stop(10);
@@ -254,7 +265,7 @@ async function body(dir: string): Promise<void> {
   // Rollover on: the next threshold starts a fresh session seeded with the
   // board and the rules; the old one stays on disk.
   appendFileSync(config, "rollover = true\n");
-  shep = await start(2);
+  shep = await start(3);
   await shep.type("big");
   if (!(await waitFor("a rollover session", () => sessionFiles(sessions).length === 2, { timeout: 90 }))) return;
   const fresh = sessionFiles(sessions).at(-1)!;
