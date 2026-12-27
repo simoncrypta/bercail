@@ -51,15 +51,48 @@ script_at() {
   [[ "$output" == "compiled config" ]] || fail "$output"
 }
 
-@test "routine enable and disable pass their options directly to the compiled bercail; other verbs still enter bash" {
+@test "routine enable and disable pass their options directly to the compiled bercail" {
   compiled_at "$TREE/libexec/bercail"
   run bercail routine enable --dry-run deps --at 08:00
   [[ "$status" -eq 0 && "$output" == "compiled routine enable --dry-run deps --at 08:00" ]] || fail "$output"
   run bercail routine disable --json
   [[ "$output" == "compiled routine disable --json" ]] || fail "$output"
+}
+
+@test "routine rejects bad invocations before looking for a missing compiled program" {
   cp -RL "$ROOT/lib/." "$TREE/lib/"
-  run bercail routine enabled deps
-  [[ "$status" -eq 2 && "$output" == "error: usage: bercail routine list "* ]] || fail "bash's usage: $output"
+  local args launcher old="$BATS_TEST_TMPDIR/old"
+  mkdir "$old"
+  git -C "$ROOT" archive v0.22.3 bin/bercail | tar -x -C "$old"
+  export BERCAIL_LIB="$TREE/lib"
+  for launcher in "$TREE/bin/bercail" "$old/bin/bercail"; do
+    for args in '' 'enabled deps' 'restart' 'run' 'run a 123' 'tick extra' 'loop extra' 'start extra'; do
+      # shellcheck disable=SC2086 # one invocation per string
+      run "$launcher" routine $args
+      [[ "$status" == 2 && "$output" == "error: usage: bercail routine list "* ]] || fail "$launcher $args: $status $output"
+    done
+    run "$launcher" routine tick
+    [[ "$status" == 1 && "$output" == *"needs the compiled bercail"* ]] || fail "$output"
+  done
+}
+
+@test "the scheduler replaces the launcher with the pinned library, with Herdr's token only on loop stdin" {
+  cp -RL "$ROOT/lib/." "$TREE/lib/"
+  compiled_at "$TREE/libexec/bercail"
+  cat >"$TREE/libexec/bercail" <<'EOF'
+#!/bin/sh
+[ "$$" = "$LAUNCHER" ] && [ "${OSC7577_TOKEN-unset}" = unset ] || exit 3
+case "$*" in *test-token*) exit 4 ;; esac
+read -r input
+case "$verb:$input" in loop:test-token|tick:caller) ;; *) exit 5 ;; esac
+printf '%s\n' "$*"
+EOF
+  local verb
+  export verb
+  for verb in tick loop; do
+    OSC7577_TOKEN=test-token run bash -c 'export LAUNCHER=$$; exec bercail routine "$verb"' <<<caller
+    [[ "$status" -eq 0 && "$output" == "routine -- $TREE/lib/routine $verb" ]] || fail "$status: $output"
+  done
 }
 
 @test "compiled desk verbs get their arguments directly, including the guard's exact answer order" {

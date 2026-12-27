@@ -6,6 +6,7 @@ import { CliConfig, CliError, CliOutput, Command, GlobalFlag } from "effect/cli"
 import manifest from "../manifest.json" with { type: "json" };
 import { bercail } from "./cli.ts";
 import { ExitWith } from "./commands/failed.ts";
+import { routineArgs } from "./commands/routine.ts";
 
 // What went wrong, from the first error only, with at most one suggestion.
 const what = (error: CliError.NonShowHelpErrors) => {
@@ -50,8 +51,11 @@ const presenter: CliOutput.Presenter = {
 };
 
 const parserArgs = (args: ReadonlyArray<string>) => {
-  // Pass even --version literally. All but show take a word in its place, a directory or a pin.
   const verb = args[1] ?? "";
+  if (args[0] === "routine" && verb === "--") {
+    return routineArgs(args.slice(2));
+  }
+  // Pass even --version literally. All but show take a word in its place, a directory or a pin.
   if (args[0] === "policy" && ["show", "preview", "untrust", "trust", "trust-pinned"].includes(verb)) {
     return ["policy", verb, "--", ...args.slice(2)];
   }

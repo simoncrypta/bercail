@@ -1,15 +1,12 @@
-// lib/routine.sh's reading of config.toml in TypeScript: each [routine.<name>]
-// and what is wrong with it, as routine_entries' jq program gives them, so bash
-// and the compiled bercail read one entry alike. tests/routines.test.ts holds
-// the two together. No I/O: the caller reads the file.
+// Each [routine.<name>] in config.toml and what is wrong with it. Doctor,
+// the scheduler and the routine commands all read entries here.
 import { json } from "./platform/config.ts";
 import type { TomlRecord, TomlValue } from "./platform/toml.ts";
 
 // The built-ins whose query is bercail routine query <built-in> <name>. The others are lib/routine/<name>.sh.
 export const COMPILED_QUERIES = ["deps", "entire-dispatch", "issues", "mistakes", "models", "night", "rules"];
 
-// The built-ins a routine's run may name, as routine_builtins lists them.
-// tests/routines.test.ts fails when the two lists differ.
+// The built-ins a routine's run may name, checked against both sets of queries.
 export const ROUTINE_BUILTINS = [
   "cleanup",
   "deps",
@@ -44,7 +41,7 @@ export interface RoutineEntry {
   readonly source_command?: Field;
 }
 
-// _routine_label: the routine's name as config.toml writes it.
+// The routine's name as config.toml writes it.
 export const routineLabel = (name: string) => (/^[A-Za-z0-9_-]+$/.test(name) ? name : json(name));
 
 // jq's test(): ^ is the start of the text, and $ its end or the line break
@@ -174,7 +171,7 @@ const entry = (name: string, keys: ReadonlyMap<string, Field>): RoutineEntry => 
     : read;
 };
 
-// routine_entries: each [routine.<name>] of config.toml, in the order the file
+// Each [routine.<name>] of config.toml, in the order the file
 // first names them. A key's last line is its value.
 export const routineEntries = (records: ReadonlyArray<TomlRecord>): ReadonlyArray<RoutineEntry> => {
   // Maps, for jq's order: an object would put a name of digits first.
