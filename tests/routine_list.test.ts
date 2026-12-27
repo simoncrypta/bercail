@@ -1,6 +1,6 @@
 // bercail routine list [--json] (src/routineList.ts), compiled, in this process
 // with a fixed clock and a private state dir. Tick and list share nextDue.
-// tests/routine.bats drives the same command through bin/bercail.
+// tests/routine_run.test.ts drives the same command through bin/bercail.
 import { spawnSync } from "node:child_process";
 import { expect, vi } from "@effect/vitest";
 import { Effect } from "effect";

@@ -2,7 +2,7 @@
 // process; and what it says of a run and prints of a finding, which routine
 // run prints too, as lib/routine.sh's _routine_said and _routine_print_findings
 // printed them before the port.
-// tests/routine.bats drives the same command through bin/bercail.
+// tests/routine_run.test.ts drives the same command through bin/bercail.
 import { expect } from "@effect/vitest";
 import { Effect } from "effect";
 import { savedJson } from "../src/json.ts";

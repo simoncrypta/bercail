@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks RoutineRun.tla in every config (on tla-ts), and writes what the repo keeps:
 # chart/ (Simon's chart, from chart.cfg) and sha256sums (what it was made from;
-# tests/routine.bats fails when they are stale). tests/routine_run.test.ts and
-# tests/routine.bats exercise the model's steps on the runner. Needs tla-ts:
+# tests/routine_run.test.ts checks for stale inputs and exercises the model's
+# steps on the runner). Needs tla-ts:
 # [bstack] statechart = true, or TLA_TS. Run it after any change here.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"

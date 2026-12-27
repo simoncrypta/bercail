@@ -1,7 +1,17 @@
-// Drive the real launcher, runner and locks alongside routine.bats.
+// Exercise the steps of RoutineRun.tla on the real launcher, runner and locks.
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, relative } from "node:path";
 import { expect, it, vi, type TestContext } from "vite-plus/test";
 import { isolate, json, ROOT } from "./shell.ts";
@@ -10,6 +20,8 @@ const posixOnly = it.skipIf(process.platform === "win32");
 const cli = join(ROOT, "bin/bercail");
 const read = (file: string) => readFileSync(file, "utf8");
 const script = (path: string, body: string) => writeFileSync(path, body, { mode: 0o755 });
+const writeRows = (file: string, rows: unknown[]) =>
+  writeFileSync(file, rows.map((row) => JSON.stringify(row) + "\n").join(""));
 const a = { key: "a", title: "A" };
 const b = { key: "b", title: "B" };
 const detail = { ...b, detail: "why", repo: "~/Work/x", issue: "x-1" };
@@ -45,8 +57,8 @@ fi
 exit "$(cat "$Q/$name.exit" 2>/dev/null || echo 0)"
 `,
   );
-  const declare = (name: string) =>
-    writeFileSync(config, `[routine.${name}]\ncommand = ["${q}/query", "${name}"]\nevery = "4h"\n\n`, { flag: "a" });
+  const declare = (name: string, schedule = 'every = "4h"') =>
+    writeFileSync(config, `[routine.${name}]\ncommand = ["${q}/query", "${name}"]\n${schedule}\n\n`, { flag: "a" });
   const output = (cmd: string, ...args: string[]) => execFileSync(cmd, args, { env, cwd: ROOT, encoding: "utf8" });
   // Count regular files without following links out of the inbox.
   const files = (dir = inbox) =>
@@ -91,8 +103,7 @@ function check(ctx: TestContext) {
   const stateFile = join(path, "state.json");
   const saved = () => json(stateFile);
   const ran = () => read(join(meet, "ran.check")).split("\n").length - 1;
-  const findings = (...rows: (typeof a)[]) =>
-    writeFileSync(join(q, "check.out"), rows.map((r) => JSON.stringify(r) + "\n").join(""));
+  const findings = (...rows: (typeof a)[]) => writeRows(join(q, "check.out"), rows);
   const launch = (...args: string[]) => stdout("run", "check", ...args);
   const clock = (time: number) => stub("date", `[ "$1" = "+%s" ] && echo ${time} || exec /usr/bin/date "$@"`);
   const failRun = () => fails([cli, "routine", "run", "check"]);
@@ -763,11 +774,32 @@ posixOnly("a slow reader of dry-run findings holds neither the routine nor a slo
   expect(Number(result.slice(2))).toBeGreaterThan(65536);
 });
 
+// A detached query or a second fork by setsid can escape both the runner and
+// the pid file. Only this case's queries work in its private HOME.
+function queryCleanup({ output }: ReturnType<typeof routine>) {
+  const scan = (kill = false) =>
+    output(
+      "bash",
+      "-ec",
+      `shopt -s failglob
+      [[ /proc/$$/cwd -ef . ]]
+      for dir in /proc/[0-9]*; do
+        [[ $dir/cwd -ef $HOME ]] || continue
+        pid=\${dir##*/}
+        echo "$pid"
+        if [[ $1 == stop ]]; then kill -KILL "$pid" 2>/dev/null || :; fi
+      done`,
+      "_",
+      kill ? "stop" : "check",
+    );
+  scan(); // Check procfs before launch. Another routine in this case can already be running.
+  return (kill = false) => expect(scan(kill)).toBe("");
+}
+
 // Always let a blocked runner finish, even when an assertion fails before release.
-async function hold(ctx: TestContext, fixture: ReturnType<typeof routine>, name: string, gate = false) {
-  const { q, meet, env, home, run } = fixture;
-  const flag = join(q, `${name}.hold`);
-  if (!gate) writeFileSync(flag, "");
+function background(ctx: TestContext, fixture: ReturnType<typeof routine>, name: string, gate = false) {
+  const { meet, env } = fixture;
+  const queryIdle = queryCleanup(fixture);
   const child = spawn("bash", ["-c", 'exec "$ROOT/bin/bercail" routine run "$1" >"$MEET/$1.bg" 2>&1', "_", name], {
     env,
     cwd: ROOT,
@@ -778,19 +810,17 @@ async function hold(ctx: TestContext, fixture: ReturnType<typeof routine>, name:
   ctx.onTestFinished(async ({ task }) => {
     if (task.result?.state !== "fail") return;
     unblock();
-    // TERM lets the runner reap its query group. A detached query can outlive
-    // even a killed runner, but its working directory is this case's HOME.
-    const idle = () => {
+    // Give the runner time to reap its own query group on TERM.
+    const idle = (kill = false) => {
       expect(child.exitCode ?? child.signalCode).not.toBeNull();
-      expect(run(["fuser", home]).status).toBe(1);
+      queryIdle(kill);
     };
     const stop = setTimeout(() => child.kill("SIGTERM"), 500);
     try {
       await vi.waitFor(idle, { timeout: 5000 });
     } catch {
       child.kill("SIGKILL");
-      run(["fuser", "-k", "-KILL", home]);
-      await vi.waitFor(idle, { timeout: 3000 });
+      await vi.waitFor(() => idle(true), { timeout: 3000 });
     } finally {
       clearTimeout(stop);
     }
@@ -803,16 +833,27 @@ async function hold(ctx: TestContext, fixture: ReturnType<typeof routine>, name:
     expect(code, result).toBe(0);
     return result;
   };
-  const started = join(meet, gate ? "gated" : `started.${name}`);
+  const stop = async () => {
+    expect(child.kill("SIGTERM")).toBe(true);
+    await done;
+  };
+  return { release, stop };
+}
+
+async function hold(ctx: TestContext, fixture: ReturnType<typeof routine>, name: string, gate = false) {
+  const flag = join(fixture.q, `${name}.hold`);
+  if (!gate) writeFileSync(flag, "");
+  const runner = background(ctx, fixture, name, gate);
+  const started = join(fixture.meet, gate ? "gated" : `started.${name}`);
   await vi.waitFor(() => expect(existsSync(started), started).toBe(true), { timeout: 10000 });
   if (!gate) rmSync(flag);
-  return release;
+  return runner;
 }
 
 posixOnly("a run while one of the same routine holds its lock is skipped as overlap, by hand too", async (ctx) => {
   const fixture = check(ctx);
   const { launch, ran, runs } = fixture;
-  const release = await hold(ctx, fixture, "check");
+  const { release } = await hold(ctx, fixture, "check");
   expect(launch()).toBe("check: skipped (overlap): a run of it is still going\n");
   expect(ran()).toBe(1);
   await release();
@@ -830,7 +871,7 @@ posixOnly("with 2 routines running, a third is skipped as load; once one ends it
   const two = await hold(ctx, fixture, "two");
   expect(stdout("run", "three")).toBe("three: skipped (load): 2 routines are running\n");
   expect(existsSync(join(meet, "ran.three"))).toBe(false);
-  await Promise.all([one(), two()]);
+  await Promise.all([one.release(), two.release()]);
   expect(stdout("run", "three")).toMatch(/^three: skipped \(quiet\), /);
 });
 
@@ -848,7 +889,7 @@ fi
 exec "${flock}" "$@"
 `,
   );
-  const release = await hold(ctx, fixture, "check", true);
+  const { release } = await hold(ctx, fixture, "check", true);
   stdout("pause", "check");
   expect(await release()).toBe("check: skipped (paused); bercail routine resume check\n");
   expect(existsSync(join(meet, "ran.check"))).toBe(false);
@@ -858,9 +899,399 @@ posixOnly("a pause while a run is going holds after the run ends", async (ctx) =
   const fixture = check(ctx);
   const { findings, stdout, saved } = fixture;
   findings(a);
-  const release = await hold(ctx, fixture, "check");
+  const { release } = await hold(ctx, fixture, "check");
   stdout("pause", "check");
   expect(await release()).toMatch(/^check: emitted, /);
   expect(saved().paused).toBe(true);
   expect(Object.keys(saved().sent)).toEqual(["a"]);
+});
+
+function reapChildren(ctx: TestContext, fixture: ReturnType<typeof routine>) {
+  const idle = queryCleanup(fixture);
+  const file = join(fixture.meet, "child");
+  ctx.onTestFinished(async () => {
+    if (existsSync(file)) {
+      for (const pid of read(file).trim().split("\n").map(Number)) {
+        if (pid > 1) fixture.run(["bash", "-c", '[[ /proc/$1/cwd -ef $HOME ]] && kill -KILL "$1"', "_", String(pid)]);
+      }
+    }
+    await vi.waitFor(() => idle(true), { timeout: 3000 });
+  });
+  return file;
+}
+
+function gone(file: string) {
+  const pid = Number(read(file));
+  expect(pid).toBeGreaterThan(1);
+  expect(() => process.kill(pid, 0)).toThrowError(expect.objectContaining({ code: "ESRCH" }));
+}
+
+posixOnly("a runner stopped by a signal stops its query, and the next run takes the lock", async (ctx) => {
+  const fixture = check(ctx);
+  const runner = await hold(ctx, fixture, "check");
+  await runner.stop();
+  await vi.waitFor(() => gone(join(fixture.meet, "pid.check")), { timeout: 5000 });
+  expect(fixture.launch()).toMatch(/^check: skipped \(quiet\), /);
+});
+
+posixOnly("TERM as soon as the query starts stops it before the runner exits", (ctx) => {
+  const fixture = check(ctx);
+  const { q, run } = fixture;
+  const child = reapChildren(ctx, fixture);
+  script(
+    join(q, "query"),
+    `#!/usr/bin/env bash
+echo "$$" >"$MEET/child"
+[[ $PPID == "$RUNNER" ]] || exit 9
+kill -TERM "$RUNNER"
+exec sleep 30
+`,
+  );
+  const result = run(["bash", "-c", 'export RUNNER=$$; exec "$ROOT/bin/bercail" routine run check'], { cwd: ROOT });
+  expect(result.status, result.output).toBe(143);
+  gone(child);
+});
+
+posixOnly("a query that ignores TERM is killed, and gone before its stopped runner exits", async (ctx) => {
+  const fixture = routine(ctx);
+  const { config, meet, need } = fixture;
+  need(ctx, "setsid");
+  const child = reapChildren(ctx, fixture);
+  const pid = join(meet, "pid.stubborn");
+  // The shell leaves the group and won't reap its killed sleep for three seconds.
+  const cmd = `trap "" TERM; sleep 30 & echo $! >>${child}; echo $$ >>${child}; echo $! >${pid}; exec setsid sleep 3`;
+  writeFileSync(config, `[routine.stubborn]\ncommand = ["bash", "-c", ${JSON.stringify(cmd)}]\nevery = "1h"\n`);
+  const runner = background(ctx, fixture, "stubborn");
+  await vi.waitFor(() => expect(existsSync(pid)).toBe(true), { timeout: 10000 });
+  await runner.stop();
+  gone(pid);
+});
+
+posixOnly("a child the query leaves behind does not keep the routine's lock", (ctx) => {
+  const fixture = routine(ctx);
+  const { config, state, stdout, output } = fixture;
+  const child = reapChildren(ctx, fixture);
+  writeFileSync(
+    config,
+    `[routine.leaves]\ncommand = ["bash", "-c", "sleep 30 >/dev/null 2>&1 & echo $! >>${child}"]\nevery = "1h"\n`,
+  );
+  stdout("run", "leaves");
+  const pid = Number(read(child));
+  expect(pid).toBeGreaterThan(1);
+  process.kill(pid, 0);
+  output("flock", "-n", join(state, ".slots/slot.1"), "true");
+  expect(stdout("run", "leaves")).toMatch(/^leaves: skipped \(quiet\), /);
+});
+
+posixOnly("without flock, a run refuses with the fix and never runs its query", (ctx) => {
+  const { dir, meet, env, failRun } = check(ctx);
+  // Keep PATH order even when /bin and /usr/bin have the same names.
+  const path = env.PATH!.split(":");
+  for (const [i, folder] of path.entries()) {
+    if (!existsSync(join(folder, "flock"))) continue;
+    const filtered = join(dir, `no-flock-${i}`);
+    mkdirSync(filtered);
+    for (const tool of readdirSync(folder)) {
+      if (tool !== "flock") symlinkSync(join(folder, tool), join(filtered, tool));
+    }
+    path[i] = filtered;
+  }
+  env.PATH = path.join(":");
+  expect(failRun()).toMatch(/no flock.*never runs unlocked/s);
+  expect(existsSync(join(meet, "ran.check"))).toBe(false);
+});
+
+function listed(ctx: TestContext) {
+  const fixture = routine(ctx);
+  const { declare, config, q } = fixture;
+  declare("daily", 'at = "07:30"');
+  declare("often", 'every = "1d"');
+  writeFileSync(config, '[routine.broken]\nevery = "30s"\n', { flag: "a" });
+  const findings = (...rows: (typeof a)[]) => writeRows(join(q, "often.out"), rows);
+  return { ...fixture, findings };
+}
+
+const badSchedule = "every must be <n>m, <n>h or <n>d, at least 1m, not 30s";
+
+posixOnly("list shows each routine's schedule, next due, last outcome and pause, and names a bad entry", (ctx) => {
+  const { stdout, findings } = listed(ctx);
+  findings(a);
+  stdout("run", "often");
+  stdout("pause", "daily");
+  const out = stdout("list");
+  expect(out).toMatch(/^daily +at 07:30 +next [0-9-]+ 07:30 +never run +paused$/m);
+  expect(out).toMatch(/^often +every 1d +next [0-9-]+ [0-9:]+ +emitted +active$/m);
+  expect(out.split("\n")).toContain(`broken  invalid: no run or command; ${badSchedule}`);
+});
+
+posixOnly(
+  "list --json gives each routine's schedule, state, last run and last findings, a bad entry's errors, and the loop",
+  (ctx) => {
+    const { stdout, findings, runs, q } = listed(ctx);
+    const second = { ...b, detail: "why" };
+    for (let i = 0; i < 2; i++) {
+      findings(a, second);
+      stdout("run", "often");
+    }
+    const [emitted, quiet] = runs(2, "often");
+    stdout("pause", "daily");
+    const { at, loop, routines } = JSON.parse(stdout("list", "--json"));
+    expect(at).toMatch(/^[0-9-]+T[0-9:]+Z$/);
+    expect(loop).toEqual({ running: false, last_tick: null });
+    expect(routines).toMatchObject([
+      {
+        name: "daily",
+        run: null,
+        command: [join(q, "query"), "daily"],
+        at: "07:30",
+        every: null,
+        schedule: "at 07:30",
+        errors: [],
+        paused: true,
+        failures: 0,
+        running: false,
+        next_due: expect.stringMatching(/T[0-9:]+Z$/),
+        last: null,
+        found: null,
+      },
+      { name: "often", schedule: "every 1d", paused: false },
+      { name: "broken", errors: ["no run or command", badSchedule], paused: null, next_due: null },
+    ]);
+    expect(routines[1].last).toEqual(quiet);
+    expect(routines[1].found).toEqual({
+      run: emitted.id,
+      end: emitted.end,
+      counts: { found: 2, new: 2, changed: 0 },
+      findings: [a, second].map((row) => ({ detail: null, repo: null, issue: null, status: "new", ...row })),
+    });
+  },
+);
+
+function quietHistory(path: string, date: string) {
+  const rows = Array.from({ length: 100 }, (_, i) => ({
+    id: `${date}T000${String(i + 1).padStart(3, "0")}Z-1`,
+    outcome: "skipped",
+    reason: "quiet",
+  }));
+  writeRows(join(path, "runs.jsonl"), rows);
+  return rows;
+}
+
+posixOnly(
+  "list --json still gives the last emitted run's findings once its line is gone, with no end it does not know",
+  (ctx) => {
+    const { findings, launch, path, runs, stdout } = check(ctx);
+    findings(a, b);
+    launch();
+    findings({ ...a, title: "A changed" }, b);
+    launch();
+    const id = runs(2)[1].id;
+    quietHistory(path, "20991231");
+    const { found } = JSON.parse(stdout("list", "--json")).routines[0];
+    expect(found).toMatchObject({ run: id, end: null, findings: [{ status: "changed" }, { status: "same" }] });
+    expect(found.counts).toEqual({ found: 2, new: 0, changed: 1 });
+  },
+);
+
+posixOnly(
+  "list --json says a routine is running while its run holds its lock, and names a state it cannot read",
+  async (ctx) => {
+    const fixture = check(ctx);
+    const { declare, state, config, stdout } = fixture;
+    declare("other");
+    const list = () => JSON.parse(stdout("list", "--json")).routines;
+    const { release } = await hold(ctx, fixture, "check");
+    const during = list();
+    await release();
+    expect(during).toMatchObject([{ running: true }, { running: false }]);
+    mkdirSync(join(state, "other"), { recursive: true });
+    writeFileSync(join(state, "other/state.json"), "not json");
+    expect(list()[1]).toMatchObject({ state_error: expect.stringContaining("cannot read"), paused: null });
+    writeFileSync(config, "");
+    expect(list()).toEqual([]);
+  },
+);
+
+function requests(ctx: TestContext) {
+  const fixture = check(ctx);
+  const ask = (input: string, ...args: string[]) => fixture.run([cli, "routine", "ask", ...args], { cwd: ROOT, input });
+  const sent = { status: 0, output: "check: your request is in Shep's inbox\n" };
+  return { ...fixture, ask, sent };
+}
+
+posixOnly("ask puts the person's request about a routine in Shep's inbox as one event, their words as data", (ctx) => {
+  const { ask, sent, files, inbox, output } = requests(ctx);
+  const text = 'run it at 08:00 "instead"';
+  expect(ask(`  ${text}\n`, "check")).toEqual(sent);
+  const events = files();
+  expect(events).toEqual([expect.stringMatching(/^routine-ask_check_[^/]+\.json$/)]);
+  const file = join(inbox, events[0]!);
+  expect(statSync(file).mode & 0o7777).toBe(0o600);
+  const event = json(file);
+  expect(event).toMatchObject({
+    source: "bercail",
+    schema: "bercail.routine_ask/v1",
+    kind: "routine_ask",
+    sink: "shep",
+    routine: "check",
+    text,
+    at: expect.stringMatching(/Z$/),
+    event_id: expect.stringMatching(/^routine-ask:check:[0-9]{8}T[0-9]{6}Z-[0-9]+$/),
+  });
+  expect(events[0]).toBe(`${event.event_id.replaceAll(":", "_")}.json`);
+  const line = output(
+    "node",
+    "--input-type=module",
+    "-e",
+    `import { eventLine } from "./shep/pi/inbox.ts";
+    import { readFileSync } from "node:fs";
+    console.log(eventLine(JSON.parse(readFileSync(process.argv[1], "utf8"))));`,
+    file,
+  );
+  expect(line).toMatch(/^- A request about routine check from the Routines panel, /);
+  expect(line).toContain(`: ${JSON.stringify(text)}. `);
+  expect(line.endsWith(`[event ${event.event_id}]\n`)).toBe(true);
+  expect(ask("pause it", "check").status).toBe(0);
+  const both = files();
+  expect(both).toHaveLength(2);
+  expect(both).toContain(events[0]);
+  for (const name of both) expect(name).toMatch(/^routine-ask_check_[^/]+\.json$/);
+});
+
+posixOnly("ask takes the request as its argument, for the Routines panel, and reads no stdin then", (ctx) => {
+  const { ask, sent, files, inbox } = requests(ctx);
+  expect(ask("not this", "check", "  resume it ")).toEqual(sent);
+  const events = files();
+  expect(events).toEqual([expect.stringMatching(/^routine-ask_check_[^/]+\.json$/)]);
+  expect(json(join(inbox, events[0]!)).text).toBe("resume it");
+  expect(ask("", "check", " ")).toEqual({ status: 1, output: expect.stringContaining("say what should change") });
+  expect(ask("", "check", "one", "two")).toEqual({
+    status: 2,
+    output: expect.stringContaining("usage: bercail routine"),
+  });
+});
+
+posixOnly(
+  "ask refuses an empty or long request, a routine that is not declared, and no Shep inbox, and writes nothing",
+  (ctx) => {
+    const { ask, config, files, inbox } = requests(ctx);
+    const refused = (message: string) => ({ status: 1, output: expect.stringContaining(message) });
+    expect(ask("   \n", "check")).toEqual(refused("say what should change"));
+    expect(ask("a".repeat(501) + "\n", "check")).toEqual(refused("at most 500 characters"));
+    expect(ask("pause it\n", "nope")).toEqual(refused(`no routine nope in ${config}`));
+    writeFileSync(config, '[routine._odd]\ncommand = ["x"]\nevery = "1h"\n', { flag: "a" });
+    expect(ask("rename it\n", "_odd")).toEqual(refused("a name is letters, digits"));
+    expect(files()).toEqual([]);
+    rmSync(inbox, { recursive: true });
+    expect(ask("pause it\n", "check")).toEqual({
+      status: 1,
+      output: expect.stringMatching(/no Shep inbox.*start Shep once/s),
+    });
+  },
+);
+
+posixOnly("show lists the last runs, and --run shows what that run found, new or changed", (ctx) => {
+  const { findings, launch, runs, stdout, fails } = check(ctx);
+  findings(a);
+  launch();
+  findings(a, detail);
+  launch();
+  const id = runs(2)[1].id;
+  const out = stdout("show", "check");
+  expect(out.match(/^  [0-9]{8}T/gm)).toHaveLength(2);
+  const summary = "emitted, 2 found (1 new, 0 changed)";
+  expect(out).toContain(`\n  ${id}  ${summary}`);
+  expect(stdout("show", "check", "--run", id)).toBe(
+    `run ${id}: ${summary}\n  same     a  A\n  new      b  B\n           why (~/Work/x, x-1)\n`,
+  );
+  expect(fails([cli, "routine", "show", "check", "--run", "20000101T000000Z-1"])).toContain(
+    "no run 20000101T000000Z-1",
+  );
+});
+
+posixOnly("quiet runs keep no findings, so an emitted run's still shows after 10 of them", (ctx) => {
+  const { findings, launch, runs, stdout, files, path } = check(ctx);
+  findings(a);
+  launch();
+  const id = runs(1)[0].id;
+  for (let i = 0; i < 11; i++) launch();
+  expect(files(join(path, "outputs"))).toEqual([`${id}.jsonl`]);
+  const show = (run: string) => stdout("show", "check", "--run", run);
+  expect(show(id)).toMatch(/^  new      a  A$/m);
+  const log = runs(12);
+  const last = log[11].id;
+  expect(show(last)).toBe(`run ${last}: skipped (quiet), 1 found, nothing new or changed\n`);
+  writeRows(
+    join(path, "runs.jsonl"),
+    log.filter((row) => row.id !== id),
+  );
+  expect(show(id)).toBe(`run ${id}: emitted (its line is no longer kept)\n  new      a  A\n`);
+});
+
+posixOnly(
+  "the last 100 runs and the last 10 emitted runs' outputs are kept, in a state folder with a space; outputs it does not list yet go by id",
+  (ctx) => {
+    const { dir, env, files, findings, launch } = check(ctx);
+    env.XDG_STATE_HOME = join(dir, "state space");
+    const path = join(env.XDG_STATE_HOME, "bercail/routines/check");
+    const outputs = join(path, "outputs");
+    mkdirSync(outputs, { recursive: true });
+    const history = quietHistory(path, "20200101");
+    for (const { id } of history.slice(0, 10)) writeFileSync(join(outputs, `${id}.jsonl`), "");
+    findings(a);
+    launch();
+    const lines = read(join(path, "runs.jsonl")).split("\n");
+    expect(lines.pop()).toBe("");
+    const log = lines.map((line) => JSON.parse(line));
+    expect(log).toHaveLength(100);
+    expect(log.slice(0, -1)).toEqual(history.slice(1));
+    const kept = [...history.slice(1, 10).map((row) => row.id), log[99].id];
+    expect(json(join(path, "state.json")).outputs).toEqual(kept);
+    expect(files(outputs).sort()).toEqual(kept.map((id) => `${id}.jsonl`).sort());
+    expect(existsSync(join(outputs, `${history[0]!.id}.jsonl`))).toBe(false);
+  },
+);
+
+posixOnly("list --json and the trim go by the order runs emitted in, not their ids, across a pid wrap", (ctx) => {
+  const { clock, path, stateFile, saved, findings, launch, stdout, runs, output } = check(ctx);
+  clock(1577836800);
+  const outputs = join(path, "outputs");
+  mkdirSync(outputs, { recursive: true });
+  // The two oldest pids sort last. All ten files are dated ahead, as after a clock rollback.
+  const ids = ["9999999999999998", "9999999999999999", 11, 12, 13, 14, 15, 16, 17, 18].map(
+    (pid) => `20200101T000000Z-${pid}`,
+  );
+  for (const id of ids) writeFileSync(join(outputs, `${id}.jsonl`), `{"key":"${id}","title":"x"}\n`);
+  output("touch", "-t", "203001010000", ...ids.map((id) => join(outputs, `${id}.jsonl`)));
+  writeFileSync(stateFile, JSON.stringify({ outputs: ids }) + "\n");
+  findings(a);
+  launch();
+  const id = runs(1)[0].id;
+  expect(JSON.parse(stdout("list", "--json")).routines[0].found).toMatchObject({ run: id, findings: [{ key: "a" }] });
+  const kept = [...ids.slice(1), id];
+  expect(saved().outputs).toEqual(kept);
+  expect(readdirSync(outputs).sort()).toEqual(kept.map((id) => `${id}.jsonl`).sort());
+});
+
+posixOnly("a routine that is not declared, or not valid, is refused with the fix; pause and resume too", (ctx) => {
+  const { config, declare, stdout, fails } = routine(ctx);
+  writeFileSync(config, '[routine.broken]\ncommand = ["x"]\nrun = "cleanup"\nat = "25:00"\n');
+  for (const cmd of ["run", "pause", "resume", "show"])
+    expect(fails([cli, "routine", cmd, "nope"])).toContain(`no routine nope in ${config}`);
+  const invalid = (name: string) => fails([cli, "routine", "run", name]);
+  const fix = "at must be HH:MM, or a day and HH:MM such as Mon 08:00, not";
+  expect(invalid("broken")).toContain(`routine broken: run and command are both set; ${fix} 25:00`);
+  writeFileSync(config, '[routine.broken]\nrun = "cleanup"\nat = "Monday 08:00"\n');
+  expect(invalid("broken")).toContain(`routine broken: ${fix} Monday 08:00`);
+  const long = "a".repeat(65);
+  declare(long);
+  expect(invalid(long)).toContain("a name is letters, digits, - and _, at most 64 of them");
+  declare(long.slice(1));
+  stdout("run", long.slice(1));
+});
+
+posixOnly("the statechart was last checked on the spec, configs and view as they are", (ctx) => {
+  const { run } = routine(ctx);
+  const result = run(["sha256sum", "--quiet", "-c", "sha256sums"], { cwd: join(ROOT, "tests/statechart/routine-run") });
+  expect(result.status, `${result.output}stale: run tests/statechart/routine-run/check.sh`).toBe(0);
 });
