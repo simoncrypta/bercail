@@ -37,11 +37,11 @@
    Every run that ends, emitted, quiet or failed, writes in the same rename
    the highest slot met (the scheduled run's slot, or the next_due a run by
    hand found due when it started) and a next_due one period after the later
-   of its start and that slot. tests/routine_loop.bats has the tick's own
+   of its start and that slot. tests/routine_loop.test.ts has the tick's own
    checks, which only make it start fewer runs: paused, still running, no
    free slot, and tried under 15 minutes ago; and the run's own check of
    that last one under its lock, which only skips more runs (tried). The
-   model lets a tick start a run whenever one is due. tests/routine_loop.bats has a case for each of
+   model lets a tick start a run whenever one is due. That test file has a case for each of
    the scheduler's steps; schedule.cfg checks them, and the other configs
    leave the tick and the clock out.
 

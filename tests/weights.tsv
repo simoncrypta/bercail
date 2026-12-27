@@ -137,8 +137,7 @@ tests/routine_enable.test.ts	0.572
 tests/routine_entire_dispatch.test.ts	6.289
 tests/routine_findings.test.ts	0.116
 tests/routine_issues.test.ts	33.990
-tests/routine_loop.bats	8.564
-tests/routine_loop.test.ts	4.200
+tests/routine_loop.test.ts	13.451
 tests/routine_mistakes.test.ts	6.004
 tests/routine_models.test.ts	0.333
 tests/routine_night.test.ts	30.698
