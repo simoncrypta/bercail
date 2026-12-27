@@ -1,9 +1,10 @@
-// The rules routine (src/routineRules.ts) on standing rules Simon gave Shep:
-// which it finds past or ended by a later rule, and which it leaves. The rest
-// of the routine is in routine_rules.bats. A stand-in for hc and for the
-// clock; the real query, runner and question CLI, in a scratch HOME.
+// The rules routine (src/routineRules.ts) on standing rules in a scratch
+// preferences.md: which it finds, names reasons for, leaves and fails on, as
+// bercail routine run runs it. A stand-in for hc and for the clock; the real
+// query, runner and question CLI, in a scratch HOME, each test its own.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
 import { isolate, ROOT } from "./shell.ts";
@@ -27,9 +28,25 @@ const endedBy = (rule: string) => `A later rule of the same or wider scope says 
 const DAY = 1795478400; // 2026-11-24 00:00 UTC
 
 function rules(ctx: TestContext) {
-  const { dir, home, env, stub, run, need, needCompiled } = isolate();
+  const { dir, home, env, stub, need, needCompiled } = isolate();
   need(ctx, "jq", "flock", "sha256sum");
   needCompiled(ctx);
+  // stdout only, as a Bats substitution captures it; stderr stays in detail for failures.
+  const run = (argv: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) => {
+    const result = spawnSync("bash", ["-c", 'exec "$@"', "run", ...argv], {
+      cwd: opts.cwd ?? home,
+      env: { ...env, ...opts.env },
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 120_000,
+      encoding: "utf8",
+    });
+    if (result.error) throw result.error;
+    return {
+      status: result.status,
+      output: result.stdout,
+      detail: result.stderr ? `${result.stdout}\n${result.stderr}` : result.stdout,
+    };
+  };
   const state = join(home, ".local/state/bercail/shep");
   const config = join(home, ".config/bercail");
   const prefs = join(state, "preferences.md");
@@ -72,15 +89,17 @@ esac`,
     writeFileSync(prefs, list.map((rule) => `- ${rule}\n`).join(""));
   };
   const checked = (argv: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) => {
-    const { status, output } = run(argv, { cwd: home, ...opts });
-    expect(status, output).toBe(0);
+    const { status, output, detail } = run(argv, { cwd: home, ...opts });
+    expect(status, detail).toBe(0);
     return output;
   };
   const queryArgv = ["node", join(ROOT, "src/main.ts"), "routine", "query", "rules", "rules"];
+  // What the query prints, run as the runner runs it: from HOME, nothing on stdin.
+  const query = () => checked(queryArgv, { env: { BERCAIL_ROOT: ROOT } });
   // What the query finds in LIST at NOW, as [rule, why].
   const finds = (now: string, list: string[]) => {
     at(now, list);
-    return checked(queryArgv, { env: { BERCAIL_ROOT: ROOT } })
+    return query()
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line) as { title: string; detail: string })
@@ -96,20 +115,23 @@ esac`,
       .join("\n")
       .replace(/\n+$/, "");
   };
+  const runArgv = [join(ROOT, "bin/bercail"), "routine", "run", "rules"];
   // The first run finds the rules given to found, and no other.
   const findsThem = () => {
-    const { status, output } = run([join(ROOT, "bin/bercail"), "routine", "run", "rules"], { cwd: ROOT });
-    expect(status, `run: ${output}`).toBe(0);
-    expect(output.startsWith("rules: emitted, "), `the run: ${output}`).toBe(true);
+    const { status, output, detail } = run(runArgv, { cwd: ROOT });
+    expect(status, `run: ${detail}`).toBe(0);
+    expect(output.startsWith("rules: emitted, "), `the run: ${detail}`).toBe(true);
     const got = shown();
     expect(got, `expected:\n${want}\ngot:\n${got}`).toBe(want.slice(0, -1));
   };
   // The outcome line of a run the runner keeps.
   const routine = (now: string, list: string[]) => {
     at(now, list);
-    return checked([join(ROOT, "bin/bercail"), "routine", "run", "rules"], { cwd: ROOT });
+    return checked(runArgv, { cwd: ROOT });
   };
-  return { clock, rule, found, findsThem, shown, run, env, state, finds, routine };
+  // A run of the rules routine, or one that fails with EXTRA in its environment.
+  const runRules = (extra: NodeJS.ProcessEnv = {}) => run(runArgv, { cwd: ROOT, env: extra });
+  return { clock, rule, found, findsThem, shown, run, env, state, finds, routine, query, runRules };
 }
 
 it("the rules routine finds a rule for a day or night now past, a night only from noon the next day, and none for a bare date", (ctx) => {
@@ -402,4 +424,175 @@ it("counts a rule found before as changed once it has a new reason, and quiet wh
   expect(routine("2026-12-20T12:30:00", list)).toContain("emitted, 1 found (1 new, 0 changed)");
   expect(routine("2026-12-21T12:30:00", list)).toContain("skipped (quiet), 1 found, nothing new or changed");
   expect(routine("2026-12-24T12:30:00", list)).toContain("emitted, 1 found (0 new, 1 changed)");
+});
+
+it("the rules routine names the later rule of the same or wider scope that says the same or shares most of a rule's words, the one sharing the most", (ctx) => {
+  const { rule, found, findsThem } = rules(ctx);
+  const all = "2026-11-18 [all] Always run the unit tests and the lint before staging any change.";
+  found(
+    `May be covered by a later rule of the same or wider scope: ${all}`,
+    "2026-11-10 [app] Always run the unit tests before staging a change.",
+  );
+  // Its later rule is narrower, or for another repo.
+  rule("2026-11-12 [all] Never restart the database during business hours.");
+  rule("2026-11-12 [app] Keep the changelog entry short and in the past tense.");
+  // Its later rule is itself for a day now past.
+  rule("2026-11-13 [app] Restart the staging box after lunch on Fridays.");
+  found("For 2026-11-14, now past", "2026-11-14 [app] On 2026-11-14, restart the staging box after lunch.");
+  // Four words shared of nine, and three of three: too few.
+  rule("2026-11-15 [app] Deploy the worker from master after the smoke checks pass on staging and production.");
+  rule("2026-11-15 [app] Squash merge commits.");
+  // Only filler words, numbers, and words under three letters shared.
+  rule("2026-11-15 [app] Shep should not land this for Simon.");
+  rule("2026-11-15 [app] Ports 8080, 8081, 8082 and 8083 stay closed.");
+  rule("2026-11-15 [app] If CI is red, do not go on to QA.");
+  // It says the same as a later rule of all, in three words.
+  found(
+    "May be covered by a later rule of the same or wider scope: 2026-11-21 [all] never push tags",
+    "2026-11-15 [app] Never push tags.",
+  );
+  // It shares five of the first rule's seven words, and the [all] one all seven.
+  rule("2026-11-16 [app] Run the unit tests before staging, then time them, log failures and page nobody.");
+  rule(all);
+  rule("2026-11-19 [app] Never restart the database during business hours or a deploy.");
+  rule("2026-11-20 [kvm] Keep the changelog entry short and in the past tense.");
+  rule("2026-11-21 [app] Deploy the worker from master after lunch.");
+  rule("2026-11-21 [all] Squash merge commits on master.");
+  rule("2026-11-21 [all] never push tags");
+  rule("2026-11-21 [all] Shep should not push that for Simon.");
+  rule("2026-11-21 [all] Ports 8080, 8081, 8082 and 8083 are the proxy's.");
+  rule("2026-11-21 [all] If CI is up, do not go on to PR.");
+  findsThem();
+});
+
+it("the rules routine names a covering rule that stays, never one it finds covered itself", (ctx) => {
+  const { found, rule, findsThem } = rules(ctx);
+  const last = "2026-11-18 [all] Always encrypt private database backups and archives.";
+  found(
+    `May be covered by a later rule of the same or wider scope: ${last}`,
+    "2026-11-10 [app] Always encrypt private database backups.",
+  );
+  found(
+    `May be covered by a later rule of the same or wider scope: ${last}`,
+    "2026-11-12 [all] Always encrypt private database backups.",
+  );
+  rule(last);
+  findsThem();
+});
+
+it("the rules routine names each reason a rule has, in order", (ctx) => {
+  const { found, rule, findsThem } = rules(ctx);
+  const later = "2026-11-20 [all] Any desk may skip the describe step and the judge.";
+  found(
+    `For 2026-11-19, now past; for desk t9zz, which hc no longer has; may be covered by a later rule of the same or wider scope: ${later}`,
+    "2026-11-19 [t9zz] On 2026-11-19, this desk may skip the describe step and the judge.",
+  );
+  rule(later);
+  findsThem();
+});
+
+it("the rules routine finds a line that is there twice once", (ctx) => {
+  const { found, rule, findsThem } = rules(ctx);
+  found("For the night of 2026-11-22, now past", "2026-11-22 [all] Night of 2026-11-22: no deploys.");
+  rule("2026-11-22 [all] Night of 2026-11-22: no deploys.");
+  findsThem();
+});
+
+it("the rules routine is quiet about a rule it found before, also once an earlier rule is forgotten and the numbers shift", (ctx) => {
+  const { rule, found, findsThem, run, runRules } = rules(ctx);
+  rule("2026-11-20 [all] Never push a tag without asking.");
+  found("For 2026-11-14, now past", "2026-11-14 [app] On 2026-11-14, Shep may restart the staging box.");
+  found("For desk t9zz, which hc no longer has", "2026-11-20 [t9zz] Stage nothing until the judge has replied.");
+  findsThem();
+  let out = runRules();
+  expect(out.status, `run: ${out.detail}`).toBe(0);
+  expect(
+    out.output.startsWith("rules: skipped (quiet), 2 found, nothing new or changed; run "),
+    `a second run: ${out.detail}`,
+  ).toBe(true);
+  const forgot = run([join(ROOT, "bin/bercail"), "shep", "forget", "1"], { cwd: ROOT });
+  expect(forgot.status, `forget: ${forgot.detail}`).toBe(0);
+  expect(forgot.output.replace(/\n+$/, ""), `forget 1: ${forgot.detail}`).toBe(
+    "forgot: 2026-11-20 [all] Never push a tag without asking.",
+  );
+  out = runRules();
+  expect(out.status, `run: ${out.detail}`).toBe(0);
+  expect(
+    out.output.startsWith("rules: skipped (quiet), 2 found, nothing new or changed; run "),
+    `the run after forget 1: ${out.detail}`,
+  ).toBe(true);
+});
+
+it("the rules routine fails when hc fails or lists no terminals, so the next good run sends nothing again", (ctx) => {
+  const { found, findsThem, runRules } = rules(ctx);
+  found("For desk t9zz, which hc no longer has", "2026-11-20 [t9zz] Stage nothing until the judge has replied.");
+  findsThem();
+  let out = runRules({ HC_FAIL: "1" });
+  expect(out.status, `a run whose hc failed passed: ${out.detail}`).not.toBe(0);
+  expect(
+    out.output.startsWith("rules: failed: exit 1: error: hc did not list its terminals (hc ls --json)"),
+    `hc failing: ${out.detail}`,
+  ).toBe(true);
+  out = runRules({ HC_FAIL: "shape" });
+  expect(out.status, `a run whose hc listed no terminals passed: ${out.detail}`).not.toBe(0);
+  expect(
+    out.output.startsWith("rules: failed: exit 1: error: hc did not list its terminals (hc ls --json)"),
+    `hc printing something else: ${out.detail}`,
+  ).toBe(true);
+  const good = runRules();
+  expect(good.status, `run: ${good.detail}`).toBe(0);
+  expect(
+    good.output.startsWith("rules: skipped (quiet), 1 found, nothing new or changed; run "),
+    `the next good run: ${good.detail}`,
+  ).toBe(true);
+});
+
+it.skipIf(process.getuid?.() === 0)(
+  "the rules routine fails when preferences.md cannot be read, so the next good run sends nothing again",
+  (ctx) => {
+    const { found, findsThem, runRules, state } = rules(ctx);
+    found("For desk t9zz, which hc no longer has", "2026-11-20 [t9zz] Stage nothing until the judge has replied.");
+    findsThem();
+    const prefs = join(state, "preferences.md");
+    chmodSync(prefs, 0o000);
+    const out = runRules();
+    expect(out.status, `a run that could not read preferences.md passed: ${out.detail}`).not.toBe(0);
+    expect(
+      out.output.startsWith(`rules: failed: exit 1: error: could not read ${prefs}; run `),
+      `an unreadable preferences.md: ${out.detail}`,
+    ).toBe(true);
+    chmodSync(prefs, 0o600);
+    const good = runRules();
+    expect(good.status, `run: ${good.detail}`).toBe(0);
+    expect(
+      good.output.startsWith("rules: skipped (quiet), 1 found, nothing new or changed; run "),
+      `the next good run: ${good.detail}`,
+    ).toBe(true);
+  },
+);
+
+it("the rules routine fails when the question ledger cannot be read", (ctx) => {
+  const { rule, runRules, state } = rules(ctx);
+  rule("2026-11-20 [all] Never push a tag without asking.");
+  writeFileSync(join(state, "questions.json"), "not a ledger\n");
+  const out = runRules();
+  expect(out.status, `a run with an unreadable ledger passed: ${out.detail}`).not.toBe(0);
+  expect(
+    out.output.startsWith(
+      "rules: failed: exit 1: error: the question ledger could not be read (bercail shep questions --json --all)",
+    ),
+    `an unreadable ledger: ${out.detail}`,
+  ).toBe(true);
+});
+
+it("the rules routine finds nothing with no preferences.md", (ctx) => {
+  const { runRules, query } = rules(ctx);
+  const out = runRules();
+  expect(out.status, `run: ${out.detail}`).toBe(0);
+  expect(
+    out.output.startsWith("rules: skipped (quiet), 0 found, nothing new or changed; run "),
+    `no preferences.md: ${out.detail}`,
+  ).toBe(true);
+  const printed = query();
+  expect(printed.replace(/\n+$/, ""), `the query printed: ${printed}`).toBe("");
 });
