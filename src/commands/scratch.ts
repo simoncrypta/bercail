@@ -1,13 +1,55 @@
-// lib/scratch.sh still runs scratch and holds the sweep lock.
-import { writeFileSync } from "node:fs";
+// Bash starts a foreground run without Node and guards admission to the temp sweep.
+import { readSync, writeFileSync } from "node:fs";
 import { Console, Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { Processes } from "../platform/capabilities.ts";
-import { dropLease, eachOld, ended, recordSweep, removeEntry, size, writer } from "../scratch.ts";
+import { checkLease, eachOld, ended, recordSweep, removeEntry, size, sweepLease, writer } from "../scratch.ts";
 import { ExitWith, Failed, failAs, usage } from "./failed.ts";
 
-// The first look and a dry run only print pids. With Bash's exclusive
-// lease fd, print the one pid only after removing its folder and lease.
+// Node decoded argv: a root that is not UTF-8 would read as another folder's name.
+const checkRoot = (root: string) =>
+  root.includes("�")
+    ? Console.error(`error: the scratch root's path is not UTF-8, so its folders stay: ${root}`).pipe(
+        Effect.andThen(Effect.fail(new Failed())),
+      )
+    : Effect.void;
+
+const leasesCommand = Command.make(
+  "leases",
+  {
+    root: Argument.String("root"),
+    caller: Argument.Int("caller-pid"),
+    dry: Flag.Boolean("dry-run").pipe(Flag.withoutNegation, Flag.withDefault(false)),
+  },
+  ({ root, caller, dry }) =>
+    Effect.gen(function* () {
+      yield* checkRoot(root);
+      if (!root || caller !== process.ppid) {
+        return yield* new Failed();
+      }
+      // The unlocked look only picks candidates.
+      for (const pid of yield* ended(root, caller, undefined)) {
+        if (caller !== process.ppid) {
+          break;
+        }
+        if (yield* sweepLease(root, caller, pid, dry)) {
+          // The wrapper acknowledges each printed line. EOF means it exited.
+          const printed = yield* Effect.try({
+            try: () => {
+              writeFileSync(3, `${pid}\n`);
+              return readSync(0, Buffer.alloc(1)) === 1;
+            },
+            catch: () => new Failed(),
+          });
+          if (!printed) {
+            break;
+          }
+        }
+      }
+    }),
+);
+
+// Without the wrapper's lease descriptor this is a read-only query.
 const endedCommand = Command.make(
   "ended",
   {
@@ -18,11 +60,7 @@ const endedCommand = Command.make(
   },
   ({ root, caller, pid, drop }) =>
     Effect.gen(function* () {
-      // Node decoded argv: a root that is not UTF-8 would read as another folder's name.
-      if (root.includes("�")) {
-        yield* Console.error(`error: the scratch root's path is not UTF-8, so its folders stay: ${root}`);
-        return yield* new Failed();
-      }
+      yield* checkRoot(root);
       const only = Option.getOrUndefined(pid);
       if (Option.isNone(drop)) {
         const pids = yield* ended(root, caller, only);
@@ -32,7 +70,9 @@ const endedCommand = Command.make(
       if (!root || only === undefined || !/^[0-9]+$/.test(only) || caller !== process.ppid || drop.value < 3) {
         return yield* new Failed();
       }
-      const removed = yield* dropLease(root, caller, only, drop.value).pipe(Effect.mapError(() => new Failed()));
+      const removed = yield* checkLease(root, caller, only, drop.value, "run").pipe(
+        Effect.mapError(() => new Failed()),
+      );
       if (removed) {
         yield* Console.log(only);
       }
@@ -108,5 +148,5 @@ const oldCommand = Command.make(
 
 export const scratchCommand = Command.make("scratch").pipe(
   Command.withDescription("Check leased folders and sweep old temp entries"),
-  Command.withSubcommands([endedCommand, oldCommand]),
+  Command.withSubcommands([endedCommand, leasesCommand, oldCommand]),
 );

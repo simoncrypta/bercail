@@ -25,9 +25,15 @@ export const openLock = (file: string, flags: "a" | "r" = "a") =>
 // lock belongs to the open file, not to the process that asked, and stays held
 // after flock exits. A child that inherits the fd keeps the lock even if this
 // process dies; Node opens files close-on-exec, so only one handed it does.
-export const lockFd = (flock: string, fd: number, file: string, how: ReadonlyArray<string>) =>
+export const lockFd = (
+  flock: string,
+  fd: number,
+  file: string,
+  how: ReadonlyArray<string>,
+  stderr: "inherit" | "ignore" = "inherit",
+) =>
   Effect.callback<void, FlockFailed>((resume) => {
-    const child = spawn(flock, [...how, "3"], { stdio: ["ignore", "inherit", "inherit", fd] });
+    const child = spawn(flock, [...how, "3"], { stdio: ["ignore", "inherit", stderr, fd] });
     child.once("error", (cause) =>
       resume(Effect.fail(new FlockFailed({ message: `could not run ${flock}: ${cause.message}`, busy: false }))),
     );

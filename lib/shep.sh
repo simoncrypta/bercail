@@ -173,7 +173,7 @@ _shep_pi_job() {
 
 # What the Shep view's terminal runs.
 shep_run() {
-  local state dir="" code=0 i
+  local state dir="" code=0
   local -a argv
   if ! command -v pi >/dev/null 2>&1; then
     _shep_err "Pi is not installed; install it with: mise use -g pi (or run: bercail bstack setup)"
@@ -204,11 +204,7 @@ shep_run() {
   # A terminal that closes signals twice: the second must not end the release.
   if [[ -n "$dir" ]]; then
     trap '' HUP INT TERM
-    for ((i = 0; i < 10; i++)); do
-      _scratch_release "$dir"
-      [[ -e "$dir" ]] || break
-      sleep 0.1
-    done
+    _scratch_release "$dir" 10
     trap - HUP INT TERM
   fi
   # A stop closes the terminal; nobody is there to press Enter.

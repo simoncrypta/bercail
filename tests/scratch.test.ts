@@ -232,6 +232,37 @@ it("scratch run keeps the incoming TMPDIR and warns when its lease cannot be loc
   );
 });
 
+it("a run does not release a different lease put in place of its own", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await run(String.raw`scratch run -- bash -ec '
+    lease="$BERCAIL_SCRATCH_ROOT/.$PPID"
+    mv "$lease" "$lease.saved"
+    echo new >"$lease"
+    echo work >"$TMPDIR/keep"
+    echo "$PPID" >"$0/pid"
+    exit 23' "$BATS_TEST_TMPDIR"`);
+  await direct('pid=$(cat "$BATS_TEST_TMPDIR/pid")');
+  await check('[[ $status == 23 && -e "$ROOT_DIR/.$pid.saved" ]] || fail "run: $status $output"');
+  await check('[[ -f "$ROOT_DIR/$pid/keep" && $(cat "$ROOT_DIR/.$pid") == new ]] || fail "took the replacement"');
+});
+
+it("scratch dir and a foreground command with a shared lease start without Node", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(`source "$ROOT/tests/tool_path.sh"
+    tool_path "$BATS_TEST_TMPDIR/bare" bash dirname mkdir find flock setsid`);
+  await run('PATH="$BATS_TEST_TMPDIR/bare" scratch dir "$$"');
+  await check('[[ $status == 0 && "$output" == "$ROOT_DIR/$$" && -f "$ROOT_DIR/.$$" ]]');
+  await run(String.raw`PATH="$BATS_TEST_TMPDIR/bare" scratch run -- bash -c '
+    [[ $TMPDIR == "$BERCAIL_SCRATCH_ROOT/$PPID" ]] || exit 2
+    exec 9<"$BERCAIL_SCRATCH_ROOT/.$PPID"
+    flock -n -x 9 && exit 3
+    read -r line && echo "$line" >"$TMPDIR/seen"
+    echo "$PPID" >"$0/pid"
+    exit 19' "$BATS_TEST_TMPDIR" <<<input`);
+  await direct('pid=$(cat "$BATS_TEST_TMPDIR/pid")');
+  await check('[[ $status == 19 && $(cat "$ROOT_DIR/$pid/seen") == input ]] || fail "run: $status $output"');
+});
+
 it("a sweep without flock keeps a child that still holds the lease", async (ctx) => {
   const { check, direct } = await fixture(ctx);
   await direct(String.raw`scratch run -- bash -c '
@@ -453,21 +484,144 @@ it("a sweep started with an ended run's TMPDIR removes that folder: it is no hol
 
 it("a sweep looks again under the lease lock: a process that took the folder since the first look keeps it", async (ctx) => {
   const { check, direct } = await fixture(ctx);
-  // This node lets the first look at the runs, which names no pid, finish before a holder starts.
-  await direct(String.raw`dead_pid
+  // The first look has finished when the sweep tries to lock this lease.
+  await direct(`dead_pid
     made "$ROOT_DIR/$DEAD"
-    cat >"$BATS_TEST_TMPDIR/bin/node" <<NODE
+    export folder="$ROOT_DIR/$DEAD" lease="$ROOT_DIR/.$DEAD"
+    cat >"$BATS_TEST_TMPDIR/bin/flock" <<'SH'
 #!/bin/bash
-[[ "\${!#}" != "$DEAD" && " \$* " == *" scratch ended "* ]] || exec "${process.execPath}" "\$@"
-"${process.execPath}" "\$@"
-TMPDIR="$ROOT_DIR/$DEAD" sleep 300 >/dev/null 2>&1 &
-echo "\$!" >"$BATS_TEST_TMPDIR/holders"
-until [[ "\$(cat "/proc/\$!/comm")" == sleep ]]; do sleep 0.05; done
-NODE
-    chmod +x "$BATS_TEST_TMPDIR/bin/node"
+fd="\${!#}"
+if [[ /dev/fd/$fd -ef $lease && ! -s $BATS_TEST_TMPDIR/holders ]]; then
+  TMPDIR="$folder" sleep 300 {fd}<&- >/dev/null 2>&1 &
+  echo "$!" >"$BATS_TEST_TMPDIR/holders"
+  for _ in {1..200}; do [[ $(cat "/proc/$!/comm") != sleep ]] || break; sleep 0.05; done
+fi
+exec /usr/bin/flock "$@"
+SH
+    chmod +x "$BATS_TEST_TMPDIR/bin/flock"
     PATH="$BATS_TEST_TMPDIR/bin:$PATH" scratch sweep >/dev/null`);
   await check('[[ -s "$BATS_TEST_TMPDIR/holders" ]] || fail "no holder started: the first look never ran"');
   await check('[[ -d "$ROOT_DIR/$DEAD" ]] || fail "the sweep removed a folder on its first look"');
+});
+
+it("a dry sweep does not offer a lease replaced during the locked holder check", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(`dead_pid
+    made "$ROOT_DIR/$DEAD"
+    export lease="$ROOT_DIR/.$DEAD"
+    cat >"$BATS_TEST_TMPDIR/bin/ps" <<'SH'
+#!/bin/bash
+if ! flock -n -s "$lease" true; then
+  mv "$lease" "$lease.old"
+  : >"$lease"
+fi
+exec /usr/bin/ps "$@"
+SH
+    chmod +x "$BATS_TEST_TMPDIR/bin/ps"`);
+  await run('PATH="$BATS_TEST_TMPDIR/bin:$PATH" scratch sweep --dry-run');
+  await check('[[ -e "$lease.old" && $status == 0 ]] || fail "no locked check: $status $output"');
+  await check('[[ $output != *"would remove $ROOT_DIR/$DEAD"* ]] || fail "listed the replacement: $output"');
+});
+
+it("with job control both lease checks stay in the sweep's process group", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(`dead_pid
+    made "$ROOT_DIR/$DEAD"
+    cd "$BATS_TEST_TMPDIR"
+    echo 'set -m' >monitor
+    cat >bin/ps <<'SH'
+#!/bin/bash
+read -r _ _ _ caller group _ <"/proc/$PPID/stat"
+read -r _ _ _ _ wrapper_group _ <"/proc/$caller/stat"
+[[ $group == "$wrapper_group" ]] && echo same >>groups
+exec /usr/bin/ps "$@"
+SH
+    chmod +x bin/ps
+    PATH="$PWD/bin:$PATH" BASH_ENV="$PWD/monitor" scratch sweep >/dev/null`);
+  await check('[[ $(wc -l <groups) == 2 && ! -e "$ROOT_DIR/$DEAD" ]] || fail "lease checks left the sweep group"');
+});
+
+for (const [disposition, status, errors, traps, remaining] of [
+  ["default", null, 0, 0, 2],
+  ["ignored", 0, 2, 0, 0],
+  ["caught", 0, 2, 2, 0],
+  ["exiting", 37, 1, 1, 2],
+] as const) {
+  it(`a closed pipe during a lease sweep respects ${disposition} SIGPIPE`, async (ctx) => {
+    const { check, direct } = await fixture(ctx);
+    // Wait for the reader to exit first. A shell's $? cannot distinguish
+    // termination by signal from a normal exit with status 141.
+    await direct(`dead_pid; first=$DEAD
+      dead_pid; made "$ROOT_DIR/$first" "$ROOT_DIR/$DEAD"
+      cat >"$BATS_TEST_TMPDIR/pipe" <<'SH'
+exec 4>>"$BATS_TEST_TMPDIR/trap.log"
+trap 'echo caught >&4; echo caught >&2${disposition === "exiting" ? "; exit 37" : ""}' PIPE
+SH
+      node <<'JS'
+const {spawnSync} = require('node:child_process');
+const assert = require('node:assert/strict');
+const cmd = \`exec > >(:); wait "$!"
+  ${disposition === "ignored" ? "trap '' PIPE" : ""}
+  ${traps ? 'export BASH_ENV="$BATS_TEST_TMPDIR/pipe"' : ""}
+  exec "$ROOT/bin/bercail" scratch sweep\`;
+const result = spawnSync('bash', ['-c', cmd], { encoding: 'utf8' });
+assert.equal(result.signal, ${status === null ? "'SIGPIPE'" : "null"});
+assert.equal(result.status, ${status});
+const lines = result.stderr.trim().split('\\n').filter(Boolean);
+assert.equal(lines.filter(line => line === 'caught').length, ${traps});
+assert.equal(lines.filter(line => line.includes('Broken pipe')).length, ${errors});
+assert.equal(lines.length, ${traps + errors});
+JS`);
+    if (traps) {
+      await check(`[[ $(grep -cx caught "$BATS_TEST_TMPDIR/trap.log") == ${traps} ]] || fail "trap lost its fd"`);
+    }
+    await check(`[[ $(ls -A "$ROOT_DIR" | wc -l) == ${remaining} ]] || fail "remaining: $(ls -A "$ROOT_DIR")"`);
+  });
+}
+
+it("a write error reports each failed line without cutting a lease sweep short", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(`dead_pid; first=$DEAD
+    dead_pid; made "$ROOT_DIR/$first" "$ROOT_DIR/$DEAD"`);
+  await run("scratch sweep 1</dev/null");
+  await check('[[ $status == 0 && -z $(ls -A "$ROOT_DIR") ]] || fail "sweep: $status $output"');
+  await check('[[ $(grep -c "write error: Bad file descriptor" <<<"$output") == 2 ]] || fail "$output"');
+});
+
+it("an unreadable lease stays and the sweep names it", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(`dead_pid; made "$ROOT_DIR/$DEAD"
+    chmod 000 "$ROOT_DIR/.$DEAD"
+    [[ ! -r "$ROOT_DIR/.$DEAD" ]] || skip "can read files with no permissions"`);
+  await run("scratch sweep --dry-run");
+  await check('[[ $status == 0 && -d "$ROOT_DIR/$DEAD" && -f "$ROOT_DIR/.$DEAD" ]]');
+  await check('[[ $output == *"$ROOT_DIR/.$DEAD"* && $output != *"would remove $ROOT_DIR/$DEAD"* ]] || fail "$output"');
+});
+
+it("a run reports a failed exclusive lock recheck and keeps the command status", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(`cat >"$BATS_TEST_TMPDIR/bin/flock" <<'SH'
+#!/bin/bash
+if [[ $* == '-n -x '* ]]; then
+  if [[ -e $BATS_TEST_TMPDIR/locked ]]; then echo 'recheck failed' >&2; exit 69; fi
+  : >"$BATS_TEST_TMPDIR/locked"
+fi
+exec /usr/bin/flock "$@"
+SH
+    chmod +x "$BATS_TEST_TMPDIR/bin/flock"`);
+  await run(`PATH="$BATS_TEST_TMPDIR/bin:$PATH" scratch run -- bash -c 'echo "$TMPDIR"; exit 23'`);
+  await check(`dir="\${output%%$'\\n'*}"
+    [[ $status == 23 && $output == *$'\\nrecheck failed' && -d "$dir" && -f "$ROOT_DIR/.\${dir##*/}" ]] || fail "run: $status $output"`);
+});
+
+it("a failed exclusive flock keeps the lease quietly", async (ctx) => {
+  const { check, direct, run } = await fixture(ctx);
+  await direct(`dead_pid; made "$ROOT_DIR/$DEAD"
+    printf '#!/bin/bash\\necho "lock failed" >&2\\nexit 69\\n' >"$BATS_TEST_TMPDIR/bin/flock"
+    chmod +x "$BATS_TEST_TMPDIR/bin/flock"`);
+  await run('PATH="$BATS_TEST_TMPDIR/bin:$PATH" scratch sweep --dry-run');
+  await check('[[ $status == 0 && -d "$ROOT_DIR/$DEAD" && -f "$ROOT_DIR/.$DEAD" ]]');
+  await check('[[ $output == "would remove 0 entries from $BERCAIL_TMP_ROOT older than 2 days" ]] || fail "$output"');
 });
 
 it("a sweep cancelled during its final holder check cannot start a removal afterward", async (ctx) => {

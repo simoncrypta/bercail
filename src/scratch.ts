@@ -1,4 +1,3 @@
-// Bash holds the lease lock through the last holder check and removal.
 import { isUtf8 } from "node:buffer";
 import { fstatSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { Clock, Console, Effect, FileSystem, Schema } from "effect";
@@ -266,16 +265,16 @@ export const removeEntry = (bytes: Buffer, check: Effect.Effect<void, LookFailed
     return yield* looked(() => lstatSync(bytes, { throwIfNoEntry: false }) === undefined);
   });
 
-// Bash passes its exclusive lease descriptor. Confirm the lock on that same
-// open file before checking holders, even when called outside the wrapper.
-export const dropLease = (root: string, caller: number, pid: string, fd: number) =>
+// A run already holds this descriptor exclusively. A sweep takes the
+// same lock here, including for a dry run, before looking at holders again.
+export const checkLease = (root: string, caller: number, pid: string, fd: number, mode: "run" | "sweep" | "dry") =>
   Effect.gen(function* () {
     const lease = `${root}/.${pid}`;
     const uid = BigInt((yield* Host).uid ?? -1);
     const base = root.replace(/\/+$/, "") || "/";
     const original = yield* looked(() => lstatSync(base, { bigint: true }));
     const locked = yield* looked(() => fstatSync(fd, { bigint: true }));
-    const checkLease = looked(() => {
+    const current = looked(() => {
       const now = lstatSync(base, { bigint: true });
       const file = lstatSync(lease, { bigint: true });
       // A wrapper can exit during the holder check or a previous write.
@@ -293,13 +292,19 @@ export const dropLease = (root: string, caller: number, pid: string, fd: number)
         throw new Error(`not a private, locked lease: ${lease}`);
       }
     });
-    yield* checkLease;
-    yield* lockFd("flock", fd, lease, ["-n", "-x"]);
+    yield* current;
+    // The first attempt can lose to another holder. A run already owns the lock.
+    yield* lockFd("flock", fd, lease, ["-n", "-x"], mode === "run" ? "inherit" : "ignore");
+    yield* current;
     const dir = `${root}/${pid}`;
     const folder = () => lstatSync(dir, { bigint: true, throwIfNoEntry: false });
     const before = yield* looked(folder);
     if (!(yield* ended(root, caller, pid)).includes(pid)) {
       return false;
+    }
+    if (mode === "dry") {
+      yield* current;
+      return true;
     }
     // A missing folder leaves just its lease. Never follow a link or take a
     // replacement that appeared during the holder check or chmod.
@@ -310,13 +315,13 @@ export const dropLease = (root: string, caller: number, pid: string, fd: number)
           throw new Error(`the scratch folder changed: ${dir}`);
         }
       });
-      const check = checkLease.pipe(Effect.andThen(checkFolder));
+      const check = current.pipe(Effect.andThen(checkFolder));
       const removed = yield* removeEntry(Buffer.from(dir), check, (write) => Effect.scoped(write(fd)));
       if (!removed) {
         return false;
       }
     }
-    yield* checkLease;
+    yield* current;
     if ((yield* looked(folder)) !== undefined) {
       return false;
     }
@@ -326,6 +331,20 @@ export const dropLease = (root: string, caller: number, pid: string, fd: number)
       .pipe(Effect.tapError(() => Console.error(`error: could not run rm to remove ${lease}`)));
     return rm.exitCode === 0;
   });
+
+// A busy, changed or unreadable lease stays without stopping the sweep.
+export const sweepLease = (root: string, caller: number, pid: string, dry: boolean) =>
+  Effect.gen(function* () {
+    const lease = `${root}/.${pid}`;
+    if (!(yield* looked(() => lstatSync(lease).isFile()))) {
+      return false;
+    }
+    const fd = yield* openLock(lease, "r").pipe(Effect.tapError((e) => Console.error(e.message)));
+    return yield* checkLease(root, caller, pid, fd, dry ? "dry" : "sweep");
+  }).pipe(
+    Effect.scoped,
+    Effect.orElseSucceed(() => false),
+  );
 
 export const recordSweep = (root: string, days: number, removed: number) =>
   Effect.gen(function* () {

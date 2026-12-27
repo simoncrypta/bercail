@@ -87,70 +87,69 @@ _scratch_unshare() {
   unset SCRATCH_LOCK_FD
 }
 
-# Take an exclusive lock for a final holder check and possible removal. Keep
-# its descriptor open in SCRATCH_DROP_FD until _scratch_untake, so no new run
-# can share the lease in between. Without flock, no leased folder is removed.
-_scratch_take() {
-  local lease="${1%/*}/.${1##*/}"
-  unset SCRATCH_DROP_FD
-  command -v flock >/dev/null 2>&1 || return 1
-  [[ -f "$lease" ]] || return 1
-  exec {SCRATCH_DROP_FD}<"$lease" || return 1
-  if ! flock -n -x "$SCRATCH_DROP_FD" 2>/dev/null \
-    || [[ ! "$lease" -ef "/dev/fd/$SCRATCH_DROP_FD" ]]; then
-    _scratch_untake
-    return 1
-  fi
-}
-
-_scratch_untake() {
-  [[ "${SCRATCH_DROP_FD:-}" =~ ^[0-9]+$ ]] || { unset SCRATCH_DROP_FD; return 0; }
-  exec {SCRATCH_DROP_FD}<&- || true
-  unset SCRATCH_DROP_FD
-}
-
-# The pids under ROOT whose run has ended and whose folder no process has as
-# TMPDIR, one a line. With --drop-fd, only the pid actually removed under
-# that lock. Replace the subshell so it cannot hold the desk's TMPDIR.
-# Node resets ignored signals. Only a run releasing its own pid needs
-# isolation from a second signal. Sweep writers stay in the sweep's group.
-_scratch_ended() {
-  if [[ "${!#}" == "$$" ]] && command -v setsid >/dev/null 2>&1; then
+# Only a run's own cleanup needs a separate session: Node resets ignored
+# signals. With job control, (...) would lead a group and setsid would fork,
+# so exec in $(...) to keep the waiting wrapper as the scanner's parent.
+_scratch_finish() {
+  local fd
+  exec {fd}<"$1" || return 0
+  [[ /dev/fd/$fd -ef /dev/fd/$2 ]] || return 0
+  flock -n -x "$fd" 2>/dev/null || return 0
+  if command -v setsid >/dev/null 2>&1; then
     set +o posix # which refuses a function named exec
     # shellcheck disable=SC2120 # exec_compiled passes them
     exec() { builtin exec setsid "$@"; }
   fi
-  exec_compiled scratch ended "$1" "$$" "${@:2}"
+  exec_compiled scratch ended "${1%/*}" "$$" --drop-fd "$fd" "$$"
 }
 
-# A run's own end: its folder goes unless something still holds it, which the
-# next sweep then removes once it has ended.
+# Pin the original inode before closing our share. Converting that share to
+# exclusive would also convert the children's. Shep can retry on this same
+# lease if a child outlives Pi; each attempt releases its lock when it exits.
 _scratch_release() {
-  _scratch_unshare
-  _scratch_take "$1" || return 0
-  # With job control, (...) leads a process group and setsid must fork,
-  # so the holder check would no longer see this wrapper as its parent.
-  : "$(_scratch_ended "${1%/*}" --drop-fd "$SCRATCH_DROP_FD" "${1##*/}")"
-  _scratch_untake
+  local lease="${1%/*}/.${1##*/}" original i
+  if [[ -f "$lease" && ! -L "$lease" && "$lease" -ef /dev/fd/$SCRATCH_LOCK_FD ]] &&
+    exec {original}<"$lease" && [[ /dev/fd/$original -ef /dev/fd/$SCRATCH_LOCK_FD ]]; then
+    _scratch_unshare
+    for ((i = 0; i < ${2:-1}; i++)); do
+      [[ "$lease" -ef /dev/fd/$original ]] || break
+      : "$(_scratch_finish "$lease" "$original")"
+      [[ -e "$1" && $# -gt 1 ]] || break
+      sleep 0.1
+    done
+  else
+    _scratch_unshare
+  fi
+  if [[ -n "${original:-}" ]]; then exec {original}<&-; fi
 }
 
-# The first look takes no lock: it only says which leases to lock and
-# look at again. Only a live sweep asks the second look to remove one.
 _scratch_each_ended() {
-  local dry="$1" root pids pid
+  local root parent="$BASHPID" child pid leases_PID results ack
+  local -a flags=() leases
   root="$(scratch_root)"
   _scratch_root_ok "$root" || return 0
-  pids="$(_scratch_ended "$root")" || return 1
-  for pid in $pids; do
-    _scratch_take "$root/$pid" || continue
-    if [[ "$dry" == 1 ]]; then
-      [[ "$(_scratch_ended "$root" "$pid")" != "$pid" ]] || log "would remove $root/$pid"
-    elif [[ "$(_scratch_ended "$root" --drop-fd "$SCRATCH_DROP_FD" "$pid")" == "$pid" ]]; then
-      info "removed $root/$pid"
-    fi
-    _scratch_untake
+  [[ "$1" != 1 ]] || flags+=(--dry-run)
+  # Keep the scanner in the sweep's group. Its first read keeps Bash from
+  # closing the coprocess fds on a fast exit before we can read its results.
+  local -
+  set +m
+  coproc leases {
+    IFS= read -r _ || exit 1
+    # Only the pid goes to the wrapper, never a helper's stdout.
+    exec_compiled scratch leases "$root" "$parent" "${flags[@]}" 3>&1 >/dev/null
+  } || return 1
+  child=$leases_PID
+  # Keep the caller's fds intact: even a PIPE trap may write to one.
+  # Acknowledge a line only once the write and any trap have returned.
+  exec {results}<&"${leases[0]}" || return 1
+  ack=${leases[1]}
+  printf '\n' >&"$ack"
+  while IFS= read -ru "$results" pid; do
+    if [[ "$1" == 1 ]]; then log "would remove $root/$pid"; else info "removed $root/$pid"; fi
+    printf '\n' >&"$ack" || break
   done
-  return 0
+  exec {results}<&-
+  wait "$child"
 }
 
 # --- the temp dir ---
