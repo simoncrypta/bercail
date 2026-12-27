@@ -1,21 +1,14 @@
-# Herdr layout decisions, 22 December 2026
+# Herdr layout decisions, 22–27 December 2026
 
-**Building is on hold.** Simon approved the [layout plan](herdr-layout.md),
-which landed as `359b75b8`. His instruction for the [slices](#slices):
-“only plan for now”. [D2, D3, D5 and D6 are decided](#decided-points).
-[D1, D4 and D7–D17 are open](#still-open).
+**Build alongside the installer migration** (`Q2526@1`). Simon’s 22 December
+tuicr notes (**Review:**) amend the earlier answers. His 27 December picks
+settle D1, D4 and D14–D17. See the [plan](herdr-layout.md) for the resulting
+screens and [slice order](herdr-layout.md#delivery-boundaries).
 
-Simon then reviewed this record in tuicr the same day. An entry marked
-**Review:** carries what he changed, quoted where his note leaves room for
-doubt. Those notes have no token. An entry the review didn’t touch stands
-only as far as D1, D4, D14 and D15 leave it, where it mentions the full
-view, Esc on the desk screen, or the menus and search. The
-[plan](herdr-layout.md) still says what it said before the review.
-
-These are Simon’s answers, grouped by screen. Each stands unless the entry
-names a later change. To read an original, run `bercail shep question get`
-with the token beside the question. The topic is `herdr-layout-design`
-except for Figma access (`herdr-layout-figma`). The meters answer came in chat.
+[D1–D6 and D14–D17 are decided](#decided-points). [D7–D13](#still-open)
+wait for their slices. The desk Pi stop key is a proposal, not a pick.
+Read an original with `bercail shep question get` and its token. The review
+notes and the meters decision in chat have no answer token.
 
 ## Foundations
 
@@ -34,26 +27,20 @@ desk has a card on the board (Q2314).
 
 **What opens when I click a card?** `Q2310@1` **Review:** “actully I should
 open the regular herdr view with pi of the desk and shell, tuicr when ready
-for review”. The card opens the desk’s own Herdr space: its Pi and a shell,
-with tuicr once the work is ready for review. This replaces the original
-answer, a full view with read-only Discuss open and a separate button for
-the live desk. [D14](#still-open) asks what is left of that full view.
+for review”. D14 puts the card beside the work or on its own page if
+there’s no desk.
 
-**Which choices can I make on the small card?** `Q2311@1` **Review:** “not
-sure about that, all choices that our currently in our decision pane should
-be able to make it in the small card”. Today’s
-[Decisions panel](../shep.md#the-decisions-panel) answers every kind of
-card, guard and land included. The original answer allowed only Plan
-choices that write nothing and sent the rest to the full view. Simon isn’t
-sure yet, so this is [D15](#still-open).
+**Which choices can I make on the small card?** **Review:** Simon questioned
+the limit to Plans without writes (`Q2311@1`). D15 allows every choice the
+[Decisions panel](../shep.md#the-decisions-panel) offers, guard and land included.
 
 ## Home
 
-**Where do the sidebar controls go?** `Q2312@1` Top-bar menus for Spaces
-and Agents on Home, no sidebar there. Simon dropped the review and machine
-meters in chat (`Q2364@1`). **Review:** the desk view keeps its sidebar.
-It also needs “a better way to show sibilling agents of the current desk”
-([D16](#still-open)).
+**Where do the sidebar controls go?** **Review:** keep the sidebar inside
+a desk and make its sibling agents easier to see. D4 replaces the menus
+(`Q2312@1`) with Desks and search. D16 adds the agent strip. Home shows siblings
+on cards, no sidebar. Simon dropped the review and machine meters in chat
+(after closing `Q2364@1`).
 
 **What comes first in Needs you?** `Q2313@1` First the cards with a
 default, the one that defaults soonest on top. Then the cards without a
@@ -88,26 +75,27 @@ todos. Todos are out of Herdr since the review (Q2314).
 local or private step counts down to Allow after an hour. Other guards wait
 for Simon. Q2366 adds advice without changing defaults.
 
-**What does Approve and ship do?** `Q2318@1` One pick in full Review gives
+**What does Approve and ship do?** `Q2318@1` One recorded pick gives
 Simon’s LGTM and starts landing. Show the exact tree, high-stakes paths, CI
-and policy first. Keep Not yet alongside it.
+and policy first. Keep Not yet alongside it. D15 allows this on Home too.
 
 **What explains the choices?** `Q2319@1` Shep writes a brief, recommends
 one choice and gives each choice a line saying what it does and costs.
 Q2366 separates that advice from authority on guard and land cards.
 
 **Where does Open full review go?** `Q2320@1` To tuicr in the desk’s own
-space. The card’s excerpt and badges give the quick look.
+space. Opening it approves nothing.
 
-**Can a desk ask to push beyond its job?** `Q2321@1` Yes, through a full
-Guard card. Allow covers just that push and leaves the job unchanged.
+**Can a desk ask to push beyond its job?** `Q2321@1` Yes, through a Guard
+card with its full brief, including on Home (D15). Allow covers just that
+push and leaves the job unchanged.
 The [plan](herdr-layout.md#what-a-pick-can-do) rules out a default here.
 Until B11, Shep still answers No.
 
-**Where do shortcuts work?** `Q2322@1` Card keys (`n`, Enter, `/`, `c`)
-belong on Home and card views. Q2368 narrows `/` search to Home. Esc backs
-out one level without answering or withdrawing. A focused terminal keeps
-every key but Ctrl+Shift+H, except that Q2359 reserves Esc on desk screens.
+**Where do shortcuts work?** `Q2322@1` Use `n`, Enter and `c` on Home or
+with card focus, not in terminal input. D4 scopes `/` to Home and the
+focused sidebar. D1 takes Esc straight Home from a desk. Leaving a card
+neither answers nor withdraws it.
 
 ## Threads and history
 
@@ -183,10 +171,9 @@ Home status line that clears on success. If Simon must decide, open a thread.
 **Where does clicking Shep’s status go?** `Q2346@1` To the thread about it,
 if there is one. Otherwise scroll Shep’s terminal to the event.
 
-**What opens from the live desk button?** `Q2347@1` The existing terminal
-with a thin header: branch, idle or working, staged lines and Open review.
-Esc returns to the originating card, even with input focused (Q2359).
-The review puts the button, the header and that Esc under [D14](#still-open).
+**Is there a separate live desk button?** **Review:** D14 replaces the
+`Q2347@1` preview and its thin header with the desk’s own space. D1 sends
+Esc to Home. Open full review still goes to tuicr (Q2320).
 
 **Which Herdr UI does the desk space use?** Simon, in the desk’s chat after
 the review, no token: “for the desk space view use the updated herdr ui from
@@ -194,8 +181,7 @@ the upstream layout”. bercail’s [layout](../../bercail/layouts/bercail.json)
 is a copy of Herdr’s `main` layout at 0.1.6, with copies of the `spaces`,
 `agents` and `pane` mods from 0.1.18. Herdr 0.1.21’s `main` has since moved
 to the `sheet-side`, `sheet-tabs` and `sheet-pane` mods. Rebuild the desk
-space on that layout (B19). Which of bercail’s changes to the copies carry
-over is [D17](#still-open).
+space on that layout (B19), with D4’s merged list and D17’s carry-overs.
 
 **Can I type there?** `Q2348@1` Yes. Warn in one line that typing there is
 outside Shep’s record. Point to the thread and Ask the desk.
@@ -226,31 +212,29 @@ a screen the desk can render. The desk captures before and after during
 verification. Keep them in the private archive, not Git, and show them on
 the card.
 
-**Which Figma page wins?** `Q2355@1` Polish. **Review:** never use the
-Wireframes page, not even where Polish draws nothing.
+**Which Figma page wins?** `Q2355@1` **Review:** use only Polish, even
+where it draws nothing. Ignore the circles (`Q2356@1`). Plan `271:2565`
+and Guard `273:2565` have expanded frames. Review is visible as a small
+card `232:3283` on Home. No active expanded Review frame was available in
+the [plan’s snapshot](herdr-layout.md#what-a-pick-can-do).
 
-**What do the five circles mean?** `Q2356@1` **Review:** not relevant.
-The circles sit on the Wireframes page. The plan’s Plan, Guard and Review
-frames came from that reading and need Polish frames instead.
-
-**Keep any hidden explorations or archived wireframes?** `Q2357@1` No.
+**Keep any hidden or archived designs?** `Q2357@1` No.
 Leave them out of the plan.
 
 ## Open points
 
 **When should Shep ask?** `Q2361@1` Ask now about what blocks the first
 slices. Ask the rest when their slice starts. **Review:** “mostly all what
-already exist with bercail shep question”. Asked what he meant, Simon picked (`Q2373@1`): “The remaining open points
-mostly keep what bercail shep question already does; ask only where the new
-layout changes it”.
+already exist with bercail shep question”. Simon clarified (`Q2373@1`):
+“The remaining open points mostly keep what bercail shep question already
+does; ask only where the new layout changes it”.
 
 ### Decided points
 
-**D1. Who gets Esc with desk input focused?** `Q2359@1` The card wins.
-Esc always returns to it. The desk terminal never gets Esc. This overrides
-Q2322 for that key and leaves Pi’s stop action needing another route.
-The review reopens it: a card now opens the regular Herdr view (Q2310),
-where Esc belongs to Pi today. It’s part of [D14](#still-open).
+**D1. Who gets Esc with desk input focused?** `Q2528@1` Esc always goes
+back to Home, even while typing in Pi. This replaces the return to the card
+in `Q2359@1`. Shep’s own terminal keeps its keys. Show the separate stop
+key on the desk. [F8 is proposed](herdr-layout.md#keys-and-focus), not decided.
 
 **D2. What if cleanup comes before the next Home open?** `Q2360@1`
 Remove the card even if unseen. The landing then appears only in the night
@@ -260,17 +244,20 @@ summary and job history. This settles Q2326 versus Q2350.
 card tagged with the job. `n` visits them in displayed order. This refines
 Q2309 without adding a job row below.
 
-**D4. What do the menus and search do?** `Q2368@1` Spaces groups Herdr
-spaces by repo and marks the current one. Click to switch. Agents lists live
-desks and helpers with their job and state. Click to open the desk screen.
-`/` searches card and job titles on Home only. Forget the search between opens.
-**Review:** “not sure about this, may come back later”. D4 is open again.
+**D4. Where are desks and other spaces?** `Q2534@1`, `Q2535@1` One Desks
+sidebar, only inside a desk, beside the agent and shell or review panes.
+One row per desk combines job, space and agents with one state. Put spaces
+without jobs in Other spaces at the bottom. `/` opens a window to search
+desks, jobs and those spaces by name on Home or with sidebar focus. In a
+terminal `/` still goes to the program. These replace `Q2368@1` after the
+review. Simon closed `Q2532@1` without a pick.
 
 **D5. What about other widths and devices?** `Q2365@1` Desktop first.
 Home folds to one column in a narrow window. Each machine tracks drafts and
-what Simon has seen separately. Push, guard and land answers still require
-the panel. **Review:** “I don't even think that herdr mobile app can have custom
-layout”. Today the phone app shows a plain terminal, not the
+what Simon has seen separately. Push, guard and land answers require trusted
+panel controls, now also on the small card (D15). **Review:** “I don't even
+think that herdr mobile app can have custom layout”. Today the phone app
+shows a plain terminal, not the
 [Decisions panel](../shep.md#the-decisions-panel). The original answer kept
 the terminal picker, `bercail shep pick`, “until the mobile roadmap item”.
 Simon had it removed early, on 22 December, after trying it from his phone
@@ -282,13 +269,33 @@ suggests”. Give Allow and Deny equal weight and preselect nothing. B2 must
 carry advice separately because the worker records forbid a recommendation.
 It changes neither the timer nor who can answer (Q2317, Q2319).
 
+**D14. What opens with a card?** `Q2527@1` Open the desk with the card in
+a side panel. It narrows the terminal until hidden. Include the brief,
+choices, history, chat and Ask the desk. A card without a desk opens as a
+full page.
+
+**D15. What can I answer on Home?** `Q2529@1` Every Decisions panel choice.
+Pick, then Answer. Guard, land and other hard-to-undo cards start with
+nothing selected and show their full brief. No extra confirmation.
+
+**D16. Where are the desk’s other agents?** `Q2530@1` A thin strip above
+the terminal shows only this desk’s agents by role and state (working,
+done or blocked). Click to open that agent’s terminal. Hide the strip when
+the desk is alone. `Q2534@1` also puts siblings on the desk’s Home card.
+
+**D17. What carries over?** `Q2531@1` Check Herdr’s current sheet mods
+first. Keep only what Herdr and Home lack: every desk gets a row, worktrees
+group under their repo, spaces keep bercail’s names, focus follows mouse
+remains optional and Git checks stay light. Drop review marks and count.
+Agent clicks go to the pane, not a pop-up. D4 replaces both lists.
+
 ### Still open
 
-D14 to D17 come from the review.
+Ask at the start of the named slice (Q2361, Q2373). B4 also needs Simon’s
+[stop key choice](herdr-layout.md#open-questions), not another vote on Esc.
 
 | Point | Ask when | What still needs Simon’s answer? |
 |---|---|---|
-| D4 | Simon comes back to it | What do the Spaces and Agents menus and `/` search do? |
 | D7 | B3 | Which chat controls, references and records survive? How do we show gaps, redact details and tell when a report changes the premise? |
 | D8 | B15 | When does the next night start? How do overlapping outcomes, ongoing waits and Morning row actions work? |
 | D9 | B16 | Which routine details and receipts survive? Where do links, drafts and retries lead? |
@@ -296,43 +303,12 @@ D14 to D17 come from the review.
 | D11 | H2 | Which status wins, for how long, and what if the session or event is gone? |
 | D12 | B12 | What makes screenshots comparable and safe? What if proof is stale or landing stops partway? |
 | D13 | B8 | How does the composer handle ambiguous targets, interrupted drafts and missing receipts? |
-| D14 | B6 | A card opens the desk’s Herdr space. What is left of the full view, the live desk button and thin header (Q2347), Esc back to the card (D1) and Ask the desk (Q2339)? What opens for a card with no desk? |
-| D15 | B7 | Does the small card take every choice the Decisions panel takes today, guard and land included? What then needs a second confirmation? |
-| D16 | B4 | How does the desk view show the current desk’s sibling agents? |
-| D17 | B19 | Which of bercail’s changes to its copies of Herdr’s `spaces`, `agents` and `pane` mods carry over to the current upstream layout, and how? |
 
 ## Slices
 
-**Land the plan on master?** `Q2358@1` “LGTM, ship it” applied to the plan
-alone.
+**Land the plan on master?** `Q2358@1` “LGTM, ship it” applied to the
+original plan alone (`359b75b8`).
 
 **Land the already built B1?** `Q2369@1` “Drop it.” It never landed.
 Commit `ddd2e097` remains on `herdr-b1-desk-progress`. Don’t reuse it
 without Simon’s say.
-
-B1 is dropped. The other slices remain open. B denotes bercail, H denotes Herdr UI. See the
-[delivery plan](herdr-layout.md#delivery-boundaries) for dependencies.
-
-| Slice | Work | State on 22 December |
-|---|---|---|
-| B1 | Desk progress in reports | Dropped in review: no progress status |
-| B2 | Durable decision threads and choice explanations | Stopped, no edits |
-| B3 | Job history and frozen answers | On hold |
-| B4 | Home shell, menus, focus and theme | Stopped, no edits |
-| B5 | Needs you and the live desk board | On hold |
-| B6 | Full cards, discussion and live desks | On hold |
-| B7 | Plan picks, OK and Undo | On hold |
-| B8 | Composer and new conversations | On hold |
-| B9 | Proposals for unassigned agents | On hold |
-| B10 | Full Guard confirmation and clocks | On hold |
-| B11 | One push outside desk scope | On hold |
-| B12 | Private before-and-after screenshots | On hold |
-| B13 | Review, tuicr and one-pick landing | On hold |
-| B14 | Landing visibility and desk loss | On hold |
-| B15 | Live Morning count | On hold |
-| B16 | Routines page and decision routing | On hold |
-| H1 | Host a bercail section in Settings | On hold |
-| B17 | Settings data and guarded edits | On hold |
-| H2 | Reveal a recorded terminal event | On hold |
-| B18 | Shep status, mark and terminal | On hold |
-| B19 | Desk space on Herdr’s current `main` layout | New, on hold |
