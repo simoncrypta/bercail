@@ -631,20 +631,30 @@ const checkHistory = (head: string, staged: string, branchLog: ReadonlyArray<str
     if (!branchLog.at(-1)?.includes(" branch: Created from ") || headLog.length === 0 || !open) {
       return yield* refuse("cannot verify the desk base; inspect the branch and HEAD reflogs and staged patch");
     }
+    // Unstaging and stashing log a reset in HEAD alone. Match past it only
+    // at the same commit, keeping switches and the reset after a blank checkout.
+    const aligned: Array<string> = [];
+    for (const [i, move] of headLog.entries()) {
+      const older = headLog[i + 1];
+      if (move !== branchLog[aligned.length] && said(older) !== "" && move === `${idOf(older)} reset: moving to HEAD`) {
+        continue;
+      }
+      aligned.push(move);
+    }
     // `git worktree add` logs a blank entry and a reset in HEAD alone. Bound
     // the index history there only when the branch agrees on the commit and
     // every move since. Keep older bases as evidence of trunk cuts: even a
     // soft reset after --no-checkout can leave the same two entries.
-    const at = headLog.length - 2;
+    const at = aligned.length - 2;
     const start = idOf(branchLog[at]);
-    const checkout = headLog.at(-1);
+    const checkout = aligned.at(-1);
     const reused =
       at < branchLog.length - 1 &&
       checkout === `${start} ` &&
-      headLog[at] === `${start} reset: moving to HEAD` &&
-      headLog.slice(0, at).every((move, i) => move === branchLog[i]);
+      aligned[at] === `${start} reset: moving to HEAD` &&
+      aligned.slice(0, at).every((move, i) => move === branchLog[i]);
     const branch = reused ? [...branchLog.slice(0, at), checkout] : branchLog;
-    const last = yield* missedUpTo(head, staged, branch, headLog);
+    const last = yield* missedUpTo(head, staged, branch, aligned);
     const missed = reused && last === "" ? start : last;
     const here = new Set(headLog.map(idOf));
     let earlierOnly = reused;

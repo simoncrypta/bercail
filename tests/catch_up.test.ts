@@ -84,6 +84,14 @@ it("carries a fresh patch on a reused branch despite a conflict with the previou
   expect(sh("cd desk; git diff --quiet; git diff --cached --binary")).toBe(patch);
 });
 
+it("recognizes a reused branch after repeated no-op resets", (ctx) => {
+  const { sh, stage, catchUp } = replacementDesk(ctx);
+  stage("git -C desk reset -q; git -C desk reset -q; sed -i '1a fresh' desk/file");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("git -C desk show :file")).toBe("first\nfresh\nlast\n");
+});
+
 it("keeps an unrelated binary addition beside a fresh edit on a reused branch", (ctx) => {
   const { sh, stage, catchUp } = replacementDesk(ctx);
   stage("sed -i '1a fresh' desk/file; printf 'new\\0' >desk/blob");
@@ -890,6 +898,26 @@ it("carries a described slice that changes a trunk line from before the desk's l
   carriesDescribed(fixture);
 });
 
+it("carries a described edit of a held trunk line after unstaging between a fast-forward and a commit", (ctx) => {
+  const fixture = freshSlice(ctx, "echo held >>file", "git add mine; git reset -q", "sed -i s/held/edited/ file");
+  carriesDescribed(fixture);
+});
+
+it("carries a described edit of a held trunk line after a stash at HEAD", (ctx) => {
+  const fixture = describedDesk(ctx);
+  fixture.sh("echo draft >>desk/mine; git -C desk stash -q");
+  fixture.stage("sed -i s/five/seven/ desk/shared");
+  carriesDescribed(fixture);
+});
+
+it("refuses a described reversal of a held trunk line after a no-op reset", (ctx) => {
+  const { sh, stage, describe, refused } = describedDesk(ctx);
+  sh("git -C desk reset -q");
+  stage("git -C desk show HEAD~2:shared >desk/shared");
+  describe();
+  refused("shared: goes back to an earlier version");
+});
+
 it("carries a described edit of a line from before a switch that a catch-up followed", (ctx) => {
   const fixture = describedDesk(ctx);
   fixture.sh("git -C desk switch -qc aside; git -C desk switch -q topic");
@@ -951,6 +979,13 @@ function partlyStaleDesk(ctx: TestContext, trunk = "") {
 it("refuses a described edit of a file a partial commit left stale", (ctx) => {
   const { stage, refused, describe } = partlyStaleDesk(ctx);
   stage("printf 'one\\ntwo\\nseven\\n' >desk/shared");
+  describe();
+  refused("shared: drops a line trunk added: five");
+});
+
+it("refuses a stale edit after a no-op reset leaves the worktree behind HEAD", (ctx) => {
+  const { stage, refused, describe } = partlyStaleDesk(ctx);
+  stage("git -C desk reset -q; echo seven >>desk/shared");
   describe();
   refused("shared: drops a line trunk added: five");
 });
