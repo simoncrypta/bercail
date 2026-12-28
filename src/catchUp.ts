@@ -3,7 +3,7 @@
 import { Buffer, isUtf8 } from "node:buffer";
 import { Console, Effect, FileSystem, Schema, Stdio, Stream } from "effect";
 import { DESC_FILE, meta, short, trunkRefs } from "./describe.ts";
-import { exists } from "./files.ts";
+import { entryAt, exists } from "./files.ts";
 import { childEnv, git, gitOk, gitOut, heedSigint } from "./git.ts";
 import { UPSTREAM } from "./land.ts";
 import { Proc } from "./platform/capabilities.ts";
@@ -667,19 +667,71 @@ const entryType = (path: string) =>
     Effect.orElseSucceed(() => undefined),
   );
 
-// Removing a tracked override can activate a local filter midway through checkout.
-// Keep the rules fixed and check both the worktree's and the index's.
-const checkAttributes = (staged: string, merged: string) =>
+// Compare the blobs, not a patch that a diff driver can hide. Keep every other
+// rule in order, including duplicates. Only accept simple unquoted patterns.
+const otherRules = (id: string) =>
   Effect.gen(function* () {
-    const paths = yield* read(["diff", "--no-renames", "--name-only", "-z", staged, merged, "--"]);
+    // Keep well below Git's attribute file limit. A BOM can gain or lose its
+    // special meaning when the first line moves, so stick to plain ASCII.
+    if (Number(yield* read(["cat-file", "-s", id])) > 1024 * 1024) {
+      return undefined;
+    }
+    const blob = yield* read(["cat-file", "blob", id]);
+    if (/[^\t\n -~]/.test(blob) || blob.includes("[attr]")) {
+      return undefined;
+    }
+    return blob
+      .split("\n")
+      .filter((line) => !/^(?:#.*|[\t ]*|[a-zA-Z0-9_./*-]+[\t ]+linguist-generated=true)$/.test(line))
+      .join("\n");
+  });
+
+const onlyGenerated = (change: string) =>
+  Effect.gen(function* () {
+    const [from, to, oldId, newId] = change.split(" ");
+    if ((from !== ":100644" && from !== ":000000") || to !== "100644" || !oldId || !newId) {
+      return false;
+    }
+    // The replay used trunk's rules, not a version edited by both sides.
+    if (!(yield* gitOk(["diff", "--cached", "--quiet", "--no-ext-diff", "HEAD", "--", ".gitattributes"]))) {
+      return false;
+    }
+    // An explicit value can mask a bare attribute that expands a macro. Git
+    // allows definitions in the root file and these three other places.
+    for (const args of [
+      ["rev-parse", "--git-path", "info/attributes"],
+      ["var", "GIT_ATTR_GLOBAL"],
+      ["var", "GIT_ATTR_SYSTEM"],
+    ]) {
+      const path = (yield* read(args)).slice(0, -1);
+      if (!path || !isUtf8(Buffer.from(path, "latin1")) || (yield* entryAt(text(path)))) {
+        return false;
+      }
+    }
+    const before = from === ":000000" ? "" : yield* otherRules(oldId);
+    return before !== undefined && before === (yield* otherRules(newId));
+  }).pipe(Effect.orElseSucceed(() => false));
+
+// Removing a tracked override can activate a local filter midway through checkout.
+// Check both the worktree's and the index's rules, even for a generated-only edit.
+const checkAttributes = (raw: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    let paths = "";
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      const [change = "", path = ""] = raw.slice(i, i + 2);
+      if (
+        path.split("/").at(-1) === ".gitattributes" &&
+        (path !== ".gitattributes" || !(yield* onlyGenerated(change)))
+      ) {
+        return yield* refuse(`${text(path)} changed; inspect the rules and handle the checkout separately`);
+      }
+      paths += `${path}\0`;
+    }
     for (const source of [[], ["--cached"]]) {
       const check = ["check-attr", ...source, "-z", "--stdin", "filter", "working-tree-encoding"];
       const found = (yield* read(check, paths)).split("\0");
       for (let i = 0; i + 2 < found.length; i += 3) {
         const [path = "", attr, value = ""] = found.slice(i, i + 3);
-        if (path.split("/").at(-1) === ".gitattributes") {
-          return yield* refuse(`handle the change to ${text(path)} separately`);
-        }
         if (value !== "unspecified" && value !== "unset") {
           return yield* refuse(`${text(path)} uses ${attr}; handle its checkout separately`);
         }
@@ -689,10 +741,8 @@ const checkAttributes = (staged: string, merged: string) =>
 
 // read-tree leaves submodules behind and can overwrite ignored files even inside a
 // directory it replaces or in a parent slot.
-const checkInTheWay = (staged: string, merged: string) =>
+const checkInTheWay = (raw: ReadonlyArray<string>) =>
   Effect.gen(function* () {
-    const diff = ["diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z", staged, merged, "--"];
-    const raw = (yield* read(diff)).split("\0");
     for (let i = 0; i + 1 < raw.length; i += 2) {
       const [change = "", bytes = ""] = raw.slice(i, i + 2);
       const path = text(bytes);
@@ -873,8 +923,9 @@ export const catchUp = (dir: string) =>
     if (merged === (yield* must("rev-parse", `${tip}^{tree}`))) {
       return yield* refuse(`${trunk} already has this change`);
     }
-    yield* checkAttributes(staged, merged);
-    yield* checkInTheWay(staged, merged);
+    const entries = (yield* patchEntries(staged, merged)).split("\0");
+    yield* checkAttributes(entries);
+    yield* checkInTheWay(entries);
     const before = yield* changedLines(head, staged);
     if (
       (yield* gitOut(["symbolic-ref", "-q", "HEAD"])).out !== branch ||

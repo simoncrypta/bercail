@@ -993,6 +993,82 @@ it("reports an absorbed gitlink even when the user's diff hides submodules", (ct
   expect(sh("git -C desk diff --cached --ignore-submodules=none --name-only")).toBe("mine\n");
 });
 
+const rootAttributes = (rules: string) => `printf '%s\\n' '${rules}build-id export-subst' >trunk/.gitattributes`;
+function attributesDesk(ctx: TestContext, rules = "") {
+  return desk(ctx, `${rootAttributes(rules)}; git -C trunk add .gitattributes; git -C trunk commit -qm attributes`);
+}
+
+const generated = `# Written by the statechart check
+tests/statechart/heavy-queue/chart/** linguist-generated=true
+tests/statechart/heavy-queue/proof/** linguist-generated=true
+`;
+
+it("carries a patch when trunk adds only generated paths and a comment to .gitattributes", (ctx) => {
+  const fixture = attributesDesk(ctx);
+  fixture.stage(rootAttributes(generated));
+  carriesDescribed(fixture);
+});
+
+it("accepts a new root .gitattributes that only marks the staged path generated", (ctx) => {
+  const fixture = desk(ctx);
+  fixture.stage("echo 'mine linguist-generated=true' >trunk/.gitattributes");
+  carriesDescribed(fixture);
+});
+
+it("refuses a .gitattributes edit when the desk also changed the rules", (ctx) => {
+  const { stage, refused } = attributesDesk(ctx);
+  stage(`${rootAttributes(generated)}
+    echo 'mine -diff' >>desk/.gitattributes`);
+  refused(".gitattributes changed; inspect the rules");
+});
+
+it("still checks for filters beside a harmless .gitattributes edit", (ctx) => {
+  const filter = "other filter=driver\n";
+  const { stage, refused } = attributesDesk(ctx, filter);
+  stage(rootAttributes(generated + filter));
+  refused("other uses filter");
+});
+
+const macro = "[attr]linguist-generated -diff\n* linguist-generated\n";
+for (const [what, before, after] of [
+  ["a filter", "", "other filter=driver\n"],
+  ["an encoding", "", "other working-tree-encoding=UTF-8\n"],
+  ["line endings", "", "other text eol=lf\n"],
+  ["crlf", "", "other -crlf\n"],
+  ["a diff driver", "", "other diff=driver\n"],
+  ["a merge driver", "", "other merge=union\n"],
+  ["export-ignore", "", "other export-ignore\n"],
+  ["a removed override", "* filter=driver\nother -filter\n", "* filter=driver\n"],
+  ["a mixed rule", "", "other linguist-generated=true -text\n"],
+  ["a macro definition", "", "[attr]generated linguist-generated=true\n"],
+  ["a macro use", "[attr]linguist-generated -diff\n", "[attr]linguist-generated -diff\nother linguist-generated\n"],
+  ["a masked macro", macro, `${macro}other linguist-generated=true\n`],
+  ["an unknown attribute", "", "other custom=true\n"],
+] as const) {
+  it(`refuses ${what} in trunk's .gitattributes`, (ctx) => {
+    const { stage, refused } = attributesDesk(ctx, before);
+    stage(rootAttributes(after));
+    refused(".gitattributes changed; inspect the rules");
+  });
+}
+
+it("refuses a nested .gitattributes even beside a harmless root change", (ctx) => {
+  const { stage, refused } = attributesDesk(ctx);
+  stage(`${rootAttributes(generated)}
+    mkdir trunk/dir; echo 'chart/** linguist-generated=true' >trunk/dir/.gitattributes`);
+  refused("dir/.gitattributes changed; inspect the rules");
+});
+
+it("refuses a .gitattributes change that masks a global macro on a staged path", (ctx) => {
+  const { sh, stage, refused } = attributesDesk(ctx);
+  stage(rootAttributes("mine linguist-generated=true\n"));
+  sh(`printf '[attr]linguist-generated -diff\\n* linguist-generated\\n' >global
+    git -C desk config core.attributesFile "$PWD/global"`);
+  expect(sh("git -C desk check-attr diff -- mine")).toBe("mine: diff: unset\n");
+  expect(sh("git -C desk check-attr --source=main diff -- mine")).toBe("mine: diff: unspecified\n");
+  refused(".gitattributes changed; inspect the rules");
+});
+
 for (const source of ["tracked", "ignored"]) {
   it(`refuses a required checkout filter from ${source} attributes before writing earlier paths`, (ctx) => {
     const { sh, stage, refused } = desk(
