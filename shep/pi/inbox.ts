@@ -17,7 +17,7 @@ import {
   watch,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname } from "node:path";
 import { ANSWER_SOURCES, DEFAULT_SOURCE, RELEASE_TAG } from "./questions.ts";
 
 export const TYPE = "bercail-desk-event";
@@ -502,7 +502,7 @@ function records(delivered: string): Taken[] {
     .filter((n) => FILE.test(n))
     .sort()
     .flatMap((name) => {
-      const ev = readJSON(join(delivered, name));
+      const ev = readJSON(`${delivered}/${name}`);
       const line = eventLine(ev);
       return line ? [{ name, ev, line }] : [];
     });
@@ -535,8 +535,8 @@ export function claim(inbox: string, delivered: string): Taken[] {
     return out;
   }
   for (const name of names) {
-    const from = join(inbox, name),
-      to = join(delivered, name);
+    const from = `${inbox}/${name}`,
+      to = `${delivered}/${name}`;
     if (existsSync(to)) {
       const incoming = readJSON(from),
         previous = readJSON(to);
@@ -550,7 +550,7 @@ export function claim(inbox: string, delivered: string): Taken[] {
           unlinkSync(from);
         } else {
           const digest = createHash("sha256").update(readFileSync(from)).digest("hex");
-          renameSync(from, join(delivered, `${name}.${digest}.invalid`));
+          renameSync(from, `${to}.${digest}.invalid`);
         }
       } catch {}
       continue;
@@ -565,7 +565,7 @@ export function claim(inbox: string, delivered: string): Taken[] {
           continue;
         }
       }
-      renameSync(from, line ? to : join(delivered, `${name}.invalid`));
+      renameSync(from, line ? to : `${to}.invalid`);
     } catch {
       continue;
     }
@@ -649,7 +649,7 @@ export function prune(delivered: string, now: number) {
     return;
   }
   for (const name of names.filter((n) => FILE.test(n))) {
-    const path = join(delivered, name),
+    const path = `${delivered}/${name}`,
       ev = readJSON(path);
     if (ev && receipt(ev) && now - Date.parse(ev.persisted_at) > KEEP_MS) {
       try {
@@ -667,7 +667,7 @@ function legacyAttempt(ev: any, dir: string): Attempt | undefined {
   try {
     matches = readdirSync(dir)
       .filter((n) => n.endsWith(".jsonl"))
-      .map((n) => join(dir, n))
+      .map((n) => `${dir}/${n}`)
       .filter((path) => {
         try {
           return JSON.parse(readFileSync(path, "utf8").split("\n")[0]).id === ev.delivered_session;
@@ -711,7 +711,7 @@ function reconcile(delivered: string, snapshot: any) {
     const key = mapping(notice);
     if (represented.has(key)) continue;
     const digest = createHash("sha256").update(key).digest("hex");
-    save(join(delivered, `notice-${digest}.json`), { ...notice, notice_id: `notice:${digest}` });
+    save(`${delivered}/notice-${digest}.json`, { ...notice, notice_id: `notice:${digest}` });
     represented.add(key);
   }
 }
@@ -719,7 +719,9 @@ function reconcile(delivered: string, snapshot: any) {
 export default function (pi: ExtensionAPI) {
   const inbox = process.env.BERCAIL_SHEP_INBOX;
   if (!inbox) return;
-  const delivered = join(inbox, "..", "delivered");
+  // As in the follower, leave any .. after a symlink for the kernel to resolve.
+  const state = dirname(inbox);
+  const delivered = `${state}/delivered`;
   let ctx: ExtensionContext;
   let watcher: ReturnType<typeof watch> | null = null;
   let poll: ReturnType<typeof setInterval> | null = null;
@@ -758,17 +760,18 @@ export default function (pi: ExtensionAPI) {
         if (confirmed || conflict) break;
         const attempt =
           taken.ev.delivery_attempt ??
-          legacyAttempt(taken.ev, ctx.sessionManager.getSessionDir?.() ?? join(inbox, "..", "pi-sessions"));
+          legacyAttempt(taken.ev, ctx.sessionManager.getSessionDir?.() ?? `${state}/pi-sessions`);
         if (!attempt) continue;
         const proof = evidence(attempt, eventId, taken.ev.kind === "reconciliation");
         if (proof.entry) confirmed = acknowledge(taken.ev, attempt, proof.entry, new Date().toISOString());
         if (proof.error) error = proof.error;
       }
       for (const taken of group) {
+        const path = `${delivered}/${taken.name}`;
         if (confirmed) {
           if (receipt(taken.ev) && !taken.ev.delivery_error) continue;
           const { delivery_error: _error, ...ev } = taken.ev;
-          save(join(delivered, taken.name), {
+          save(path, {
             ...ev,
             persisted_entry_id: confirmed.persisted_entry_id,
             persisted_session: confirmed.persisted_session,
@@ -778,10 +781,10 @@ export default function (pi: ExtensionAPI) {
             delivered_session: confirmed.delivered_session,
           });
         } else if (error) {
-          save(join(delivered, taken.name), { ...taken.ev, delivery_error: error });
+          save(path, { ...taken.ev, delivery_error: error });
         } else if (taken.ev.delivery_error) {
           const { delivery_error: _error, ...ev } = taken.ev;
-          save(join(delivered, taken.name), ev);
+          save(path, ev);
         }
       }
       if (confirmed) pending.delete(eventId);
@@ -813,7 +816,7 @@ export default function (pi: ExtensionAPI) {
     soon = null;
     if (!active) return;
     try {
-      const snapshot = readJSON(join(inbox, "..", "source-state.json"));
+      const snapshot = readJSON(`${state}/source-state.json`);
       claim(inbox, delivered);
       verify();
       if (!active) return;
@@ -835,7 +838,7 @@ export default function (pi: ExtensionAPI) {
         attempted_at: new Date().toISOString(),
       };
       // All locators must be durable before any message can reach Pi.
-      for (const taken of ready) save(join(delivered, taken.name), { ...taken.ev, delivery_attempt: attempt });
+      for (const taken of ready) save(`${delivered}/${taken.name}`, { ...taken.ev, delivery_attempt: attempt });
       const unique = [...new Map(ready.map((t) => [id(t.ev), t])).values()];
       for (const taken of unique) pending.add(id(taken.ev));
       try {
@@ -886,14 +889,7 @@ export default function (pi: ExtensionAPI) {
     // stdin, releasing the kernel lock without PID reuse or expiring leases.
     helper = spawn(
       "flock",
-      [
-        "--nonblock",
-        "--no-fork",
-        join(delivered, ".consumer.lock"),
-        "sh",
-        "-c",
-        'printf "ready\\n"; exec cat >/dev/null',
-      ],
+      ["--nonblock", "--no-fork", `${delivered}/.consumer.lock`, "sh", "-c", 'printf "ready\\n"; exec cat >/dev/null'],
       { stdio: ["pipe", "pipe", "ignore"] },
     );
     const child = helper;

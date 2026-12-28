@@ -9,6 +9,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -633,6 +634,35 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a symlink before .. keeps claims and reconciliation in the same state directory across restarts", async () => {
+    const alias = join(dir, "alias");
+    mkdirSync(alias);
+    symlinkSync(inbox, join(alias, "link"));
+    vi.stubEnv("BERCAIL_SHEP_INBOX", `${alias}/link/../inbox`);
+    put();
+    writeJson(join(dir, "source-state.json"), {
+      schema: "bercail.source_state/v1",
+      source: "bercail",
+      kind: "reconciliation",
+      observed_at: "2026-11-13T23:00:00Z",
+      desks: [{ agent: { address: "t8", status: "done" }, space: ev().space, desk: ev().desk }],
+    });
+    header();
+    await start();
+    expect(send).toHaveBeenCalledTimes(1);
+    const { details } = send.mock.calls[0][0];
+    expect(details).toEqual({ events: [ev().event_id], notices: [expect.stringMatching(/^notice:/)] });
+    expect(readdirSync(inbox)).toEqual([]);
+    expect(existsSync(join(alias, "delivered"))).toBe(false);
+    appendFileSync(file, `${JSON.stringify({ type: "custom_message", customType: TYPE, id: "entry-1", details })}\n`);
+    await handlers.turn_end({}, ctx);
+    expect(record().persisted_entry_id).toBe("entry-1");
+    await handlers.session_shutdown({}, ctx);
+    vi.stubEnv("BERCAIL_SHEP_INBOX", inbox);
+    await start();
+    expect(send).not.toHaveBeenCalled();
   });
 
   test("a fresh runtime recovers legacy moved but unstamped claims", async () => {
