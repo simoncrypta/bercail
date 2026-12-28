@@ -10,29 +10,34 @@ import { directory, problem, stateDir } from "./context.ts";
 
 const backgroundSheps = Effect.gen(function* () {
   const terminals = at(yield* hc("ls", "--json", "--label", "bercail.shep=bg"), "terminals");
-  const workers = isArray(terminals) ? terminals : isObject(terminals) ? Object.values(terminals) : [];
-  const none = "background Sheps: none";
+  const workers = isArray(terminals) ? terminals : isObject(terminals) ? Object.values(terminals) : undefined;
+  let unreadable = workers === undefined;
   const rows: Array<string> = [];
-  for (const worker of workers) {
-    // As in jq, a bad field access discards the whole listing, not just one row.
-    if (worker !== null && !isObject(worker)) {
-      return none;
-    }
-    if (worker?.state !== "live") {
+  for (const worker of workers ?? []) {
+    if (!isObject(worker) || typeof worker.state !== "string" || !worker.state.trim()) {
+      unreadable = true;
       continue;
     }
-    const status = worker.status ?? {};
-    const labels = worker.labels ?? {};
-    if (!isObject(status) || !isObject(labels)) {
-      return none;
+    if (worker.state !== "live") {
+      continue;
     }
-    const address = worker.address ?? null;
+    const { address } = worker;
+    if (typeof address !== "string" || !address.trim()) {
+      unreadable = true;
+      continue;
+    }
+    // Compact rows omit labels. Keep the listed state even if the worker exits before get.
+    const detail = isObject(worker.labels) ? worker : yield* hc("get", address, "--json");
+    const labels = at(detail, "labels");
+    const status = worker.status ?? at(detail, "status");
+    const state = typeof status === "string" ? status : at(status, "state");
     const name = text(or(worker.name, address));
-    const issue = text(or(labels["bercail.issue"], "?"));
-    const title = text(or(labels["bercail.issue_title"], ""));
-    rows.push(`- ${name} (${text(address)}) ${text(or(status.state, "?"))}: ${issue} ${title}`);
+    const issue = text(or(at(labels, "bercail.issue"), "?"));
+    const title = text(or(at(labels, "bercail.issue_title"), ""));
+    rows.push(`- ${name} (${address}) ${text(or(state, "?"))}: ${issue} ${title}`);
   }
-  return rows.length ? `background Sheps:\n${rows.join("\n")}` : none;
+  const heading = unreadable ? "background Sheps: cannot read hc ls --json" : "background Sheps:";
+  return rows.length || unreadable ? [heading, ...rows].join("\n") : "background Sheps: none";
 });
 
 // Bash's command substitution removes NULs and final newlines, not spaces.

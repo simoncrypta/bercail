@@ -400,6 +400,41 @@ it("shep status lists live background Sheps", (ctx) => {
   expect(checked("status")).toMatch(/background Sheps:\n- shep-bg-bc-1 \(t20\) working: bc-1 Wait for CI$/);
 });
 
+it("shep status gets labels by address for compact hc rows, keeping list order and state even if a worker exits", (ctx) => {
+  const { env, stub, checked } = shep(ctx);
+  env.HC_LS = JSON.stringify({
+    hidden_finished: 0,
+    terminals: [
+      {
+        address: "t110x",
+        agent: "pi",
+        cwd: "/x",
+        name: "shep-bg-bercail-4ydlq",
+        state: "live",
+        status: "working",
+        turn: 1,
+      },
+      { address: "t9", name: "shep-bg-gone", state: "live", status: "idle" },
+      { address: "t3", name: "shep-bg-app-abcd-trail-3", state: "live" },
+    ],
+  });
+  stub(
+    "hc",
+    `case "$*" in
+       'ls --json --label bercail.shep=bg') echo "$HC_LS" ;;
+       'get t110x --json') echo '{"status":{"state":"idle"},"labels":{"bercail.issue":"bercail-4ydlq","bercail.issue_title":"Wait for CI"}}' ;;
+       'get t3 --json') echo '{"status":{"state":"blocked"},"labels":{"bercail.issue":"trail:3","bercail.issue_title":"Wait for the trail gates"}}' ;;
+       *) exit 5 ;;
+     esac`,
+  );
+  expect(checked("status").split("\n").slice(-4)).toEqual([
+    "background Sheps:",
+    "- shep-bg-bercail-4ydlq (t110x) working: bercail-4ydlq Wait for CI",
+    "- shep-bg-gone (t9) idle: ? ",
+    "- shep-bg-app-abcd-trail-3 (t3) blocked: trail:3 Wait for the trail gates",
+  ]);
+});
+
 it("shep status includes a tick that arrived while hc listed the workers", (ctx) => {
   const { home, stub, checked } = shep(ctx);
   mkdirSync(join(home, ".local/state/bercail/routines"), { recursive: true });
@@ -470,11 +505,15 @@ it("shep status lists only live workers in hc order after the routine loop, with
       { state: "live", address: "t1" },
     ],
   });
-  stub("my-hc", `printf '%s\\n' "$@" >>"$LOG"; printf '%s\\n' "$HC_LS"`);
+  stub("my-hc", `printf '%s\\n' "$*" >>"$LOG"; printf '%s\\n' "$HC_LS"`);
   stub("jq", "exit 1");
   const result = command("status");
   expect(result.status, result.output).toBe(0);
-  expect(read(log)).toBe("ls\n--json\n--label\nbercail.shep=bg\n");
+  expect(read(log).trimEnd().split("\n").sort()).toEqual([
+    "get t1 --json",
+    "get t9 --json",
+    "ls --json --label bercail.shep=bg",
+  ]);
   expect(result.output.split("\n").slice(-6)).toEqual([
     expect.stringMatching(/^routine loop:/),
     "background Sheps:",
@@ -488,16 +527,23 @@ it("shep status lists only live workers in hc order after the routine loop, with
 for (const [reason, script] of [
   ["is unavailable", ""],
   ["returns invalid JSON", "echo '{'"],
-  ["fails after returning a worker", `echo '{"terminals":[{"state":"live"}]}'; echo failed >&2; exit 1`],
-  ["returns a malformed worker", `echo '{"terminals":[{"state":"live"},{"state":"live","status":"bad"}]}'`],
-  ["has no live workers", `echo '{"terminals":[{"state":"dead"}]}'`],
+  ["fails after returning a worker", `echo '{"terminals":[{"state":"live","address":"t2"}]}'; echo failed >&2; exit 1`],
+  ["omits the terminal list", `echo '{}'`],
+  ["returns an empty state", `echo '{"terminals":[{"address":"t1","state":"","status":"working"}]}'`],
+  ["returns a malformed worker", `echo '{"terminals":[{"state":"live"}]}'`],
 ]) {
-  it(`shep status reports no background Sheps when hc ${reason}`, (ctx) => {
+  it(`shep status reports an unreadable background listing when hc ${reason}`, (ctx) => {
     const { dir, env, stub, command } = shep(ctx);
     if (script) stub("hc", script);
     else env.HC_BIN = join(dir, "missing-hc");
     const result = command("status");
     expect(result.status, result.output).toBe(0);
-    expect(result.output).toMatch(/routine loop: .*\nbackground Sheps: none\n$/);
+    expect(result.output).toMatch(/routine loop: .*\nbackground Sheps: cannot read hc ls --json\n$/);
   });
 }
+
+it("shep status reports no background Sheps when hc has no live workers", (ctx) => {
+  const { stub, checked } = shep(ctx);
+  stub("hc", `echo '{"terminals":[{"state":"dead"}]}'`);
+  expect(checked("status")).toMatch(/routine loop: .*\nbackground Sheps: none$/);
+});
