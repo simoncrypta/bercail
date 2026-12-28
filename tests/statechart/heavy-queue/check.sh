@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks HeavyQueue.tla in every config (on tla-ts), and writes what the repo
-# keeps: chart/ (Simon's chart, from chart.cfg), graph.json (the graph
-# tests/heavy_statechart.test.ts replays on src/heavy.ts) and sha256sums (what
+# keeps: chart/ (Simon's chart, from chart.cfg), the two graphs that
+# tests/heavy_statechart.test.ts replays on src/heavy.ts and sha256sums (what
 # they were made from; that test fails when they are stale). With Lean 4 it
 # also proves HeavyQueue.lean and writes proof/, with proof/sha256sum. Needs
 # tla-ts: [bstack] statechart = true, or TLA_TS. Run it after any change here.
@@ -16,6 +16,7 @@ trap 'rm -rf "$tmp"' EXIT
 expect=(
   "chart:holds"
   "replay:holds"
+  "replay-two:holds"
   "one:holds"
   "full:holds"
   "bug-NoFolderLock:InOrder KeepsPlace EveryJobEnds"
@@ -47,7 +48,8 @@ rm -rf chart
 mkdir chart
 cp "$tmp/chart/report.md" "$tmp/chart/chart.mmd" "$tmp/chart/chart.pi.md" chart/
 "$statechart" graph HeavyQueue.tla replay.cfg graph.json
-sha256sum HeavyQueue.tla ./*.cfg ./*.mjs >sha256sums
+"$statechart" graph HeavyQueue.tla replay-two.cfg graph-two.json
+sha256sum HeavyQueue.tla ./*.cfg ./*.mjs graph.json graph-two.json >sha256sums
 
 # The proof: the same rules for any number of jobs and slots. Without Lean it is
 # skipped, and proof/ stays as the last run with Lean wrote it.

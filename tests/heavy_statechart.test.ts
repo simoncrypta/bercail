@@ -8,13 +8,14 @@
 // pid, its parents (a Processes that knows only these), and its death, which
 // closes its descriptors and cleans up nothing. tests/slots.test.ts kills real
 // ones. A join takes join's own steps one by one the first time, and join whole
-// once each of the three is replayed. Only replay.cfg's graph is replayed
-// (two jobs, one slot, one older run); more of each are checked in the model.
+// once each of the three is replayed. Both graphs have two jobs and one older
+// run. Only the slot count changes.
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as path } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { NodeServices } from "@effect/platform-node";
 import { Effect, Exit, FileSystem, Scope } from "effect";
 import { afterAll, expect, test } from "vite-plus/test";
@@ -35,25 +36,24 @@ type Vars = {
   had: Of<number>;
 };
 type Graph = { states: { start: boolean; vars: Vars }[]; steps: [number, string, number][] };
-const graph: Graph = JSON.parse(readFileSync(path(SPEC, "graph.json"), "utf8"));
-// The model's own end, which changes nothing.
-const steps = graph.steps.filter(([, action]) => action !== "Rest");
-const outOf = new Map<number, number[]>();
-steps.forEach(([from], k) => outOf.set(from, [...(outOf.get(from) ?? []), k]));
-const actionsFrom = (state: number) =>
-  (outOf.get(state) ?? []).map((k) => ({ action: steps[k]![1], to: graph.states[steps[k]![2]]!.vars }));
+type Move = { action: string; to: Vars };
 
 const flock = spawnSync("sh", ["-c", "command -v flock"], { encoding: "utf8" }).stdout.trim();
 const root = mkdtempSync(path(tmpdir(), "heavy-model-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-const OLD = 900;
+const line = (pid: number) => `a job in /w, pid ${pid}, since 10:00:00`;
 const pidOf = (job: string | number) => 1000 + Number(job);
 const changed = <A>(from: Of<A>, to: Of<A>) => Object.keys(to).filter((key) => from[key] !== to[key]);
 
 // For each step, the shortest way to it and the step. A path that a longer one
 // starts with is dropped: the longer one makes the same comparisons.
-function stepPaths() {
+function stepPaths(graph: Graph) {
+  const steps = graph.steps.filter(([, action]) => action !== "Rest");
+  const outOf = new Map<number, number[]>();
+  steps.forEach(([from], k) => outOf.set(from, [...(outOf.get(from) ?? []), k]));
+  const actionsFrom = (state: number) =>
+    (outOf.get(state) ?? []).map((k) => ({ action: steps[k]![1], to: graph.states[steps[k]![2]]!.vars }));
   const starts = graph.states.flatMap((s, i) => (s.start ? [i] : []));
   const to = new Map(starts.map((s) => [s, [] as number[]]));
   for (const queue = [...starts]; queue.length > 0;) {
@@ -70,7 +70,7 @@ function stepPaths() {
     return [...to.get(from)!, k];
   });
   const begun = new Set(paths.flatMap((p) => p.slice(1).map((_, n) => p.slice(0, n + 1).join())));
-  return paths.filter((p) => !begun.has(p.join()));
+  return { steps, actionsFrom, paths: paths.filter((p) => !begun.has(p.join())) };
 }
 
 class World {
@@ -82,8 +82,16 @@ class World {
   files = new Map<string, string>();
   fds = new Map<string, number>();
   old: Scope.Closeable | undefined;
-  constructor(dir: string) {
+  readonly count: number;
+  constructor(dir: string, count: number) {
     this.q = { flock, dir };
+    this.count = count;
+  }
+
+  // Most paths stop mid-job. Drop their locks before starting the next path.
+  async dispose() {
+    for (const scope of [...this.folder.values(), ...this.held.values(), this.old]) await this.close(scope);
+    rmSync(this.q.dir, { recursive: true, force: true });
   }
 
   run<A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Processes>) {
@@ -105,11 +113,9 @@ class World {
       ) as Effect.Effect<A, E, never>,
     );
   }
-  slot = () => `${this.q.dir}/slot.1`;
-  line = (pid: number) => `a job in /w, pid ${pid}, since 10:00:00\n`;
+  slot = (id: number | string) => `${this.q.dir}/slot.${id}`;
   poll = (job: string) =>
-    poll(this.q, this.files.get(job)!, 1, this.line(pidOf(job))).pipe(Scope.provide(this.held.get(job)!));
-  inside = (job: string) => this.run(inside(this.slot(), pidOf(job)));
+    poll(this.q, this.files.get(job)!, this.count, `${line(pidOf(job))}\n`).pipe(Scope.provide(this.held.get(job)!));
   close = (scope: Scope.Closeable | undefined) => (scope ? this.run(Scope.close(scope, Exit.void)) : undefined);
   // Its process is gone: what it started has no parent of ours.
   orphan(job: string) {
@@ -156,9 +162,24 @@ class World {
         expect(await this.run(ahead(this.q, this.files.get(waiter)!))).toBeUndefined();
         return;
       }
-      case "Take":
-        expect(await this.run(this.poll(job))).toEqual({ slot: this.slot() });
+      case "Take": {
+        // The model allows either free slot. To reach slot 2 when both are free,
+        // let a shared probe like doctor's block the runner's first choice.
+        const id = to.had[job]!;
+        const take = this.poll(job);
+        const seen =
+          id === 2 && from.slot[1] === 0
+            ? await this.run(
+                openLock(this.slot(1)).pipe(
+                  Effect.flatMap((fd) => lockFd(flock, fd, this.slot(1), ["-n", "-s"])),
+                  Effect.andThen(take),
+                  Effect.scoped,
+                ),
+              )
+            : await this.run(take);
+        expect(seen).toEqual({ slot: this.slot(id) });
         return;
+      }
       case "GiveUp":
         await this.close(this.held.get(job));
         // Joined step by step, its scope does not know the file; join's does.
@@ -179,11 +200,14 @@ class World {
         this.orphan(job);
         return;
       }
-      case "OldTakes":
+      case "OldTakes": {
+        const id = changed(from.slot, to.slot)[0]!;
+        const file = this.slot(id);
         this.old = await this.run(Scope.make());
-        await this.run(holdFlock(flock, this.slot(), "-n").pipe(Scope.provide(this.old)));
-        writeFileSync(this.slot(), this.line(OLD));
+        await this.run(holdFlock(flock, file, "-n").pipe(Scope.provide(this.old)));
+        writeFileSync(file, `${line(pidOf(to.slot[id]!))}\n`);
         return;
+      }
       case "OldEnds":
         await this.close(this.old);
         return;
@@ -191,20 +215,25 @@ class World {
     throw new Error(`no adapter for the model's action ${action}`);
   }
 
-  // The wait files, and whether the slot and the folder are locked. The kernel's
+  // The wait files, slot holders and folder lock. The kernel's
   // list says so by inode, without the program a probe starts. It comes in pages,
   // and leaves a held lock out when others change between two: where the model
   // has one that it does not list, flock itself says.
-  async observe(want: { slot: boolean; folder: boolean }) {
+  async observe(want: ReturnType<typeof expected>) {
     const names = readdirSync(this.q.dir);
     const locks = readFileSync("/proc/locks", "utf8");
     const locked = async (file: string, held: boolean) =>
       new RegExp(`FLOCK .*:${statSync(file).ino} `).test(locks) || (held && (await this.probe(file)));
-    return {
-      files: names.filter((name) => name.startsWith("wait.")).sort(),
-      slot: names.includes("slot.1") && (await locked(this.slot(), want.slot)),
-      folder: await locked(this.q.dir, want.folder),
-    };
+    const files: Of<boolean> = {};
+    const slots: Of<string> = {};
+    for (const name of names) {
+      const file = path(this.q.dir, name);
+      if (name.startsWith("wait.")) files[name] = await locked(file, want.files[name] === true);
+      if (name.startsWith("slot.") && (await locked(file, name in want.slots))) {
+        slots[name] = readFileSync(file, "utf8").split("\n", 1)[0]!;
+      }
+    }
+    return { files, slots, folder: await locked(this.q.dir, want.folder) };
   }
   probe = (file: string) =>
     this.run(
@@ -216,15 +245,13 @@ class World {
     );
 
   // What the model has no step for, the code does not do either.
-  async refuses(state: number) {
-    const { pc, outer, had, folder } = graph.states[state]!.vars;
-    const next = actionsFrom(state);
+  async refuses({ pc, outer, had, folder }: Vars, next: Move[]) {
     const can = (action: string, job: string) =>
       next.some((step) => step.action === action && step.to.pc[job] !== pc[job]);
     const did: string[] = [];
     for (const job of Object.keys(pc)) {
       if (pc[job] === "asked") {
-        const shares = had[job] !== 0 && (await this.inside(job));
+        const shares = had[job] !== 0 && (await this.run(inside(this.slot(had[job]!), pidOf(job))));
         if (shares !== can("Share", job)) did.push(`job ${job}, outer ${outer[job]}, inside: ${shares}`);
         if (folder.length > 0 && (await this.run(lockFolder(this.q, 0).pipe(Effect.scoped, Effect.isSuccess))))
           did.push(`job ${job} read the tickets beside job ${folder.join()}`);
@@ -238,16 +265,21 @@ class World {
   }
 }
 
-const expected = ({ ticket, slot, folder }: Vars) => ({
-  files: Object.keys(ticket)
-    .filter((job) => ticket[job] !== 0)
-    .map((job) => `wait.${String(ticket[job]).padStart(12, "0")}.${pidOf(job)}`)
-    .sort(),
-  slot: Object.values(slot).some((holder) => holder !== 0),
+const expected = ({ pc, ticket, slot, folder }: Vars) => ({
+  files: Object.fromEntries(
+    Object.keys(ticket)
+      .filter((job) => ticket[job] !== 0)
+      .map((job) => [`wait.${String(ticket[job]).padStart(12, "0")}.${pidOf(job)}`, pc[job] === "waiting"]),
+  ),
+  slots: Object.fromEntries(
+    Object.entries(slot)
+      .filter(([, holder]) => holder !== 0)
+      .map(([id, holder]) => [`slot.${id}`, line(pidOf(holder))]),
+  ),
   folder: folder.length > 0,
 });
 
-test("the chart, graph.json and the proof come from the spec, configs and views as they are now", () => {
+test("the chart, both graphs and the proof come from the spec, configs and views as they are now", () => {
   const stale = ["sha256sums", "proof/sha256sum"].flatMap((sums) =>
     readFileSync(path(SPEC, sums), "utf8")
       .trim()
@@ -264,29 +296,31 @@ test("the chart, graph.json and the proof come from the spec, configs and views 
 });
 
 // Linux: it reads /proc/locks. CI must have flock.
-test.skipIf(process.platform !== "linux" || (!flock && !process.env.CI))(
-  "every step in the model's graph replays on src/heavy.ts",
-  async () => {
-    const paths = stepPaths();
-    const replayed = new Set<number>();
-    const seen = new Set<number>();
-    const mismatches: string[] = [];
-    // The three steps of one job's join from step N of a path, all replayed before.
-    const joins = (at: number[], n: number) => {
-      const three = at.slice(n, n + 3);
-      const jobs = three.map(
-        (k) => changed(graph.states[steps[k]![0]]!.vars.pc, graph.states[steps[k]![2]]!.vars.pc)[0],
-      );
-      return (
-        three.map((k) => steps[k]![1]).join() === "ReadTickets,MakeFile,LockFile" &&
-        new Set(jobs).size === 1 &&
-        three.every((k) => replayed.has(k))
-      );
-    };
-    let next = 0;
-    const worker = async () => {
-      for (let at = paths[next++]; at; at = paths[next++]) {
-        const world = new World(mkdtempSync(path(root, "queue-")));
+test.skipIf(process.platform !== "linux" || (!flock && !process.env.CI)).for([
+  [1, "graph.json"],
+  [2, "graph-two.json"],
+] as const)("every step with %i slot(s) in %s replays on src/heavy.ts", { timeout: 300_000 }, async ([count, file]) => {
+  const graph: Graph = JSON.parse(readFileSync(path(SPEC, file), "utf8"));
+  expect(Object.keys(graph.states[0]!.vars.slot)).toHaveLength(count);
+  const { steps, actionsFrom, paths } = stepPaths(graph);
+  const replayed = new Set<number>();
+  const seen = new Set<number>();
+  const mismatches: string[] = [];
+  // The three steps of one job's join from step N of a path, all replayed before.
+  const joins = (at: number[], n: number) => {
+    const three = at.slice(n, n + 3);
+    const jobs = three.map((k) => changed(graph.states[steps[k]![0]]!.vars.pc, graph.states[steps[k]![2]]!.vars.pc)[0]);
+    return (
+      three.map((k) => steps[k]![1]).join() === "ReadTickets,MakeFile,LockFile" &&
+      new Set(jobs).size === 1 &&
+      three.every((k) => replayed.has(k))
+    );
+  };
+  let next = 0;
+  const worker = async () => {
+    for (let at = paths[next++]; at; at = paths[next++]) {
+      const world = new World(mkdtempSync(path(root, "queue-")), count);
+      try {
         const names: string[] = [];
         for (let n = 0; n < at.length; n++) {
           const whole = joins(at, n);
@@ -296,22 +330,24 @@ test.skipIf(process.platform !== "linux" || (!flock && !process.env.CI))(
           const vars = graph.states[to]!.vars;
           names.push(whole ? "join" : action);
           await world.step(action, graph.states[from]!.vars, vars, whole);
-          const want = JSON.stringify(expected(vars));
-          const got = JSON.stringify(await world.observe(expected(vars)));
-          const did = seen.has(to) ? [] : await world.refuses(to);
+          const want = expected(vars);
+          const got = await world.observe(want);
+          const did = seen.has(to) ? [] : await world.refuses(vars, actionsFrom(to));
           seen.add(to);
           replayed.add(at[n]!);
-          if (want !== got || did.length > 0) {
-            mismatches.push(`${names.join(" → ")}\n  model ${want}\n  code  ${got} ${did.join("; ")}`);
+          if (!isDeepStrictEqual(want, got) || did.length > 0) {
+            mismatches.push(
+              `${names.join(" → ")}\n  model ${JSON.stringify(want)}\n  code  ${JSON.stringify(got)} ${did.join("; ")}`,
+            );
             break;
           }
         }
-        rmSync(world.q.dir, { recursive: true, force: true });
+      } finally {
+        await world.dispose();
       }
-    };
-    await Promise.all(Array.from({ length: 8 }, worker));
-    expect(mismatches.slice(0, 5)).toEqual([]);
-    expect(replayed.size).toBe(steps.length);
-  },
-  300_000,
-);
+    }
+  };
+  await Promise.all(Array.from({ length: 8 }, worker));
+  expect(mismatches.slice(0, 5)).toEqual([]);
+  expect(replayed.size).toBe(steps.length);
+});

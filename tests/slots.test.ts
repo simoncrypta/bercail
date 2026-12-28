@@ -701,16 +701,90 @@ it("a slot file flock cannot open fails the run at once, not as a wait", async (
   [[ "$output" != *"waiting for a heavy-work slot"* && ! -e "$MEET/started." ]] || fail "$output"`);
 });
 
-it("doctor lists who holds a slot and who waits for one", async (ctx) => {
-  const bash = await fixture(ctx);
-  await bash(String.raw`
+const doctorSetup = String.raw`
   for tool in pi claude op; do
     printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/$tool"
     chmod +x "$BATS_TEST_TMPDIR/bin/$tool"
   done
   doctor() {
     ${DOCTOR} 2>&1 | sed -n '/^Heavy work/,/^$/p'
+  }`;
+
+it("a legacy Bash waiter blocks the current runner even with a free second slot", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  ${doctorSetup}
+  slots 2
+  dir="$XDG_STATE_HOME/bercail/test-slots"
+  mkdir -p "$dir"
+  (
+    exec 9>"$dir/slot.1"
+    flock -n 9
+    echo "old holder, pid $BASHPID, since 01:02:03" >&9
+    touch "$MEET/held"
+    await "$MEET/withdraw"
+    await "$MEET/release"
+  ) &
+  holder=$!
+  await "$MEET/held"
+  (
+    ticket="$dir/wait.000000000001.$BASHPID"
+    exec 9>"$ticket"
+    flock -n 9
+    echo "old waiter, pid $BASHPID, waiting since 01:02:04" >&9
+    touch "$MEET/queued"
+    await "$MEET/withdraw"
+    rm "$ticket"
+  ) &
+  waiter=$!
+  await "$MEET/queued"
+
+  start current
+  runner=$!
+  await_waiter current
+  first="old waiter, pid $waiter, waiting since 01:02:04"
+  grep -Fxq "  $first" "$MEET/current.out" || fail "$(cat "$MEET/current.out")"
+  flock -n "$dir/slot.2" true || fail "the runner passed the legacy waiter"
+  [[ ! -e "$MEET/started.current" ]] || fail "the runner started out of turn"
+
+  # Keep a descriptor to probe the same ticket even after admission unlinks it.
+  mine="$dir/wait.000000000002.$runner"
+  exec 8<"$mine"
+  locked() {
+    local rc=0
+    flock -n -s -E 75 "$@" || rc=$?
+    [[ $rc == 75 ]] || fail "expected lock on $*; flock exited $rc"
   }
+  locked 8
+  IFS= read -r ahead <"$mine"
+  [[ "$ahead" =~ ^"tests/run.sh in $tree, pid $runner, waiting since "[0-9:]{8}$ ]] || fail "$ahead"
+  old="old holder, pid $holder, since 01:02:03"
+  run doctor
+  [[ "$output" == *"  held  $old"*"  waiting  $first"*"  waiting  $ahead"* ]] || fail "$output"
+
+  touch "$MEET/withdraw"
+  wait "$waiter"
+  await "$MEET/started.current"
+  [[ ! -e "$mine" ]] || fail "still in line after admission"
+  locked 8
+  locked "$dir/slot.1" true
+  locked "$dir/slot.2" true
+  read -r line <"$dir/slot.2"
+  [[ "$line" =~ ,\ pid\ ([0-9]+),\ since\ [0-9:]+$ && ${"${BASH_REMATCH[1]}"} == "$runner" ]] || fail "$line"
+  BERCAIL_TEST_SLOT_WAIT=0 run "$tree/bin/bercail" heavy -- true
+  [[ $status == 75 && "$output" == *"all 2 "*"  $old"*"  $line"* ]] || fail "status $status: $output"
+
+  touch "$MEET/release"
+  wait "$holder"
+  wait "$runner" || fail "$(cat "$MEET/current.out")"
+  flock -n 8 || fail "runner left its ticket locked"
+  flock -n "$dir/slot.2" true || fail "runner left its slot locked"`);
+});
+
+it("doctor lists who holds a slot and who waits for one", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  ${doctorSetup}
   run doctor
   [[ -z "$output" ]] || fail "slots shown before any test run here: $output"
   mkdir -p "$XDG_STATE_HOME/bercail/test-slots"
