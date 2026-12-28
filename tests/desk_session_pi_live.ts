@@ -1,5 +1,6 @@
 // Disposable Pi TUI: the extension records the session without a subscription.
 // Usage: node tests/desk_session_pi_live.ts ROOT PI
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -9,7 +10,7 @@ const [ROOT, PI] = process.argv.slice(2) as [string, string];
 const EXT = join(ROOT, "config/pi/extensions/bercail-desk.ts");
 const PROVIDER = join(ROOT, "tests/desk_session_pi_provider.ts");
 const TOKEN = "desk-pi-ping";
-const WORK = `/tmp/desk-session-pi.${process.pid}`;
+const WORK = join(process.env.TMPDIR!, `desk-session-pi.${process.pid}`);
 const TUIS: Term[] = [];
 
 type Record = { [k: string]: unknown };
@@ -234,9 +235,12 @@ async function main(): Promise<void> {
   }
   pass("quitting leaves the session to be resumed");
 
-  tui = await tuiStart(env, piArgs(sessions, ["--session-id", session]), { record, address: "t9", harness: "pi" });
+  execFileSync("git", ["init", "-q", "-b", "task", project], { env });
+  const resume = { ...env, PI_PROGRAM_STATUS: "1", TEST_DESK_GATE: run };
+  tui = await tuiStart(resume, piArgs(sessions, ["--session-id", session]), { record, address: "t9", harness: "pi" });
   claim = join(runtime, "bercail/open-sessions", `${tui.pid}.json`);
 
+  const report = join(state, "bercail/runtime", `${tui.pid}.json`);
   const resumed = () => {
     const data = readJson(record);
     // The previous process left the same id behind. This run's wrapper
@@ -245,6 +249,7 @@ async function main(): Promise<void> {
       data.pid === tui.pid &&
       data.session === session &&
       data.cwd === project &&
+      existsSync(report) &&
       readFileSync(saved, "utf8").includes(TOKEN)
     );
   };
@@ -254,7 +259,27 @@ async function main(): Promise<void> {
     fail(`resumed claim is not the same session: ${JSON.stringify(resumedClaim)}`);
   else pass("--session-id records the same id and keeps the earlier message");
 
-  await sleep(600);
+  // Queue as soon as restart sees the new owner. Hold discovery across a desk
+  // poll, as a slow login or config read can, and hold the answer separately.
+  const dir = join(state, "bercail/desk-follow-ups/t9");
+  mkdirSync(dir, { recursive: true });
+  const owner = { ...readJson(record), desk: "t9", branch: "task" };
+  const path = join(dir, "one.json");
+  writeFileSync(path, JSON.stringify({ issue: "bercail-1", owner, request: { id: "one" }, delivery: "queued" }));
+  const first = statSync(report).ino;
+  if (!(await waitFor("desk poll during discovery", () => statSync(report).ino !== first, { term: tui })))
+    return dump(tui);
+  writeFileSync(join(run, "ready"), "");
+  const status = () => readFileSync(tui.log, "utf8").split("\x1b]7501;state=").at(-1)?.split(":")[0];
+  const running = () => existsSync(join(run, "answering")) && readJson(report).idle === false;
+  if (!(await waitFor("follow-up run", running, { term: tui }))) return dump(tui);
+  if (!(await waitFor("working status during the follow-up", () => status() === "working", { term: tui })))
+    return fail(`Pi took the follow-up but reported ${status()}`);
+  writeFileSync(join(run, "answer"), "");
+  const rested = () => status() === "done" && readJson(report).idle === true;
+  if (!(await waitFor("finished turn and idle runtime", rested, { term: tui }))) return dump(tui);
+  pass("restart: immediate follow-up reports working, then done and idle");
+
   await tui.send("/new\r");
   const renewed = () => {
     const current = readJson(record).session;

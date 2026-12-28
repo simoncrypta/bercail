@@ -501,6 +501,7 @@ export default function (pi: ExtensionAPI) {
   });
   let timer: ReturnType<typeof setInterval> | undefined;
   let model: ReturnType<typeof modelWatch> | undefined;
+  let followUp: ReturnType<typeof followUpWatch> | undefined;
   pi.on("turn_end", async (event) => {
     if (!paused && event.outcome === "completed" && event.toolResults.length) await model?.(true);
   });
@@ -512,16 +513,21 @@ export default function (pi: ExtensionAPI) {
     timer = undefined;
     if (!modelRequestPath(process.env)) return;
     model = modelWatch(pi, ctx);
-    const followUp = sibling ? undefined : followUpWatch(pi, ctx);
+    followUp = undefined;
     timer = setInterval(() => {
       void model?.();
-      if (!followUp) return;
+      if (sibling) return;
       // Pi commits a non-triggering message at settlement even on abort.
       // A steer would either restart the run or be cleared by the TUI on Esc.
-      followUp(!paused);
+      followUp?.(!paused);
       publishRuntime(ctx);
     }, 1000);
     timer.unref?.();
+  });
+  // Pi subscribes to agent_start only after discovery. The wrapper loads us
+  // last so the next poll cannot start a turn while a startup hook awaits I/O.
+  pi.on("resources_discover", (_event, ctx) => {
+    if (!siblingRole()) followUp = followUpWatch(pi, ctx);
   });
   pi.on("before_agent_start", (event, ctx) => {
     if (siblingRole()) return;
@@ -539,5 +545,6 @@ export default function (pi: ExtensionAPI) {
     clearInterval(timer);
     timer = undefined;
     model = undefined;
+    followUp = undefined;
   });
 }

@@ -2,7 +2,9 @@
 // looks before it changes anything, and again before each kill, the removal and the close.
 import { Effect, Schema } from "effect";
 import { hc, hcQuiet, herdr, herdrQuiet, resolved } from "./herdr.ts";
-import { jsonOf, nullable } from "./json.ts";
+import { isJsonObject, jsonOf, nullable } from "./json.ts";
+import { Paths, Processes } from "./platform/capabilities.ts";
+import { bounded } from "./runtime.ts";
 
 // hc or the Herdr app did not answer, or not in full: never taken for an empty answer.
 export class Unread extends Schema.TaggedError<Unread>()("Unread", { message: Schema.String }) {}
@@ -135,6 +137,22 @@ const terminalOf = (address: string, got: typeof Detail.Type | undefined): Termi
 // Another machine's address is <machine>/<id>.
 const isLocal = (address: string) => !address.includes("/");
 
+// Pi can be working before hc shows it. Only this desk's live process can say so.
+const deskWorking = (t: Terminal) =>
+  Effect.gen(function* () {
+    if (!t.live || t.role !== "agent" || t.pid === null || isBusy(t.status)) {
+      return false;
+    }
+    const paths = yield* Paths;
+    const bytes = yield* bounded(`${paths.bstackState ?? paths.state}/runtime/${t.pid}.json`);
+    const report = bytes && (yield* jsonOf(bytes.toString()));
+    if (!isJsonObject(report) || report.desk !== t.address || report.pid !== t.pid || report.idle !== false) {
+      return false;
+    }
+    const ticks = yield* (yield* Processes).startTicks(t.pid).pipe(Effect.orElseSucceed(() => undefined));
+    return !!ticks && report.start_ticks === ticks;
+  });
+
 // Every live terminal on this machine, those NAMED, and the finished ancestors of both.
 const terminals = (named: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -148,7 +166,7 @@ const terminals = (named: ReadonlyArray<string>) =>
         if (got && !(isWhole && got.address === address)) {
           return yield* new Unread({ message: unreadTerminal(address) });
         }
-        all.set(address, t);
+        all.set(address, (yield* deskWorking(t)) ? { ...t, status: "working" } : t);
       }
       // A finished parent still links what it started to the tree.
       more = [...all.values()].flatMap(({ parent }) =>

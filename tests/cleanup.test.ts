@@ -1351,6 +1351,36 @@ SH
   await direct('assert_has "$out" "recorded $wt as retired" "--gone"');
 });
 
+for (const when of ["on the first look", "before the first kill"]) {
+  it(`cleanup refuses a desk whose Pi reports working ${when} despite hc saying idle`, async (ctx) => {
+    const { direct, localOut } = await fixture(ctx);
+    await localOut("child");
+    await direct(String.raw`desk_space alpha
+      set_term d-alpha "{pid: $$, status: {app: \"pi\", state: \"idle\"}}"
+      export REPORT="$XDG_STATE_HOME/bercail/runtime/$$.json"
+      mkdir -p "$(dirname "$REPORT")"
+      jq -nc --argjson pid "$$" --arg ticks "$(awk '{print $22}' /proc/$$/stat)" \
+        '{desk:"d-alpha", pid:$pid, start_ticks:$ticks, idle:false}' >"$STATE/working"`);
+    if (when === "on the first look") {
+      await direct('cp "$STATE/working" "$REPORT"');
+    } else {
+      await direct(String.raw`jq '.start_ticks += "0"' "$STATE/working" >"$REPORT"
+        sed -i '2i case "$*" in *"cleanup look-again "*) cp "$STATE/working" "$REPORT" ;; esac' "$FAKE_BIN/node"`);
+    }
+    await direct(String.raw`rc=0
+      out="$("$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || rc=$?
+      assert_eq 1 "$rc" "working Pi: $out"
+      [[ -d "$WORK/widgets.alpha" ]] || fail "the worktree is removed"
+      if grep -q '^hc kill' "$CALLS"; then fail "a terminal was ended"; fi`);
+    if (when === "on the first look") {
+      await direct('assert_has "$out" "terminal d-alpha is working; nothing was removed" "first look"');
+      await direct('assert_kept alpha "working Pi"');
+    } else {
+      await direct('assert_has "$out" "terminal d-alpha is working now" "only the matching report counts"');
+    }
+  });
+}
+
 it("cleanup refuses to end a terminal that is working or blocked, and --check says so", async (ctx) => {
   const { check, direct, localOut } = await fixture(ctx);
   await localOut("child");

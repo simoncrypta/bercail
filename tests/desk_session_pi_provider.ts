@@ -1,8 +1,20 @@
 // Loaded by the installed Pi binary: answers OK, no network calls.
+import { existsSync, writeFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { type AssistantMessage, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export default function (pi: ExtensionAPI) {
+  const gate = process.env.TEST_DESK_GATE;
+  if (gate) {
+    pi.on("resources_discover", async () => {
+      while (!existsSync(`${gate}/ready`)) await sleep(25);
+    });
+    pi.on("turn_start", async () => {
+      writeFileSync(`${gate}/answering`, "");
+      while (!existsSync(`${gate}/answer`)) await sleep(25);
+    });
+  }
   pi.registerProvider("fake", {
     api: "desk-session-pi",
     baseUrl: "http://invalid.invalid",

@@ -225,9 +225,9 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 local branch only if all its work landed on trunk. Prints the commit
                 to restore it or why it stays. Refuses uncommitted work, commits on
                 neither trunk nor a remote branch, submodules, a terminal at work,
-                and a question Shep asked you
-                about it that still waits; stops, with every reason, when a terminal
-                starts working, is replaced or joins the space meanwhile.
+                and a question Shep asked you about it that still waits. Stops when
+                a terminal starts working, is replaced or joins the space meanwhile.
+                A desk is working if hc or its running Pi says so.
                 Desk scratch sweeps normally run outside the worktree, except when
                 they depend on relative paths such as TMPDIR or a PATH entry.
                 --check <worktree> makes the same refusals and changes nothing.

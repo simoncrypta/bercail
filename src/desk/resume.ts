@@ -9,11 +9,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, open } from "node:fs/promises";
 import { posix } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Clock, Console, Effect, FileSystem, Option, Schema } from "effect";
 import { minimum, piVersionUnfit } from "../commands/doctor.ts";
 import { die } from "../commands/config.ts";
 import { Failed } from "../commands/failed.ts";
-import { readText } from "../files.ts";
+import { readText, realPath } from "../files.ts";
 import { at, parseJson } from "../json.ts";
 import { Env, Paths, Proc, Which } from "../platform/capabilities.ts";
 
@@ -567,36 +568,78 @@ const takesValue = new Set(
 function* options(args: ReadonlyArray<string>) {
   for (let i = 0; i < args.length && args[i] !== "--"; i++) {
     const arg = args[i];
-    yield [arg, takesValue.has(arg) ? (args[++i] ?? "") : ""] as const;
+    const value = takesValue.has(arg) ? (args[++i] ?? "") : "";
+    yield [arg, value, i] as const;
   }
 }
 
+// Compare local -e paths as Pi resolves them, without rewriting what it loads.
+function extensionPath(value: string, home: string) {
+  const path = value.trim();
+  if (path.startsWith("file://")) {
+    try {
+      return fileURLToPath(path);
+    } catch {
+      return path;
+    }
+  }
+  return posix.resolve(path.startsWith("~/") ? `${home}/${path.slice(2)}` : path);
+}
+
+const canonical = (path: string) => realPath(path).pipe(Effect.orElseSucceed(() => path));
+
 export const deskGate = (args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
-    const { data, piAgent } = yield* Paths;
+    const { data, home, piAgent } = yield* Paths;
     const ext = `${data}/pi/extensions`;
-    const original = new Map(options(args));
+    const original = new Map([...options(args)].map(([arg, value]) => [arg, value]));
     const ownTheme = original.has("--use-theme") || original.has("--no-themes");
     const theme = ownTheme ? "" : (original.get("--agent-dir") ?? piAgent ?? "");
-    // Pi removes --agent-dir and its word before parsing the other flags.
+    // Pi's --agent-dir scan stops at the first --. Its flag parser can still
+    // consume that -- as a value, so keep positions for the whole command.
     let agent = "";
-    const rest: Array<string> = [];
-    let i = 0;
-    for (; i < args.length && args[i] !== "--"; i++) {
-      if (args[i] === "--agent-dir") {
+    let scanAgent = true;
+    const positions: Array<number> = [];
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === "--") {
+        scanAgent = false;
+      }
+      if (scanAgent && args[i] === "--agent-dir") {
         agent = args[++i] ?? "";
       } else {
-        rest.push(args[i]);
+        positions.push(i);
       }
     }
-    const flags = [...options(rest.concat(args.slice(i)))];
-    const loaded = flags.flatMap(([arg, value]) => (EXTENSION.has(arg) ? [value] : []));
+    const flags = [...options(positions.map((index) => args[index]))];
+    const extensions = flags.filter(([arg, , index]) => EXTENSION.has(arg) && index < positions.length);
+    const loaded = extensions.map(([, value]) => value);
     const gate = loaded.find((path) => path === `${ext}/guard.ts` || path === `${ext}/review.ts`);
     const fallback = loaded.includes(`${ext}/fallback.ts`) ? "1" : "";
     const has = (long: string, short: string) => (flags.some(([arg]) => arg === long || arg === short) ? "1" : "");
     const [key, value] = flags.findLast(([arg]) => arg === "--model" || arg.startsWith("--model=")) ?? ["", ""];
     const model = key === "--model" ? value : key.slice(8);
-    return [gate ?? "", model, fallback, has("--no-extensions", "-ne"), has("--no-approve", "-na"), agent, theme];
+    // The wrapper prepends flags. Count from the end so it can still insert after the last extension.
+    const last = extensions.at(-1);
+    const tail = args.length - (last ? positions[last[2]] + 1 : 0);
+    // Drop explicit copies before adding the desk last. Word zero in the wrapper is Pi.
+    const desk = yield* canonical(posix.resolve(data, "pi-extensions/bercail-desk.ts"));
+    const drop: Array<string> = [];
+    for (const [, path, index] of extensions) {
+      if ((yield* canonical(extensionPath(path, home))) === desk) {
+        drop.push(String(positions[index - 1] + 1), String(positions[index] + 1));
+      }
+    }
+    return [
+      gate ?? "",
+      model,
+      fallback,
+      has("--no-extensions", "-ne"),
+      has("--no-approve", "-na"),
+      agent,
+      theme,
+      String(tail),
+      ...drop,
+    ];
   });
 
 // Only replay flags beside an explicit session. Unlike Pi's gate scan, the

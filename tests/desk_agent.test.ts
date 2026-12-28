@@ -301,10 +301,26 @@ it("the desk runs the Pi lead from lead.json, with the desk extension and no Ant
     "pi [--no-extensions] [--append-system-prompt] [] [-e] [$GUARD] [--model] [claude-bridge/opus:high] [--append-system-prompt] [/a b/instructions.md] [Do bercail-1] key=none" \
     "bstack runs the lead, the prompt as its first message, without an API key, with the guard it lacked"
   : >"$EXT"
-  expect "$(desk)" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$EXT] [-e] [$GUARD] [--model] [claude-bridge/opus:high] [--append-system-prompt] [/a b/instructions.md] key=none" \
+  expect "$(desk)" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$GUARD] [-e] [$EXT] [--model] [claude-bridge/opus:high] [--append-system-prompt] [/a b/instructions.md] key=none" \
     "the lead loads the desk extension"
   expect "$(desk pi -e "$EXT" --verbose)" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$GUARD] [-e] [$EXT] [--verbose] key=none" "the desk extension is loaded once"
-  expect "$(desk pi -- '- a message')" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$EXT] [-e] [$GUARD] [--] [- a message] key=none" "the extension comes before --"`);
+  expect "$(desk pi -- '- a message')" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$GUARD] [-e] [$EXT] [--] [- a message] key=none" "the extension comes before --"`);
+});
+
+it("on restart the desk polls after other extensions, without splitting flags or reading the message", async () => {
+  await deskCase(String.raw`
+  local ext="$HOME/.local/share/bercail/pi-extensions/bercail-desk.ts"
+  mkdir -p "$(dirname "$ext")"
+  : >"$ext"
+  local want="pi [--no-extensions] [--append-system-prompt] [] [--session] [saved] [-e] [$GUARD] [--extension] [startup.ts] [-e] [$ext] [--name] [-e] [--tools] [read] [--] [-e] [$ext] key=none"
+  expect "$(desk pi --session saved -e "$GUARD" --extension startup.ts --name -e --tools read -- -e "$ext")" \
+    "$want" "the message cannot suppress the desk extension"
+  expect "$(desk pi --session saved -e "$ext" -e "$GUARD" --extension "$(dirname "$ext")/./bercail-desk.ts" --extension startup.ts --name -e --tools read -- -e "$ext")" \
+    "$want" "even a saved command naming the desk extension loads it once, last"
+  ln -s "$ext" "$HOME/link.ts"
+  expect "$(desk pi -e "$HOME/link.ts" -e "file://$ext" -e '~/.local/share/bercail/pi-extensions/bercail-desk.ts' -e startup.ts)" \
+    "pi [--no-extensions] [--append-system-prompt] [] [-e] [$GUARD] [-e] [startup.ts] [-e] [$ext] key=none" \
+    "the same file through a link, file URL or home path cannot start a second poller"`);
 });
 
 // Pi on the backend would wl-copy to that machine's clipboard; OSC 52 reaches the
@@ -443,7 +459,7 @@ it("a given command runs as is; a given pi gets the desk extension and no Anthro
   : >"$EXT"
   # The switch an older config may still carry is not read.
   printf '[bstack]\nenabled = false\n' >"$XDG_CONFIG_HOME/bercail/config.toml"
-  expect "$(ANTHROPIC_API_KEY=mine desk pi --prompt x)" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$EXT] [-e] [$GUARD] [--prompt] [x] key=none" "a given pi command"
+  expect "$(ANTHROPIC_API_KEY=mine desk pi --prompt x)" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$GUARD] [-e] [$EXT] [--prompt] [x] key=none" "a given pi command"
   expect "$(desk --prompt x other --verbose)" "other [--verbose] [x]" "a given command runs as is, the prompt last"`);
 });
 
@@ -476,6 +492,8 @@ it("a Pi command that loads no guard gets it, the reviewer's gate stands in for 
   done
   [[ ! -e "$RECORDS/t9.json" ]] || fail "a desk that did not start was recorded: $(cat "$RECORDS/t9.json")"
   expect "$(desk pi -e "$review")" "pi [--no-extensions] [--append-system-prompt] [] [-e] [$review] key=none" "the reviewer needs no guard"
+  expect "$(desk pi --name -- -e "$review")" "pi [--no-extensions] [--append-system-prompt] [] [--name] [--] [-e] [$review] key=none" \
+    "a -- used as the name does not end Pi's flags"
   expect "$(desk other)" "other" "a command that is not Pi has no guard to load"`);
 });
 
@@ -584,7 +602,7 @@ it("a multiline flag value is one argument", async () => {
 it("a failed gate reader cannot start Pi even if it printed a complete answer", async () => {
   await deskCase(String.raw`
   arrange_record
-  printf '%s\n' '#!/bin/sh' 'printf "\0\0\0\0\0\0\0"' 'exit 1' >"$BATS_TEST_TMPDIR/bin/node"
+  printf '%s\n' '#!/bin/sh' 'printf "\0\0\0\0\0\0\0%s\0" 1' 'exit 1' >"$BATS_TEST_TMPDIR/bin/node"
   local out
   if out="$(desk pi --verbose 2>&1)"; then fail "started: $out"; fi
   expect "$out" "bercail-desk-agent: cannot read Pi flags; run bercail update" "gate read failed"
