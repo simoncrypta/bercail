@@ -2,43 +2,48 @@
 // so a running desk can finish reading the previous version.
 import { randomBytes } from "node:crypto";
 import { Console, Effect, FileSystem, Option, Schema } from "effect";
+import inventory from "../lib/bstack-profile.json" with { type: "json" };
 import { BRIDGE } from "./bstack.ts";
+import { outsideShare } from "./bstackPi.ts";
 import { failAs } from "./commands/failed.ts";
 import { FileError, readText, writeText } from "./files.ts";
 import { Env, Paths, Proc, Which } from "./platform/capabilities.ts";
 import { configValue, UserConfig } from "./platform/config.ts";
 import { copier, kind } from "./skillCopy.ts";
+import { sha256 } from "./skillOwnership.ts";
 import { skillIds } from "./skills.ts";
 
-export const EMPHASIS = "extensions/pi-emphasis/index.ts";
-const rendered = [
-  "instructions.md",
-  ...["builder", "judge", "autopilot", "headless", "pr-review", "web-reader"].map((role) => `agents/bstack-${role}.md`),
-  ...["validate", "handoff", "autopilot", "how", "why", "unslop", "pr-review", "bstack-setup", "statechart"].map(
-    (name) => `prompts/${name}.md`,
-  ),
-];
-const extensions = [
-  ...["fallback", "model-pin", "provider-error", "exa", "web-search", "guard"].map((name) => `extensions/${name}.ts`),
-  "guard-ask.ts",
-  "web-holder.ts",
-  "extensions/siblings.ts",
-  "extensions/actor.ts",
-  "extensions/review.ts",
-  EMPHASIS,
-];
-const web = [
-  "extensions/web-fetch.ts",
-  "extensions/web-reader.ts",
-  "extensions/mdream/dist/index.mjs",
-  "extensions/mdream/dist/plugins.mjs",
-  ...["const", "markdown-processor", "parse", "plugin", "src", "tag-overrides", "tailwind", "url"].map(
-    (part) => `extensions/mdream/dist/_chunks/${part}.mjs`,
-  ),
-];
-const copied = [...extensions, "extensions/pi-emphasis/LICENSE", "op-shim/op", ...web, "extensions/mdream/LICENSE.md"];
-const commands = ["lead.json", "review.json", "web-reader.json"];
-export const bstackProfileFiles = [...rendered, ...extensions, ...web, "models", ...commands, "roles.json"];
+const { rendered, web, commands, extras, license } = inventory;
+export const EMPHASIS = inventory.emphasis;
+const extensions = [...inventory.extensions, EMPHASIS];
+const copied = [...extensions, ...extras, ...web, license];
+export const bstackProfileFiles = [...rendered, ...extensions, ...web, inventory.models, ...commands, inventory.roles];
+export const profileInventory = new Set(Object.values(inventory).flat());
+
+export const retiredTemplates = Effect.fn(function* (
+  dir: string,
+  retired: ReadonlyArray<string>,
+  mode: "publish" | "remove",
+) {
+  const proc = yield* Proc;
+  const files: Array<string> = [];
+  for (const name of retired) {
+    const path = `${dir}/${name}.md`;
+    const type = name.includes("/") ? undefined : yield* kind(path, false);
+    if (type === "SymbolicLink" && mode === "remove") {
+      yield* outsideShare(path);
+    }
+    if (type === "File") {
+      const { exitCode } = yield* proc.run("grep", ["-qF", "managed by bercail (bstack)", path]);
+      if (exitCode === 0) {
+        files.push(path);
+      } else if (exitCode !== 1 && mode === "remove") {
+        return yield* new FileError({ message: `cannot check bstack marker in ${path}` });
+      }
+    }
+  }
+  return files;
+});
 
 const Resolved = Schema.Struct({
   gptOnly: Schema.Boolean,
@@ -189,13 +194,24 @@ export const profile = Effect.fn(function* (work: string, dry: boolean) {
     }
     const resolved = yield* decode(yield* readText(`${work}/resolved.json`));
     const { models, gptOnly, lead, build, judge } = resolved;
-    const proc = yield* Proc;
     yield* unlink(dir);
-    const entries = [...commands, "roles.json"];
+    const entries = [...commands, inventory.roles];
     // Mixed mode has no readiness marker. Take all dispatchers offline before
     // pruning even one dependency. A refusal restores the complete old set.
     const stageName = `.bc-${randomBytes(6).toString("hex")}`;
     const stage = !gptOnly && !dry ? `${dir}/${stageName}` : undefined;
+    // Reserve the receipt before withdrawing a working mixed profile.
+    const tmp = `${data}/${stageName}`;
+    if (!dry) {
+      yield* fs.makeDirectory(data, { recursive: true });
+      const receipt = yield* kind(`${dir}.sha256`, false);
+      if (receipt !== undefined && receipt !== "File") {
+        return yield* new FileError({ message: `move ${dir}.sha256 aside before deploying` });
+      }
+      yield* Effect.acquireRelease(writeText(tmp, "", { flag: "wx" }), () =>
+        fs.remove(tmp, { force: true }).pipe(Effect.orDie),
+      );
+    }
     if (stage) {
       yield* fs.makeDirectory(dir, { recursive: true });
       yield* Effect.acquireRelease(fs.makeDirectory(stage, { mode: 0o700 }), () =>
@@ -219,7 +235,7 @@ export const profile = Effect.fn(function* (work: string, dry: boolean) {
     const deploy = Effect.gen(function* () {
       // Prune dropped files and all links, but keep unchanged files' mtimes.
       if ((yield* kind(dir)) === "Directory") {
-        const keep = new Set([...bstackProfileFiles, ...copied].map((rel) => `${dir}/${rel}`));
+        const keep = new Set([...profileInventory].map((rel) => `${dir}/${rel}`));
         for (const file of yield* paths("find", dir, "!", "-type", "d", "-print0")) {
           if (stage && file.startsWith(`${stage}/`)) {
             continue;
@@ -237,35 +253,43 @@ export const profile = Effect.fn(function* (work: string, dry: boolean) {
         /^@end@$/ { skip = 0; next }
         !skip { gsub("@pi_dir@", pi_dir); print }`;
       const args = ["-v", `pi_dir=${dir}`, "-v", `only=${Number(gptOnly)}`, render];
+      // Hash our inputs, never an edit made to a file after it was installed.
+      const hashes: Array<string> = [];
+      const record = Effect.fn(function* (rel: string, src: string) {
+        if (!dry) {
+          hashes.push(`${yield* sha256(`${work}/${src}`)}  ${rel}\n`);
+        }
+      });
       for (const rel of rendered) {
         const { stdout } = yield* run("awk", ...args, `${work}/src/pi/${rel}`);
         yield* fs.writeFile(`${work}/pi-rendered`, Buffer.from(stdout, "latin1"));
+        yield* record(rel, "pi-rendered");
         yield* install("pi-rendered", rel);
       }
       // Even a stopped mixed deploy must leave fallback.ts its judge steps.
       yield* writeText(`${work}/models`, `${models}\n`);
+      yield* record("models", "models");
       if (!gptOnly) {
         yield* install("models");
       }
       for (const rel of copied) {
+        yield* record(rel, `src/pi/${rel}`);
         yield* install(`src/pi/${rel}`, rel);
       }
       yield* change("chmod", "755", `${dir}/op-shim/op`);
       const files = Object.entries(yield* launchers(dir, resolved));
       for (const [file, argv] of files) {
         yield* writeText(`${work}/${file}`, `${JSON.stringify(argv, null, 2)}\n`);
+        yield* record(file, file);
+      }
+      if (!dry) {
+        yield* writeText(tmp, hashes.join(""));
+        yield* fs.rename(tmp, `${dir}.sha256`);
       }
       yield* copy(`${source}/config/pi/extensions/bercail-desk.ts`, `${data}/pi-extensions/bercail-desk.ts`);
-      for (const name of retired) {
-        const path = `${herdrTemplates}/${name}.md`;
-        if (
-          !name.includes("/") &&
-          (yield* kind(path)) === "File" &&
-          (yield* proc.run("grep", ["-qF", "managed by bercail (bstack)", path])).exitCode === 0
-        ) {
-          yield* Console.log(`→ remove: ${path}`);
-          yield* change("rm", "-f", path);
-        }
+      for (const path of yield* retiredTemplates(herdrTemplates, retired, "publish")) {
+        yield* Console.log(`→ remove: ${path}`);
+        yield* change("rm", "-f", path);
       }
       for (const file of entries) {
         yield* copy(`${work}/${file}`, `${stage ?? dir}/${file}`, `${dir}/${file}`);

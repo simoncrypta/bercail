@@ -53,66 +53,6 @@ bstack_guard_worker() {
   if [[ -f "$own" ]]; then printf '%s' "$own"; else printf '%s' "$BSTACK_PI_DIR/guard-ask.ts"; fi
 }
 
-_bstack_pi_template_paths() {
-  local name
-  for name in "${BSTACK_PI_RETIRED[@]}"; do
-    printf '%s\n' "$BSTACK_PI_TEMPLATES/$name.md"
-  done
-}
-
-_bstack_pi_rendered_any() {
-  local path
-  [[ ! -d "$BSTACK_PI_DIR" ]] || return 0
-  while IFS= read -r path; do
-    _bstack_ours "$path" && return 0
-  done < <(_bstack_pi_template_paths)
-  return 1
-}
-
-_bstack_remove_pi() {
-  local path
-  while IFS= read -r path; do
-    _bstack_remove_ours "$path"
-  done < <(_bstack_pi_template_paths)
-  [[ ! -d "$BSTACK_PI_DIR" ]] || { info "remove: $BSTACK_PI_DIR"; run rm -rf "$BSTACK_PI_DIR"; }
-}
-
-# What bercail added to each Pi keybindings.json it wrote, by path: whether it
-# created the file, and the keys, so uninstall takes back only those.
-_bstack_pi_keys_record() {
-  printf '%s/bercail/pi-keybindings.json' "${XDG_STATE_HOME:-$HOME/.local/state}"
-}
-
-# FILE as one JSON object, compact, or fail: a file that is not one, such as
-# two values in a row, is not one bercail edits.
-_bstack_json_object() {
-  jq -e -c -s 'select(length == 1 and (.[0] | type) == "object") | .[0]' "$1" 2>/dev/null
-}
-
-# Take back, from each file in the record, the keys bercail added there that the
-# person has not changed since. A file bercail created and left empty goes.
-_bstack_remove_pi_keys() {
-  local record entries file entry left
-  record="$(_bstack_pi_keys_record)"
-  [[ -f "$record" ]] || return 0
-  entries="$(_bstack_json_object "$record")" || entries='{}'
-  while IFS= read -r -d '' file; do
-    entry="$(jq -c --arg f "$file" '.[$f]' <<<"$entries")"
-    [[ -f "$file" ]] && left="$(_bstack_json_object "$file")" || continue
-    left="$(jq -c --argjson e "$entry" '
-      reduce ($e.keys // {} | to_entries[]) as $k (.; if .[$k.key] == $k.value then del(.[$k.key]) else . end)' <<<"$left")" \
-      || continue
-    [[ "$left" != "$(_bstack_json_object "$file")" ]] || continue
-    info "remove: bercail's Pi keys from $file"
-    if [[ "$left" == '{}' && "$(jq -r '.created? // false' <<<"$entry")" == true ]]; then
-      run rm -f "$file"
-    elif [[ "$DRY_RUN" -ne 1 ]]; then
-      jq . <<<"$left" >"$file"
-    fi
-  done < <(jq -j 'keys[] | . + "\u0000"' <<<"$entries")
-  run rm -f "$record"
-}
-
 # mise must update PATH in this shell: the rest of deploy calls Pi too.
 _bstack_install_pi() {
   local -a flags=("$@")
@@ -135,17 +75,6 @@ bstack_setup() {
 }
 
 # --- deploy -------------------------------------------------------------------
-
-_bstack_ours() {
-  [[ -f "$1" ]] && grep -qF "$BSTACK_MARKER" "$1"
-}
-
-_bstack_remove_ours() {
-  local dest="$1"
-  _bstack_ours "$dest" || return 0
-  info "remove: $dest"
-  run rm -f "$dest"
-}
 
 deploy_bstack() {
   local work result=0
@@ -181,15 +110,180 @@ deploy_bstack() {
   return "$result"
 }
 
-# Remove what deploy_bstack wrote: files that still carry the marker, and the
-# Pi keys it added that are still as it set them.
-remove_bstack() {
-  _bstack_remove_pi_keys
-  if ! _bstack_pi_rendered_any; then
-    info "bstack: nothing to remove in $BSTACK_PI_DIR"
+# A failed -f test can mean no search permission, not a missing file.
+_bstack_searchable() {
+  local dir="$1"
+  while [[ "$dir" == */* ]]; do
+    dir="${dir%/*}"
+    if [[ ( -L "$dir" || -e "$dir" ) && ( ! -d "$dir" || ! -x "$dir" ) ]]; then
+      warn "cannot search $dir"
+      return 1
+    fi
+  done
+}
+
+_bstack_outside_share() {
+  local pending="$1/" parent='' part link
+  [[ -d "$BERCAIL_SHARE_DIR" ]] || return 0
+  readlink -f "$1" >/dev/null || return 1
+  # A final realpath misses a link through share, including in a parent.
+  while [[ -n "$pending" ]]; do
+    part="${pending%%/*}"; pending="${pending#*/}"
+    case "$part" in
+      ''|.) continue ;;
+      ..) parent="${parent%/*}"; continue ;;
+    esac
+    if [[ "$parent/$part" -ef "$BERCAIL_SHARE_DIR" ]]; then
+      warn "move $1 outside $BERCAIL_SHARE_DIR before uninstalling"
+      return 1
+    elif [[ -L "$parent/$part" ]]; then
+      # Keep trailing newlines: stripping one can turn a target into a cycle.
+      link="$(readlink -n "$parent/$part" && printf .)" || return 1
+      link="${link%.}"
+      [[ "$link" != /* ]] || parent=''
+      pending="$link/$pending"
+    else
+      parent="$parent/$part"
+    fi
+  done
+}
+
+# Recovery for a broken install. jq reads one object per file, never bindings
+# from argv. A bad record or a file we cannot parse authorizes no edits.
+_bstack_recover_keys() {
+  local record="${XDG_STATE_HOME:-$HOME/.local/state}/bercail/pi-keybindings.json" file left parent names name links
+  _bstack_searchable "$record" || return
+  [[ ! -L "$record" && -f "$record" ]] || return 0
+  # Keep names JSON-quoted through read, including embedded newlines.
+  names="$(jq -Rsc 'fromjson? | select(type == "object") | keys[]
+    | select(startswith("/") and endswith("/keybindings.json") and (test("\\x00") | not))' <"$record")" || return 1
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    file="$(jq -r . <<<"$name")" || return
+    [[ "$file" != *$'\xef\xbf\xbd'* ]] || continue
+    _bstack_searchable "$file" || return
+    [[ -f "$file" ]] || continue
+    _bstack_outside_share "$file" || return
+    [[ ! -L "$file" ]] || continue
+    links="$(stat -c %h "$file" 2>/dev/null || stat -f %l "$file")" || return 1
+    [[ "$links" == 1 ]] || continue
+    parent="$(stat -Lc '%d:%i' "${file%/*}/" 2>/dev/null || stat -Lf '%d:%i' "${file%/*}/")" || return 1
+    left="$(jq -Rsr --arg file "$file" --arg parent "$parent" --slurpfile record "$record" '
+      fromjson? | select(type == "object") as $cur
+      | $record[0][$file] as $e | select($e.parent? == $parent and ($e.keys? | type) == "object")
+      | reduce ($e.keys | to_entries[]) as $k ($cur;
+          if .[$k.key] == $k.value then del(.[$k.key]) else . end)
+      | select(. != $cur) | if . == {} and $e.created == true then "delete" else . end' <"$file")" || return 1
+    [[ -n "$left" ]] || continue
+    info "remove: bercail's Pi keys from $file"
+    if [[ "$left" == delete ]]; then
+      run rm -f "$file" || return
+    elif [[ "$DRY_RUN" -ne 1 ]]; then
+      printf '%s\n' "$left" >"$file" || return
+    fi
+  done <<<"$names"
+  run rm -f "$record"
+}
+
+_bstack_recover_files() {
+  local backup="$1" dir="$1/pi" receipt="$BSTACK_PI_DIR.sha256" path rel sum saved
+  local inventory="${BASH_SOURCE[0]%/*}/bstack-profile.json" managed
+  shift
+  _bstack_recover_keys || return
+  for path; do
+    info "remove: $path"
+    if [[ "$DRY_RUN" == 1 ]]; then
+      info "[dry-run] rm -f $path"
+    else
+      saved="$(mktemp "$path.bak.XXXXXXXX")" || return
+      mv -f "$path" "$saved" || return
+      saved="$(readlink -f "$saved")" || return 1
+      warn "kept old bstack template in $saved"
+    fi
+  done
+  if [[ -z "$backup" ]]; then
+    (($#)) || info "bstack: nothing to remove in $BSTACK_PI_DIR"
     return 0
   fi
-  _bstack_remove_pi
+  info "remove: $BSTACK_PI_DIR"
+  if [[ "$DRY_RUN" == 1 ]]; then
+    info "[dry-run] rm -rf $BSTACK_PI_DIR"
+    return 0
+  fi
+  # Walk the files, not paths supplied by a possibly damaged receipt.
+  if [[ ! -L "$dir" && ! -L "$receipt" && -f "$receipt" && -f "$inventory" ]]; then
+    managed="$(jq -er 'flatten[]' "$inventory")" || return
+    managed=$'\n'"$managed"$'\n'
+    find "$dir" -depth \( -type f -o -type d \) -print0 >"$backup/files" || return
+    while IFS= read -r -d '' path; do
+      rel="${path#"$dir/"}"
+      [[ "$rel" != *$'\n'* ]] || continue
+      if [[ -d "$path" ]]; then
+        [[ "$path" == "$dir" || "$managed" == *$'\n'"$rel/"* ]] || continue
+        find "$path" -maxdepth 0 -empty -delete || return
+        continue
+      fi
+      [[ "$managed" == *$'\n'"$rel"$'\n'* ]] || continue
+      if command -v sha256sum >/dev/null; then sum="$(sha256sum <"$path")" || return
+      else sum="$(shasum -a 256 <"$path")" || return; fi
+      grep -qxF "${sum%% *}  $rel" "$receipt" || { [[ $? == 1 ]] && continue; return 1; }
+      rm -f "$path" || return
+    done <"$backup/files"
+    rm -f "$receipt" "$backup/files" || return
+    find "$backup" -maxdepth 0 -empty -delete || return
+  fi
+  [[ ! -d "$backup" ]] || warn "kept unverified bstack files in $dir"
+}
+
+# Probe before any writes: never replay a failed removal with another engine.
+remove_bstack() {
+  local backup='' status probe name path
+  local -a flags=() templates=()
+  if probe="$(run_compiled bstack remove-profile --probe </dev/null 2>/dev/null)" && [[ "$probe" == bstack-remove-v1 ]]; then
+    [[ "$DRY_RUN" -ne 1 ]] || flags+=(--dry-run)
+    run_compiled bstack remove-profile "${flags[@]}" -- "${BSTACK_PI_RETIRED[@]}"
+    return
+  fi
+  _bstack_searchable "$BSTACK_PI_TEMPLATES/" || return
+  if [[ -d "$BSTACK_PI_TEMPLATES" ]]; then
+    path="$(readlink -f "$BSTACK_PI_TEMPLATES")" && _bstack_outside_share "$path" || return 1
+  fi
+  for name in "${BSTACK_PI_RETIRED[@]}"; do
+    path="$BSTACK_PI_TEMPLATES/$name.md"
+    if [[ -L "$path" ]]; then _bstack_outside_share "$path" || return; continue; fi
+    [[ -f "$path" ]] || continue
+    grep -qF "$BSTACK_MARKER" "$path" || { [[ $? == 1 ]] && continue; return 1; }
+    templates+=("$path")
+  done
+  _bstack_searchable "$BSTACK_PI_DIR" || return
+  if [[ -L "$BSTACK_PI_DIR" || ( -e "$BSTACK_PI_DIR" && ! -d "$BSTACK_PI_DIR" ) ]]; then
+    warn "move $BSTACK_PI_DIR and its target outside bercail before uninstalling"
+    return 1
+  fi
+  if [[ -d "$BSTACK_PI_DIR" ]]; then
+    # A link alone cannot save a target that outer uninstall will delete.
+    find "$BSTACK_PI_DIR" -type l -exec bash -ec '
+      share=$(cd -P "$1" && pwd -P); shift
+      for link; do
+        target=$(readlink -f "$link")
+        [[ -e "$link" && $(readlink "$link") == "$target" && "$target" != "$share" && "$target" != "$share/"* ]] || exit 1
+      done' _ "$BERCAIL_SHARE_DIR" {} + || { warn "check links in $BSTACK_PI_DIR and move their targets outside bercail"; return 1; }
+    backup="$BSTACK_PI_DIR"
+    if [[ "$DRY_RUN" -ne 1 ]]; then
+      backup="$(mktemp -d "$HOME/.local/share/bercail-pi.XXXXXXXX")" || return
+      # Plain mv across filesystems could remove the guard before the lead.
+      if mv --no-copy --version >/dev/null 2>&1; then
+        mv --no-copy "$BSTACK_PI_DIR" "$backup/pi"
+      else
+        perl -e 'rename $ARGV[0], $ARGV[1] or die "cannot retire $ARGV[0]: $!\n"' "$BSTACK_PI_DIR" "$backup/pi"
+      fi || { rmdir "$backup"; return 1; }
+    fi
+  fi
+  _bstack_recover_files "$backup" "${templates[@]}" || {
+    status=$?
+    [[ -z "$backup" || "$DRY_RUN" == 1 ]] || warn "stopped with bstack files in $backup/pi"
+    return "$status"
+  }
 }
 
 # --- bercail bstack -----------------------------------------------------------

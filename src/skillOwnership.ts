@@ -18,7 +18,7 @@ const kind = (path: string) =>
 
 export const installedKind = (path: string) => kind(path).pipe(Effect.orElseSucceed(() => undefined));
 
-const sha256 = Effect.fn(function* (file: string) {
+export const sha256 = Effect.fn(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
   const hash = createHash("sha256");
   yield* Stream.runForEach(fs.stream(file), (bytes) => Effect.sync(() => hash.update(bytes)));

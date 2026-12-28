@@ -1,0 +1,53 @@
+{
+  "rendered": [
+    "instructions.md",
+    "agents/bstack-builder.md",
+    "agents/bstack-judge.md",
+    "agents/bstack-autopilot.md",
+    "agents/bstack-headless.md",
+    "agents/bstack-pr-review.md",
+    "agents/bstack-web-reader.md",
+    "prompts/validate.md",
+    "prompts/handoff.md",
+    "prompts/autopilot.md",
+    "prompts/how.md",
+    "prompts/why.md",
+    "prompts/unslop.md",
+    "prompts/pr-review.md",
+    "prompts/bstack-setup.md",
+    "prompts/statechart.md"
+  ],
+  "extensions": [
+    "extensions/fallback.ts",
+    "extensions/model-pin.ts",
+    "extensions/provider-error.ts",
+    "extensions/exa.ts",
+    "extensions/web-search.ts",
+    "extensions/guard.ts",
+    "guard-ask.ts",
+    "web-holder.ts",
+    "extensions/siblings.ts",
+    "extensions/actor.ts",
+    "extensions/review.ts"
+  ],
+  "emphasis": "extensions/pi-emphasis/index.ts",
+  "web": [
+    "extensions/web-fetch.ts",
+    "extensions/web-reader.ts",
+    "extensions/mdream/dist/index.mjs",
+    "extensions/mdream/dist/plugins.mjs",
+    "extensions/mdream/dist/_chunks/const.mjs",
+    "extensions/mdream/dist/_chunks/markdown-processor.mjs",
+    "extensions/mdream/dist/_chunks/parse.mjs",
+    "extensions/mdream/dist/_chunks/plugin.mjs",
+    "extensions/mdream/dist/_chunks/src.mjs",
+    "extensions/mdream/dist/_chunks/tag-overrides.mjs",
+    "extensions/mdream/dist/_chunks/tailwind.mjs",
+    "extensions/mdream/dist/_chunks/url.mjs"
+  ],
+  "extras": ["extensions/pi-emphasis/LICENSE", "op-shim/op"],
+  "license": "extensions/mdream/LICENSE.md",
+  "commands": ["lead.json", "review.json", "web-reader.json"],
+  "models": "models",
+  "roles": "roles.json"
+}

@@ -7,6 +7,7 @@ import { BRIDGE, known, modelsText, NAMED, newestListed, providers, releases, va
 import { bridgeCached, bridgeDeclared, claudeLogin, listModels, piReady } from "../bstackLogins.ts";
 import { deployKeys, mergeModels, reserveBridge } from "../bstackPi.ts";
 import { profile } from "../bstackProfile.ts";
+import { removeProfile } from "../bstackRemove.ts";
 import { Env, Paths, Proc, Which } from "../platform/capabilities.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
 import { foreground } from "../platform/foreground.ts";
@@ -347,6 +348,16 @@ export const bstackCommand = Command.make("bstack").pipe(
       },
       ({ work, source, retired, dryRun }) =>
         Effect.flatMap(profile(work, dryRun), (p) => p.publish(source, retired)).pipe(failAs("error")),
+    ),
+    Command.make(
+      "remove-profile",
+      {
+        probe: Flag.Boolean("probe").pipe(Flag.withDefault(false)),
+        retired: Argument.String("retired").pipe(Argument.variadic()),
+        dryRun,
+      },
+      ({ probe, retired, dryRun }) =>
+        probe ? log("bstack-remove-v1") : removeProfile(retired, dryRun).pipe(failAs("error")),
     ),
     piModels,
     Command.make("resolve-models", {}, () => resolveModels),

@@ -972,9 +972,11 @@ PI_KEYS() { printf '%s' "$HOME/.pi/agent/keybindings.json"; }
   file="$HOME/link/agent/keybindings.json"
   record="$XDG_STATE_HOME/bercail/pi-keybindings.json"
   printf '%s\n' '{"app.message.dequeue":"alt+d","app.models.reorderUp":[],"app.models.reorderDown":"shift+down"}' >"$file"
-  jq -n --arg f "$file" '{($f): {created: true, keys: {"app.message.dequeue":"alt+d","app.models.reorderUp":"ctrl+u"}}}' >"$record"
+  jq -n --arg f "$file" --arg id "$(stat -Lc '%d:%i' "$HOME/link/agent")" \
+    '{($f): {created: true, parent:$id, keys: {"app.message.dequeue":"alt+d","app.models.reorderUp":"ctrl+u"}}}' >"$record"
   (cd "$HOME/link" && PI_CODING_AGENT_DIR=agent run_compiled bstack pi-keys)
-  jq -e --arg f "$file" '. == {($f): {created:true, keys:{"app.message.dequeue":"alt+q"}}}' "$record"
+  jq -e --arg f "$file" --arg id "$(stat -Lc '%d:%i' "$HOME/link/agent")" \
+    '. == {($f): {created:true, parent:$id, keys:{"app.message.dequeue":"alt+q"}}}' "$record"
   jq -e '.["app.message.dequeue"] == "alt+q"' "$file"
   remove_bstack >/dev/null
   jq -e '. == {"app.models.reorderUp":[],"app.models.reorderDown":"shift+down"}' "$file"
@@ -1093,6 +1095,329 @@ SH
   remove_bstack >/dev/null 2>&1 || fail "uninstall stopped on a bad record"
   jq -e '. == {"app.message.dequeue": "alt+q"}' "$(PI_KEYS)" >/dev/null || fail "a bad record changed the file"
   unset FAKE_PI_READY
+}
+
+@test "uninstall previews in order, then keeps edits outside the share tree it deletes" {
+  write_pi_config
+  FAKE_PI_READY=openai deploy_bstack >/dev/null
+  local p="$BSTACK_PI_DIR" t="$BSTACK_PI_TEMPLATES" out saved file record
+  file="$(PI_KEYS)"
+  record="$XDG_STATE_HOME/bercail/pi-keybindings.json"
+  mkdir -p "$t"
+  printf 'managed by bercail (bstack)\nmy changes\n' >"$t/bstack-judge.md"
+  printf 'mine\n' >"$t/personal.md"
+  ln -s personal.md "$t/bstack-builder.md"
+  ln -s "$t/personal.md" "$t/bstack-autopilot.md"
+  printf 'edited\n' >"$p/prompts/how.md"
+  printf 'extra\n' >"$p/mine"
+  mkdir "$p/my-empty-dir"
+  mv "$p/agents" "$HOME/agents"
+  ln -s "$HOME/agents" "$p/agents"
+  out="$(run_compiled bstack remove-profile --dry-run -- "${BSTACK_PI_RETIRED[@]}")"
+  assert_eq "→ remove: bercail's Pi keys from $file
+→ [dry-run] rm -f $file
+→ [dry-run] rm -f $record
+→ remove: $t/bstack-judge.md
+→ [dry-run] rm -f $t/bstack-judge.md
+→ remove: $p
+→ [dry-run] rm -rf $p" "$out"
+  [[ -s "$file" && -s "$record" && -s "$p/lead.json" && -s "$t/bstack-judge.md" ]]
+  out="$(remove_bstack 2>&1)"
+  [[ ! -e "$p" && ! -e "$file" && ! -e "$record" && ! -e "$t/bstack-judge.md" ]]
+  assert_eq mine "$(<"$t/bstack-builder.md")"
+  grep -qx 'my changes' "$t"/bstack-judge.md.bak.*
+  for saved in "$HOME"/.local/share/bercail-pi.*/pi; do
+    [[ "$out" == *"$saved"* && -L "$saved/agents" && -s "$HOME/agents/bstack-judge.md" ]]
+    [[ ! -e "$saved/lead.json" && ! -e "$saved/extensions/guard.ts" && ! -e "$saved/op-shim/op" ]]
+    assert_eq edited "$(<"$saved/prompts/how.md")"
+    assert_eq extra "$(<"$saved/mine")"
+    [[ -d "$saved/my-empty-dir" ]]
+  done
+}
+
+@test "a key removal failure leaves neither mixed nor GPT-only launchers online" {
+  write_pi_config
+  local mode rc p="$BSTACK_PI_DIR"
+  export REAL_RM
+  REAL_RM="$(command -v rm)"
+  cat >"$FAKE_BIN/rm" <<'SH'
+#!/usr/bin/env bash
+[[ "${!#}" != */keybindings.json ]] || exit 1
+exec "$REAL_RM" "$@"
+SH
+  chmod +x "$FAKE_BIN/rm"
+  for mode in false true; do
+    write_config <<<"[bstack]
+  gpt_only = $mode"
+    FAKE_PI_READY=openai deploy_bstack >/dev/null
+    [[ -s "$p/lead.json" && -s "$p/roles.json" ]]
+    rc=0
+    remove_bstack || rc=$?
+    [[ $rc == 1 && -s "$(PI_KEYS)" && -s "$XDG_STATE_HOME/bercail/pi-keybindings.json" ]]
+    [[ ! -e "$p/lead.json" && ! -e "$p/roles.json" && ! -e "$p/review.json" && ! -e "$p/web-reader.json" ]]
+  done
+}
+
+@test "uninstall without a current compiled CLI still keeps personal files and keys" {
+  write_pi_config
+  FAKE_PI_READY=openai deploy_bstack >/dev/null
+  local file p="$BSTACK_PI_DIR" t="$BSTACK_PI_TEMPLATES" out saved
+  file="$(PI_KEYS)"
+  mkdir -p "${t%/*}" "$HOME/templates"
+  ln -s "$HOME/templates" "$BERCAIL_SHARE_DIR/alias"
+  ln -s "$BERCAIL_SHARE_DIR/alias" "$t"
+  printf 'managed by bercail (bstack)\nmy changes\n' >"$t/bstack-judge.md"
+  printf 'edited\n' >"$p/instructions.md"
+  echo mine >"$p/personal.md"
+  (cd "$p" && sha256sum personal.md) >>"$p.sha256"
+  jq '."app.message.dequeue" = "alt+w"' "$file" >"$HOME/new"
+  mv "$HOME/new" "$file"
+  printf '#!/bin/sh\necho "old CLI"\nexit 2\n' >"$FAKE_BIN/node"
+  out="$(remove_bstack 2>&1)"
+  [[ ! -e "$p" && ! -e "$XDG_STATE_HOME/bercail/pi-keybindings.json" && "$out" != *'old CLI'* ]]
+  jq -e '. == {"app.message.dequeue":"alt+w"}' "$file"
+  [[ ! -e "$t/bstack-judge.md" && "$out" == *"$HOME/templates/bstack-judge.md.bak."* ]]
+  grep -qx 'my changes' "$HOME"/templates/bstack-judge.md.bak.*
+  for saved in "$HOME"/.local/share/bercail-pi.*/pi; do
+    [[ "$out" == *"$saved"* && ! -e "$saved/models" && ! -e "$saved/lead.json" ]]
+    assert_eq mine "$(<"$saved/personal.md")"
+    assert_eq edited "$(<"$saved/instructions.md")"
+  done
+}
+
+@test "uninstall preserves a person's replacement link and ignores malformed ownership paths" {
+  need node
+  local file record
+  file="$(PI_KEYS)"
+  record="$XDG_STATE_HOME/bercail/pi-keybindings.json"
+  run_compiled bstack pi-keys
+  mv "$file" "$HOME/dotfiles"
+  ln -s "$HOME/dotfiles" "$file"
+  printf '{"mine":"v"}\n' >"$HOME/other.json"
+  jq --arg path "$HOME/other.json" '.[$path] = {created:true,keys:{mine:"v"}}' "$record" >"$HOME/new"
+  mv "$HOME/new" "$record"
+  remove_bstack
+  [[ -L "$file" && -s "$HOME/other.json" && ! -e "$record" ]]
+  jq -e '."app.message.dequeue" == "alt+q"' "$HOME/dotfiles"
+}
+
+@test "uninstall keeps an older profile outside share when the compiled program is missing" {
+  local root="$BATS_TEST_TMPDIR/old" saved out
+  mkdir -p "$root/lib" "$BSTACK_PI_DIR"
+  cp "$ROOT/lib/"{common,bstack,toml}.sh "$root/lib/"
+  printf '["pi"]\n' >"$BSTACK_PI_DIR/lead.json"
+  printf 'mine\n' >"$BSTACK_PI_DIR/local.md"
+  out="$(bash -ec 'source "$1/common.sh"; source "$1/bstack.sh"; remove_bstack' _ "$root/lib" 2>&1)"
+  [[ ! -e "$BSTACK_PI_DIR" ]]
+  for saved in "$HOME"/.local/share/bercail-pi.*/pi; do
+    [[ "$out" == *"$saved"* && -s "$saved/lead.json" ]]
+    assert_eq mine "$(<"$saved/local.md")"
+  done
+}
+
+@test "a replacement agent directory does not inherit ownership of matching keys" {
+  local mode file
+  file="$(PI_KEYS)"
+  for mode in compiled recovery; do
+    need node
+    run_compiled bstack pi-keys
+    mv "$HOME/.pi/agent" "$HOME/$mode"
+    mkdir "$HOME/.pi/agent"
+    printf '{"app.message.dequeue":"alt+q"}\n' >"$file"
+    if [[ $mode == recovery ]]; then printf '#!/bin/sh\nexit 127\n' >"$FAKE_BIN/node"; fi
+    remove_bstack
+    jq -e '. == {"app.message.dequeue":"alt+q"}' "$file"
+    rm -f "$file"
+  done
+}
+
+# Both engines must report the failure and preserve the named file.
+assert_removal_refused() {
+  local mode rc
+  need node
+  for mode in compiled recovery; do
+    if [[ $mode == recovery ]]; then printf '#!/bin/sh\nexit 127\n' >"$FAKE_BIN/node"; fi
+    rc=0
+    remove_bstack || rc=$?
+    [[ $rc == 1 && -s "$1" ]] || fail "$mode: rc=$rc, expected refusal with $1 intact"
+  done
+}
+
+@test "unreadable bindings keep their ownership record for a retry" {
+  [[ $EUID != 0 ]] || skip 'root can read mode 000'
+  local file record="$XDG_STATE_HOME/bercail/pi-keybindings.json"
+  file="$(PI_KEYS)"
+  need node
+  run_compiled bstack pi-keys
+  chmod 000 "$file"
+  assert_removal_refused "$record"
+  chmod 600 "$file"
+  chmod 000 "$HOME/.pi/agent"
+  assert_removal_refused "$record"
+  chmod 700 "$HOME/.pi/agent"
+  mv "$HOME/.pi/agent" "$HOME/original"
+  ln -s agent "$HOME/.pi/agent"
+  assert_removal_refused "$record"
+  rm -f "$HOME/.pi/agent"
+  mv "$HOME/original" "$HOME/.pi/agent"
+  remove_bstack
+  [[ ! -e "$file" ]]
+}
+
+@test "failed recovery scan keeps the receipt and the complete profile" {
+  [[ $EUID != 0 ]] || skip 'root can read mode 000'
+  write_pi_config
+  FAKE_PI_READY=openai deploy_bstack >/dev/null
+  local p="$BSTACK_PI_DIR"
+  mkdir -m 000 "$p/locked"
+  assert_removal_refused "$p/lead.json"
+  chmod 700 "$p/locked"
+  [[ -s "$p.sha256" && -s "$p/extensions/guard.ts" ]]
+}
+
+@test "the first update cannot transfer unstamped ownership to another agent" {
+  need node
+  local file record="$XDG_STATE_HOME/bercail/pi-keybindings.json"
+  file="$(PI_KEYS)"
+  mkdir -p "$HOME/.pi/agent" "$XDG_STATE_HOME/bercail"
+  jq -n --arg f "$file" '{($f): {created:true, keys:{"app.message.dequeue":"alt+q"}}}' >"$record"
+  printf '{"app.message.dequeue":"alt+q"}\n' >"$file"
+  run_compiled bstack pi-keys
+  remove_bstack
+  jq -e '. == {"app.message.dequeue":"alt+q"}' "$file"
+}
+
+@test "unfinished JSON is left alone without aborting removal" {
+  local mode file
+  file="$(PI_KEYS)"
+  for mode in compiled recovery; do
+    need node
+    run_compiled bstack pi-keys
+    printf '{' >"$file"
+    if [[ $mode == recovery ]]; then printf '#!/bin/sh\nexit 127\n' >"$FAKE_BIN/node"; fi
+    remove_bstack
+    assert_eq '{' "$(<"$file")"
+    rm -f "$file"
+  done
+}
+
+@test "a refused managed unlink keeps the hash receipt" {
+  [[ $EUID != 0 ]] || skip 'root can write mode 500'
+  write_pi_config
+  FAKE_PI_READY=openai deploy_bstack >/dev/null
+  local rc=0 p="$BSTACK_PI_DIR"
+  chmod 500 "$p/prompts"
+  remove_bstack || rc=$?
+  chmod 700 "$HOME"/.local/share/bercail-pi.*/pi/prompts
+  [[ $rc == 1 && ! -e "$p" && -s "$p.sha256" ]]
+}
+
+@test "uninstall refuses a linked profile before share deletion can orphan it" {
+  mkdir -p "$BERCAIL_SHARE_DIR/real"
+  echo edited >"$BERCAIL_SHARE_DIR/real/instructions.md"
+  ln -s real "$BSTACK_PI_DIR"
+  assert_removal_refused "$BSTACK_PI_DIR/instructions.md"
+  [[ -L "$BSTACK_PI_DIR" ]]
+}
+
+@test "uninstall refuses profile links into share, even through an alias" {
+  mkdir -p "$BSTACK_PI_DIR"
+  echo edited >"$BERCAIL_SHARE_DIR/personal"
+  ln -s ../personal "$BSTACK_PI_DIR/instructions.md"
+  assert_removal_refused "$BSTACK_PI_DIR/instructions.md"
+  mv "$BERCAIL_SHARE_DIR/personal" "$HOME/mine"
+  ln -s "$HOME/mine" "$BERCAIL_SHARE_DIR/personal"
+  assert_removal_refused "$BSTACK_PI_DIR/instructions.md"
+}
+
+@test "uninstall refuses a linked legacy template or a template backup inside share" {
+  local t="$BSTACK_PI_TEMPLATES" dest="$BERCAIL_SHARE_DIR/templates"
+  mkdir -p "$BSTACK_PI_DIR" "$dest" "$t"
+  echo '["pi"]' >"$BSTACK_PI_DIR/lead.json"
+  printf 'managed by bercail (bstack)\nedited\n' >"$dest/bstack-judge.md"
+  ln -s "$dest/bstack-judge.md" "$t/bstack-judge.md"
+  assert_removal_refused "$BSTACK_PI_DIR/lead.json"
+  mv "$t" "$HOME/old"
+  ln -s "$dest" "$t"
+  assert_removal_refused "$BSTACK_PI_DIR/lead.json"
+  grep -qx edited "$t/bstack-judge.md"
+}
+
+@test "uninstall refuses a recorded key file that resolves into share" {
+  need node
+  mkdir -p "$BERCAIL_SHARE_DIR" "$HOME/.pi"
+  ln -s "$BERCAIL_SHARE_DIR" "$HOME/.pi/agent"
+  run_compiled bstack pi-keys
+  printf '{"mine":"ctrl+p"}\n' >"$(PI_KEYS)"
+  assert_removal_refused "$(PI_KEYS)"
+}
+
+@test "uninstall never strands a Pi key link through share" {
+  need node
+  run_compiled bstack pi-keys
+  mkdir -p "$BERCAIL_SHARE_DIR"
+  mv "$(PI_KEYS)" "$HOME/mine"
+  ln -s "$HOME/mine" "$BERCAIL_SHARE_DIR/alias"
+  ln -s "$BERCAIL_SHARE_DIR/alias" "$(PI_KEYS)"
+  assert_removal_refused "$(PI_KEYS)"
+  mv "$HOME/.pi/agent" "$HOME/keys"
+  mv -f "$HOME/mine" "$HOME/keys/keybindings.json"
+  ln -s "$HOME/keys" "$BERCAIL_SHARE_DIR/parent-alias"
+  ln -s "$BERCAIL_SHARE_DIR/parent-alias" "$HOME/.pi/agent"
+  assert_removal_refused "$(PI_KEYS)"
+}
+
+@test "uninstall never rewrites a shared inode" {
+  local mode file
+  file="$(PI_KEYS)"
+  printf '{"app.message.dequeue":"alt+q","mine":"ctrl+p"}\n' >"$HOME/mine"
+  for mode in compiled recovery; do
+    need node
+    run_compiled bstack pi-keys
+    ln -f "$HOME/mine" "$file"
+    if [[ $mode == recovery ]]; then printf '#!/bin/sh\nexit 127\n' >"$FAKE_BIN/node"; fi
+    remove_bstack
+    jq -e '."app.message.dequeue" == "alt+q"' "$HOME/mine"
+    rm -f "$file"
+  done
+}
+
+@test "uninstall detects an undecodable filename before Effect withdraws the lead" {
+  need node
+  mkdir -p "$BSTACK_PI_DIR"
+  echo '["pi"]' >"$BSTACK_PI_DIR/lead.json"
+  touch "$BSTACK_PI_DIR/"$'\377' "$BSTACK_PI_DIR.sha256"
+  local rc=0
+  remove_bstack || rc=$?
+  [[ $rc == 1 && -s "$BSTACK_PI_DIR/lead.json" ]]
+}
+
+@test "receipt refusal does not take a working mixed profile offline" {
+  [[ $EUID != 0 ]] || skip 'root can write mode 500'
+  write_pi_config
+  FAKE_PI_READY=openai deploy_bstack >/dev/null
+  chmod 500 "$BERCAIL_SHARE_DIR"
+  local rc=0
+  FAKE_PI_READY=openai deploy_bstack >/dev/null || rc=$?
+  chmod 700 "$BERCAIL_SHARE_DIR"
+  [[ $rc == 1 && -s "$BSTACK_PI_DIR/lead.json" && -s "$BSTACK_PI_DIR/extensions/guard.ts" ]]
+}
+
+@test "an unreadable old template blocks uninstall but not publication" {
+  [[ $EUID != 0 ]] || skip 'root can read mode 000'
+  local t="$BSTACK_PI_TEMPLATES"
+  mkdir -p "$t"
+  printf 'managed by bercail (bstack)\n' >"$t/bstack-builder.md"
+  chmod 000 "$t/bstack-builder.md"
+  write_pi_config
+  FAKE_PI_READY=openai deploy_bstack >/dev/null
+  [[ -s "$BSTACK_PI_DIR/lead.json" ]]
+  assert_removal_refused "$t/bstack-builder.md"
+  chmod 000 "$t"
+  local rc=0
+  remove_bstack || rc=$?
+  chmod 700 "$t"
+  [[ $rc == 1 ]]
 }
 
 @test "Pi deploy leaves a template without the marker alone" {

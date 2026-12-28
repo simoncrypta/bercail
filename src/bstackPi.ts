@@ -1,9 +1,10 @@
 // Pi's own files that bstack's deploy edits beside the person's settings. jq does
 // the edits, over stdin: a number keeps its digits, and a key never reaches argv.
 import { Buffer } from "node:buffer";
-import { Console, Effect, FileSystem } from "effect";
+import { Console, Effect, FileSystem, Option } from "effect";
 import { BRIDGE, catalog } from "./bstack.ts";
 import { Failed } from "./commands/failed.ts";
+import { readText } from "./files.ts";
 import { Env, Paths, Proc } from "./platform/capabilities.ts";
 import { copier, kind } from "./skillCopy.ts";
 
@@ -137,7 +138,7 @@ const PI_KEYS =
 // binding equal to our default is the person's if we never recorded adding it.
 const MERGE_KEYS = String.raw`
   . as [$cur, $prior]
-  | ($prior[$file] // {}) as $was
+  | ($prior[$file] // {} | if .parent == $parent then . else {} end) as $was
   | ($was.keys // {}) as $added
   | ($ours | with_entries(.key as $k | select(
       ($cur | has($k) | not) or ($added | has($k) and .[$k] == $cur[$k])))) as $mine
@@ -145,6 +146,97 @@ const MERGE_KEYS = String.raw`
      record: ($prior + {($file): {created: (($was.created // false) or ($exists | not)), keys: $mine}}),
      kept: [$ours | keys_unsorted[] as $k | select($mine | has($k) | not)
        | "keeping your Pi key \($k) = \($cur[$k] | tojson) in \($file) (bercail sets \($ours[$k] | tojson))"]}`;
+
+// Editors often replace the file by rename. Bind ownership to the folder
+// behind the logical path, not the file's inode or a link's spelling.
+const folderId = Effect.fn(function* (dir: string) {
+  const { dev, ino } = yield* (yield* FileSystem.FileSystem).stat(dir);
+  return `${dev}:${Option.getOrThrow(ino)}`;
+});
+
+// Outer uninstall deletes share. A final realpath can hide a link through
+// that tree, so follow each hop, including links in the parent directory.
+export const outsideShare = Effect.fn(function* (path: string) {
+  const { data } = yield* Paths;
+  if ((yield* kind(data)) !== "Directory") {
+    return;
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const share = yield* fs.realPath(data);
+  yield* fs.realPath(path); // Reject cycles before walking the links.
+  const pending = path.split("/");
+  const dirs: Array<string> = [];
+  while (pending.length) {
+    const part = pending.shift();
+    if (!part || part === ".") {
+      continue;
+    }
+    if (part === "..") {
+      dirs.pop();
+      continue;
+    }
+    const at = `/${[...dirs, part].join("/")}`;
+    if (at === share) {
+      return yield* refuse(`move ${path} outside ${data} before uninstalling`);
+    }
+    if ((yield* kind(at, false)) === "SymbolicLink") {
+      const link = yield* fs.readLink(at);
+      if (link.startsWith("/")) {
+        dirs.length = 0;
+      }
+      pending.unshift(...link.split("/"));
+    } else {
+      dirs.push(part);
+    }
+  }
+});
+
+// Read the ownership record once. Send both objects over stdin, not argv.
+export const removeKeys = Effect.fn(function* (record: string, dry: boolean) {
+  if ((yield* kind(record, false)) !== "File") {
+    return;
+  }
+  const { run } = yield* copier(dry);
+  const unlink = (file: string) => (dry ? Console.log(`→ [dry-run] rm -f ${file}`) : run("rm", "-f", "--", file));
+  // Ignore malformed content, not a failed read. Keep the receipt on I/O errors.
+  const object = ["-Rs", 'fromjson? | select(type == "object")'];
+  const entries = (yield* jq(object, yield* readText(record))) || "{}\n";
+  const names = String.raw`keys[] | select(startswith("/") and endswith("/keybindings.json") and (test("\\x00") | not)) | . + "\u0000"`;
+  const files = yield* jq(["-j", names], entries);
+  for (const file of files.split("\0").slice(0, -1)) {
+    if (file.includes("\uFFFD") || (yield* kind(file)) !== "File") {
+      continue;
+    }
+    yield* outsideShare(file);
+    const info = yield* (yield* FileSystem.FileSystem).lstat(file);
+    if (info.type !== "File" || Option.getOrUndefined(info.nlink) !== 1n) {
+      continue;
+    }
+    const parent = yield* folderId(file.slice(0, -"keybindings.json".length));
+    const current = yield* jq(object, yield* readText(file));
+    if (!current) {
+      continue;
+    }
+    const subtract = `
+      . as [$cur, $record] | $record[$file] as $entry
+      | select($entry.parent? == $parent and ($entry.keys? | type) == "object")
+      | reduce ($entry.keys | to_entries[]) as $k ($cur;
+          if .[$k.key] == $k.value then del(.[$k.key]) else . end)
+      | select(. != $cur)
+      | if . == {} and $entry.created == true then "delete" else . end`;
+    const left = yield* jq(["-rs", "--arg", "file", file, "--arg", "parent", parent, subtract], current + entries);
+    if (!left) {
+      continue;
+    }
+    yield* Console.log(`→ remove: bercail's Pi keys from ${file}`);
+    if (left === "delete\n") {
+      yield* unlink(file);
+    } else if (!dry) {
+      yield* (yield* FileSystem.FileSystem).writeFileString(file, left);
+    }
+  }
+  yield* unlink(record);
+});
 
 export const deployKeys = Effect.fn(function* (dir: string, dryRun: boolean) {
   const state = (yield* Paths).bstackState;
@@ -167,8 +259,10 @@ export const deployKeys = Effect.fn(function* (dir: string, dryRun: boolean) {
   const current = yield* readObject(file, `is not one JSON object; set these Pi keys there by hand: ${PI_KEYS}`);
   const exists = (yield* kind(file)) !== undefined;
   const prior = yield* readObject(record, null).pipe(Effect.orElseSucceed(() => "{}\n"));
+  const parent = exists ? yield* folderId(dir) : "";
+  const target = ["--arg", "file", file, "--arg", "parent", parent];
   const result = yield* jq(
-    ["-s", "--argjson", "ours", PI_KEYS, "--arg", "file", file, "--argjson", "exists", `${exists}`, MERGE_KEYS],
+    ["-s", "--argjson", "ours", PI_KEYS, ...target, "--argjson", "exists", `${exists}`, MERGE_KEYS],
     current + prior,
   );
   const keys = yield* jq([".file"], result);
@@ -178,7 +272,9 @@ export const deployKeys = Effect.fn(function* (dir: string, dryRun: boolean) {
     yield* install(file, keys, dryRun);
   }
   // The record copy is quiet, and a failure doesn't hide the keys we kept.
-  yield* install(record, yield* jq([".record"], result), dryRun).pipe(
+  const id = exists || dryRun ? parent : yield* folderId(dir);
+  const ownership = yield* jq(["--arg", "file", file, "--arg", "id", id, ".record | .[$file].parent = $id"], result);
+  yield* install(record, ownership, dryRun).pipe(
     Effect.updateService(Console.Console, (current) => Object.assign({}, current, { log: () => undefined })),
     Effect.catch((error) => Console.error(`error: ${error.message}`)),
   );
