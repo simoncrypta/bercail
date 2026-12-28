@@ -5466,6 +5466,36 @@ test("wrangler asks when it acts on Cloudflare, through any runner; its local st
     allowed(command, tui);
 });
 
+test.each([
+  [
+    'cd site && setsid npx cf ARGS > ../.bercail/validate/dev.log 2>&1 < /dev/null & echo $! > "$TMPDIR/cfdev.pgid"; curl localhost:28787',
+    "dev --port 28787",
+  ],
+  ["(setsid npx cf ARGS > ../.bercail/validate/dev.log 2>&1 < /dev/null &)", "dev --port 28787"],
+  ["cd site && (timeout 60 npx cf ARGS > $TMPDIR/cfdev.log 2>&1 &) ; curl localhost", "dev"],
+  ["cd site && timeout 45 npx cf ARGS", "dev"],
+  ["nohup npx cf ARGS &", "dev --host localhost"],
+  ["setsid cf ARGS", "dev"],
+  ["timeout 45s cf ARGS", "dev -- --port=8799"],
+  ["nohup cf ARGS", "dev --ip 127.0.0.1"],
+])("wrapped cf dev runs locally but asks for account access or uncertain arguments: %s", (shape, local) => {
+  for (const args of [
+    "deploy",
+    "workers delete w",
+    "dev --remote",
+    "dev -- -r",
+    "dev --temporary-account",
+    "dev --event-code x",
+    "dev --host 'local '*",
+  ]) {
+    const command = shape.replace("ARGS", args);
+    asked(command, tui);
+    blocked(command, headless, /headless run does not change production/);
+  }
+  allowed(shape.replace("ARGS", local), tui);
+  allowed(shape.replace("ARGS", local), headless);
+});
+
 test("cf asks when it acts on Cloudflare, through any runner; a build, dev, a listed read, --help, --dry-run and --local run unasked", () => {
   const remote = [
     "cf deploy",
@@ -5533,6 +5563,25 @@ test("cf asks when it acts on Cloudflare, through any runner; a build, dev, a li
     "cf dev --port -r",
     "cf dev --port=-r",
     "cf dev --persist-to .state",
+    "setsid npx cf dev --port -r",
+    "timeout 45 npx cf dev --persist-to .state",
+    "nohup cf dev --port $PORT",
+    "timeout $DURATION npx cf dev",
+    "setsid --unknown npx cf dev",
+    "nohup cf dev \\)",
+    "setsid npx cf dev $(flags)",
+    "nohup npx --script-shell=other cf dev",
+    "export npm_config_script_shell=other; setsid npx cf dev",
+    "X=y nohup cf dev",
+    "set -k\nnohup cf dev --host host=localhost",
+    "nohup cf dev --host host=localhost",
+    "nohup() { echo local; }; nohup cf dev",
+    "shopt -s expand_aliases\nalias nohup=echo\nnohup cf dev",
+    "setsid xargs npx cf dev",
+    "xargs timeout 45 cf dev",
+    "sh -c 'timeout 45 npx cf dev'",
+    "nohup cf build",
+    "setsid npx cf deploy --dry-run",
     "cf workers list --temporary-account",
     "cf workers scripts search --name w --temporary-account.x",
     "cf zero-trust access service-tokens get 02eef08b --temporary-account.x",

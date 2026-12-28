@@ -4274,6 +4274,18 @@ function cfWrites(args: string[], hidden?: boolean): boolean {
   return !cfFlag(opts, "dry-run") && !cfFlag(opts, "local");
 }
 
+// Check the source words too: unparen can drop an escaped parenthesis, and under
+// set -k Bash can take an assignment out of argv.
+function wrappedCfDev(segment: Segment, raw: string[], words: string[]): boolean {
+  const at = words[0] === "npx" ? 1 : 0;
+  if (words[at] !== "cf" || words[at + 1] !== "dev") return false;
+  if (segment.pastFunction || segment.verbatim.some(Boolean)) return false;
+  if (words.some((word) => !plainWord.test(word) || assign.test(word))) return false;
+  const prefix = raw.length - words.length;
+  if (prefix === 1) return raw[0] === "setsid" || raw[0] === "nohup";
+  return prefix === 2 && raw[0] === "timeout" && /^\d+(?:\.\d+)?[smhd]?$/.test(raw[1]);
+}
+
 // ARGS are dev, -- and the options cfDevValue names, each with a value that is not an
 // option its server could read instead, such as -r.
 function cfDevArgs(args: string[]): boolean {
@@ -4467,6 +4479,9 @@ export function decideBash(
   // An export, set -a, source or eval so far: a later program may get other settings
   // (npm_config_script_shell picks the shell npx runs) than the ones the desk had.
   let envSet = false;
+  // Trust a cf dev wrapper only at the start or after plain directory changes.
+  // Other commands can redefine the wrapper, for example with an alias.
+  let onlyCds = depth === 0;
   let closed = false;
   // A function was defined: from there a call may move the shell, so each dir stays possible.
   let defined = false;
@@ -4594,17 +4609,18 @@ export function decideBash(
     const unread = subbed || segment.inexact || here.unreadPush === true;
     if (["export", "declare", "typeset", "local", "source", ".", "eval"].includes(words[0])) envSet = true;
     if (words[0] === "set" && words.some((word) => /^-[a-z]*a/.test(word) || word === "allexport")) envSet = true;
-    // The program must be the first word as written: an assignment before it may change
-    // what runs, and a wrapper may add words (xargs from its input, env -S from a string).
+    // An assignment before the program may change what runs, and a wrapper may add
+    // words (xargs from its input, env -S from a string).
     const hiddenArgs =
       input.hiddenArgs ||
       envSet ||
       segment.subs.length > 0 ||
       segment.unclosed ||
       segment.inexact ||
-      raw[0] !== words[0] ||
+      (raw[0] !== words[0] && !(onlyCds && wrappedCfDev(segment, raw, words))) ||
       raw.includes("") ||
       undefined;
+    onlyCds &&= bareCd && !segment.subs.length;
     if (words.length)
       decision = worse(
         decision,
