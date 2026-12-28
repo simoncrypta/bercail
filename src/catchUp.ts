@@ -107,15 +107,15 @@ interface Range {
   readonly missed: string;
 }
 
-// A description stamped on this HEAD and index means /validate described the
-// whole patch, so the desk may rework its own landed lines. A stale index can be
-// stamped too: refuse a patch that undoes a trunk commit, and name the line.
+// A fresh patch can conflict with an earlier worktree's base without
+// continuing the edit at HEAD. Check it for reverts just as we check a
+// patch /validate described on this HEAD and index.
 // A line or file trunk added is the desk's to drop once the index has held it:
 // any but those up to MISSED, unless the desk has committed the file since. A
 // line of only punctuation, cut by a commit the index has held, proves no revert
 // unless its hunk also drops a line trunk added.
 // The first reason in each file, or none when git cannot say.
-const undoneByDescribed = ({ head, base, staged, own, missed, moved }: Range) =>
+const revertReasons = ({ head, base, staged, own, missed, moved }: Range, reused: boolean) =>
   Effect.gen(function* () {
     const lacks = missed === "" ? undefined : yield* git(["rev-list", `${base}..${missed}`]);
     // Newest first.
@@ -143,8 +143,12 @@ const undoneByDescribed = ({ head, base, staged, own, missed, moved }: Range) =>
     const bareCut = new Set<string>();
     const landed = new Set<string>();
     const unseenLanded = new Set<string>();
+    const wasBinary = new Map<string, boolean>();
 
     for (const { commit, path, from, hunks, ...file } of files(history.stdout)) {
+      if (reused) {
+        wasBinary.set(path, file.binary || wasBinary.get(path) === true);
+      }
       const trunk = !own.has(commit);
       if (!trunk) {
         written.add(path);
@@ -153,7 +157,11 @@ const undoneByDescribed = ({ head, base, staged, own, missed, moved }: Range) =>
       if (file.changedMode) {
         changedMode.add(path);
       }
-      // A stale path holds one of its earlier blobs, or none.
+      // A stale path holds one of its earlier blobs, or none. On a reused
+      // branch the new index may have started empty even for an existing file.
+      if (unseen && reused) {
+        former.add(of(path, "0".repeat(head.length)));
+      }
       if (from !== undefined && (unseen || !/^0+$/.test(from))) {
         former.add(of(path, from));
       }
@@ -209,6 +217,11 @@ const undoneByDescribed = ({ head, base, staged, own, missed, moved }: Range) =>
     };
     const reasons = new Map<string, string>();
     for (const file of files(patch.stdout)) {
+      // A binary diff has no lines to check for a partial revert. A new
+      // worktree can still carry a binary path untouched by this history.
+      if (wasBinary.get(file.path) || (file.binary && wasBinary.has(file.path))) {
+        return undefined;
+      }
       const why = reason(file);
       // A file that became a link is two records.
       if (why !== undefined && !reasons.has(file.path)) {
@@ -571,12 +584,27 @@ const checkHistory = (head: string, staged: string, branchLog: ReadonlyArray<str
     if (!branchLog.at(-1)?.includes(" branch: Created from ") || headLog.length === 0 || !open) {
       return yield* refuse("cannot verify the desk base; inspect the branch and HEAD reflogs and staged patch");
     }
-    const moves = [...branchLog, ...headLog];
-    const missed = yield* missedUpTo(head, staged, branchLog, headLog);
+    // `git worktree add` logs a blank entry and a reset in HEAD alone. Bound
+    // the index history there only when the branch agrees on the commit and
+    // every move since. Keep older bases as evidence of trunk cuts: even a
+    // soft reset after --no-checkout can leave the same two entries.
+    const at = headLog.length - 2;
+    const start = idOf(branchLog[at]);
+    const checkout = headLog.at(-1);
+    const reused =
+      at < branchLog.length - 1 &&
+      checkout === `${start} ` &&
+      headLog[at] === `${start} reset: moving to HEAD` &&
+      headLog.slice(0, at).every((move, i) => move === branchLog[i]);
+    const branch = reused ? [...branchLog.slice(0, at), checkout] : branchLog;
+    const last = yield* missedUpTo(head, staged, branch, headLog);
+    const missed = reused && last === "" ? start : last;
+    const here = new Set(headLog.map(idOf));
+    let earlierOnly = reused;
     const bases: Array<string> = [];
     let conflict: { readonly base: string; readonly missed: string } | undefined;
     let undone = false;
-    for (const old of [...new Set(moves.map(idOf))].sort()) {
+    for (const old of [...new Set([...branchLog.map(idOf), ...here])].sort()) {
       if (old === head) {
         continue;
       }
@@ -596,6 +624,9 @@ const checkHistory = (head: string, staged: string, branchLog: ReadonlyArray<str
       if (exitCode > 1 || missed === undefined) {
         return yield* mayRevert(base);
       }
+      if (here.has(old)) {
+        earlierOnly = false;
+      }
       conflict = { base, missed };
       // A clean replay that differs puts back trunk work the slice drops.
       undone ||= exitCode === 0;
@@ -610,13 +641,15 @@ const checkHistory = (head: string, staged: string, branchLog: ReadonlyArray<str
     if (!ok) {
       return yield* mayRevert(conflict.base);
     }
-    const own = new Set(moves.flatMap((move) => (isCommit(move) ? [idOf(move)] : [])));
+    // Only HEAD records which commits were made in this worktree.
+    const own = new Set(headLog.flatMap((move) => (isCommit(move) ? [idOf(move)] : [])));
     const moved = own.size === 0 ? yield* firstSliceMoves(base, head, staged) : undefined;
     const range = { head, base, staged, missed: conflict.missed, own, moved };
     if (!undone && (yield* continuesLanded(range).pipe(Effect.orElseSucceed(() => false)))) {
       return;
     }
-    const reasons = (yield* isFile(DESC_FILE)) ? yield* undoneByDescribed(range) : undefined;
+    const check = (earlierOnly && !undone) || (yield* isFile(DESC_FILE));
+    const reasons = check ? yield* revertReasons(range, reused) : undefined;
     if (reasons?.size === 0) {
       return;
     }

@@ -60,6 +60,92 @@ it("fast-forwards to the last fetched trunk, leaving only the desk's patch stage
   expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse origin/main"));
 });
 
+function replacementDesk(ctx: TestContext, beforeRemoval = "", checkout = "") {
+  const fixture = desk(ctx);
+  fixture.sh(`sed -i /middle/d desk/file; git -C desk add -A; git -C desk commit -qm cut
+    git -C trunk merge -q --ff-only topic
+    ${beforeRemoval}
+    git -C trunk worktree remove ../desk
+    git -C trunk worktree add -q ${checkout} ../desk topic`);
+  return fixture;
+}
+
+it("carries a fresh patch on a reused branch despite a conflict with the previous worktree's base", (ctx) => {
+  const { sh, stage, catchUp } = replacementDesk(ctx);
+  stage("sed -i '1a fresh' desk/file; echo extra >desk/extra");
+  const tip = sh("git -C trunk rev-parse HEAD");
+  const patch = sh("git -C desk diff --cached --binary");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("git -C desk rev-parse HEAD")).toBe(tip);
+  expect(sh("cd desk; git diff --quiet; git diff --cached --binary")).toBe(patch);
+});
+
+it("keeps an unrelated binary addition beside a fresh edit on a reused branch", (ctx) => {
+  const { sh, stage, catchUp } = replacementDesk(ctx);
+  stage("sed -i '1a fresh' desk/file; printf 'new\\0' >desk/blob");
+  const patch = sh("git -C desk diff --cached --binary");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("git -C desk diff --cached --binary")).toBe(patch);
+});
+
+it("refuses a partial binary revert on a reused branch", (ctx) => {
+  const { stage, refused } = replacementDesk(
+    ctx,
+    `printf 'enabled=1\\0owner=old' >desk/prefs; git -C desk add prefs; git -C desk commit -qm initial
+    printf 'enabled=0\\0owner=old' >desk/prefs; git -C desk commit -qam disabled
+    git -C trunk merge -q --ff-only topic`,
+  );
+  stage("printf 'enabled=1\\0owner=new' >desk/prefs");
+  refused("revert");
+});
+
+it("refuses to restore the parent of the commit a reused branch started this worktree on", (ctx) => {
+  const { stage, refused } = replacementDesk(ctx);
+  stage("git -C desk restore --source=HEAD^ file");
+  refused("revert");
+});
+
+it("refuses a line cut in a move before the reused branch changed worktrees", (ctx) => {
+  const { stage, refused } = replacementDesk(
+    ctx,
+    `echo stale >>trunk/file; git -C trunk commit -qam stale
+    git -C trunk mv file setting; sed -i '$d' trunk/setting; git -C trunk commit -qam moved
+    echo more >>trunk/setting; git -C trunk commit -qam grew
+    git -C desk merge -q --ff-only main`,
+  );
+  stage("echo stale >>desk/setting");
+  refused("revert");
+});
+
+for (const stamped of [false, true]) {
+  it(`refuses a${stamped ? " described" : ""} deletion from an empty index on a reused branch`, (ctx) => {
+    const { stage, describe, refused } = replacementDesk(ctx, "", "--no-checkout");
+    stage(`git -C desk reset -q --soft HEAD
+      git -C desk restore --source=HEAD --worktree .gitignore mine; echo fresh >desk/fresh`);
+    if (stamped) describe();
+    refused("revert");
+  });
+}
+
+it("refuses to undo a trunk edit taken after checking out a reused branch", (ctx) => {
+  const { sh, stage, describe, refused } = replacementDesk(ctx);
+  sh(`echo newer >>trunk/file; git -C trunk commit -qam newer
+    git -C desk merge -q --ff-only main`);
+  stage("git -C desk restore --source=HEAD^ file");
+  describe();
+  refused("file: goes back to an earlier version");
+});
+
+it("counts a cut from the previous worktree on a reused branch as trunk's, not the desk's", (ctx) => {
+  const { sh, stage, describe, refused } = replacementDesk(ctx, "git -C desk reset -q --hard HEAD^");
+  sh("git -C desk merge -q --ff-only main");
+  stage("sed -i '1a middle' desk/file; echo more >>desk/file");
+  describe();
+  refused("file: brings back a line trunk cut: middle");
+});
+
 function reusedDesk(ctx: TestContext) {
   const fixture = desk(ctx, "echo 'weight 1.1' >trunk/value; git -C trunk add value; git -C trunk commit -qm initial");
   fixture.sh(`echo landed >>desk/mine
