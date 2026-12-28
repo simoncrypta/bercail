@@ -82,65 +82,44 @@ maybe_mise_install() {
   dep_present "$bin"
 }
 
-maybe_omarchy_pkg_install() {
-  local pkg="$1"
-  local bin="${2:-$1}"
-  if dep_present "$bin"; then
-    info "present: $bin"
-    return 0
-  fi
-  is_omarchy && command -v omarchy >/dev/null 2>&1 || return 1
-  info "installing via omarchy pkg add: $pkg"
-  run omarchy pkg add "$pkg"
-}
-
-maybe_pacman_install() {
-  local pkg="$1"
-  local bin="${2:-$1}"
-  if dep_present "$bin"; then
-    info "present: $bin"
-    return 0
-  fi
-  if ! command -v pacman >/dev/null 2>&1; then
-    return 1
-  fi
-  info "installing via pacman: $pkg"
-  run sudo pacman -S --needed --noconfirm "$pkg"
-}
-
-maybe_apt_install() {
-  local pkg="$1"
-  local bin="${2:-$1}"
-  if dep_present "$bin"; then
-    info "present: $bin"
-    return 0
-  fi
-  if ! has_apt; then
-    return 1
-  fi
-  info "installing via apt: $pkg"
-  run sudo apt-get install -y "$pkg"
-}
-
 install_dep() {
-  local bin="$1" pkg="${2:-$1}"
-  if dep_present "$bin"; then
-    info "present: $bin"
-    return 0
+  maybe_mise_install "$1" || _install_system_package "$1"
+}
+
+# Probe before the first write. Never retry a failed package install in Bash.
+_install_system_package() {
+  local pkg="${1#tuicr-}"
+  local -a flags=()
+  if [[ "$OSTYPE" == linux* ]] && run_compiled install system probe </dev/null >/dev/null 2>&1; then
+    [[ "${DRY_RUN:-0}" -ne 1 ]] || flags+=(--dry-run)
+    run_compiled install system "$1" "${flags[@]}"
+    return
   fi
-  maybe_mise_install "$bin" "$pkg" && return 0
-  maybe_omarchy_pkg_install "$pkg" "$bin" && return 0
-  if has_brew; then
+
+  # Bootstrap from source without npm ci, a curl install without Node, or non-Linux.
+  if dep_present "$pkg"; then info "present: $pkg"; return 0; fi
+  if dep_present omarchy; then
+    info "installing via omarchy pkg add: $pkg"
+    run omarchy pkg add "$pkg" && return 0
+  fi
+  if [[ "$pkg" != curl ]] && has_brew; then
     info "installing via brew: $pkg"
-    if run brew install "$pkg" && dep_present "$bin"; then
-      return 0
+    run brew install "$pkg" && dep_present "$pkg" && return 0
+  fi
+  if dep_present "$pkg"; then info "present: $pkg"; return 0; fi
+  if dep_present apt-get; then
+    info "installing via apt: $pkg"
+    run sudo apt-get install -y "$pkg" && return 0
+  fi
+  if [[ "$1" == tuicr-curl ]] || { [[ "$pkg" != curl ]] && ! is_omarchy; }; then
+    if dep_present "$pkg"; then info "present: $pkg"; return 0; fi
+    if dep_present pacman; then
+      info "installing via pacman: $pkg"
+      run sudo pacman -S --needed --noconfirm "$pkg" && return 0
     fi
   fi
-  maybe_apt_install "$pkg" "$bin" && return 0
-  if ! is_omarchy; then
-    maybe_pacman_install "$pkg" "$bin" && return 0
-  fi
-  warn "missing $bin (install via mise, omarchy pkg add, brew, apt, or pacman)"
+  [[ "$pkg" == curl ]] && return 0
+  warn "missing $pkg (install via mise, omarchy pkg add, brew, apt, or pacman)"
   return 1
 }
 
@@ -214,8 +193,7 @@ install_herdr_app() {
     check_herdr_app
     return
   fi
-  dep_present curl || maybe_omarchy_pkg_install curl curl \
-    || maybe_apt_install curl curl || true
+  dep_present curl || _install_system_package curl || true
   if dep_present herdr-app; then
     what="herdr-core: curl -fsSL $releases/core/install.sh | sh"
   else
@@ -276,8 +254,7 @@ install_worktrunk_binary() {
   esac
   dest="${LOCAL_BIN}/wt"
   ensure_dir "$LOCAL_BIN"
-  dep_present curl || maybe_omarchy_pkg_install curl curl \
-    || maybe_apt_install curl curl || true
+  dep_present curl || _install_system_package curl || true
   info "downloading worktrunk from GitHub releases"
   if [[ "$DRY_RUN" -eq 1 ]]; then
     return 0
@@ -322,8 +299,7 @@ install_beads_binary() {
     fi
     warn "brew install beads failed — trying the beads installer"
   fi
-  dep_present curl || maybe_omarchy_pkg_install curl curl \
-    || maybe_apt_install curl curl || true
+  dep_present curl || _install_system_package curl || true
   info "installing beads: curl -fsSL $BEADS_INSTALL_URL | bash"
   if [[ "$DRY_RUN" -eq 1 ]]; then
     return 0
@@ -352,8 +328,7 @@ install_tuicr_binary() {
     fi
     warn "brew install tuicr failed — trying tuicr.dev installer"
   fi
-  dep_present curl || maybe_omarchy_pkg_install curl curl \
-    || maybe_apt_install curl curl || maybe_pacman_install curl curl || true
+  dep_present curl || _install_system_package tuicr-curl || true
   info "installing via https://tuicr.dev/install.sh"
   if [[ "$DRY_RUN" -eq 1 ]]; then
     return 0
@@ -570,10 +545,9 @@ ensure_statechart_tools() {
   info "statechart: tla-ts $cli${lean:+, Lean $lean}"
 }
 
-# The tools lib/deps.json lists, by the compiled install (src/commands/install.ts)
-# when mise is here and this tree's compiled bercail runs. A curl install without
-# node cannot run its bercail.mjs, and without mise the compiled install has no
-# way to most tools: both take the bash cascade below.
+# With mise, the compiled install asks about every tool in lib/deps.json.
+# Without mise, Bash drives the upstream installers and hands system packages
+# to the compiled CLI when it can run.
 install_dependencies() {
   info "checking dependencies..."
   # Herdr's installer puts hc there, and the compiled install looks for it after.

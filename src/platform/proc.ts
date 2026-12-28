@@ -1,4 +1,5 @@
 import { constants } from "node:os";
+import { isatty } from "node:tty";
 import { Effect, Layer, Stream } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -58,6 +59,7 @@ export const ProcLive = Layer.effect(
           const read: Read = { stdout: "", stderr: "", size: 0 };
           let status: number | undefined;
           const run = Effect.gen(function* () {
+            const input = options?.stdin;
             const child = yield* spawner.spawn(
               ChildProcess.make(command, args, {
                 cwd: options?.cwd,
@@ -67,9 +69,11 @@ export const ProcLive = Layer.effect(
                 additionalFds: options?.inheritFd === undefined ? undefined : { fd3: options.inheritFd },
                 stdin: options?.silent
                   ? "ignore"
-                  : options?.stdin === undefined
-                    ? Stream.empty
-                    : Stream.make(options.stdin),
+                  : input !== undefined && input !== "terminal"
+                    ? Stream.make(input)
+                    : input === "terminal" && isatty(0)
+                      ? "inherit"
+                      : Stream.empty,
                 stdout: options?.silent
                   ? "ignore"
                   : (options?.stdoutFd ?? (options?.inheritOutput ? "inherit" : "pipe")),

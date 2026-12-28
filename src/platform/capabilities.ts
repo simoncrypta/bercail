@@ -78,8 +78,9 @@ export interface ProcOptions {
   // Bytes stdout and stderr together may hold before the child is killed and
   // the run fails with ProcOutputLimit.
   readonly maxBuffer?: number;
-  // Bytes for the child's stdin, which is otherwise empty.
-  readonly stdin?: Uint8Array;
+  // Bytes for the child's stdin, or the caller's fd 0 if it is a terminal.
+  // Otherwise empty: a piped installer has script text on stdin.
+  readonly stdin?: Uint8Array | "terminal";
   // Default UTF-8. Use latin1 to compare byte strings such as POSIX paths without loss.
   readonly stdoutEncoding?: "utf8" | "latin1";
   readonly stderrEncoding?: "utf8" | "latin1";

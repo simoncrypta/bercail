@@ -9,7 +9,7 @@ import { Console, Effect, FileSystem, Option, Schema, Terminal } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import { bindings, defaultAgent, postUpdateHook } from "../omarchy.ts";
-import { Env, Host, Proc, Which } from "../platform/capabilities.ts";
+import { Env, Host, Hyprland, Proc, Which } from "../platform/capabilities.ts";
 import type { Os } from "../platform/Platform.ts";
 import { Platform } from "../platform/Platform.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
@@ -191,6 +191,106 @@ const rc = Command.make(
   ({ step, dry }) => shellRc(step, dry).pipe(failAs("error: editing shell startup file")),
 ).pipe(Command.withDescription("Install or remove the bercail shell marker block"));
 
+// After mise, or without it. The upstream installers only need curl; of
+// those, only tuicr tries pacman, and does so even on Omarchy.
+const system = Command.make(
+  "system",
+  { tool: Argument.Literals("tool", ["probe", "git", "fzf", "jq", "curl", "tuicr-curl"]), dryRun: preview },
+  ({ tool, dryRun }) =>
+    Effect.gen(function* () {
+      const linux = yield* Effect.serviceOption(Hyprland);
+      if (Option.isNone(linux)) {
+        yield* Console.error("error: install system needs Linux");
+        return yield* new Failed();
+      }
+      const env = yield* (yield* Env).vars;
+      const { HOME = "", PATH = "" } = env;
+      // Spawn searches PATH literally. Use the same directories as the probe,
+      // leaving shell-only expansions and unrepresentable paths to bootstrap.
+      const dirs = PATH.split(":").map((dir) =>
+        dir === "~" || dir.startsWith("~/") ? HOME + dir.slice(1) : dir || ".",
+      );
+      if (dirs.some((dir) => dir.startsWith("~") || dir.includes(":") || dir.includes("\uFFFD"))) {
+        yield* Console.error("error: install system needs a PATH without shell expansions or invalid bytes");
+        return yield* new Failed();
+      }
+      if (tool === "probe") {
+        return;
+      }
+      const proc = yield* Proc;
+      const fs = yield* FileSystem.FileSystem;
+      const pkg = tool === "tuicr-curl" ? "curl" : tool;
+      // Bash's command -v accepts even a non-executable file. Which would
+      // reject it and potentially start a second installer under sudo.
+      const has = (name: string) =>
+        Effect.findFirst(dirs, (dir) =>
+          fs.stat(`${dir}/${name}`).pipe(
+            Effect.map((info) => info.type !== "Directory"),
+            Effect.orElseSucceed(() => false),
+          ),
+        ).pipe(Effect.map(Option.isSome));
+      const installers = [
+        { bin: "omarchy", via: "omarchy pkg add", argv: ["omarchy", "pkg", "add", pkg] },
+        { bin: "brew", via: "brew", argv: ["brew", "install", pkg] },
+        { bin: "apt-get", via: "apt", argv: ["sudo", "apt-get", "install", "-y", pkg] },
+        { bin: "pacman", via: "pacman", argv: ["sudo", "pacman", "-S", "--needed", "--noconfirm", pkg] },
+      ] as const;
+      for (const { bin, via, argv } of installers) {
+        if (bin === "brew" && pkg === "curl") {
+          continue;
+        }
+        if (bin === "pacman" && tool !== "tuicr-curl") {
+          if (tool === "curl" || (yield* linux.value.hasOmarchy(HOME))) {
+            continue;
+          }
+        }
+        // A failed installer may still have put the tool on PATH. Brew alone
+        // checks after success instead, and falls through even on a dry run.
+        if (bin !== "brew" && (yield* has(pkg))) {
+          yield* Console.log(`→ present: ${pkg}`);
+          return;
+        }
+        if (!(yield* has(bin))) {
+          continue;
+        }
+        yield* Console.log(`→ installing via ${via}: ${pkg}`);
+        if (dryRun) {
+          yield* Console.log(`→ [dry-run] ${argv.join(" ")}`);
+        } else {
+          const [command, ...args] = argv;
+          const installed = yield* proc
+            .run(command, args, {
+              env: { ...env, PATH: dirs.join(":") },
+              stdin: "terminal",
+              inheritOutput: true,
+              keepOutputOnSignal: true,
+            })
+            .pipe(
+              Effect.map(({ exitCode }) => exitCode === 0),
+              Effect.catch(() =>
+                Effect.gen(function* () {
+                  const reason = (yield* has(command)) ? "cannot execute" : "command not found";
+                  yield* Console.error(`warning: ${command}: ${reason}`);
+                  return false;
+                }),
+              ),
+            );
+          if (!installed) {
+            continue;
+          }
+        }
+        if (bin !== "brew" || (yield* has(pkg))) {
+          return;
+        }
+      }
+      // curl is best effort: the download itself reports a failure.
+      if (pkg !== "curl") {
+        yield* Console.error(`warning: missing ${pkg} (install via mise, omarchy pkg add, brew, apt, or pacman)`);
+        return yield* new Failed();
+      }
+    }),
+).pipe(Command.withDescription("Install a Linux package without mise or prompts"));
+
 export const install = Command.make(
   "install",
   {
@@ -271,5 +371,5 @@ export const install = Command.make(
     }),
 ).pipe(
   Command.withDescription("Install the tools bercail needs, asking first (the part ported so far)"),
-  Command.withSubcommands([selected, copy, links, retire, remove, omarchy, rc]),
+  Command.withSubcommands([system, selected, copy, links, retire, remove, omarchy, rc]),
 );

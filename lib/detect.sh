@@ -44,10 +44,6 @@ is_debian() {
   [[ "$(detect_linux_distro)" == "debian" ]]
 }
 
-has_apt() {
-  command -v apt-get >/dev/null 2>&1
-}
-
 has_hyprland() {
   [[ -f "${HOME}/.config/hypr/hyprland.lua" \
     || -f "${HOME}/.config/hypr/bindings.lua" \
