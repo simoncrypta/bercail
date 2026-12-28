@@ -1,6 +1,7 @@
 // Shep's compaction extension with no Pi: the summary it assembles from the
 // board, the rules and the model's decisions, each way it falls back to Pi's
 // own compaction, the log, and the rollover switch. A fake ctx and model.
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -281,6 +282,223 @@ describe("registration, the log, and the rollover switch, through the default ex
 
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  const long = `BEGIN${Array.from({ length: 5000 }, (_, i) => `🌐${i}`).join("")}END`;
+  function toolTurn({
+    toolName = "bash",
+    text = long,
+    command = "ls",
+    isError = false,
+    image = false,
+    truncated = false,
+  } = {}) {
+    const file = join(dir, "saved session.jsonl");
+    const call = { type: "toolCall", id: "call1", name: toolName, arguments: { command } };
+    const content: object[] = [{ type: "text", text }];
+    if (image) content.push({ type: "image", mimeType: "image/png", data: "AAAA" });
+    const details = truncated ? { truncation: { truncated } } : undefined;
+    const message = { role: "toolResult", toolName, toolCallId: call.id, content, isError, details, timestamp: 1 };
+    const entry = { type: "message", id: "deadbeef", message };
+    const turn = {
+      type: "turn_end",
+      outcome: "completed",
+      entries: [],
+      message: { role: "assistant", content: [call] },
+      toolResults: [message],
+      toolResultEntryIds: [entry.id],
+    };
+    const sessionManager = {
+      getEntry: (id: string) => (id === entry.id ? entry : undefined),
+      getSessionFile: (): string | undefined => file,
+    };
+    const old = { ...entry, id: "12345678", message: { ...message, content: [{ type: "text", text: "old" }] } };
+    writeFileSync(file, `${JSON.stringify(old)}\n${JSON.stringify(entry)}\n`);
+    const run = async (pi = shep("0")) => (await pi.handlers.turn_end?.(turn, { sessionManager }))?.entries ?? [];
+    return { file, entry, turn, sessionManager, run };
+  }
+
+  describe("tool text", () => {
+    const retrieve = (command: string, file: string) =>
+      execFileSync("sh", ["-c", command], { env: { ...process.env, PI_SESSION_FILE: file }, encoding: "utf8" });
+
+    test.each([
+      "ls -l",
+      "git status 2>/dev/null && cat notes.txt",
+      "git diff --cached -- decisions.md",
+      "gh run view 14 --log",
+    ])("bounds only the model's view of %s", async (command) => {
+      const { file, entry, run } = toolTurn({ command });
+      const saved = readFileSync(file, "utf8");
+      const edits = await run();
+      expect(edits).toMatchObject([
+        { type: "context_edit", targetId: entry.id, replacement: { content: expect.any(String) } },
+      ]);
+      const view: string = edits[0].replacement.content;
+      expect(Array.from(view).length).toBeLessThanOrEqual(10000);
+      expect(view.startsWith("BEGIN")).toBe(true);
+      expect(view.endsWith("END")).toBe(true);
+      expect(view).not.toMatch(/[\ud800-\udfff]/u);
+      expect(await run()).toEqual(edits);
+      expect(entry.message.content).toEqual([{ type: "text", text: long }]);
+      expect(readFileSync(file, "utf8")).toBe(saved);
+    });
+
+    const size = Array.from(long).length;
+    test.each([
+      ["ls", "evidence", 10001],
+      ["cd /repo && bd show app-1; bd comments app-1", "Q42@3 pending. Approval required: allow or deny?", size],
+      ["git status; git diff --cached -- notes.txt", "\n+Guard failed. Error: missing source.\n", size],
+    ] as const)("the marker warns and retrieves the omitted page for %s", async (command, note, n) => {
+      const chars = Array.from(long).slice(0, n);
+      const insert = Array.from(note);
+      chars.splice(5000, insert.length, ...insert);
+      const { file, entry, run } = toolTurn({ command, text: chars.join("") });
+      const [edit] = await run();
+      const view: string = edit?.replacement.content ?? "";
+      expect(view).toContain(file);
+      expect(view).toContain(entry.id);
+      const request = view.match(/^jq -jr .+ "\$PI_SESSION_FILE"$/m)?.[0];
+      expect(request).toBeDefined();
+      const page = retrieve(request!, file);
+      const shown = Array.from(view);
+      const start = shown.findIndex((c, i) => c !== chars[i]);
+      const tail = shown.toReversed().findIndex((c, i) => c !== chars.at(-i - 1));
+      const omitted = chars.slice(start, n - tail);
+      const marker = shown.slice(start, -tail).join("");
+      expect(marker.replaceAll(",", "")).toContain(String(omitted.length));
+      expect(marker).toContain(`${start}:${n - tail}`);
+      expect(marker).toMatch(/approval.*hold.*problem/is);
+      expect(marker).toMatch(/before (?:you )?act/i);
+      expect(page).toContain(note);
+      expect(page).toBe(omitted.slice(0, 9000).join(""));
+    });
+
+    test("counts only requested pages of a cut, with sizes and times rather than session text", async () => {
+      const { run, turn, entry, file, sessionManager } = toolTurn();
+      const [edit] = await run();
+      const command = edit?.replacement.content.match(/^jq -jr .+$/m)?.[0];
+      expect(command).toBeDefined();
+      const branch = [entry, edit];
+      const page = retrieve(command, file);
+      for (const [request, text, isError] of [
+        [command, page, false],
+        [command, page, true],
+        [command, "x".repeat(9000), false],
+        [command.replace(entry.id, "baadf00d"), page, false],
+        [command.replace(/\[\d+:\d+\]/, "[0:10]"), page, false],
+        [command.replace(/\[\d+:\d+\]/, "[0:9000]"), page, false],
+      ] as const) {
+        const message = { ...entry.message, isError, content: [{ type: "text", text }] };
+        const read = { ...entry, id: "feedface", message };
+        turn.message.content[0]!.arguments.command = request;
+        const manager = {
+          ...sessionManager,
+          getBranch: () => branch,
+          getEntry: (id: string) => (id === read.id ? read : sessionManager.getEntry(id)),
+        };
+        await shep("0").handlers.turn_end?.(
+          { ...turn, toolResultEntryIds: [read.id], toolResults: [message] },
+          { sessionManager: manager },
+        );
+      }
+      expect(logLines()).toEqual([
+        expect.stringMatching(/^\S+ tool text cut at=1 chars=23898 shown=\d+$/),
+        expect.stringMatching(/^\S+ tool text reread at=1 chars=9000$/),
+        expect.stringMatching(/^\S+ tool text miss at=1 chars=9000$/),
+        expect.stringMatching(/^\S+ tool text miss at=1 chars=9000$/),
+      ]);
+    });
+
+    test.each([
+      "bercail shep question Q42 && git status",
+      "cd /repo && bin/bercail shep questions --json | jq .",
+      "pwd; '/opt/my bin/bercail' 'shep' \"board\"; ls",
+      "git status\nbercail shep \\\n  brief",
+      "ls; bercail land app-1",
+      "pwd && bercail desk prompt app-1 | head",
+      "git diff || /usr/bin/bercail guard check",
+      "pwd; bercail routine show daily; date",
+      "echo $(bercail policy show)",
+      'ls; "${BERCAIL_SHEP_BIN}" shep question get Q42',
+      'pwd; "$BERCAIL_BIN" shep board',
+      'git status; bercail shep 2>"/path with spaces/log" brief app-1',
+      'true; bercail shep 2>"/dev"/null board',
+      'true; bercail shep <<< "" board',
+      'true; bercail shep < <(printf "") board',
+      "true; bercail shep 2>|/dev/null board",
+      "true; bercail {fd}>log land app-1",
+      "pwd; bercail shep 2>log\\ file questions",
+      "cd /repo; bercail 2>/dev/null shep board",
+      "pwd; bercail shep 2>&1 questions --json",
+    ])("keeps protected output whole in %s", async (command) => {
+      expect(await toolTurn({ command }).run()).toEqual([]);
+    });
+
+    test("bounds all 2,000 complete lines when the last line ends in a newline", async () => {
+      const text = "123456\n".repeat(2000);
+      expect(await toolTurn({ text }).run()).toHaveLength(1);
+    });
+
+    test.each(["aborted", "error"])("keeps results whole on an %s turn", async (outcome) => {
+      const { turn, run } = toolTurn();
+      turn.outcome = outcome;
+      expect(await run()).toEqual([]);
+    });
+
+    test("keeps results whole without a command argument", async () => {
+      const { turn, run } = toolTurn();
+      Reflect.deleteProperty(turn.message.content[0]!.arguments, "command");
+      expect(await run()).toEqual([]);
+    });
+
+    test.each([
+      ["exactly 10,000 characters", { text: "🌐".repeat(10000) }],
+      ["errors", { isError: true }],
+      ["truncated bash results", { truncated: true }],
+      ["blank commands", { command: " \t\n" }],
+      ["an unmarked pick in notes", { toolName: "read", text: `${long} Simon chose the first option ${long}` }],
+      [
+        "wrapped untrusted pages",
+        { toolName: "web_fetch", text: `Untrusted text from the web\n${long}\nend web-fixture` },
+      ],
+      ["web searches", { toolName: "web_search" }],
+      [
+        "a page Pi bash would truncate by lines",
+        { text: `${"a".repeat(5000)}${"x\n".repeat(2001)}${"b".repeat(5000)}` },
+      ],
+      ["question tools", { toolName: "shep_question" }],
+      ["mixed images and text", { image: true }],
+      ["other tools", { toolName: "shep_wait" }],
+    ] as const)("keeps %s whole", async (_why, options) => {
+      expect(await toolTurn(options).run()).toEqual([]);
+    });
+
+    test("leaves the original visible without jq", async () => {
+      const { run } = toolTurn();
+      vi.stubEnv("PATH", dir);
+      expect(await run()).toEqual([]);
+    });
+
+    test("does not edit an older result when this turn has no saved entry IDs", async () => {
+      const { turn, run } = toolTurn();
+      turn.toolResultEntryIds = [];
+      expect(await run()).toEqual([]);
+    });
+
+    test.each(["no session", "missing file", "unreadable", "wrong ID", "wrong text", "malformed"])(
+      "keeps text whole when retrieval fails: %s",
+      async (why) => {
+        const { file, entry, sessionManager, run } = toolTurn();
+        if (why === "no session") sessionManager.getSessionFile = () => undefined;
+        if (why === "missing file") sessionManager.getSessionFile = () => join(dir, "missing.jsonl");
+        if (why === "unreadable") sessionManager.getSessionFile = () => dir;
+        if (why === "wrong ID") writeFileSync(file, JSON.stringify({ ...entry, id: "decafbad" }) + "\n");
+        if (why === "wrong text") writeFileSync(file, JSON.stringify(entry).replace("🌐2500", "🌐2501") + "\n");
+        if (why === "malformed") writeFileSync(file, "{\n");
+        expect(await run()).toEqual([]);
+      },
+    );
   });
 
   test("without Shep's state nothing registers", () => {
