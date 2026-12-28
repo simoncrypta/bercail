@@ -1,22 +1,21 @@
 ---
 name: bstack
 description: >-
-  bercail's playbooks for rigorous work on Pi with your own Claude and GPT
-  subscriptions: investigation, bug fix, feature, refactor, review, ship,
-  handoff, and takeover. Routes code to the builder and hard calls to the judge,
-  a second opinion on GPT; the lead decides. Use at the start of any
-  non-trivial task, or when asked which bstack playbook or role fits.
+  Read the matching playbook for non-trivial work, device sessions or role questions.
+  For fixes start with just the opening bug fix section.
 ---
 
 # bstack
 
-Pick the playbook that matches the task. Copy its steps into your todo list
-before you start, then work through them in order. Roles and finishing rules are
-in bstack's instructions, in your system prompt.
+## bug fix
 
-`bstack-*` subagents are `hc` sibling agents; your instructions show how to
-start one. `bstack-judge` reviews and recommends; you make the call, and say why
-when you go against it.
+1. Record the exact command, input and output. No repro: say so and stop at a diagnosis.
+2. Find the first place the state goes wrong. Ask the judge if the cause is subtle.
+3. Write the failing test first when cheap. Follow `unit-testing` and repo rules.
+4. Fix the cause. The lead handles a single-file fix without a builder.
+   Delegate larger mechanical fixes to the builder.
+5. Rerun the repro and tests. Both must change for the right reason.
+6. Finish with `/validate`, including independent review in a desk.
 
 ## Pick a playbook
 
@@ -31,8 +30,8 @@ when you go against it.
 | Several independent jobs, or one that needs its own branch | handoff |
 | Finish someone else's branch, PR, or agent session | takeover |
 
-None fits: write a five-step playbook for this task in your todo list first,
-each step ending in something you can check.
+Follow the steps in order. If none fits, plan five steps first, each ending
+in something you can check.
 
 ## Device sessions
 
@@ -70,18 +69,6 @@ for action in "${actions[@]}"; do run_step "$action" || exit 1; done
    still holds: the `why` skill. Both: `how` first.
 3. Answer with `file:line` evidence. Say what you checked and what you did not.
 4. Change nothing. When the findings point at a fix, start it as its own task.
-
-## bug fix
-
-1. Reproduce it. Write the exact command, input, and output. No repro: say so
-   and stop at a diagnosis.
-2. Find the first place the state goes wrong, not where it surfaces.
-3. When there is a cheap test path, write the failing test first, following the
-   `unit-testing` skill.
-4. Fix at the root (`bstack-builder` for a mechanical fix, `bstack-judge` when the
-   cause is subtle).
-5. Rerun the repro and the tests. Both must change for the right reason.
-6. Finish with `/validate`.
 
 ## feature
 

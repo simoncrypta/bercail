@@ -1,14 +1,8 @@
 ---
 name: handoff
 description: >-
-  Routes a named handoff stage via scripts/handoff-spawn. The job is a beads
-  issue (bd); the agent prompt is one line pointing at it. Stages are bstack
-  and autopilot, both headless Pi (`pi -p`). Autopilot is that run with
-  `BERCAIL_ROLE=autopilot` and may commit and push a PR's fixes. Neither opens
-  anything in the Herdr app. `--branch` makes a sibling worktree whose desk
-  runs Pi's lead. Shep owns the workflow; bercail adds no per-stage mode.
-  Use when the user asks to hand off, plan a job, or spawn parallel features.
-  Call by name: handoff.
+  When asked to hand off, plan a job, or spawn parallel features, call handoff
+  by name. Shep chooses bstack or autopilot.
 compatibility: Requires bd (beads), wt (worktrunk), the Herdr app (herdr-app) with herdr-core (hc), and bercail's worktrunk helpers.
 ---
 

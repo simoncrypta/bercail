@@ -1,10 +1,8 @@
 ---
 name: autopilot
 description: >-
-  Drives an open PR to green: watches CI and review comments, fixes what is real,
-  answers what is not, merges the base on conflicts, and pushes each fix. Stops
-  when checks pass and no thread waits on you, or when it needs a person. Use
-  when asked to babysit, watch, or land a PR, fix CI, or answer review comments.
+  Use to babysit, watch, or land an open PR, fix CI, or answer review comments.
+  Push fixes. Never merge the PR.
 ---
 
 # autopilot

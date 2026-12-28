@@ -1,11 +1,8 @@
 ---
 name: describe
 description: >-
-  Writes, checks and ships a change's description: the PR body, or the commit
-  message where the repo commits straight to main. Follows standard.md and the
-  repo's PR template, records what it describes so a stale one cannot ship, and
-  gives each forge the text as written. Use at /validate, when autopilot changes
-  a PR, when Shep commits or opens a PR, and to grade someone else's PR body.
+  Write PR bodies or commit messages at /validate, when autopilot updates PRs,
+  or when Shep commits or opens PRs. Grade others' PR bodies.
 ---
 
 # describe

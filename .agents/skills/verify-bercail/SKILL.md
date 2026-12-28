@@ -1,12 +1,8 @@
 ---
 name: verify-bercail
 description: >-
-  Runs the tests the change needs, then drives this checkout's bercail CLI the
-  way a user does, in a throwaway HOME: deploy, doctor, desk restore --dry-run,
-  handoff-spawn --info, bstack status, a routine run, and Shep's repos, rules and start.
-  Leaves evidence under .bercail/verify/. When the change needs the whole suite,
-  github.sh runs it on GitHub. Use at /validate, or to prove a change to the CLI,
-  the deploy, handoff, desk restore, or bstack.
+  Use at /validate or to verify bercail CLI, deploy, handoff, desk restore, or
+  bstack changes. Run the full suite only on GitHub.
 ---
 
 # verify-bercail

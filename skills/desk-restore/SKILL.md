@@ -1,11 +1,8 @@
 ---
 name: desk-restore
 description: >-
-  Puts a desk agent back on its Pi session by hand when `bercail desk restore`
-  could not: a desk with no record, or a session started before records existed.
-  Finds the sessions written right before the shutdown and matches them by
-  folder and content. Use when a desk came back
-  after a reboot as a bare shell, or when asked which session belonged to a desk.
+  On Linux, identify a desk's Pi session or restore it when `bercail desk restore`
+  leaves a bare shell after reboot.
 ---
 
 # desk-restore
