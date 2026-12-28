@@ -192,8 +192,16 @@ describe("the extension's events", () => {
   let dir: string;
   let live: string;
   let claimFile: string;
+  let runtimeFile: string;
   let handlers: Record<string, (event: unknown, ctx: any) => unknown>;
-  let ctx: { cwd: string; sessionManager: { getSessionFile: () => string | undefined; getSessionId: () => string } };
+  let ctx: {
+    cwd: string;
+    sessionManager: { getSessionFile: () => string | undefined; getSessionId: () => string };
+    hasUI: boolean;
+    getSystemPrompt: () => string;
+    isIdle: () => boolean;
+    hasPendingMessages: () => boolean;
+  };
   const owned = { ...base, pid: process.pid, harness: "pi", session: "" };
 
   beforeEach(() => {
@@ -208,6 +216,7 @@ describe("the extension's events", () => {
     vi.stubEnv("HOME", join(dir, "home"));
     live = join(state, "bercail/desk-sessions/t9.json");
     claimFile = join(runtime, "bercail/open-sessions", `${process.pid}.json`);
+    runtimeFile = join(state, "bercail/runtime", `${process.pid}.json`);
     writeFileSync(live, `${JSON.stringify(owned)}\n`);
     chmodSync(live, 0o640);
     handlers = {};
@@ -220,10 +229,16 @@ describe("the extension's events", () => {
     ctx = {
       cwd: "/work",
       sessionManager: { getSessionFile: () => "/tmp/ses.jsonl", getSessionId: () => "uuid-1" },
+      hasUI: false,
+      getSystemPrompt: () => "prompt",
+      isIdle: () => true,
+      hasPendingMessages: () => false,
     };
   });
 
   afterEach(() => {
+    handlers.session_shutdown!({}, ctx);
+    vi.useRealTimers();
     proc.missing = false;
     rmSync(dir, { recursive: true, force: true });
   });
@@ -269,21 +284,21 @@ describe("the extension's events", () => {
   });
 
   test("session_start publishes what a desk restart must not lose: a run, queued messages, unsent text", () => {
-    const runtime = join(dir, "state/bercail/runtime", `${process.pid}.json`);
     let text = "";
-    const full = {
-      ...ctx,
-      hasUI: true,
-      getSystemPrompt: () => "prompt",
-      isIdle: () => true,
-      hasPendingMessages: () => false,
-      ui: { getEditorText: () => text },
-    };
+    const full = { ...ctx, hasUI: true, ui: { getEditorText: () => text } };
     handlers.session_start!({}, full);
-    expect(readJSON(runtime)).toMatchObject({ idle: true, pending: false, draft: false });
+    expect(readJSON(runtimeFile)).toMatchObject({ idle: true, pending: false, draft: false });
     text = "half a thought";
     handlers.session_start!({}, { ...full, isIdle: () => false, hasPendingMessages: () => true });
-    expect(readJSON(runtime)).toMatchObject({ idle: false, pending: true, draft: true });
+    expect(readJSON(runtimeFile)).toMatchObject({ idle: false, pending: true, draft: true });
+  });
+
+  test("the one-second poll publishes messages queued since session_start", async () => {
+    vi.useFakeTimers();
+    handlers.session_start!({}, ctx);
+    ctx.hasPendingMessages = () => true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(readJSON(runtimeFile).pending).toBe(true);
   });
 
   test("session_info_changed publishes the new id and claim; the same id is not rewritten", () => {
@@ -317,14 +332,10 @@ describe("the extension's events", () => {
   test("a session error does not escape and leaves the stored empty id", () => {
     ctx.sessionManager.getSessionFile = () => undefined;
     handlers.session_start!({}, ctx);
-    const boom = {
-      sessionManager: {
-        getSessionFile() {
-          throw new Error("boom");
-        },
-      },
+    ctx.sessionManager.getSessionFile = () => {
+      throw new Error("boom");
     };
-    expect(() => handlers.session_start!({}, boom)).not.toThrow();
+    expect(() => handlers.session_start!({}, ctx)).not.toThrow();
     expect(readJSON(live).session).toBe("");
   });
 
