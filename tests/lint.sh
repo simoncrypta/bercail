@@ -27,12 +27,25 @@ else
   [[ $? -eq 1 ]] # No matches. A read error must fail lint.
 fi
 
-command -v shellcheck >/dev/null 2>&1 || { printf 'tests/lint.sh: shellcheck is missing\n' >&2; exit 1; }
 vp=node_modules/.bin/vp
 [[ -x "$vp" ]] || { printf 'tests/lint.sh: vp is missing; run npm ci\n' >&2; exit 1; }
 # shellcheck source=lib/slots.sh
 source lib/slots.sh
 slot_enter tests/lint.sh
+
+# Resolve the executable for xargs after BASH_ENV sets PATH on re-exec.
+if ! pin=$(sed -n 's/^[[:space:]]*SHELLCHECK_VERSION:[[:space:]]*//p' .github/workflows/ci.yml) ||
+   [[ ! $pin =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  printf 'tests/lint.sh: check SHELLCHECK_VERSION in .github/workflows/ci.yml\n' >&2
+  exit 1
+fi
+if ! shellcheck_bin=$(type -P shellcheck) ||
+   ! version=$("$shellcheck_bin" --version | sed -n 's/^version: //p') || [[ $version != "$pin" ]]; then
+  printf 'tests/lint.sh: put shellcheck %s first on PATH or run:\n' "$pin" >&2
+  printf '  env -u BASH_ENV MISE_ACTIVATE_AGGRESSIVE=1 mise x shellcheck@%s -- bash tests/lint.sh\n' "$pin" >&2
+  exit 1
+fi
+
 # Another vp than the lockfile's formats differently from CI's.
 tests/node_modules_fresh.sh
 node tests/skill_hashes.mjs
@@ -52,7 +65,7 @@ done < <(git ls-files)
 # One file a process, a core each. -x follows what a file sources, as one run
 # over every file did: alone, install.sh would not see lib/common.sh read YES.
 printf '%s\0' "${files[@]}" |
-  xargs -0 -n 1 -P "$(nproc 2>/dev/null || echo 2)" shellcheck -x -S warning
+  xargs -0 -n 1 -P "$(nproc 2>/dev/null || echo 2)" "$shellcheck_bin" -x -S warning
 tests/lint_grep_q.sh "${files[@]}"
 
 "$vp" check
