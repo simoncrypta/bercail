@@ -56,8 +56,10 @@ t="$STATE/trail-3.json"
 case "$1 $2" in
   "trail show") cat "$STATE/trail-$3.json" ;;
   "repo view") printf '{"repoId":"R-app"}\n' ;;
+  "trail stack") printf '{"stack":null}\n' ;;
   "trail merge") jq --arg c "$3" '.changes |= map(if "\(.repository)/\(.number)" == $c then .status = "merged" else . end)
-    | if all(.changes[]; .status == "merged") then .phase = "complete" else . end' "$t" >"$t.tmp" && mv "$t.tmp" "$t" ;;
+    | if all(.changes[]; .status == "merged") then .phase = "complete" else . end' "$t" >"$t.tmp" && mv "$t.tmp" "$t" &&
+    printf '{"merged":true,"change":"app/9","number":9,"trail":3}\n' ;;
   "trail update") printf 'Error: HTTP 409: only trails without changes can be opened or closed\n' >&2; exit 1 ;;
   *) exit 2 ;;
 esac

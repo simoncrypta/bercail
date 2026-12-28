@@ -98,7 +98,7 @@ const merge = Command.make(
         ),
       );
     }).pipe(report),
-).pipe(Command.withDescription("Merge its change; close it once none is open"));
+).pipe(Command.withDescription("Merge its change and report what merged beneath it and what stays open"));
 
 const supersede = Command.make(
   "supersede",

@@ -7,7 +7,18 @@ import { at, decodeRecord, jsonOf } from "../json.ts";
 import { Env, Proc } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { readRecord } from "./records.ts";
-import { Change, entire, entireText, isTrail, JobError, ownTrail, run, trailNumber, trailShow } from "./trails.ts";
+import {
+  Change,
+  entire,
+  entireMerge,
+  isTrail,
+  JobError,
+  ownTrail,
+  run,
+  showSelector,
+  trailNumber,
+  trailShow,
+} from "./trails.ts";
 import type { Trail } from "./trails.ts";
 
 // A trail's changes as <repo>/<n> and status. Entire leaves the list out when
@@ -35,6 +46,108 @@ const changesOf = (trail: Trail, id: string) =>
 const withStatus = (changes: ReadonlyArray<{ change: string; status: unknown }>, status: string) =>
   changes.flatMap((c) => (c.status === status ? [c.change] : []));
 const openOf = (changes: ReadonlyArray<{ change: string; status: unknown }>) => withStatus(changes, "open");
+
+const jobStatus = (id: string, left: ReadonlyArray<string>, phase: unknown) => {
+  if (left.length) {
+    return `${id} stays open for ${left.join(", ")}`;
+  }
+  return phase === "complete" ? `${id} is complete` : `${id} has no open change, phase ${String(phase)}`;
+};
+
+// Entire omits mergedTrails for a solo merge. The stack before the merge can
+// explain that omission, never tell us which changes actually landed.
+const soloMerge = (repo: string, target: string, number: unknown) =>
+  entire(repo, ["trail", "stack", target, "--json"]).pipe(
+    Effect.map((shown) => {
+      if (at(shown, "unavailable") === true) {
+        return false;
+      }
+      const stack = at(shown, "stack");
+      const members = at(stack, "pull_requests");
+      const position = at(stack, "position");
+      return (
+        stack === null ||
+        ((position === 1 || position === "1") &&
+          Array.isArray(members) &&
+          at(members[0], "current") === true &&
+          at(members[0], "trail_number") === number)
+      );
+    }),
+    Effect.orElseSucceed(() => false),
+  );
+
+const positive = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+
+// A change number is not a project trail number. Confirm the merged change
+// belongs to the job Entire returned before naming it or its remaining work.
+const jobBeneath = (repo: string, repoId: string, change: string) =>
+  Effect.gen(function* () {
+    const trail = yield* showSelector(repo, change);
+    if (!positive(trail.number)) {
+      return "job unknown";
+    }
+    const id = `trail:${trail.number}`;
+    const changes = yield* changesOf(trail, id);
+    if (
+      !isTrail(id) ||
+      !changes.some((c) => c.change === change && c.raw.repositoryId === repoId && c.status === "merged") ||
+      changes.some(({ raw }) => !textOf(raw.repository) || !positive(raw.number) || !textOf(raw.status))
+    ) {
+      return "job unknown";
+    }
+    return jobStatus(id, openOf(changes), trail.phase);
+  }).pipe(Effect.orElseSucceed(() => "job unknown"));
+
+// mergedTrails is bottom first, including the target last.
+const mergedBeneath = (repo: string, repoId: string, target: string, result: unknown, solo: boolean) =>
+  Effect.gen(function* () {
+    const numbers = at(result, "mergedTrails");
+    const unknown = `\nthe merge stands; what merged beneath ${target} is unknown`;
+    if (result && numbers === undefined && solo) {
+      return "";
+    }
+    const prefix = target.slice(0, target.lastIndexOf("/") + 1);
+    if (
+      !Array.isArray(numbers) ||
+      !numbers.every(positive) ||
+      new Set(numbers).size !== numbers.length ||
+      `${prefix}${numbers.at(-1)}` !== target
+    ) {
+      return unknown;
+    }
+    let report = "";
+    for (const number of numbers.slice(0, -1)) {
+      const change = `${prefix}${number}`;
+      report += `\nalso merged beneath it: ${change}; ${yield* jobBeneath(repo, repoId, change)}`;
+    }
+    return report;
+  });
+
+// --json suppresses Entire's merge summary. Keep the outcome visible when
+// the next read disagrees, especially when the remote branch is already gone.
+const mergeSummary = (result: unknown, target: string, n: string) => {
+  const field = (key: string) => textOf(at(result, key))?.trim() || "";
+  const base = field("mergedBase") || field("base") || "its base";
+  const commit = field("mergeCommitSha") || "no merge commit";
+  const summary = `\nMerged change ${target} of trail #${n} into ${base} (${commit})`;
+  const branch = field("branch") ? `branch ${field("branch")}` : "the trail's branch";
+  if (at(result, "branchDeleted") === true) {
+    return `${summary}\nDeleted ${branch}`;
+  }
+  const reason = field("branchKeptReason");
+  const kept = new Map([
+    ["not_requested", "the merge was asked to keep it"],
+    ["disabled", "the repo's delete-branch-on-merge setting is off"],
+    ["base", "it is the trail's base"],
+    ["stacked", "an open trail based on it could not be moved"],
+    ["claimed", "another trail claims its name"],
+    ["moved", "it no longer points at the merged commit"],
+    ["protected", "it is protected"],
+    ["default_branch", "it is the repo's default branch"],
+    ["failed", "deleting it, or moving the trails based on it, failed"],
+  ]);
+  return reason ? `${summary}\nKept ${branch}: ${kept.get(reason) ?? reason}` : summary;
+};
 
 // Merge one change of the trail. Entire opens or closes only trails without changes:
 // one with changes stays open, and its phase reads complete once none is left open,
@@ -73,31 +186,33 @@ export const mergeJob = (repo: string, id: string, change: string) =>
       });
     }
     const target = change || open[0];
-    yield* onBase(repo, trail.repoId, changes.find((c) => c.change === target)?.raw ?? {}, target);
+    const raw = changes.find((c) => c.change === target)?.raw ?? {};
+    const solo = yield* soloMerge(repo, target, raw.number);
+    yield* onBase(repo, trail.repoId, raw, target);
     // No --force: the trail's gates decide, and Entire says which failed.
-    const out = yield* entireText(repo, ["trail", "merge", target]);
+    const out = yield* entireMerge(repo, target).pipe(Effect.flatMap(jsonOf));
+    const result = at(out, "merged") === true && at(out, "change") === target ? out : undefined;
     const shown = yield* trailShow(repo, id).pipe(
       Effect.flatMap((t) => Effect.map(changesOf(t, id), (after) => ({ phase: t.phase, after }))),
-      Effect.mapError(
-        (error) =>
-          new JobError({
-            message: `entire trail merge ${target} ran, but ${id} could not be read again: ${error.message}; entire trail show ${n} shows whether it merged`,
-          }),
-      ),
+      Effect.result,
     );
-    const after = shown.after;
-    const status = after.find((c) => c.change === target)?.status || "gone";
-    if (status !== "merged") {
+    const beneath = yield* mergedBeneath(repo, trail.repoId, target, result, solo);
+    if (shown._tag === "Failure") {
       return yield* new JobError({
-        message: `${target} is ${String(status)} after entire trail merge, so ${id} stays open:\n${out}`,
+        message: `entire trail merge ${target} ran, but ${id} could not be read again: ${shown.failure.message}; entire trail show ${n} shows whether it merged${beneath}`,
+      });
+    }
+    const { after, phase } = shown.success;
+    const status = textOf(after.find((c) => c.change === target)?.status) || "gone";
+    if (status !== "merged") {
+      const summary = result ? mergeSummary(result, target, n) : "";
+      return yield* new JobError({
+        message: `${target} is ${status} after entire trail merge, so ${id} stays open:${summary}${beneath}`,
       });
     }
     const left = openOf(after);
-    if (left.length) {
-      return `merged ${target}; ${id} stays open for ${left.join(", ")}`;
-    }
-    const done = shown.phase === "complete" ? "is complete" : `has no open change, phase ${String(shown.phase)}`;
-    return `merged ${target}; ${id} ${done}${yield* retire(repo, id)}`;
+    const cleanup = left.length ? "" : yield* retire(repo, id);
+    return `merged ${target}; ${jobStatus(id, left, phase)}${beneath}${cleanup}`;
   });
 
 // A JSON value that is text, else nothing.

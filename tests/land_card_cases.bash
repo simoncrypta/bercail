@@ -1422,7 +1422,7 @@ lc_trail_plain() {
   [[ "$(ref refs/heads/pay)" == "$sha" && "$(trunk)" == "$sha" ]] || fail "branch $(ref refs/heads/pay), trunk $(trunk)"
   [[ "$(entire_calls 'trail link')" == "entire trail link 7 --no-auto-merge --branch pay --base master --json" ]] \
     || fail "link: $(entire_calls 'trail link')"
-  [[ "$(entire_calls 'trail merge')" == "entire trail merge app/1" ]] || fail "merge: $(entire_calls 'trail merge')"
+  [[ "$(entire_calls 'trail merge')" == "entire trail merge app/1 --json" ]] || fail "merge: $(entire_calls 'trail merge')"
   trail_json '.phase == "complete" and .changes[0].status == "merged"' | grep -qx true || fail "trail: $(trail_json)"
   ! grep -q '^bd close' "$LOG" || fail "bd close ran"
   [[ ! -e "$WT" ]] || fail "the worktree stays"
@@ -1602,7 +1602,7 @@ lc_trail_merge_other_head() {
   [[ -z "${1:-}" ]] || git --git-dir="$ORIGIN" merge-base --is-ancestor "$sha" master || fail "the trunk does not hold $sha"
   [[ "${1:-}" != base-tree || "$(git --git-dir="$ORIGIN" rev-list --parents -n 1 master | cut -d' ' -f2-)" == "$(card Q1@1 | jq -r .target.base) $sha" ]] \
     || fail "not a merge of the base and $sha"
-  [[ "$(entire_calls 'trail merge')" == "entire trail merge app/1" ]] || fail "merge: $(entire_calls 'trail merge')"
+  [[ "$(entire_calls 'trail merge')" == "entire trail merge app/1 --json" ]] || fail "merge: $(entire_calls 'trail merge')"
   # Nothing cleaned up or synced.
   [[ -d "$WT" ]] && ! grep -qx 'hc kill t7' "$LOG" && [[ "$(git -C "$MAIN" rev-parse HEAD)" == "$main" ]] \
     || fail "cleaned up or synced: $(grep '^hc' "$LOG")"
@@ -1685,7 +1685,7 @@ lc_trail_other_open_change() {
   [[ "$out" == "Q1@1: landed" ]] || fail "worker said: $out"
   card Q1@1 | jq -e '.landing.result.warnings == ["trail:7 stays open for app/9"]' >/dev/null \
     || fail "warnings: $(card Q1@1 | jq -c .landing.result.warnings)"
-  [[ "$(entire_calls 'trail merge')" == "entire trail merge app/10" ]] || fail "merge: $(entire_calls 'trail merge')"
+  [[ "$(entire_calls 'trail merge')" == "entire trail merge app/10 --json" ]] || fail "merge: $(entire_calls 'trail merge')"
   trail_json '.phase' | grep -qx '"active"' || fail "trail: $(trail_json)"
   [[ ! -e "$WT" ]] || fail "the worktree stays"
 }

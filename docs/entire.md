@@ -89,9 +89,13 @@ place of `--body "$(cat .bercail/body.md)"`.
 
 Supported so far:
 
-- **Stacks:** Entire has none. A dependent's trail names its parent
+- **Stacks:** A dependent's trail names its parent
   (`entire trail create --no-auto-merge --base <parent>`), and `entire trail retarget` moves it
   once the parent lands. `handoff-spawn --base` tells the desk so.
+  After a stack merge, `bercail job merge` names the changes Entire merged
+  beneath the requested one and reports which jobs still have open changes.
+  It never closes those jobs or retires their desks. If it cannot tell what
+  else landed, it says so. The merge stands.
 - **CI:** the trail's gates decide the merge, and `entire trail show` reads
   them. Autopilot does not watch a trail yet.
 - **review-pr:** it reviews GitHub and Origin PRs. It refuses a branch in an

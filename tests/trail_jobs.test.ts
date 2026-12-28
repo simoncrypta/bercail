@@ -56,6 +56,9 @@ interface World {
   entireDown: boolean;
   downAfterMerge: boolean;
   mergeHeld: boolean;
+  staleAfterMerge?: string;
+  mergeReport?: Json | string;
+  stack?: Json;
   shape: string;
   page: number;
   spawnDesk: string;
@@ -139,8 +142,12 @@ const entire = (args: ReadonlyArray<string>, cwd: string): ProcResult => {
   const project = origin.split("/")[4] || "proj";
   const mine = project_(project);
   switch (`${args[0]} ${args[1]}`) {
+    case "trail stack":
+      return ok(w.stack ?? { stack: null });
     case "trail show": {
-      const t = mine.get(Number(args[2]));
+      const t = args[2].includes("/")
+        ? [...mine.values()].find((p) => p.changes.some((c: Json) => `${c.repository}/${c.number}` === args[2]))
+        : mine.get(Number(args[2]));
       return t ? ok(t) : failed(`project trail #${args[2]} not found in et/proj`);
     }
     case "trail list": {
@@ -170,14 +177,19 @@ const entire = (args: ReadonlyArray<string>, cwd: string): ProcResult => {
     }
     case "trail merge": {
       if (w.mergeHeld) return failed("blocking gates pending: approvals");
+      const report = w.mergeReport ?? { merged: true, change: args[2], number: Number(args[2].split("/")[1]) };
+      if (w.staleAfterMerge) return ok(args.includes("--json") ? report : w.staleAfterMerge);
+      const landed = typeof report === "object" && Array.isArray(report.mergedTrails) ? report.mergedTrails : [];
       for (const t of mine.values()) {
         for (const c of Array.isArray(t.changes) ? t.changes : []) {
-          if (`${c.repository}/${c.number}` === args[2]) c.status = "merged";
+          if (`${c.repository}/${c.number}` === args[2] || (c.repository === "app" && landed.includes(c.number))) {
+            c.status = "merged";
+          }
         }
         if (Array.isArray(t.changes) && t.changes.every((c: Json) => c.status === "merged")) t.phase = "complete";
       }
       w.entireDown = w.downAfterMerge;
-      return ok(`Merged ${args[2]}`);
+      return ok(args.includes("--json") ? report : `Merged ${args[2]}`);
     }
     case "repo view":
       return ok(w.repoView ?? { id: `R-${origin.split("/").at(-1)}` });
@@ -1402,7 +1414,7 @@ describe("bercail job merge and supersede", () => {
       trail(3, "Ship the export", "open", "building");
       changes(3, "app/9:open", "app/7:merged");
       expect(yield* cli(["job", "merge", "trail:3", "--repo", w.repo])).toBe("merged app/9; trail:3 is complete");
-      expect(calls(/^entire trail merge app\/9$/)).toHaveLength(1);
+      expect(calls(/^entire trail merge app\/9 --json$/)).toHaveLength(1);
       expect(calls(/^entire trail update/)).toEqual([]);
       expect(trails().get(3)).toMatchObject({ status: "open", phase: "complete" });
       expect(
@@ -1431,6 +1443,80 @@ describe("bercail job merge and supersede", () => {
       expect(dropped).toContain("trail:5 has no open change to merge: app/13 closed");
       expect(dropped).not.toContain("supersede");
       expect(calls(/^entire trail (merge|update)/)).toEqual([]);
+    }),
+  );
+
+  live("job merge reports the jobs beneath by change, even when one cannot be read, without closing any", () =>
+    Effect.gen(function* () {
+      trail(3, "Export", "open", "building");
+      changes(3, "app/9:open", "api/11:open");
+      trail(41, "Storage", "open", "building");
+      changes(41, "app/5:open", "api/8:open");
+      trail(42, "Format", "open", "building");
+      changes(42, "app/7:open");
+      trail(43, "Preview", "open", "building");
+      changes(43, "app/8:open", "api/12:closed");
+      // Retiring even the completed job would call the guard, which this host refuses.
+      mkdirSync(jobFile(""), { recursive: true });
+      writeFileSync(jobFile("42.json"), JSON.stringify({ owner: { cwd: w.repo } }));
+      w.mergeReport = { merged: true, change: "app/9", number: 9, trail: 3, mergedTrails: [5, 6, 7, 8, 9] };
+      const out = yield* cli(["job", "merge", "trail:3", "--change", "app/9", "--repo", w.repo]);
+      expect(out).toBe(
+        "merged app/9; trail:3 stays open for api/11\n" +
+          "also merged beneath it: app/5; trail:41 stays open for api/8\n" +
+          "also merged beneath it: app/6; job unknown\n" +
+          "also merged beneath it: app/7; trail:42 is complete\n" +
+          "also merged beneath it: app/8; trail:43 has no open change, phase building",
+      );
+      expect(calls(/^entire trail (merge|update)/)).toEqual(["entire trail merge app/9 --json"]);
+      expect(calls(/^entire trail show [5678] /)).toEqual([]);
+    }),
+  );
+
+  live("job merge keeps the solo merge summary when the next read still shows the change open", () =>
+    Effect.gen(function* () {
+      trail(3, "Export", "open", "building");
+      changes(3, "app/9:open");
+      for (const [outcome, line] of [
+        [{ branchDeleted: true }, "Deleted branch b9"],
+        [{ branchDeleted: false, branchKeptReason: "protected" }, "Kept branch b9: it is protected"],
+      ] as const) {
+        clear();
+        w.staleAfterMerge = `Merged change app/9 of trail #3 into main (no merge commit)\n${line}`;
+        w.mergeReport = { merged: true, change: "app/9", number: 9, trail: 3, base: "main", branch: "b9", ...outcome };
+        const error = yield* cliError(["job", "merge", "trail:3", "--repo", w.repo]);
+        expect(error).toContain(`app/9 is open after entire trail merge, so trail:3 stays open:\n${w.staleAfterMerge}`);
+        expect(calls(/^entire trail merge /)).toHaveLength(1);
+      }
+    }),
+  );
+
+  live("job merge still names the changes Entire merged beneath when the trail cannot be read again", () =>
+    Effect.gen(function* () {
+      trail(3, "Export", "open", "building");
+      changes(3, "app/9:open");
+      w.downAfterMerge = true;
+      w.mergeReport = { merged: true, change: "app/9", number: 9, trail: 3, mergedTrails: [5, 9] };
+      const error = yield* cliError(["job", "merge", "trail:3", "--repo", w.repo]);
+      expect(error).toContain("trail:3 could not be read again");
+      expect(error).toContain("also merged beneath it: app/5; job unknown");
+    }),
+  );
+
+  live("job merge keeps the merge but reports unknown scope for a missing or unreadable stack result", () =>
+    Effect.gen(function* () {
+      w.stack = {
+        stack: { base: "main", position: 2, pull_requests: [{ trail_number: 5 }, { trail_number: 9, current: true }] },
+      };
+      for (const report of [{}, { mergedTrails: [5, "9"] }, { mergedTrails: [5, 8] }, "not JSON"]) {
+        trail(3, "Export", "open", "building");
+        changes(3, "app/9:open");
+        w.mergeReport = typeof report === "string" ? report : { merged: true, change: "app/9", ...report };
+        expect(yield* cli(["job", "merge", "trail:3", "--repo", w.repo])).toBe(
+          "merged app/9; trail:3 is complete\nthe merge stands; what merged beneath app/9 is unknown",
+        );
+      }
+      expect(calls(/^entire trail show app\//)).toEqual([]);
     }),
   );
 

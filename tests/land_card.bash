@@ -293,7 +293,7 @@ case "$1 $2" in
     jq --argjson n "$n" '.changes |= map(if .number == $n then .status = "merged" else . end)
       | if [.changes[] | select(.status == "open")] == [] then .phase = "complete" else . end' "$st" >"$st.tmp" \
       && mv "$st.tmp" "$st"
-    echo "merged $3" ;;
+    jq -nc --arg c "$3" --argjson n "$n" '{merged: true, change: $c, number: $n, trail: 7}' ;;
   *) exit 2 ;;
 esac
 SH

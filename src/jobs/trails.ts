@@ -95,15 +95,15 @@ export const entire = (repo: string, args: ReadonlyArray<string>) =>
     }),
   );
 
-// entire for a command with no JSON answer worth reading: its text, or its own message.
-export const entireText = (repo: string, args: ReadonlyArray<string>) =>
+// Keep Entire's refusal. An unreadable answer on success is not a failed merge.
+export const entireMerge = (repo: string, target: string) =>
   Effect.gen(function* () {
-    return yield* run(yield* entireBin, args, repo);
+    return yield* run(yield* entireBin, ["trail", "merge", target, "--json"], repo);
   }).pipe(
     Effect.mapError(
       (error) =>
         new JobError({
-          message: `entire ${args.join(" ")} failed in ${repo}, and nothing was closed:\n${(error.stderr || error.stdout || error.message).trim()}`,
+          message: `entire trail merge ${target} failed in ${repo}, and nothing was closed:\n${(error.stderr || error.stdout || error.message).trim()}`,
         }),
     ),
   );
@@ -126,12 +126,16 @@ export const trailProject = (repo: string) =>
     });
   });
 
+// A project trail by its own number or by one of its changes (<repo>/<n>).
+export const showSelector = (repo: string, ref: string) =>
+  entire(repo, ["trail", "show", ref, "--json"]).pipe(
+    Effect.flatMap(decodeFields(Trail, `entire trail show ${ref} for ${repo} returned a trail bercail cannot read`)),
+  );
+
 export const trailShow = (repo: string, id: string) =>
   Effect.gen(function* () {
     const n = yield* trailNumber(id);
-    const trail = yield* entire(repo, ["trail", "show", n, "--json"]).pipe(
-      Effect.flatMap(decodeFields(Trail, `entire trail show ${n} for ${repo} returned a trail bercail cannot read`)),
-    );
+    const trail = yield* showSelector(repo, n);
     if (String(trail.number) !== n) {
       return yield* new JobError({ message: `entire trail show ${n} for ${repo} did not return trail ${n}` });
     }
