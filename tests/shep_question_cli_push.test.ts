@@ -614,6 +614,58 @@ describe("a guard card", () => {
   const fallback = (token: string, said = why, minutes = 61) =>
     later("guard-default", { why: said }, [token, ticket], minutes);
 
+  const detail = {
+    title: "Push now?",
+    effects: ["Publish the change before review.", "Wait for review and delay the push."],
+    advice: { choice: "Deny", why: "Review first." },
+  };
+  const advise = { requestId: "a", token: "Q1@1", ...detail };
+
+  test("Deny advice neither selects nor overrides the worker's Allow at expiry", () => {
+    const card = JSON.parse(defaulting(60).stdout);
+    const receipt = ok("advise", advise);
+    expect(receipt).toEqual({ ...card, ...detail });
+    expect(ok("panel").cards[0]).toMatchObject({
+      ...detail,
+      recommendation: null,
+      defaulted: null,
+      guard: { defaults: true, expires: card.guard.expires },
+    });
+    expect(ok("guard-claim", undefined, ["Q1@1", ticket]).accepted).toBe(false);
+    expect(fallback("Q1@1")).toMatchObject({
+      accepted: true,
+      question: { ...detail, answer: { choice: "Allow", source: "guard default at expiry" } },
+    });
+    expect(ok("advise", advise)).toEqual(receipt);
+    expect(call("advise", { ...advise, requestId: "late" }).status).toBe(1);
+    expect(ok("get", undefined, ["Q1@1"]).status).toBe("answered");
+  });
+
+  test("advise accepts only the exact worker revision, explanations and a suggestion on stdin", () => {
+    const before = JSON.parse(card().stdout);
+    expect(call("advise", undefined, [JSON.stringify(advise)]).stderr).toContain("stdin");
+    for (const change of [
+      { brief: "replace" },
+      { token: "Q1" },
+      { token: "Q1@2" },
+      { title: undefined },
+      { advice: null },
+      { effects: ["only one"] },
+      { advice: { ...detail.advice, choice: "yes" } },
+      { advice: { ...detail.advice, verified: true } },
+      { advice: { ...detail.advice, why: " " } },
+    ])
+      expect(call("advise", { ...advise, ...change }).status).toBe(1);
+    expect(ok("get", undefined, ["Q1@1"])).toEqual(before);
+    ok("advise", advise);
+    expect(call("advise", { ...advise, title: "changed" }).stderr).toMatch(/request id reused/);
+    const path = join(env.BERCAIL_SHEP_STATE!, "questions.json");
+    const ledger = JSON.parse(readFileSync(path, "utf8"));
+    ledger.requests.at(-1).result.advice.choice = "yes";
+    json(path, ledger);
+    expect(call("json").stderr).toMatch(/corrupt questions.json.*request a/);
+  });
+
   test("its worker records the default only past the deadline, on a pending card that said it defaults, as it said it", () => {
     defaulting(60);
     expect(fallback("Q1@1", why, 59)).toMatchObject({

@@ -453,7 +453,7 @@ bercail shep question push-approval DIR REMOTE REFSPEC...  # the guard's: spends
 bercail shep question policy-trust Q42@1  # after that push: trusts the policy file its card pinned, once it is on the trunk
 ```
 
-`question create`, `revise`, `reply`, `answer` and `withdraw` read JSON on stdin; `answer` also takes it as its one argument. `answer` is the panel's (`requestId`, `token`, `choice`, `source`, or on a default `requestId`, `token`, `source` and `"outcome"`: `"ok"`, or `"reversed"` with an optional `choice`; or the same with `"outcome": "closed"` to close a card, or `"reask"` to request a refresh of a stale question), and the guard blocks it for agents; `withdraw` takes `requestId`, `token` and `reason`. A planning topic without a desk:
+`question create`, `revise`, `advise`, `reply`, `answer` and `withdraw` read JSON on stdin; `answer` also takes it as its one argument. `answer` is the panel's (`requestId`, `token`, `choice`, `source`, or on a default `requestId`, `token`, `source` and `"outcome"`: `"ok"`, or `"reversed"` with an optional `choice`; or the same with `"outcome": "closed"` to close a card, or `"reask"` to request a refresh of a stale question), and the guard blocks it for agents; `withdraw` takes `requestId`, `token` and `reason`. A planning topic without a desk:
 
 ```bash
 printf '%s\n' '{"requestId":"plan-1","kind":"planning","prompt":"Which approach?","options":["small","full"],"origin":{"event":"conversation:entry-7","session":"shep-session","entry":"entry-7"},"repo":"/path/to/repo","issue":null,"topic":"release-plan","desk":null,"base":null,"action":null}' | bercail shep question create
@@ -461,6 +461,24 @@ printf '%s\n' '{"requestId":"answer-1","token":"Q1@1","answer":"small","source":
 ```
 
 For a job, give its issue and its desk address when it has one (`null` otherwise); review and action also need an action and base ref. `revise` takes the same fields plus `token` and a new request id. `flock` serializes writers, and fsync plus atomic rename keeps the last complete snapshot on interruption. A corrupt store fails closed and is not replaced.
+
+On a planning, review or action question, `shep_question` gives the revision a
+`title`, a `brief` and two or three distinct `options`. Each entry in `effects`
+says in one line what the corresponding option does and costs, in the same order.
+`recommendation` names one `choice` and says `why`. The CLI accepts the same
+fields on `create` and `revise`. Older questions like the example above still
+work without a title or effects.
+
+For a pending guard or land card, Shep adds advice to the worker's exact
+revision instead of revising it. For example, on a guard card:
+
+```bash
+printf '%s\n' '{"requestId":"suggest-1","token":"Q2@1","title":"Publish the branch?","effects":["Push the commit to the remote now.","Keep it local and delay review."],"advice":{"choice":"Deny","why":"The reviewer asked to wait."}}' | bercail shep question advise
+```
+
+`get` and `panel` return `advice` separately. It selects nothing and changes
+neither the worker's brief nor what happens at expiry. Even advice to deny
+does not stop an eligible guard default. Only a pick can ship a land card.
 
 ## Compaction
 

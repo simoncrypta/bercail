@@ -209,6 +209,20 @@ describe("a land card", () => {
     symlinkSync(join(dir, "bin/bercail-1"), join(dir, "bin/bercail"));
   });
 
+  test("advice leaves the worker's land brief and facts intact and grants no claim", () => {
+    const card = ok("land-create", input());
+    const detail = {
+      title: "Land login?",
+      effects: ["Ship the fix and clean up the desk.", "Leave the desk open and delay the fix."],
+      advice: { choice: "Ship it", why: "Tests passed." },
+    };
+    ok("advise", { requestId: "a", token: "Q1@1", ...detail });
+    expect(ok("get", undefined, ["Q1@1"])).toEqual({ ...card, ...detail });
+    expect(ok("panel").cards[0]).toMatchObject({ ...detail, recommendation: null, deadline: null });
+    expect(ok("land-claim", undefined, ["Q1@1"]).accepted).toBe(false);
+    expect(events()).toEqual([]);
+  });
+
   test("pins the worktree, its job's desk, origin's trunk on GitHub, the policy, the CI gate and the description", () => {
     const created = create();
     expect(created.stderr).toBe("");

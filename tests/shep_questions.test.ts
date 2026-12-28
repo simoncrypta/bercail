@@ -549,6 +549,55 @@ describe("durable targeted questions", () => {
     expect(readFileSync(join(state, "questions.json"), "utf8")).toBe(raw);
   });
 
+  test("an explained revision needs a brief, distinct choices, one effect each and one recommendation on write and read", () => {
+    const explained = {
+      ...fields(),
+      title: "Review?",
+      brief: "Search is waiting.",
+      effects: ["Review now.", "Delay search."],
+      recommendation: { choice: "yes", why: "Tests passed." },
+    };
+    store.create("q", explained, resolveSpec);
+    const path = join(state, "questions.json");
+    const saved = readFileSync(path, "utf8");
+    for (const change of [
+      { title: " " },
+      { title: undefined },
+      { effects: undefined },
+      { brief: undefined },
+      { recommendation: undefined },
+      { advice: explained.recommendation },
+      { options: ["yes", "yes"] },
+      { options: ["yes"], effects: ["Review."] },
+      { options: ["yes", "no", "a", "b"], effects: ["1", "2", "3", "4"] },
+      { effects: [" ", "Wait."] },
+      { effects: ["Review.\nWait.", "Wait."] },
+    ]) {
+      const invalid = JSON.parse(JSON.stringify({ ...explained, ...change }));
+      expect(() => store.create("bad", invalid, resolveSpec)).toThrow();
+      const ledger = JSON.parse(saved);
+      Object.assign(ledger.questions[0], change);
+      writeFileSync(path, JSON.stringify(ledger));
+      expect(() => store.snapshot()).toThrow(/corrupt questions.json/);
+      writeFileSync(path, saved);
+    }
+  });
+
+  test.each(["options", "effects"])("a gap in %s cannot make the ledger unreadable", (key) => {
+    const prior = store.create("first", fields(), resolveSpec);
+    const revision = {
+      ...fields(),
+      title: "Review?",
+      brief: "Search is waiting.",
+      effects: ["Review now.", "Delay search."],
+      recommendation: { choice: "yes", why: "Tests passed." },
+    };
+    const sparse = ["yes"];
+    sparse.length = 2;
+    expect(() => store.revise("bad", tokenOf(prior), { ...revision, [key]: sparse }, resolveSpec)).toThrow(`${key}[1]`);
+    expect(new QuestionStore(state).snapshot().questions).toEqual([prior]);
+  });
+
   test("only a whole answer of one of the options, from a known source, reads as answered", () => {
     const q = store.create("q", { ...fields(), recommendation: { choice: "yes", why: "w" } }, (f) => f);
     const check = { status: "fresh", reasons: [], current: { head: "h", stagedTree: "t" } };

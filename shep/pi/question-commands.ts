@@ -215,23 +215,23 @@ export default function (pi: ExtensionAPI) {
     name: "shep_question",
     label: "Shep question",
     description:
-      "Create or revise a durable targeted question, bound to the repo and issue. Captures the candidate (staged tree and base) and the desk when there is one; a desk that is gone, elsewhere or another job's is a warning on the card, not a refusal. Never grants authority. A reversible two-way door with a recommendation takes it at its deadline. Returns the token, status, deadline, door and the live check's status, reasons and warnings; `bercail shep question get <token>` prints the whole revision and `question check <token>` the policy.",
+      "Create or revise a durable targeted question, bound to the repo and issue. Captures the candidate (staged tree and base) and the desk when there is one; a desk that is gone, elsewhere or another job's is a warning on the card, not a refusal. Never grants authority. A reversible two-way door with a recommendation takes it at its deadline. Returns the token, status, deadline, door and the live check's status, reasons and warnings; `bercail shep question get <token>` prints the whole revision and `question check <token>` the policy. For a pending guard or land card use `bercail shep question advise` instead, with JSON on stdin: {requestId, token, title, effects, advice: {choice, why}}. Advice never changes the worker's default.",
     parameters: Type.Object({
       requestId: Type.String(),
       kind: Type.Union([Type.Literal("planning"), Type.Literal("review"), Type.Literal("action")]),
       prompt: Type.String(),
-      options: Type.Array(Type.String()),
-      brief: Type.String({
-        description:
-          "The card's decision brief: what is decided, why now, and what each choice does. Two to four lines.",
+      title: Type.String({ pattern: "\\S" }),
+      options: Type.Array(Type.String({ pattern: "\\S" }), { minItems: 2, maxItems: 3, uniqueItems: true }),
+      brief: Type.String({ pattern: "\\S", description: "What is decided and why now. Two to four lines." }),
+      effects: Type.Array(Type.String({ pattern: "^.*\\S.*$" }), {
+        minItems: 2,
+        maxItems: 3,
+        description: "One line per option, in order: what it does and what it costs.",
       }),
-      recommendation: Type.Union([
-        Type.Object({
-          choice: Type.String({ description: "One of options" }),
-          why: Type.String({ description: "One line" }),
-        }),
-        Type.Null(),
-      ]),
+      recommendation: Type.Object({
+        choice: Type.String({ description: "One of options" }),
+        why: Type.String({ pattern: "\\S", description: "One line" }),
+      }),
       reversible: Type.Optional(
         Type.Boolean({
           description:
@@ -267,6 +267,7 @@ export default function (pi: ExtensionAPI) {
       reviseToken: Type.Optional(Type.String()),
     }),
     async execute(_toolCallId, input, _signal, _onUpdate, ctx) {
+      if ("advice" in input) throw new Error("only guard and land cards take advice; use question advise");
       const { requestId, reviseToken, ...intent } = input;
       const origin = {
         event: input.originEvent,
@@ -277,8 +278,10 @@ export default function (pi: ExtensionAPI) {
         kind: input.kind,
         prompt: input.prompt,
         options: input.options,
-        ...(input.brief === undefined ? {} : { brief: input.brief }),
-        ...(input.recommendation ? { recommendation: input.recommendation } : {}),
+        title: input.title,
+        brief: input.brief,
+        effects: input.effects,
+        recommendation: input.recommendation,
         ...(input.reversible ? { reversible: true as const } : {}),
         origin,
         ...withTarget(captureTarget(input), input.push),

@@ -40,16 +40,22 @@ export interface QuestionOrigin {
   session: string;
   entry: string | null;
 }
+type Suggestion = { choice: string; why: string };
 export interface QuestionSpec {
   kind: "planning" | "review" | "action" | "guard" | "land";
   prompt: string;
   options: string[];
   origin: QuestionOrigin;
   target: QuestionTarget;
+  /** Older revisions and worker cards awaiting advice have neither. */
+  title?: string;
+  effects?: string[];
   /** What is decided and why now, in Shep's words, for the card. */
   brief?: string;
   /** Shep's pick among options, with one line of why. */
-  recommendation?: { choice: string; why: string };
+  recommendation?: Suggestion;
+  /** Shep's suggestion on a worker card. Never a selection or a default. */
+  advice?: Suggestion;
   /** Shep's: the choice can be undone, so the recommendation is taken at the deadline. */
   reversible?: true;
   /** Shep's: picking `approves` lets Shep push the answered commit (a release card's `push.commit`) to `remote`'s `refs`, once, with no second ask. */
@@ -350,25 +356,45 @@ const object = (value: unknown) => value !== null && typeof value === "object" &
 // Keys an older ledger may lack: present with a value, or absent.
 const optional = (value: unknown, keys: string[]) =>
   object(value) ? keys.filter((key) => (value as Record<string, unknown>)[key] !== undefined) : [];
+const explanation = ["title", "effects", "advice"];
 function spec(value: unknown): asserts value is QuestionSpec {
-  const v = value as Record<string, unknown>;
   shape(value, [
     "kind",
     "prompt",
     "options",
     "origin",
     "target",
-    ...optional(v ?? {}, ["brief", "recommendation", "reversible", "push", "guard", "land", "rebaseKeepsPick"]),
+    ...optional(value, explanation),
+    ...optional(value, ["brief", "recommendation", "reversible", "push", "guard", "land", "rebaseKeepsPick"]),
   ]);
   if (!["planning", "review", "action", "guard", "land"].includes(value.kind as string)) fail("invalid kind", "kind");
   text(value.prompt, "prompt");
   if (!Array.isArray(value.options)) fail("invalid options", "options");
-  value.options.forEach((option, i) => text(option, `options[${i}]`));
-  if (value.brief !== undefined) text(value.brief, "brief");
-  if (value.recommendation !== undefined) {
-    shape(value.recommendation, ["choice", "why"], "recommendation");
-    text(value.recommendation.why, "recommendation.why");
-    if (!value.options.includes(value.recommendation.choice)) fail("recommendation must be one of the options");
+  // Visit holes too: JSON would turn a skipped entry into null on the next read.
+  for (const [i, option] of value.options.entries()) text(option, `options[${i}]`);
+  const worker = value.kind === "guard" || value.kind === "land";
+  if (!worker && value.advice !== undefined) fail("only guard and land cards take advice", "advice");
+  const explained = explanation.some((key) => value[key] !== undefined);
+  if (explained || value.brief !== undefined) text(value.brief, "brief");
+  if (explained) {
+    text(value.title, "title");
+    const n = value.options.length;
+    if (n < 2 || n > 3 || new Set(value.options.map((s) => s.trim())).size !== n)
+      fail("expected two or three distinct options", "options");
+    if (!Array.isArray(value.effects) || value.effects.length !== n) fail("expected one effect per option", "effects");
+    for (const [i, effect] of value.effects.entries()) {
+      text(effect, `effects[${i}]`);
+      if (/[\r\n\u2028\u2029]/.test(effect)) fail("expected one line", `effects[${i}]`);
+    }
+    const key = worker ? "advice" : "recommendation";
+    if (value[key] === undefined) fail("missing field", key);
+  }
+  for (const key of ["recommendation", "advice"]) {
+    const suggestion = value[key];
+    if (suggestion === undefined) continue;
+    shape(suggestion, ["choice", "why"], key);
+    text(suggestion.why, `${key}.why`);
+    if (!value.options.includes(suggestion.choice)) fail(`${key} must be one of the options`, `${key}.choice`);
   }
   if (value.reversible !== undefined && value.reversible !== true) fail("reversible is true or absent");
   if (
@@ -594,6 +620,7 @@ function question(value: unknown): asserts value is Question {
   shape(value, [
     ...keys,
     ...optional(v ?? {}, [
+      ...explanation,
       "brief",
       "recommendation",
       "reversible",
@@ -1264,6 +1291,19 @@ export class QuestionStore {
       const q = opened(fields, previous.id, previous.revision + 1, merges);
       previous.status = "superseded";
       state.questions.push(q);
+      return q;
+    });
+  }
+
+  advise(input: { requestId: string; token: string; title: string; effects: string[]; advice: Suggestion }): Question {
+    shape(input, ["requestId", "token", "title", "effects", "advice"]);
+    return this.request(input.requestId, ["advise", input], (state) => {
+      const q = this.find(state, input.token);
+      if (q.status !== "pending" || (q.kind !== "guard" && q.kind !== "land"))
+        fail("advice requires a pending guard or land revision");
+      q.title = input.title;
+      q.effects = input.effects;
+      q.advice = input.advice;
       return q;
     });
   }

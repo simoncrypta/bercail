@@ -232,14 +232,26 @@ async function main() {
     if (args.length !== 2) throw new Error("closed requires a Qn@revision token and the opening's id");
     result = { told: closed(state, args[0]!, args[1]!) };
   } else if (
-    ["create", "revise", "reply", "answer", "withdraw", "guard-create", "land-create", "land-result"].includes(op ?? "")
+    [
+      "create",
+      "revise",
+      "advise",
+      "reply",
+      "answer",
+      "withdraw",
+      "guard-create",
+      "land-create",
+      "land-result",
+    ].includes(op ?? "")
   ) {
     // answer may be one word, for the Decisions panel: Herdr's exec has no stdin.
     if (op === "answer" && args.length > 1) throw new Error("answer takes its JSON as one argument, or on stdin");
     if (op !== "answer" && args.length) throw new Error(`${op} reads JSON from stdin, not argv`);
     const input = JSON.parse(args[0] ?? readFileSync(0, "utf8"));
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("expected a JSON object");
-    if (op === "guard-create") {
+    if (op === "advise") {
+      result = store.advise(input);
+    } else if (op === "guard-create") {
       // The guard's worker: its card, bound to the repo of the folder it acts in.
       if (Object.keys(input).sort().join() !== "brief,dir,guard,origin,prompt,requestId")
         throw new Error("guard-create fields must be requestId, prompt, brief, origin, dir and guard");
@@ -311,6 +323,9 @@ async function main() {
         kind: input.kind,
         prompt: input.prompt,
         options: input.options,
+        ...(input.title === undefined ? {} : { title: input.title }),
+        ...(input.effects === undefined ? {} : { effects: input.effects }),
+        ...(input.advice === undefined ? {} : { advice: input.advice }),
         ...(input.brief === undefined ? {} : { brief: input.brief }),
         ...(input.recommendation == null ? {} : { recommendation: input.recommendation }),
         ...(input.reversible === true ? { reversible: true as const } : {}),
@@ -324,7 +339,7 @@ async function main() {
     }
   } else
     throw new Error(
-      "usage: question-cli.ts list | json | pending | get Qn@revision | waiting | panel | expire | create | revise | reply | answer | withdraw | guard-create | land-create | land-result | thread TOPIC | check Qn@revision | discuss Qn@revision | closed Qn@revision OPENING | push-approval DIR REMOTE REFSPEC... | policy-trust Qn@revision | guard-default Qn@revision TICKET | guard-claim Qn@revision TICKET | land-claim Qn@revision | land-step Qn@revision STEP [DETAIL] | land-check Qn@revision [COMMIT [--landed]] | land-tell Qn@revision",
+      "usage: question-cli.ts list | json | pending | get Qn@revision | waiting | panel | expire | create | revise | advise | reply | answer | withdraw | guard-create | land-create | land-result | thread TOPIC | check Qn@revision | discuss Qn@revision | closed Qn@revision OPENING | push-approval DIR REMOTE REFSPEC... | policy-trust Qn@revision | guard-default Qn@revision TICKET | guard-claim Qn@revision TICKET | land-claim Qn@revision | land-step Qn@revision STEP [DETAIL] | land-check Qn@revision [COMMIT [--landed]] | land-tell Qn@revision",
     );
   console.log(JSON.stringify(result));
 }
@@ -601,6 +616,9 @@ async function panel(store: QuestionStore, state: string) {
       token: tokenOf(q),
       kind: q.kind,
       prompt: q.prompt,
+      title: q.title,
+      effects: q.effects,
+      advice: q.advice,
       brief: note ? [q.brief, note].filter(Boolean).join("\n") : (q.brief ?? null),
       options: q.options,
       recommendation: q.recommendation ?? null,

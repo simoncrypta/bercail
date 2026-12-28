@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { Check } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 // Every child the extension spawns, and those that closed, so a test can wait for one to end.
 const spawned = vi.hoisted(() => [] as ChildProcess[]);
@@ -99,7 +100,16 @@ describe("question text commands", () => {
   beforeEach(() => {
     for (const key of Object.keys(process.env)) if (key.startsWith("GIT_")) vi.stubEnv(key, undefined);
     dir = mkdtempSync(join(tmpdir(), "shep-question-commands-"));
-    vi.stubEnv("HOME", dir);
+    for (const name of [
+      "HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_STATE_HOME",
+      "XDG_CACHE_HOME",
+      "XDG_DATA_HOME",
+      "XDG_RUNTIME_DIR",
+      "TMPDIR",
+    ])
+      vi.stubEnv(name, dir);
     vi.stubEnv("BERCAIL_SHEP_STATE", dir);
     store = new QuestionStore(dir);
     store.create("ask-a", spec("a"), (fields) => fields);
@@ -189,12 +199,62 @@ describe("question text commands", () => {
     expect(snapshot).toContain("Q2@1");
   });
 
+  const decision = {
+    title: "Start now?",
+    brief: "Search depends on login.",
+    effects: ["Start login, delaying search.", "Wait and leave search blocked."],
+    recommendation: { choice: "yes", why: "It unblocks search." },
+  };
+
+  test("the tool requires explained choices and keeps each revision across restart", async () => {
+    const repo = join(dir, "repo");
+    initRepo(repo);
+    vi.stubEnv("BERCAIL_SHEP_BIN", join(dir, "missing-policy-cli"));
+    const tool = pi.tools.find((tool) => tool.name === "shep_question");
+    const input = {
+      ...decision,
+      requestId: "ask",
+      kind: "planning",
+      prompt: "Start login?",
+      options: ["yes", "no"],
+      repo,
+      issue: null,
+      topic: "login",
+      desk: null,
+      base: null,
+      action: null,
+      originEvent: "conversation:1",
+    };
+    expect(Check(tool.parameters, input)).toBe(true);
+    for (const change of [
+      { title: undefined },
+      { effects: undefined },
+      { brief: undefined },
+      { recommendation: null },
+      { options: ["yes"] },
+      { options: ["yes", "yes"] },
+      { options: ["a", "b", "c", "d"] },
+    ])
+      expect(Check(tool.parameters, { ...input, ...change })).toBe(false);
+    await expect(
+      tool.execute("bad", { ...input, advice: input.recommendation }, undefined, undefined, context),
+    ).rejects.toThrow(/advice/);
+    await tool.execute("call-1", input, undefined, undefined, context);
+    const next = { ...input, requestId: "revise", reviseToken: "Q3@1", title: "Login first?" };
+    await tool.execute("call-2", next, undefined, undefined, context);
+    expect(new QuestionStore(dir).snapshot().questions.slice(2)).toMatchObject([
+      { ...decision, id: "Q3", revision: 1, status: "superseded" },
+      { ...decision, title: next.title, id: "Q3", revision: 2, status: "pending" },
+    ]);
+  });
+
   test("tool retries return the first receipt despite a changed session leaf or missing checkout", async () => {
     const repo = join(dir, "repo");
     initRepo(repo);
     vi.stubEnv("BERCAIL_SHEP_BIN", join(dir, "missing-policy-cli"));
     const tool = pi.tools.find((tool) => tool.name === "shep_question");
     const input = {
+      ...decision,
       requestId: "tool-request",
       kind: "planning",
       prompt: "Which approach?",
@@ -236,6 +296,8 @@ describe("question text commands", () => {
       "call-1",
       {
         requestId: "light",
+        title: "Desk order",
+        effects: ["Unblock search but start it later.", "Start search with a stub for login."],
         kind: "planning",
         prompt: "Which desk starts first?",
         options: ["auth", "search"],
@@ -282,6 +344,7 @@ describe("question text commands", () => {
     vi.stubEnv("BERCAIL_SHEP_BIN", join(dir, "missing-policy-cli"));
     const tool = pi.tools.find((tool) => tool.name === "shep_question");
     const input = {
+      ...decision,
       requestId: "replayed",
       kind: "planning",
       prompt: "Which approach?",

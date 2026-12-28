@@ -98,6 +98,29 @@ test("all worktrees share local repository identity but retain exact checkout id
   expect(q2.target.worktree).toBe(sibling);
 });
 
+test("explained choices follow the exact revision through create, revise and panel reads", () => {
+  const detail = {
+    title: "Review login",
+    brief: "Search is waiting for login.",
+    effects: ["Accept now and start search.", "Hold for review and delay search."],
+    recommendation: { choice: "yes", why: "Tests passed." },
+  };
+  ok("create", spec(detail));
+  const next = {
+    ...detail,
+    title: "Review or split?",
+    options: ["yes", "no", "split"],
+    effects: [...detail.effects, "Split the work at the cost of another review."],
+  };
+  ok("revise", spec({ ...next, requestId: "revise", token: "Q1@1" }));
+  expect(ok("get", undefined, ["Q1@1"])).toMatchObject({ ...detail, status: "superseded" });
+  expect(ok("panel").cards).toMatchObject([{ ...next, token: "Q1@2" }]);
+  expect(call("create", spec({ ...detail, requestId: "partial", title: undefined })).status).toBe(1);
+  expect(call("create", spec({ ...detail, requestId: "extra", advice: detail.recommendation })).status).toBe(1);
+  const { title, effects, recommendation: advice } = next;
+  expect(call("advise", { requestId: "a", token: "Q1@2", title, effects, advice }).status).toBe(1);
+});
+
 test("revision captures the new staged candidate and never makes the superseded token fresh", () => {
   const first = ok("create", spec());
   writeFileSync(join(repo, "file"), "revised\n");
