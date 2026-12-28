@@ -182,7 +182,7 @@
     "source": "github:junegunn/fzf",
     "min": null,
     "why": null,
-    "known": "0.76.0",
+    "known": "0.77.0",
     "pinned_in": [],
     "notes": "The worktree picker (config/shell/bercail.inc.sh).",
     "install": { "linux": "fzf", "macos": "fzf", "windows": "fzf" }
