@@ -6,10 +6,9 @@ import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
 import { isolate, ROOT } from "./shell.ts";
 
-// A Vitest run under tests/setup.ts whose one test asks isolate()'s shell where
-// probe is, and expects TOOLS. PATH gets the dirs that `path` picks, then a dir
-// with no mise in it.
-function probeRun(path: (dirs: { mise: string; shims: string; tools: string }) => string[]) {
+// A Vitest run under tests/setup.ts. PATH gets only the dirs that `path` picks
+// and a dir with bash, env and node.
+function probeRun(path: (dirs: { mise: string; shims: string; tools: string }) => string[], cases?: string) {
   const { dir, run, needNode } = isolate();
   needNode();
   const dirs = { mise: join(dir, "mise-bin"), shims: join(dir, "mise/shims"), tools: join(dir, "tools") };
@@ -29,14 +28,13 @@ function probeRun(path: (dirs: { mise: string; shims: string; tools: string }) =
   const root = join(dir, "fixture");
   mkdirSync(root);
   writeFileSync(join(root, "vitest.config.mjs"), `export default ${JSON.stringify({ test })};\n`);
-  writeFileSync(
-    join(root, "probe.test.ts"),
-    `import { isolate } from ${JSON.stringify(join(ROOT, "tests/shell.ts"))};
-test("probe", () => {
+  const probe = `test("probe", () => {
   const found = isolate().run(["bash", "-c", "command -v probe"]);
   expect(found.output).toBe(${JSON.stringify(`${join(dirs.tools, "probe")}\n`)});
-});
-`,
+});`;
+  writeFileSync(
+    join(root, "probe.test.ts"),
+    `import { isolate } from ${JSON.stringify(join(ROOT, "tests/shell.ts"))};\n${cases ?? probe}\n`,
   );
   const vp = join(ROOT, "node_modules/.bin/vp");
   const PATH = [...path(dirs), host].join(":");
@@ -56,4 +54,28 @@ it("with no mise on PATH, a test shell keeps the PATH it was given", () => {
   const { status, output } = probeRun(({ tools }) => [tools]);
   expect(status, output).toBe(0);
   expect(output).toContain("1 passed");
+});
+
+it("an unfaked tool fails the calling test even if it ignores the exit status, but a case's fake wins", () => {
+  const tools = ["gh", "gt", "origin", "entire", "pi"];
+  const { status, output } = probeRun(
+    () => [],
+    `test.each(${JSON.stringify(tools)})("swallowed %s", (tool) => {
+  const result = isolate().run([tool, "private-input"]);
+  expect(result.output).not.toContain("private-input");
+});
+test("explicit fake", () => {
+  const { stub, run } = isolate();
+  stub("gh", "echo fake");
+  expect(run(["gh"]).output).toBe("fake\\n");
+});`,
+  );
+  expect(status, output).toBe(1);
+  expect(output).toContain("5 failed");
+  expect(output).toContain("1 passed");
+  for (const tool of tools) {
+    expect(output).toContain(`swallowed ${tool}`);
+    expect(output).toContain(`not a stand-in:\n${tool}`);
+  }
+  expect(output).not.toContain("private-input");
 });

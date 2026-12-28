@@ -4,9 +4,9 @@
 // Scratch and the temp dir are under that HOME too, never the real ones.
 // No GIT_* variable either, and git stops at the temp dir: an inherited GIT_DIR
 // sent fixtures' writes to the repo it named (bercail-m94t).
-// hc and herdr-app on PATH are stand-ins that fail, and so does the test that ran
-// one: a real hc in this HOME starts a herdr-core that outlives the run
-// (bercail-r1uj). A test that needs one sets HC_BIN or HERDR_APP_BIN to its own.
+// Stand-ins on PATH fail the test that ran one: a real hc in this HOME starts
+// a herdr-core that outlives the run (bercail-r1uj). Record only tool names;
+// arguments can contain prompts or credentials.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,13 +34,20 @@ mkdirSync(join(home, "bin"));
 for (const [tool, env] of [
   ["hc", "HC_BIN"],
   ["herdr-app", "HERDR_APP_BIN"],
-])
+  ["gh"],
+  ["gt"],
+  ["origin"],
+  ["entire"],
+  ["pi"],
+] as const) {
+  const hint = env ? `set ${env} to a stand-in` : `put a stand-in for ${tool} first on PATH`;
   writeFileSync(
-    join(home, "bin", tool!),
-    `#!/bin/sh\nprintf '${tool} %s\\n' "$*" >> "\${0%/*}/../escaped"\n` +
-      `echo "tests/setup.ts: ${tool} $*: a test must not reach the real ${tool}; set ${env} to a stand-in" >&2\nexit 127\n`,
+    join(home, "bin", tool),
+    `#!/bin/sh\necho ${tool} >> "\${0%/*}/../escaped"\n` +
+      `echo "tests/setup.ts: a test must not reach the real ${tool}; ${hint}" >&2\nexit 127\n`,
     { mode: 0o755 },
   );
+}
 // Nor the real 1Password: doctor's op read of the Exa key gets this one.
 writeFileSync(join(home, "bin", "op"), '#!/bin/sh\necho "op: no 1Password in tests" >&2\nexit 1\n', { mode: 0o755 });
 Object.assign(process.env, {
@@ -62,7 +69,7 @@ const noEscape = () => {
   if (!existsSync(escaped)) return;
   const calls = readFileSync(escaped, "utf8").trim();
   rmSync(escaped);
-  throw new Error(`a test ran hc or herdr-app from PATH, not a stand-in:\n${calls}`);
+  throw new Error(`a test ran a tool from PATH, not a stand-in:\n${calls}`);
 };
 afterEach(noEscape);
 
