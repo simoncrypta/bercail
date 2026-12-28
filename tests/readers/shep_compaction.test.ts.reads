@@ -1,1 +1,1 @@
-package.json shep/pi/compaction.ts shep/pi/questions.ts tests/setup.ts tests/shep_compaction.test.ts tsconfig.json vite.config.ts
+package.json shep/pi/compaction.ts shep/pi/questions.ts src/files.ts src/json.ts src/platform/capabilities.ts src/platform/config.ts src/platform/env.ts src/platform/flock.ts src/platform/linux/processes.ts src/platform/posix/alive.ts src/platform/signals.ts src/platform/toml.ts src/routines.ts src/runtime.ts tests/setup.ts tests/shep_compaction.test.ts tsconfig.json vite.config.ts

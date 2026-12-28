@@ -9,11 +9,12 @@
 // Rollover (BERCAIL_SHEP_ROLLOVER=1, off by default): instead of a threshold
 // compaction, and on the first turn of a new day, Shep moves to a fresh session
 // seeded with the board and the rules. /shep-rollover does it by hand.
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { BashToolDetails, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { promisify } from "node:util";
 import { QuestionStore, projection } from "./questions.ts";
 
 export const DECISIONS = "## Decisions and open questions";
@@ -195,6 +196,115 @@ async function tokensAfter(ctx: any): Promise<string> {
   }
 }
 
+const TOOL_LIMIT = 10_000;
+const PAGE = 9000;
+
+// A single call in a pipeline or compound command protects the whole result.
+// Look at the command, not words like "approval" in a job note or diff.
+function protectedCommand(command: string) {
+  const words = command
+    .replace(/\\\r?\n/g, "")
+    .replace(/\$\{?BERCAIL_(?:SHEP_)?BIN\}?/g, "bercail")
+    .replace(/\$?["']|\\/g, "");
+  const reads = /\bbercail\s+(?:shep\s+(?:questions?|board|brief)|land|desk\s+prompt|guard|routine\s+show|policy)\b/;
+  // If a redirect interrupts a possible protected call, don't guess where its target ends.
+  const interrupted = /\bbercail(?:\s+(?:shep|desk|routine))?\s*(?:\d+|&|\{\w+\})?[<>]/;
+  return reads.test(words) || interrupted.test(words);
+}
+
+const selectText = (id: string) => `select(.id=="${id}")|.message.content[0].text`;
+const page = (id: string, from: number, to: number) => `jq -jr '${selectText(id)}[${from}:${to}]' "$PI_SESSION_FILE"`;
+
+// jq and Array.from both index Unicode code points. Reserve the marker's widest
+// possible numbers before dividing the remaining space between the two ends.
+function preview(text: string, file: string, id: string) {
+  const chars = Array.from(text);
+  // Even a 9k page can hit Pi bash's other limit of 2,000 lines.
+  if (chars.length <= TOOL_LIMIT || text.replace(/\n$/, "").split("\n", 2001).length > 2000) return;
+  const marker = (start: number, end: number) =>
+    `\n[Shep omitted ${end - start} characters (${start}:${end}). Full Pi result: ${file}\n` +
+    `An approval, a hold or a problem may be in the omitted text. Read it before acting on this job.\n` +
+    `Read the missing range in pages of at most ${PAGE} characters, starting with:\n` +
+    `${page(id, start, Math.min(start + PAGE, end))}\n]\n`;
+  const edge = Math.floor((TOOL_LIMIT - Array.from(marker(TOOL_LIMIT / 2, chars.length)).length) / 2);
+  if (edge < 1) return;
+  const end = chars.length - edge;
+  const content = chars.slice(0, edge).join("") + marker(edge, end) + chars.slice(end).join("");
+  return { start: edge, end, content, size: chars.length };
+}
+
+// Verify the same lookup the model can use. A session path or in-memory entry
+// alone doesn't prove Pi wrote the result, or even that jq can read the file.
+async function saved(file: string, id: string, text: string) {
+  try {
+    const { stdout } = await promisify(execFile)("jq", ["-jr", selectText(id), file], { timeout: 5000 });
+    return stdout === text;
+  } catch {
+    return false;
+  }
+}
+
+// Count pages, not subsequent requests that replay the same preview. A rerun
+// of the original command or another way of reading the file isn't measurable.
+function readback(command: string, session: ExtensionContext["sessionManager"], file: string) {
+  const range = /select\(\.id=="([\da-f-]+)"\).*\[(\d+):(\d+)\]/.exec(command);
+  if (!range) return;
+  const id = range[1]!;
+  const start = Number(range[2]);
+  const end = Number(range[3]);
+  if (start >= end || end - start > PAGE || command !== page(id, start, end)) return;
+  const source = session.getEntry(id);
+  if (source?.type !== "message" || source.message.role !== "toolResult") return;
+  const block = source.message.content[0];
+  if (block?.type !== "text") return;
+  const cut = preview(block.text, file, id);
+  if (!cut || start < cut.start || end > cut.end) return;
+  if (!session.getBranch().some((e) => e.type === "context_edit" && e.targetId === id)) return;
+  return { at: source.message.timestamp, expected: Array.from(block.text).slice(start, end).join("") };
+}
+
+function boundToolText(pi: ExtensionAPI, log: (line: string) => void) {
+  // Pi persists these edits alongside (not instead of) the original entries.
+  // They apply from the first request after the tool, including on resume.
+  pi.on("turn_end", async (event, { sessionManager }) => {
+    if (event.outcome !== "completed" || event.message.role !== "assistant" || !event.toolResultEntryIds.length) return;
+    const file = sessionManager.getSessionFile();
+    if (!file || !isAbsolute(file)) return;
+    const entries = [...event.entries];
+    for (const id of event.toolResultEntryIds) {
+      const entry = sessionManager.getEntry(id);
+      if (entry?.type !== "message" || entry.message.role !== "toolResult") continue;
+      const result = entry.message;
+      const [block] = result.content;
+      if (result.toolName !== "bash" || result.content.length !== 1 || block?.type !== "text") continue;
+      const call = event.message.content.find((c) => c.type === "toolCall" && c.id === result.toolCallId);
+      if (call?.type !== "toolCall" || call.name !== "bash" || typeof call.arguments?.command !== "string") continue;
+      const { text } = block;
+      const command = call.arguments.command.trim();
+      if (!command) continue;
+      const details = result.details as BashToolDetails | undefined;
+      const complete =
+        result.isError === false &&
+        !details?.truncation?.truncated &&
+        !details?.fullOutputPath &&
+        !details?.fullOutputError;
+      const request = readback(command, sessionManager, file);
+      if (request) {
+        const ok = complete && text === request.expected;
+        log(`tool text ${ok ? "reread" : "miss"} at=${request.at} chars=${Array.from(text).length}`);
+        continue;
+      }
+      if (!complete || text.length <= TOOL_LIMIT || !/^[\da-f-]+$/.test(id) || protectedCommand(command)) continue;
+      if (entries.some((e) => e.type === "context_edit" && e.targetId === id)) continue;
+      const cut = preview(text, file, id);
+      if (!cut || !(await saved(file, id, text))) continue;
+      entries.push({ type: "context_edit", targetId: id, replacement: { content: cut.content } });
+      log(`tool text cut at=${result.timestamp} chars=${cut.size} shown=${Array.from(cut.content).length}`);
+    }
+    if (entries.length > event.entries.length) return { entries };
+  });
+}
+
 export default function (pi: ExtensionAPI) {
   const state = process.env.BERCAIL_SHEP_STATE;
   if (!state) return;
@@ -205,6 +315,7 @@ export default function (pi: ExtensionAPI) {
       appendFileSync(join(state, "compaction.log"), `${new Date().toISOString()} ${line}\n`);
     } catch {}
   };
+  boundToolText(pi, log);
   const deps: Deps = {
     board: () => runBoard(bin),
     rules: () => {
