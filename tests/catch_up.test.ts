@@ -63,6 +63,23 @@ it("fast-forwards to the last fetched trunk, leaving only the desk's patch stage
   expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse origin/main"));
 });
 
+it("replays neighbouring test weights without staging trunk's row again", (ctx) => {
+  const file = "tests/weights.tsv";
+  const { sh, stage, catchUp } = desk(
+    ctx,
+    `mkdir trunk/tests
+    printf 'tests/a.bats\\t1\\ntests/b.bats\\t2\\n' >trunk/${file}
+    git -C trunk add tests; git -C trunk commit -qm weights`,
+  );
+  stage(`sed -i 's/1$/1.50/' trunk/${file}; sed -i 's/2$/3/' desk/${file}`);
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(output).toContain("added and removed lines: unchanged");
+  expect(sh(`cd desk; git diff --quiet; git show HEAD:${file}; git show :${file}`)).toBe(
+    "tests/a.bats\t1.50\ntests/b.bats\t2\ntests/a.bats\t1.50\ntests/b.bats\t3\n",
+  );
+});
+
 function replacementDesk(ctx: TestContext, beforeRemoval = "", checkout = "") {
   const fixture = desk(ctx);
   fixture.sh(`sed -i /middle/d desk/file; git -C desk add -A; git -C desk commit -qm cut

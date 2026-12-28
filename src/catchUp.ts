@@ -6,6 +6,7 @@ import { DESC_FILE, meta, short, trunkRefs } from "./describe.ts";
 import { entryAt, exists } from "./files.ts";
 import { childEnv, git, gitOk, gitOut, heedSigint } from "./git.ts";
 import { UPSTREAM } from "./land.ts";
+import { mergeWeights, weightEdits, weightsPath } from "./mergeWeights.ts";
 import { Proc } from "./platform/capabilities.ts";
 import { updateHead } from "./platform/gitTransaction.ts";
 import { isDirectory, isFile, originUrl, trunk as trunkOf } from "./repo.ts";
@@ -1025,12 +1026,20 @@ export const catchUp = (dir: string) =>
     yield* checkHistory(head, staged, branchLog, headLog);
 
     // Replay from the actual desk HEAD, never from the tip the index is missing.
-    const replay = ["merge-tree", "--write-tree", `--merge-base=${head}`, tip, staged];
-    const { ok: clean, out: replayed } = yield* gitOut([`--attr-source=${tip}`, ...replay]);
-    if (!clean) {
-      return yield* refuse(`conflict or failed replay; the desk is unchanged. Inspect the patch:\n${replayed}`);
+    const attrs = `--attr-source=${tip}`;
+    const replay = ["merge-tree", "--write-tree", "--name-only", `--merge-base=${head}`, tip, staged];
+    const { exitCode, stdout } = yield* git([attrs, ...replay]);
+    let merged = stdout.trimEnd();
+    if (exitCode) {
+      // Git separates the list of conflicting paths from its messages with a blank line.
+      const [, path, next] = stdout.split("\n", 3);
+      const edits = exitCode === 1 && path === weightsPath && next === "" && (yield* weightEdits(".", head, staged));
+      const rows = edits && (yield* mergeWeights(edits, tip, attrs));
+      if (!rows) {
+        return yield* refuse(`conflict or failed replay; the desk is unchanged. Inspect the patch:\n${merged}`);
+      }
+      merged = rows;
     }
-    const [merged = ""] = replayed.split("\n", 1);
     if (merged === (yield* must("rev-parse", `${tip}^{tree}`))) {
       return yield* refuse(`${trunk} already has this change`);
     }

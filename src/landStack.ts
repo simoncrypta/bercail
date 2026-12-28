@@ -12,6 +12,7 @@ import { hcQuiet } from "./herdr.ts";
 import { at as field, jsonOf } from "./json.ts";
 import { descRoot, descriptionBytes, handoffFor, landFull, must, noPushCi, stacked, startWait, stop } from "./land.ts";
 import { stackRecord } from "./landWait.ts";
+import { mergeWeights, weightEdits, weightsPath } from "./mergeWeights.ts";
 import { isoNow, writeWhole } from "./notify/inbox.ts";
 import { POLICY_FILE, policyJson } from "./policy.ts";
 import { gitBackend, mainCheckout, trunk as trunkOf } from "./repo.ts";
@@ -23,11 +24,12 @@ const refuse = (why: string) => stop(`${why}; nothing was committed`);
 
 // Keep whitespace, modes, binary changes and gitlinks. Hunk offsets can move.
 const pathsOnly = ["--no-renames", "--ignore-submodules=none"];
-const patchId = (root: string, from: string, to: string, path?: string) =>
+const patchId = (root: string, from: string, to: string, ...files: Array<string>) =>
   Effect.gen(function* () {
     const flags = [...pathsOnly, "--binary", "--no-ext-diff", "--no-textconv", "--submodule=short"];
-    const files = path === undefined ? [] : [`:(literal)${path}`];
     const diff = yield* git(["-C", root, "diff-tree", "-p", ...flags, from, to, "--", ...files], {
+      // A literal exclusion would compare two empty patches. Never exclude a case variant either.
+      env: { GIT_LITERAL_PATHSPECS: "0", GIT_ICASE_PATHSPECS: "0" },
       stdoutEncoding: "latin1",
     });
     if (diff.exitCode) {
@@ -56,7 +58,8 @@ const changedFiles = (root: string, base: string, tree: string, below: string, c
     }
     const changed: Array<string> = [];
     for (const path of paths) {
-      if ((yield* patchId(root, base, tree, path)) !== (yield* patchId(root, below, copy, path))) {
+      const file = `:(literal)${path}`;
+      if ((yield* patchId(root, base, tree, file)) !== (yield* patchId(root, below, copy, file))) {
         changed.push(path);
       }
     }
@@ -106,6 +109,7 @@ const prepare = (dirs: ReadonlyArray<string>, main: string, trunk: string, tip: 
       return yield* refuse("a stack needs direct integration without mandatory review or required_ci cards");
     }
     const paths = Array.isArray(high_stakes) ? high_stakes.map((p) => `:(glob)${p}`) : [];
+    const weighted = new Set<string>();
     let below = tip;
     const results = yield* Effect.forEach(dirs, (dir) =>
       Effect.gen(function* () {
@@ -134,7 +138,8 @@ const prepare = (dirs: ReadonlyArray<string>, main: string, trunk: string, tip: 
         ) {
           return yield* refuse(`${root} needs one described change based on ${trunk}`);
         }
-        const high = yield* at(root, "diff", ...pathsOnly, "--name-only", base, tree, "--", POLICY_FILE, ...paths);
+        const policyDiff = ["--no-literal-pathspecs", "diff", ...pathsOnly, "--name-only"];
+        const high = yield* at(root, ...policyDiff, base, tree, "--", POLICY_FILE, ...paths);
         if (
           high.split("\n").includes(POLICY_FILE) ||
           !(yield* gitOk(["-C", root, "diff", "--quiet", tree, "--", POLICY_FILE]))
@@ -149,21 +154,37 @@ const prepare = (dirs: ReadonlyArray<string>, main: string, trunk: string, tip: 
         if (why) {
           return yield* refuse(`${root} cannot join: ${why}`);
         }
+        const leaveOut = (reason: string) =>
+          refuse(`${root} does not go onto the changes below it: ${reason}. Leave it out`);
+        // A desk can restore an older desk's base value, hiding their overlap from a three-way merge.
+        const edits = yield* weightEdits(main, base, tree);
+        if (edits?.keys.some((key) => weighted.has(key))) {
+          return yield* leaveOut(`it conflicts in ${weightsPath}`);
+        }
         const args = ["--write-tree", "--name-only", "--no-messages", `--merge-base=${base}`, below, tree];
         const merged = yield* git(["-C", main, "merge-tree", ...args]);
         if (merged.exitCode > 1) {
           return yield* new ExitWith({ code: merged.exitCode });
         }
-        const [copy = "", ...files] = merged.stdout.replace(/\n$/, "").split("\n");
-        const leaveOut = (reason: string) =>
-          refuse(`${root} does not go onto the changes below it: ${reason}. Leave it out`);
-        if (merged.exitCode) {
-          return yield* leaveOut(`it conflicts in ${files.join(", ")}`);
-        }
+        const [candidate = "", ...files] = merged.stdout.replace(/\n$/, "").split("\n");
         const patch = yield* patchId(main, base, tree);
-        if (!patch || patch !== (yield* patchId(main, below, copy))) {
-          const changed = yield* changedFiles(main, base, tree, below, copy);
-          return yield* leaveOut(`its patch would change${changed.length ? ` in ${changed.join(", ")}` : ""}`);
+        let copy = candidate;
+        if (merged.exitCode || !patch || patch !== (yield* patchId(main, below, copy))) {
+          // Only the stack copy can use row equivalence. Keep the full patch for the LGTM below.
+          const rows =
+            patch && edits && (!merged.exitCode || (files.length === 1 && files[0] === weightsPath))
+              ? yield* mergeWeights(edits, below)
+              : undefined;
+          if (merged.exitCode && !rows) {
+            return yield* leaveOut(`it conflicts in ${files.join(", ")}`);
+          }
+          const rest = `:(exclude,literal)${weightsPath}`;
+          if (!rows || (yield* patchId(main, base, tree, rest)) !== (yield* patchId(main, below, rows, rest))) {
+            const changed = yield* changedFiles(main, base, tree, below, rows ?? copy);
+            const names = changed.filter((path) => !rows || path !== weightsPath);
+            return yield* leaveOut(`its patch would change${names.length ? ` in ${names.join(", ")}` : ""}`);
+          }
+          copy = rows;
         }
         // A carried answer can predate a rebase. Compare against what the person
         // saw too, not just the patch on the desk today.
@@ -173,6 +194,9 @@ const prepare = (dirs: ReadonlyArray<string>, main: string, trunk: string, tip: 
           if (patch !== (yield* patchId(root, from, pick.staged))) {
             return yield* refuse(`${root}: the patch differs from ${pick.token}; ask for a new review`);
           }
+        }
+        for (const key of edits?.keys ?? []) {
+          weighted.add(key);
         }
         below = copy;
         return { root, branch, head, base, tree, copy, text, proof: pick?.proof };

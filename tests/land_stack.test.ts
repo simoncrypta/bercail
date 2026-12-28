@@ -4,7 +4,7 @@
 // land stack DESK...: the command that builds that chain on the trunk's tip.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect } from "@effect/vitest";
+import { expect, vi } from "@effect/vitest";
 import { eventLine } from "../shep/pi/inbox.ts";
 import {
   clearInbox,
@@ -232,6 +232,120 @@ posixOnly("land stack lists every refusal and only the files whose patch changed
   expect(ran.stderr, "the rejected second desk did not add other.txt").not.toContain(all[3]);
   expect(ran.stderr).toContain(`${all[4]} does not go onto the changes below it: it conflicts in other.txt.`);
   expect(ran.stderr).toContain(`${all[5]} needs the person's review (high.txt)`);
+  expect(sh(heads)).toBe(before);
+  expect(hcCalls()).toEqual([]);
+});
+
+const weights = "tests/weights.tsv";
+const table = (...rows: string[]) => ["# Seconds per file", ...rows, ""].join("\n");
+const a = "tests/a.bats\t0";
+const c = "tests/c.bats\t1";
+const d = "tests/d.test.ts\t2";
+const e = "tests/e.bats\t3";
+const f = "tests/f.bats\t4";
+const original = table(a, c, d, e, f);
+const weightedDesks = (base: string, ...tables: string[]) => {
+  mkdirSync(join(repo, "tests"));
+  writeFileSync(join(repo, weights), base);
+  const all = desks(tables.map(() => weights));
+  all.forEach((desk, i) => {
+    writeFileSync(join(desk, weights), tables[i] ?? "");
+    sh(`git add ${weights}; retree`, desk);
+  });
+  return all;
+};
+
+posixOnly("land stack keeps neighbouring weights rows through a conflict and a clean merge with new context", () => {
+  const b = "tests/b+case.bats\t0.420";
+  const changedC = "tests/c.bats\t1.230";
+  const changedD = "tests/d.test.ts\t2.001";
+  const changedF = "tests/f.bats\t5";
+  const first = table(a, b, changedC, d, e, f);
+  // d touches c's hunk. Git merges f cleanly but its patch includes c and d as context.
+  const all = weightedDesks(original, first, table(c, changedD, e, f), table(a, c, d, e, changedF));
+  const chain = built(all);
+  expect(chain.map((sha) => sh(`git show ${sha}:${weights}; echo`))).toEqual([
+    first,
+    table(b, changedC, changedD, e, f),
+    table(b, changedC, changedD, e, changedF),
+  ]);
+});
+
+posixOnly("land stack keeps a new weight after another desk removes the last row", () => {
+  const chain = built(weightedDesks(`${a}\n`, "", `${a}\n${c}\n`));
+  expect(chain.map((sha) => sh(`git show ${sha}:${weights}; echo`))).toEqual(["", `${c}\n`]);
+});
+
+posixOnly("land stack refuses a second edit when the first restores an older desk's base weight", () => {
+  const all = weightedDesks(original, original, table(a, "tests/c.bats\t7", d, e, f));
+  writeFileSync(join(repo, weights), table(a, "tests/c.bats\t5", d, e, f));
+  sh(`git add ${weights}`);
+  moveTrunk("later.txt");
+  sh(`cd ../d1; git merge -q --ff-only main; git checkout main~2 -- ${weights}; retree`);
+  const ran = land("stack", ...all);
+  expect(ran.status, ran.stderr).toBe(1);
+  expect(ran.stderr).toContain(`${all[1]} does not go onto the changes below it: it conflicts in ${weights}.`);
+  expect(hcCalls()).toEqual([]);
+});
+
+posixOnly("land stack uses the exact patch for weights with duplicate names", () => {
+  const first = "tests/a.bats\t1";
+  const last = "tests/a.bats\t2";
+  const all = weightedDesks(table(a, c, d, e, f, a), table(first, c, d, e, f, a), table(a, c, d, e, f, last));
+  const [, top] = built(all);
+  expect(sh(`git show ${top}:${weights}; echo`)).toBe(table(first, c, d, e, f, last));
+});
+
+posixOnly("land stack checks current review globs before merging weights even with literal Git pathspecs", () => {
+  const all = weightedDesks(original, table(a, "tests/b.bats\t1", c, d, e, f), table(a, "tests/c.bats\t2", d, e, f));
+  sh("cd ../d2; echo risky >high.txt; git add high.txt; retree");
+  vi.stubEnv("GIT_LITERAL_PATHSPECS", "1");
+  const ran = land("stack", ...all);
+  expect(ran.status, ran.stderr).toBe(1);
+  expect(ran.stderr).toContain("needs the person's review (high.txt): no answered review");
+  expect(hcCalls()).toEqual([]);
+});
+
+posixOnly("land stack checks non-weight context even with literal Git pathspecs", () => {
+  sh(`printf 'middle\\nend\\n' >>file.txt; git commit -qam context`);
+  const all = weightedDesks(original, table(a, "tests/c.bats\t2", d, e, f), table(a, c, d, e, "tests/f.bats\t6"));
+  sh(`(cd ../d1; printf 'BASE\\nmiddle\\nend\\n' >file.txt; git add file.txt; retree)
+    (cd ../d2; echo more >>file.txt; git add file.txt; retree)`);
+  vi.stubEnv("GIT_LITERAL_PATHSPECS", "1");
+  const ran = land("stack", ...all);
+  expect(ran.status, ran.stderr).toBe(1);
+  expect(ran.stderr).toContain("its patch would change in file.txt.");
+});
+
+posixOnly("land stack refuses overlapping or invalid weights and still checks other files before committing", () => {
+  sh(`printf 'middle\\nend\\n' >>file.txt; git commit -qam context`);
+  const first = table(a, "tests/c.bats\t5", d, e, f);
+  const nearby = table(a, c, d, e, "tests/f.bats\t6");
+  const all = weightedDesks(
+    original,
+    first,
+    table(a, "tests/c.bats\t7", d, e, f),
+    first,
+    nearby.replace("Seconds", "Times"),
+    nearby + "tests/f.bats\t7\n",
+    nearby + "tests/g.bats\tbad\n",
+    nearby,
+    nearby,
+  );
+  sh(`(cd ../d1; printf 'BASE\\nmiddle\\nend\\n' >file.txt; git add file.txt; retree)
+    (cd ../d7; chmod +x ${weights}; git add ${weights}; retree)
+    (cd ../d8; echo more >>file.txt; git add file.txt; retree)`);
+  const heads = "git show-ref --heads";
+  const before = sh(heads);
+  const ran = land("stack", ...all);
+  expect([ran.status, ran.stdout]).toEqual([1, ""]);
+  const reasons = ran.stderr.split("\n");
+  for (const desk of all.slice(1, -1)) {
+    expect(reasons.find((line) => line.includes(desk))).toContain(` in ${weights}.`);
+  }
+  expect(ran.stderr).toContain(
+    `${all.at(-1)} does not go onto the changes below it: its patch would change in file.txt.`,
+  );
   expect(sh(heads)).toBe(before);
   expect(hcCalls()).toEqual([]);
 });
