@@ -27,14 +27,17 @@ function desk(ctx: TestContext, beforeCut = "") {
       git -C trunk commit -qm landed
       git -C desk add -A`);
   }
-  const catchUp = (...env: string[]) => run(["env", ...env, join(ROOT, "bin/bercail"), "catch-up", "desk"]);
+  const command = [join(ROOT, "bin/bercail"), "catch-up", "desk"];
+  const catchUp = (...env: string[]) => run(["env", ...env, ...command]);
   function refused(reason: string, ...env: string[]) {
     const state = () => sh("cd desk; git rev-parse HEAD; git write-tree; git diff --binary; git status --porcelain");
     const before = state();
-    const { status, output } = catchUp(...env);
+    // run merges both streams. Keep stdout separate so a refusal must be on stderr.
+    const { status, output } = run(["env", ...env, "bash", "-c", 'exec "$@" >/dev/null', "run", ...command]);
     expect(status, output).toBe(1);
     expect(output).toContain(reason);
     expect(state()).toBe(before);
+    return output;
   }
   // What `bercail describe stamp` records at /validate: the diff someone reviewed.
   const describe = () =>
@@ -98,7 +101,7 @@ it("refuses a partial binary revert on a reused branch", (ctx) => {
     git -C trunk merge -q --ff-only topic`,
   );
   stage("printf 'enabled=1\\0owner=new' >desk/prefs");
-  refused("revert");
+  expect(refused("revert")).toContain("prefs: binary");
 });
 
 it("refuses to restore the parent of the commit a reused branch started this worktree on", (ctx) => {
@@ -253,7 +256,9 @@ for (const [name, of] of [
     echo last >>desk/setting; git -C desk add -A; git -C desk commit -qm slice
     git -C trunk merge -q --ff-only topic`);
     stage("echo last >>desk/setting");
-    refused("revert");
+    expect(refused("revert")).toContain(
+      of ? '"caf\\351": cannot check the history' : "setting: recreates a deleted file",
+    );
   });
 }
 
@@ -315,7 +320,10 @@ for (const stamped of [false, true]) {
         git -C ../desk merge -q --ff-only main`);
       stage("rm -f desk/mine; echo stale >>desk/setting");
       if (stamped) describe();
-      refused(stamped ? "setting: brings back a line trunk cut: stale" : "the index may revert trunk work");
+      const stderr = refused(
+        stamped ? "setting: brings back a line trunk cut: stale" : "the index may revert trunk work",
+      );
+      if (!stamped) expect(stderr).toContain("setting: restores a line");
     });
   }
 
@@ -410,16 +418,28 @@ function freshSlice(ctx: TestContext, trunk: string, slice: string, edit: string
   return fixture;
 }
 
-for (const [what, trunk, slice, edit] of [
-  ["changes a mode with its added line", "", "echo a >>file", "echo b >>file; chmod +x file"],
-  ["changes a binary file", "", "echo a >>file", "printf 'b\\0' >blob"],
+for (const [what, trunk, slice, edit, cause] of [
+  [
+    "changes a mode with its added line",
+    "",
+    "echo a >>file",
+    "echo b >>file; chmod +x file",
+    "file: changes the file mode",
+  ],
+  ["changes a binary file", "", "echo a >>file", "printf 'b\\0' >blob", "blob: binary"],
   ["adds to a file that was binary", "cp blob f; git add f; git commit -qm f; echo a >f", "echo b >>f", "echo c >>f"],
   ["changes part of a word again", "", "sed -i s/n=1/n=2/ rows", "sed -i s/n=2/n=3/ rows"],
   ["rewrites a row with no last word again", "", "sed -i s/call/run/ rows", "sed -i s/run/go/ rows"],
   ["adds to a file whose rows it rewrote", "", "sed -i s/call/run/ rows; echo a >>rows", "echo b >>rows"],
   ["changes a number in a row it rewrote", "", "sed -i 's/w 1/v 1/' rows", "sed -i 's/v 1/v 2/' rows"],
   ["changes a number in another row", "", "sed -i 's/w 1/w 2/' rows", "sed -i 's/w 5/w 6/' rows"],
-  ["changes more than the number", "", "sed -i 's/w 1/w 2/' rows", "sed -i 's/w 2/v 3/' rows"],
+  [
+    "changes more than the number",
+    "",
+    "sed -i 's/w 1/w 2/' rows",
+    "sed -i 's/w 2/v 3/' rows",
+    "rows: changed more than the last word or number",
+  ],
   ["makes two rows of one", "", "sed -i 's/w 1/w 2/' rows", "sed -i 's/w 2/w 3\\nw 4/' rows"],
   ["cuts a line from a file it added to", "", "echo a >>file", "sed -i /first/d file"],
   ["changes a number in a file trunk added", "echo 'w 1' >late", "echo 'w 2' >late", "echo 'w 3' >late"],
@@ -444,7 +464,8 @@ for (const [what, trunk, slice, edit] of [
   ],
 ] as const) {
   it(`refuses a fresh slice that ${what}`, (ctx) => {
-    freshSlice(ctx, trunk, slice, edit).refused("revert");
+    const stderr = freshSlice(ctx, trunk, slice, edit).refused("revert");
+    if (cause) expect(stderr).toContain(cause);
   });
 }
 
@@ -488,7 +509,7 @@ it("carries a line already in the new file even though trunk cut it elsewhere", 
 it("refuses an edit to a path the landed commit did not touch", (ctx) => {
   const { stage, refused } = reusedDesk(ctx);
   stage("echo fresh >>desk/mine; echo extra >>desk/.gitignore");
-  refused("revert");
+  expect(refused("revert")).toContain(".gitignore: HEAD did not touch this path");
 });
 
 it("carries a line the desk itself moved out of a file it deleted", (ctx) => {
@@ -514,7 +535,7 @@ it("refuses a mode revert staged beside a fresh append", (ctx) => {
 it("refuses an insertion inside a file without continuous history", (ctx) => {
   const { stage, refused } = reusedDesk(ctx);
   stage("printf 'mine\\nfresh\\nlanded\\n' >desk/mine");
-  refused("revert");
+  expect(refused("revert")).toContain("mine: only an append");
 });
 
 function roundTrip(ctx: TestContext) {
@@ -551,6 +572,16 @@ it("refuses to cut a line trunk restored between desk checkouts", (ctx) => {
     git -C trunk merge -q --ff-only topic`);
   stage("echo fresh >>desk/mine; echo first >desk/file");
   refused("revert");
+});
+
+it("refuses an extension of the desk's own rewrite that restores a permission trunk dropped", (ctx) => {
+  const { sh, stage, refused } = desk(ctx, "echo 'grant write' >trunk/file; git -C trunk commit -qam initial");
+  sh(`echo grant >trunk/file; git -C trunk commit -qam drop
+    git -C desk merge -q --ff-only main
+    echo 'grant read' >desk/file; git -C desk commit -qam slice
+    git -C trunk merge -q --ff-only topic`);
+  stage("rm -f desk/mine; echo 'grant read write' >desk/file");
+  expect(refused("revert")).toContain("file: HEAD rewrote more than the last word or number");
 });
 
 it("refuses a reversal hidden by a fresh change on the same line", (ctx) => {
@@ -596,7 +627,7 @@ it("does not infer a new slice from a return to a landed commit", (ctx) => {
   stage("echo fresh >>desk/mine");
   sh(`git -C desk switch -qc another
     git -C desk switch -q topic`);
-  refused("revert");
+  expect(refused("revert")).toContain("mine: the reflogs do not establish the index history");
 });
 
 // A desk that took trunk's work, then landed a slice of its own.
@@ -1292,7 +1323,22 @@ it("refuses an old tree staged over a fast-forward, even without a reset in the 
   sh(`git -C desk merge -q --ff-only main
     git -C desk rm -q other
     git -C trunk commit -qm later --allow-empty`);
-  refused("revert");
+  expect(refused("revert")).toContain("other: replay from an earlier checkout differs from the index");
+});
+
+it("points to the clean replay that restored a file even when another checkout conflicts", (ctx) => {
+  // Fix the commit ids so Git's first checkout sorts before the conflicting one.
+  const dates = "export GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z";
+  const { sh, stage, refused } = desk(ctx, `${dates}; git -C trunk commit -q --amend --reset-author --no-edit`);
+  const base = sh("git -C desk rev-parse HEAD").slice(0, 12);
+  sh(`${dates}; echo changed >trunk/file; git -C trunk add other; git -C trunk commit -qam add
+    git -C desk merge -q --ff-only main
+    git -C trunk restore --source=HEAD^ file; git -C trunk commit -qam restore
+    git -C desk merge -q --ff-only main`);
+  stage("echo staged >desk/file; git -C desk rm -q other; echo later >trunk/later");
+  const stderr = refused("the index may revert trunk work");
+  expect(stderr).toContain("other: replay from an earlier checkout differs from the index");
+  expect(stderr).toContain(`inspect the patch against ${base}`);
 });
 
 it("refuses extra staged work since the desk's description", (ctx) => {

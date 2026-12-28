@@ -220,7 +220,8 @@ const revertReasons = ({ head, base, staged, own, missed, moved }: Range, reused
       // A binary diff has no lines to check for a partial revert. A new
       // worktree can still carry a binary path untouched by this history.
       if (wasBinary.get(file.path) || (file.binary && wasBinary.has(file.path))) {
-        return undefined;
+        reasons.set(file.path, "binary changes overlap earlier work and cannot be checked line by line");
+        return reasons;
       }
       const why = reason(file);
       // A file that became a link is two records.
@@ -332,10 +333,9 @@ const sameRows = (before: ReadonlyArray<string>, after: ReadonlyArray<string>) =
   before.length === after.length &&
   before.every((row, i) => stem(row) !== undefined && stem(row) === stem(after[i] ?? ""));
 
-// Whether the patch only goes on with what the commit at HEAD did in each file:
-// add lines, cut lines, or change the last word or number of the same rows. A
-// commit can leave other paths staged (--only), so no other file may change.
-const continuesLanded = ({ head, base, staged, own, moved }: Range) =>
+// The first edit that doesn't continue HEAD, if any. Keep it quiet until we
+// know whether the separate revert check lets the patch through.
+const continuationProblem = ({ head, base, staged, own, moved }: Range) =>
   Effect.gen(function* () {
     const range = `${base}..${head}`;
     // Reused desks still check every trunk cut, but may move their own lines.
@@ -358,7 +358,12 @@ const continuesLanded = ({ head, base, staged, own, moved }: Range) =>
     const paths = Buffer.from(patched + deleted, "latin1");
     // Git gets a path as text, so it would find nothing under any other name.
     if (!isUtf8(paths)) {
-      return false;
+      const name = (patched + deleted).split("\0").find((path) => !isUtf8(Buffer.from(path, "latin1")));
+      const quoted = JSON.stringify(name).replaceAll(
+        /[\u007f-\u00ff]/g,
+        (byte) => `\\${byte.charCodeAt(0).toString(8)}`,
+      );
+      return `${quoted}: cannot check the history of a non-UTF-8 path`;
     }
 
     // From HEAD to every tree since BASE, BASE's included: each diff has HEAD's
@@ -383,7 +388,7 @@ const continuesLanded = ({ head, base, staged, own, moved }: Range) =>
     const parent = yield* read(["diff", ...DIFF, head, `${head}^`, "--"]);
     const oldest = yield* read(["diff", ...DIFF, head, base, "--"]);
     // Paths, or a path and a line of it, by its number or its text.
-    const unclear = new Set<string>();
+    const unclear = new Map<string, string>();
     const formerBlobs = new Set<string | undefined>();
     const landed = new Set<string>();
     const removed = new Set<string>();
@@ -392,7 +397,7 @@ const continuesLanded = ({ head, base, staged, own, moved }: Range) =>
     const present = new Set<string>();
     for (const { path, to, hunks, ...file } of files(older + parent + oldest)) {
       if (file.binary) {
-        unclear.add(path);
+        unclear.set(path, "binary history cannot be checked line by line");
       }
       if (file.created) {
         formerBlobs.add(to);
@@ -408,10 +413,13 @@ const continuesLanded = ({ head, base, staged, own, moved }: Range) =>
     }
 
     // What the commit at HEAD did, read backwards: a cut here is a line it added.
+    // A commit can leave other paths staged (--only), so no other file may change.
+    const touched = new Set<string>();
     const grew = new Set<string>();
     const shrank = new Set<string>();
     const rewrote = new Set<string>();
     for (const { path, hunks } of files(parent)) {
+      touched.add(path);
       for (const { at, cut, added } of hunks) {
         if (added.length === 0) {
           grew.add(path);
@@ -420,42 +428,66 @@ const continuesLanded = ({ head, base, staged, own, moved }: Range) =>
         } else if (sameRows(cut, added)) {
           rewrote.add(of(path, `${at},${cut.length}`));
         } else if (cut.length === added.length) {
-          unclear.add(path);
+          unclear.set(path, "HEAD rewrote more than the last word or number of a row");
         }
       }
     }
 
     for (const { path, to, hunks, ...file } of files(yield* read(["diff", ...DIFF, head, staged, "--"]))) {
-      if (!file.regular || hunks.length === 0 || unclear.has(path) || formerBlobs.has(to)) {
-        return false;
+      if (!file.regular || hunks.length === 0) {
+        if (file.changedMode) {
+          return `${path}: changes the file mode`;
+        }
+        if (file.binary) {
+          return `${path}: binary changes cannot be checked line by line`;
+        }
+        if (file.created || file.deleted) {
+          return `${path}: ${file.created ? "adds" : "deletes"} a file instead of editing it`;
+        }
+        return `${path}: no text changes to a regular file`;
+      }
+      const why = unclear.get(path);
+      if (why) {
+        return `${path}: ${why}`;
+      }
+      if (formerBlobs.has(to)) {
+        return `${path}: recreates a deleted file`;
+      }
+      if (!touched.has(path)) {
+        return `${path}: HEAD did not touch this path`;
       }
       // A path an older tree lacks can be a move split across commits. Only an
       // append keeps the whole file at HEAD without relying on its former name.
       const end = length.get(path);
       for (const { at, cut, added } of hunks) {
         if (end !== undefined && (cut.length > 0 || at !== end)) {
-          return false;
+          return `${path}: only an append is allowed because an earlier tree lacks this file`;
         }
         if (added.length === 0) {
-          if (!shrank.has(path) || cut.some((_, i) => landed.has(of(path, `${at + i}`)))) {
-            return false;
+          if (!shrank.has(path)) {
+            return `${path}: cuts lines but HEAD did not cut lines here`;
+          }
+          if (cut.some((_, i) => landed.has(of(path, `${at + i}`)))) {
+            return `${path}: cuts a line added since an earlier checkout`;
           }
         } else if (cut.length === 0) {
           if (!grew.has(path)) {
-            return false;
+            return `${path}: adds lines but HEAD did not add lines here`;
           }
-        } else if (!rewrote.has(of(path, `${at},${cut.length}`)) || !sameRows(cut, added)) {
-          return false;
+        } else if (!rewrote.has(of(path, `${at},${cut.length}`))) {
+          return `${path}: does not rewrite the same rows as HEAD`;
+        } else if (!sameRows(cut, added)) {
+          return `${path}: changed more than the last word or number of a row`;
         }
         const back = (text: string) =>
           removed.has(of(path, text)) ||
           (end !== undefined && !present.has(of(path, text)) && (moved?.has(of(path, text)) ?? trunkCut.has(text)));
         if (added.some(back)) {
-          return false;
+          return `${path}: restores a line removed since an earlier checkout`;
         }
       }
     }
-    return true;
+    return undefined;
   });
 
 // A reflog, newest move first: each the commit it ended on, a space and what Git
@@ -524,8 +556,23 @@ const missedUpTo = (head: string, staged: string, branchLog: ReadonlyArray<strin
     return committed ? last : undefined;
   });
 
-const mayRevert = (base: string) =>
-  refuse(`the index may revert trunk work; inspect the patch against ${base.slice(0, 12)}`);
+const mayRevert = (base: string, reasons: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    // Bytes, as the patch has them: 120 of a line can end inside a character.
+    const lines = reasons.map((why) => `catch-up: ${why}\n`).join("");
+    const stdio = yield* Stdio.Stdio;
+    yield* Stream.run(Stream.make(Buffer.from(lines, "latin1")), stdio.stderr({ endOnDone: false }));
+    return yield* refuse(`the index may revert trunk work; inspect the patch against ${base.slice(0, 12)}`);
+  });
+
+// A clean replay lists no conflicts. Ask Git which path it would put back.
+const replayDifference = (tree: string, staged: string) =>
+  Effect.gen(function* () {
+    const args = ["diff", "--name-only", "--no-renames", "--ignore-submodules=none", tree, staged, "--"];
+    const { stdout } = yield* git(args, { stdoutEncoding: "latin1" });
+    const [path] = stdout.split("\n", 1);
+    return `${path ? `${path}: ` : ""}replay from an earlier checkout differs from the index`;
+  });
 
 // Raw entries include both blob ids, both modes and the literal path, even for binary files.
 const patchEntries = (base: string, tree: string) =>
@@ -603,7 +650,7 @@ const checkHistory = (head: string, staged: string, branchLog: ReadonlyArray<str
     let earlierOnly = reused;
     const bases: Array<string> = [];
     let conflict: { readonly base: string; readonly missed: string } | undefined;
-    let undone = false;
+    let undone: { readonly base: string; readonly tree: string } | undefined;
     for (const old of [...new Set([...branchLog.map(idOf), ...here])].sort()) {
       if (old === head) {
         continue;
@@ -616,20 +663,32 @@ const checkHistory = (head: string, staged: string, branchLog: ReadonlyArray<str
         continue;
       }
       bases.push(base);
-      const replay = ["merge-tree", "--write-tree", `--merge-base=${base}`, head, staged];
-      const { exitCode, stdout } = yield* git([`--attr-source=${head}`, ...replay]);
-      if (exitCode === 0 && stdout.split("\n", 1)[0] === staged) {
+      const replay = ["merge-tree", "--write-tree", "--name-only", "--no-messages", `--merge-base=${base}`];
+      const { exitCode, stdout } = yield* git([`--attr-source=${head}`, ...replay, head, staged], {
+        stdoutEncoding: "latin1",
+      });
+      const [tree = "", path] = stdout.split("\n", 2);
+      if (exitCode === 0 && tree === staged) {
         continue;
       }
-      if (exitCode > 1 || missed === undefined) {
-        return yield* mayRevert(base);
+      if (exitCode > 1) {
+        return yield* mayRevert(base, ["git merge-tree failed on an earlier checkout"]);
+      }
+      if (missed === undefined) {
+        const why =
+          exitCode === 0
+            ? yield* replayDifference(tree, staged)
+            : `${path ? `${path}: ` : ""}the reflogs do not establish the index history for this replay conflict`;
+        return yield* mayRevert(base, [why]);
       }
       if (here.has(old)) {
         earlierOnly = false;
       }
       conflict = { base, missed };
       // A clean replay that differs puts back trunk work the slice drops.
-      undone ||= exitCode === 0;
+      if (exitCode === 0) {
+        undone = { base, tree };
+      }
     }
     if (conflict === undefined) {
       return;
@@ -639,25 +698,34 @@ const checkHistory = (head: string, staged: string, branchLog: ReadonlyArray<str
     // starting contents. Check the whole range once, across all bases.
     const { ok, out: base } = yield* gitOut(["merge-base", "--octopus", head, ...bases]);
     if (!ok) {
-      return yield* mayRevert(conflict.base);
+      return yield* mayRevert(conflict.base, ["cannot find a common base for the earlier checkouts"]);
     }
     // Only HEAD records which commits were made in this worktree.
     const own = new Set(headLog.flatMap((move) => (isCommit(move) ? [idOf(move)] : [])));
     const moved = own.size === 0 ? yield* firstSliceMoves(base, head, staged) : undefined;
     const range = { head, base, staged, missed: conflict.missed, own, moved };
-    if (!undone && (yield* continuesLanded(range).pipe(Effect.orElseSucceed(() => false)))) {
+    if (undone === undefined) {
+      const problem = yield* continuationProblem(range).pipe(Effect.catch((error) => Effect.succeed(error.message)));
+      if (problem === undefined) {
+        return;
+      }
+      if (!earlierOnly && !(yield* isFile(DESC_FILE))) {
+        return yield* mayRevert(conflict.base, [problem]);
+      }
+    } else if (!(yield* isFile(DESC_FILE))) {
+      return yield* mayRevert(undone.base, [yield* replayDifference(undone.tree, staged)]);
+    }
+    const reasons = yield* revertReasons(range, reused);
+    if (reasons === undefined) {
+      return yield* mayRevert(conflict.base, ["cannot read the history or patch to check for reverts"]);
+    }
+    if (reasons.size === 0) {
       return;
     }
-    const check = (earlierOnly && !undone) || (yield* isFile(DESC_FILE));
-    const reasons = check ? yield* revertReasons(range, reused) : undefined;
-    if (reasons?.size === 0) {
-      return;
-    }
-    // Bytes, as the patch has them: 120 of a line can end inside a character.
-    const lines = [...(reasons ?? [])].map(([path, why]) => `catch-up: ${path}: ${why.slice(0, 120)}\n`).join("");
-    const stdio = yield* Stdio.Stdio;
-    yield* Stream.run(Stream.make(Buffer.from(lines, "latin1")), stdio.stderr({ endOnDone: false }));
-    return yield* mayRevert(conflict.base);
+    return yield* mayRevert(
+      conflict.base,
+      [...reasons].map(([path, why]) => `${path}: ${why.slice(0, 120)}`),
+    );
   });
 
 // The patch FROM..TO without hunk positions and blob ids; paths, modes, whitespace
