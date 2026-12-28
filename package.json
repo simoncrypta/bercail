@@ -8,8 +8,8 @@
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.4.0",
-    "@earendil-works/pi-ai": "^1.11.0",
-    "@earendil-works/pi-coding-agent": "^1.11.0",
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
     "@effect/platform-node": "4.2.2",
     "@effect/tsgo": "0.80.0",
     "@effect/vitest": "4.2.2",
