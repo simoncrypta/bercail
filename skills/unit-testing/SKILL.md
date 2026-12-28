@@ -1,11 +1,8 @@
 ---
 name: unit-testing
 description: >-
-  Rules for writing and reviewing unit tests, from the F.I.R.S.T. principles
-  (Fast, Isolated/Independent, Repeatable, Self-validating, Thorough/Timely)
-  turned into steps and checks an agent runs. Each test gets its own temp HOME,
-  fakes on PATH, a behavior name, and a run that fails without the change. Use
-  when you write, change, or review tests, in any language.
+  Use when writing, changing, or reviewing tests in any language. Prove failure
+  before the change with a temporary HOME and fakes on PATH.
 ---
 
 # unit-testing

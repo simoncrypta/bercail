@@ -1,10 +1,8 @@
 ---
 name: how
 description: >-
-  Explains how code works now: the runtime flow, the data it moves, where each
-  part lives, and what will surprise you. Read-only, with file:line for every
-  claim. Use for "how does X work", before changing a subsystem you have not
-  read, or when onboarding onto code.
+  Use for onboarding, to explain how code works now, or before changing unfamiliar
+  code. Read-only. Cite file:line for every claim.
 ---
 
 # how

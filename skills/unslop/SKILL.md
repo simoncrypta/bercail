@@ -1,11 +1,8 @@
 ---
 name: unslop
 description: >-
-  Cleans the tells of machine writing out of prose (READMEs, PR bodies, commit
-  messages, replies, docs) and out of a diff (narrating comments, guards for
-  states that cannot happen, dead code, unrelated edits). Keeps the meaning. Use
-  when asked to unslop, deslop, tighten, or clean up text or a change, and before
-  anything a person will read.
+  Use before anything a person will read or when asked to unslop, deslop,
+  tighten, or clean up prose or diffs. Preserve meaning.
 ---
 
 # unslop

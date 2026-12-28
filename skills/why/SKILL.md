@@ -1,11 +1,8 @@
 ---
 name: why
 description: >-
-  Finds out why code is the way it is from the record: Entire's checkpoints in
-  an Entire repo, git history, the PRs and beads issues behind it, review
-  threads, and docs. Separates what the record says from what you infer. Use
-  for "why is X like this", "can we remove Y", "does this still hold", or
-  before changing code whose reason is unclear.
+  Check the record for why code exists, whether its rationale holds, or whether
+  removal is safe. Use before changing unexplained code.
 ---
 
 # why

@@ -1,8 +1,8 @@
 # Work with the bstack agent
 
-The bstack lead is the Pi on your desk. It reads your ask,
-matches a playbook, copies its steps into the todo list, and hands each step to
-the role that fits.
+The bstack lead is the Pi on your desk. It reads the playbook for your task
+and opens other skills as it needs them. For a single-file fix the lead does
+the work without a builder. Tests, `/validate` and independent review still apply.
 
 ## The playbooks
 
@@ -20,7 +20,7 @@ the role that fits.
 No match: the agent writes a five-step plan, each step ending in a check.
 
 The playbooks live in the `bstack` skill (`~/.agents/skills/bstack/SKILL.md`).
-Read it once. It is short.
+The bug fix steps come first so a small fix needs just the opening lines.
 
 ## Proposing an optimization loop
 
@@ -64,8 +64,9 @@ Shep on Astra. When every step is limited the role
 
 Through 2027-01-08 the lead trial runs some desks' leads on GPT-6.3 Astra,
 started by Shep with `--model` on low-stakes jobs, to compare them with Opus
-leads. On a job whose planned change touches no `high_stakes` path, every lead
-starts `bstack-builder-gpt`. Opus leads use `bstack-judge-fable` for those jobs
+leads. When delegating a known change outside `high_stakes` paths and the
+policy file, leads use `bstack-builder-gpt` if both trial roles exist.
+Opus leads use `bstack-judge-fable` for those jobs
 and Fable leads use `bstack-judge`. GPT leads always need an independent
 OpenAI Sol judge. If Sol cannot start, review stops; only a usage limit during review moves it down its chain. Every lead's report gets a `Trial:` line
 (lead model, builder model, stakes, judge rounds, mistakes). Shep adds the
