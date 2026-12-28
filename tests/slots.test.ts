@@ -678,16 +678,19 @@ it("a run gives up after its bounded wait and says so", async (ctx) => {
   pid_a=$!
   await "$MEET/started.a"
   BERCAIL_TEST_SLOT_WAIT=1 RUN=b run bash "$tree/tests/run.sh"
-  touch "$MEET/release"
-  wait "$pid_a"
   [[ "$status" -eq 75 ]] || fail "status $status: $output"
-  jq -se 'length == 2 and any(.[]; .outcome == "timeout" and .run_ms == 0 and .wait_ms >= 1000)' \
-    "$XDG_STATE_HOME/bercail/heavy.jsonl" || fail "no wait timeout"
   [[ ! -e "$MEET/started.b" ]] || fail "b ran without a slot"
   [[ "$output" == *"bercail heavy: gave up after 1s waiting for a heavy-work slot"*"raise [tests] slots"* ]] || fail "$output"
   ! compgen -G "$XDG_STATE_HOME/bercail/test-slots/wait.*" >/dev/null || fail "b left its wait file"
-  BERCAIL_TEST_SLOT_WAIT=08 RUN=c run bash "$tree/tests/run.sh"
-  [[ "$status" -eq 0 ]] || fail "a wait of 08 seconds: $output"
+  BERCAIL_TEST_SLOT_WAIT=08 start c
+  pid_c=$!
+  await_waiter c
+  touch "$MEET/release"
+  wait "$pid_a"
+  wait "$pid_c" || fail "a wait of 08 seconds: $(cat "$MEET/c.out")"
+  [[ "$(cat "$MEET/locked.c")" == 75 ]] || fail "c ran without a slot"
+  jq -se 'length == 3 and any(.[]; .outcome == "timeout" and .run_ms == 0 and .wait_ms >= 1000)' \
+    "$XDG_STATE_HOME/bercail/heavy.jsonl" || fail "no wait timeout"
   BERCAIL_TEST_SLOT_WAIT=0.5 run bash "$tree/tests/run.sh"
   [[ "$status" -eq 75 && "$output" == *"BERCAIL_TEST_SLOT_WAIT must be whole seconds, not 0.5"* ]] || fail "$output"`);
 });

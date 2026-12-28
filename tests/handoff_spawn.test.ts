@@ -1969,6 +1969,7 @@ it("headless bstack and autopilot run Pi", async () => {
   cat >"$stub" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+jq -nc '{status:"ready", summary:"wrote the fix"}' >"$BERCAIL_RESULT_PATH"
 if [[ "${"${PI_STUB_MODE:-}"}" == error ]]; then
   printf '%s\n' '{"type":"session","version":3,"id":"bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"}'
   printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"provider exploded"}}'
@@ -1976,7 +1977,6 @@ if [[ "${"${PI_STUB_MODE:-}"}" == error ]]; then
 fi
 printf '%s\n' '{"type":"session","version":3,"id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}'
 printf '%s\n' '{"type":"agent_settled"}'
-jq -nc '{status:"ready", summary:"wrote the fix"}' >"$BERCAIL_RESULT_PATH"
 exit 0
 STUB
   chmod +x "$stub"
@@ -1996,7 +1996,7 @@ STUB
   rc=0
   out="$(cd "$failwt" && "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$failwt" 2>"$BATS_TEST_TMPDIR/pi-fail.err")" || rc=$?
   [[ "$rc" -ne 0 ]] || fail "pi exit 0 with an error message_end should fail"
-  jq -e '.status == "failed" and .session_id == "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff" and (has("reason") | not)' \
+  jq -e '.status == "failed" and .summary == "wrote the fix" and .session_id == "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff" and (has("reason") | not)' \
     "$failwt/.bercail/handoff-result.json" >/dev/null \
     || fail "pi provider error result: $(cat "$failwt/.bercail/handoff-result.json")"
   unset PI_STUB_MODE

@@ -106,10 +106,16 @@ it("github.sh refuses a tree with unstaged or untracked changes, which the run w
   const bash = await fixture(ctx);
   await bash(String.raw`
   repo_on_branch
+  refuses_loose() {
+    run bash "$skill/github.sh"
+    [[ "$status" -eq 2 && "$output" == *"stage these first"*loose* ]] || fail "$1: status $status: $output"
+    [[ "$output" != *next:* ]] || fail "$1: it printed a push: $output"
+  }
   printf 'loose\n' >"$tree/loose"
-  run bash "$skill/github.sh"
-  [[ "$status" -eq 2 && "$output" == *"stage these first"*loose* ]] || fail "status $status: $output"
-  [[ "$output" != *next:* ]] || fail "it printed a push: $output"`);
+  refuses_loose untracked
+  git -C "$tree" add loose
+  printf 'edit\n' >>"$tree/loose"
+  refuses_loose unstaged`);
 });
 
 it("github.sh wait reports ci.yml's run of the verify ref and prints its delete", async (ctx) => {
