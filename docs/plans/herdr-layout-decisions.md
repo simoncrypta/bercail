@@ -6,7 +6,7 @@ settle D1, D4 and D14–D17. See the [plan](herdr-layout.md) for the resulting
 screens and [slice order](herdr-layout.md#delivery-boundaries).
 
 [D1–D6 and D14–D17 are decided](#decided-points). [D7–D13](#still-open)
-wait for their slices. The desk Pi stop key is a proposal, not a pick.
+wait for their slices.
 Read an original with `bercail shep question get` and its token. The review
 notes and the meters decision in chat have no answer token.
 
@@ -15,8 +15,8 @@ notes and the meters decision in chat have no answer token.
 **How should bercail read Figma?** `Q2304@1` Use a read-only Figma token
 in the Agents vault. Ask Simon what each new or unclear detail means.
 
-**What opens at launch?** `Q2308@1` Home, the card grid. Ctrl+Shift+H opens
-Shep’s terminal.
+**What opens at launch?** `Q2308@1` Home, the card grid. From there,
+Ctrl+Shift+H opens Shep’s terminal.
 
 **What does a card represent?** `Q2309@1` Decisions go in Needs you. Jobs go
 on the board. A job awaiting a decision appears only in Needs you. Q2363
@@ -94,7 +94,7 @@ Until B11, Shep still answers No.
 
 **Where do shortcuts work?** `Q2322@1` Use `n`, Enter and `c` on Home or
 with card focus, not in terminal input. D4 scopes `/` to Home and the
-focused sidebar. D1 takes Esc straight Home from a desk. Leaving a card
+focused sidebar. D1 leaves Esc with the focused program. Leaving a card
 neither answers nor withdraws it.
 
 ## Threads and history
@@ -159,9 +159,9 @@ routine failed or paused.
 **Which findings reach me?** `Q2343@1` Only those that need an answer open
 a thread. The rest stay on the Routines page.
 
-**What is the Shep screen?** `Q2344@1` Ctrl+Shift+H opens Shep’s unchanged
-live terminal. The full session, including events and tool calls, is the
-debug view.
+**What is the Shep screen?** `Q2344@1` From Home, Ctrl+Shift+H opens
+Shep’s unchanged live terminal. The full session, including events and tool
+calls, is the debug view.
 
 ## Shep and desk screens
 
@@ -172,8 +172,8 @@ Home status line that clears on success. If Simon must decide, open a thread.
 if there is one. Otherwise scroll Shep’s terminal to the event.
 
 **Is there a separate live desk button?** **Review:** D14 replaces the
-`Q2347@1` preview and its thin header with the desk’s own space. D1 sends
-Esc to Home. Open full review still goes to tuicr (Q2320).
+`Q2347@1` preview and its thin header with the desk’s own space. Click Home
+to return (D1). Open full review still goes to tuicr (Q2320).
 
 **Which Herdr UI does the desk space use?** Simon, in the desk’s chat after
 the review, no token: “for the desk space view use the updated herdr ui from
@@ -231,10 +231,13 @@ does; ask only where the new layout changes it”.
 
 ### Decided points
 
-**D1. Who gets Esc with desk input focused?** `Q2528@1` Esc always goes
-back to Home, even while typing in Pi. This replaces the return to the card
-in `Q2359@1`. Shep’s own terminal keeps its keys. Show the separate stop
-key on the desk. [F8 is proposed](herdr-layout.md#keys-and-focus), not decided.
+**D1. Who gets Esc?** `Q2538@1` The focused program. Esc interrupts Pi in
+both a desk and Shep. It keeps its usual job in a shell, editor or tuicr.
+Bercail uses Esc only to dismiss small controls like search or a text field,
+never to navigate. No separate stop key. Click Home in any desk or press
+Ctrl+Shift+H to go Home without stopping the turn. From Home, Ctrl+Shift+H
+opens Shep’s terminal. Ctrl+Space goes to a space. This replaces `Q2528@1`
+and `Q2359@1`.
 
 **D2. What if cleanup comes before the next Home open?** `Q2360@1`
 Remove the card even if unseen. The landing then appears only in the night
@@ -291,8 +294,7 @@ Agent clicks go to the pane, not a pop-up. D4 replaces both lists.
 
 ### Still open
 
-Ask at the start of the named slice (Q2361, Q2373). B4 also needs Simon’s
-[stop key choice](herdr-layout.md#open-questions), not another vote on Esc.
+Ask at the start of the named slice (Q2361, Q2373).
 
 | Point | Ask when | What still needs Simon’s answer? |
 |---|---|---|

@@ -1,7 +1,7 @@
 # Running work from Shep’s space
 
 Launch on Home. Answer a decision right on its card, or open it beside the
-work. Esc comes straight back to Home without stopping the desk.
+work. Click Home or press Ctrl+Shift+H to leave the desk running.
 
 Simon’s [decisions](herdr-layout-decisions.md) include his 22 December review
 and the 27 December answers. Build alongside the installer migration (Q2526).
@@ -59,18 +59,18 @@ stateDiagram-v2
     Home --> BesideDesk: Open with desk
     BesideDesk --> Desk: Hide card
     Desk --> BesideDesk: Show card
-    BesideDesk --> Home: Esc
-    Desk --> Home: Esc
+    BesideDesk --> Home: Home / Ctrl+Shift+H
+    Desk --> Home: Home / Ctrl+Shift+H
     Home --> Page: Open without desk
-    Page --> Home: Esc
+    Page --> Home: Home
     Home --> Selected: Pick on card
     Selected --> Submitted: Answer
 ```
 
 - Home → BesideDesk: open the space with the card visible.
 - BesideDesk → Desk and Desk → BesideDesk: hide or show it in the same space.
-- BesideDesk → Home and Desk → Home: Esc leaves even with terminal focus.
-- Home → Page and Page → Home: open a deskless card and return with Esc.
+- BesideDesk → Home and Desk → Home: click Home or press Ctrl+Shift+H.
+- Home → Page and Page → Home: open a deskless card and click Home to return.
 - Home → Selected: pick on the small card without opening it or answering.
 - Selected → Submitted: Answer sends the pick for the revision Simon saw.
   Reject a superseded revision or changed approval target and show why.
@@ -100,26 +100,15 @@ and lighter Git checks. Drop the review marks and count. Home shows reviews.
 ### Keys and focus
 
 `n`, Enter and `c` mean next, open and compose on Home or with card focus,
-not while typing or operating a picker. Esc in a desk always returns to Home,
-including from Pi, the shell or review. It neither answers nor withdraws a
-question. Ctrl+Shift+H opens Shep’s terminal. **Shep keeps today’s keys**,
-including Esc to interrupt Pi (D1).
+not while typing or operating a picker. Put a Home button in every desk.
+Ctrl+Shift+H goes Home from a desk and opens Shep’s terminal from Home.
+Ctrl+Space goes to a space. Leaving a card neither answers nor withdraws it.
 
-**Proposed: F8 stops the current turn in the focused desk Pi.** Show
-**Esc Home (keeps running) · F8 Stop Pi** at the top of the focused Pi pane,
-even when the card and agent strip are hidden. Don’t advertise a stop key on
-other panes.
-
-Pi 1.11.0 binds `app.interrupt` to Escape and `app.clear` to Ctrl+C (clear,
-then quit), not stop. The local `~/.pi/agent/keybindings.json` changes
-neither. In Herdr 0.1.21, Alt+Esc closes a pane. Neither F8 nor F6 is bound
-in `~/.config/herdr-app/keys.json` (global, terminal and `layout:bercail`)
-or Pi’s defaults. Use `terminal.send_key` (`herdr.d.ts:80`) to send Escape
-to the focused desk Pi on F8. Leave Pi’s global keymap alone. Check focus
-and user overrides before routing. Pass ordinary keys through outside the
-desk, especially Esc in Shep. Prove the shortcut interrupts a running turn
-without quitting Pi or leaving the space. See the
-[open key choice](#open-questions).
+Esc never changes screens (D1). It goes to the focused program: it interrupts
+Pi’s current turn in a desk or in Shep and keeps its usual meaning in a shell,
+editor or tuicr. Use Esc in bercail only to dismiss a small control, such as
+search or a text field. Verify that Esc stops a running turn in place and that
+both ways Home leave it running.
 
 ## One conversation, one decision
 
@@ -228,7 +217,7 @@ routing and standing rules. Every edit goes through a guard card (Q2353).
 
 ## Shep’s terminal and mark
 
-**Shep** (`328:3619`, `328:3931`). Ctrl+Shift+H opens the existing terminal,
+**Shep** (`328:3619`, `328:3931`). From Home, Ctrl+Shift+H opens the terminal,
 the debug view with events and tool calls (Q2344). A refusal Shep can retry
 or reroute appears on the Home status line and clears on success. A refusal
 needing Simon becomes a thread. Click the status to open its thread if it has
@@ -240,9 +229,8 @@ off (Q2352). D11 covers overlapping events.
 
 ## Delivery boundaries
 
-**Start B2 now and B4 alongside it once Simon picks the stop key. Build
-B19 after B4.** B2 changes the question tool and ledger, not the mod that
-displays them. It can overlap either UI slice. B4 establishes Home, focus
+**Build B2 and B4 in parallel. Build B19 after B4.** B2 changes the question
+tool and ledger, not the mod that displays them. B4 establishes Home, focus
 and search before B19 replaces the desk sidebar. Don’t run those two in
 parallel: they edit the same layout, keys, Shep navigation, desk key relay
 and `tests/shep_mod.test.ts`. Today the
@@ -266,7 +254,7 @@ Decisions already made are listed as inputs, not outstanding work.
 |---|---|---|---|
 | B1 | Dropped: no desk progress | None | None |
 | B2 | Durable threads, explanations and separate advice | `pi/question-commands.ts`, `pi/questions.ts`, `pi/question-cli.ts` | D6 |
-| B4 | Home at launch, focus, theme, search window and desk key routing | Layout, keys, Shep, Desk, `tests/shep_mod.test.ts` | D1, D4, D5, stop key choice |
+| B4 | Home at launch, focus, theme, search window and desk key routing | Layout, keys, Shep, Desk, `tests/shep_mod.test.ts` | D1, D4, D5 |
 | B19 | Current upstream desk, Desks sidebar, sidebar search and agent strip | Layout, keys, Shep, Desk, Spaces, Agents, Pane, `bercail/mods/bercail-pane/follow.js`, `lib/config.sh`, `tests/shep_mod.test.ts` | B4, D16, D17 |
 | B3 | Job history and frozen answers | `pi/questions.ts`, `pi/inbox.ts`, `src/shep/brief.ts` | B2, D7 |
 | B5 | Needs you, live job groups and sibling agents on cards | Shep, `src/shep/views.ts`, `src/shep/sources.ts` | B2, B4, B19, D3 |
@@ -294,9 +282,6 @@ it with Simon. Model-check and replay changes where event order could
 duplicate work, reuse an approval or lose ownership.
 
 ## Open questions
-
-**Stop key (B4).** Use the proposed F8 or another free key such as F6?
-Simon decided where Esc goes, not the replacement shortcut.
 
 Ask [D7–D13](herdr-layout-decisions.md#still-open) when their respective
 slices start (Q2361). Keep what `bercail shep question` already does and

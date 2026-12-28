@@ -1,14 +1,6 @@
-// bercail Shep: the bercail layout's control room. Two views share one window:
-//
-// - Shep view: Shep's terminal on the left, the navigator (spaces and agents) on
-//   the right. The `work` column is hidden.
-// - Space view: the navigator on the left, the shown space's desk, tabs and panels
-//   on the right. The `shep` column is hidden.
-//
-// The view is only which of the layout's `shep` and `work` columns is hidden: hidden
-// columns keep their terminals and mods running, so switching never starts or stops
-// anything. The app launches into the Shep view. Clicking a space (bercail-spaces)
-// shows the space view; the navigator's Shep row (or Ctrl+Shift+H) comes back.
+// Launch on Home. Ctrl+Shift+H opens Shep from Home and returns Home from Shep
+// or a space. Hidden columns keep their terminals running. The sidebar sits
+// right of Shep and left of the work column, and stays hidden on Home.
 //
 // Shep is one hc terminal, `bercail-shep` (label bercail.role=shep), not in any space.
 // It is found again by its label, so the same session shows after a restart and no
@@ -18,8 +10,8 @@
 // Shep is looked for and started there, and desks' labels name that machine's ids.
 //
 // props.role:
-// - "nav" (default): the navigator's Shep row. Always shown, so it runs the logic: the
-//   launch view, Shep's block in `shep-stack`, where the keyboard is, key commands.
+// - "nav" (default): always mounted for launch, Shep's block, focus and key commands.
+// - "home": launch cards. "button": the sidebar's Home button.
 // - "header": the bar above Shep's terminal.
 // - "empty": the placeholder in `shep-stack` while Shep isn't running.
 // - "decisions": the Decisions panel left of Shep's terminal (`shep-decisions`, hidden
@@ -175,10 +167,12 @@ export function find(node, id) {
   return null;
 }
 
-// "shep", "space", or null in a layout without the two views.
+// Only the bercail layout has these views.
 export function viewOf(tree) {
   const shep = find(tree, "shep");
+  const home = find(tree, "home");
   if (!shep || !find(tree, "work")) return null;
+  if (home && !home.hidden) return "home";
   return shep.hidden ? "space" : "shep";
 }
 
@@ -198,19 +192,23 @@ function focusShep() {
   if (shep) run("pane.focus", { terminal: shep.address });
 }
 
+function columns(tree, view) {
+  const visible = { shep: view === "shep", work: view === "space" };
+  // Pre-Home layouts only switch Shep and work. Their sidebar can be custom.
+  if (!find(tree, "home")) return Object.entries(visible);
+  return Object.entries({ home: view === "home", sidebar: view !== "home", ...visible });
+}
+
 function setView(view) {
-  run("layout.hide", { id: view === "shep" ? "work" : "shep" });
-  run("layout.show", { id: view === "shep" ? "shep" : "work" });
+  const tree = layout();
+  for (const [id, show] of columns(tree, view)) {
+    if (Boolean(find(tree, id).hidden) === show) run(show ? "layout.show" : "layout.hide", { id });
+  }
 }
 
 // The view written into a tree, for a layout.set made before a setView has shown.
 export function withView(tree, view) {
-  const shep = find(tree, "shep"),
-    work = find(tree, "work");
-  if (shep && work) {
-    shep.hidden = view !== "shep";
-    work.hidden = view === "shep";
-  }
+  for (const [id, show] of columns(tree, view)) find(tree, id).hidden = !show;
   return tree;
 }
 
@@ -243,18 +241,20 @@ export function stackPlan(tree, shep, added) {
 // `ready`: Shep's block is in the layout (pane.focus fails before). Returns pane.focus
 // args, or null.
 export function focusPlan(view, was, f, shep, ready, back, ps, space) {
-  if (!f) return null;
-  if (view === "shep") return f.pane && shep && ready ? { terminal: shep.address } : null;
+  // Home's focus handle holds the keys even if focused() still names the destination.
+  if (view === "shep") return (was === "home" || f?.pane) && shep && ready ? { terminal: shep.address } : null;
+  if (!f || view !== "space") return null;
   const onShep = Boolean(shep) && !f.pane && f.terminal === shep.address;
-  if (view !== "space" || (was !== "shep" && !onShep)) return null;
+  if (was !== "home" && was !== "shep" && !onShep) return null;
   let to = null;
   if (back?.pane && ps.some((p) => p.pane === back.pane)) to = { pane: back.pane };
   else if (back?.terminal) to = { terminal: back.terminal };
-  else if (onShep) {
+  else if (onShep || was === "home") {
     const tab = space?.tabs.find((t) => t.active);
     const pane = ps.find((p) => p.tab === tab?.id && p.terminal) ?? ps.find((p) => p.tab === tab?.id);
     if (pane) to = { pane: pane.pane };
   }
+  if (was === "home") return to;
   if (!to || (to.pane && to.pane === f.pane) || (to.terminal && !f.pane && to.terminal === f.terminal)) return null;
   return to;
 }
@@ -991,7 +991,7 @@ function icon(p, size, color) {
 export default class BercailShep extends View {
   init(_props, cx) {
     this.role = props()?.role ?? "nav";
-    if (this.role === "modal" || this.role === "discuss") return;
+    if (["modal", "discuss", "home", "button"].includes(this.role)) return;
     cx.spawn(async (cx) => {
       await checkBercail();
       cx.notify();
@@ -1062,10 +1062,11 @@ export default class BercailShep extends View {
       });
     }
     if (this.role !== "nav") return;
+    this.h = cx.focus_handle();
     this.added = new Set(); // Shep block ids this copy added
     this.back = {}; // space id -> { pane } or { terminal }: where the keyboard was
-    this.pending = null; // { view, at }: a view this copy set that layout() doesn't show yet
-    // Once per app session (a mod reload keeps globalThis): the Shep view, and Shep.
+    this.pending = null; // view is in flight; target is the latest request
+    // Once per app session (a mod reload keeps globalThis): Home, and Shep.
     // Done in sync(): layout() and terminals() are empty this early.
     const app = (globalThis.bercailShep ??= {});
     this.launch = !app.launched;
@@ -1081,11 +1082,15 @@ export default class BercailShep extends View {
   }
 
   async command(raw) {
-    const view = viewOf(layout());
+    const view = this.pending?.target ?? viewOf(layout());
     const [c, arg] = raw.split(/:(.*)/s);
     switch (c) {
       case "toggle":
-        if (view) this.show(view === "shep" ? "space" : "shep");
+        if (view === "shep" && !find(layout(), "home")) this.show("space");
+        else if (view) this.show(view === "home" ? "shep" : "home");
+        break;
+      case "home":
+        if (view) this.show("home");
         break;
       case "show":
         if (view) this.show("shep");
@@ -1100,23 +1105,34 @@ export default class BercailShep extends View {
       case "goto":
         this.inSpace(view, ["mod.open", { name: "picker" }]);
         break;
-      // A bercail-desk key pressed in the Shep view (its `keys` copy sends it here).
+      case "review-next":
+        // The Spaces mod only receives commands while the sidebar is visible.
+        if (this.pending || view === "home" || find(layout(), "sidebar")?.hidden)
+          this.show("space", ["bercail-spaces.review-next"]);
+        else run("bercail-spaces.review-next");
+        break;
+      // The desk's `keys` copy on Home or in Shep sends its commands here.
       case "desk":
         if (arg) this.inSpace(view, [`bercail-desk.${arg}`]);
         break;
     }
   }
 
-  // Runs a command in the space view: from the Shep view, once that shows and the
-  // keyboard is back in the space, so a command that moves it (an agent, a pick) wins.
+  // Put the keyboard back first so a command that moves it (an agent, a pick) wins.
   inSpace(view, cmd) {
-    if (view === "shep") this.show("space", cmd);
+    if (this.pending || (view && view !== "space")) this.show("space", cmd);
     else run(...cmd);
   }
 
-  // then: [name, args] to run once the view shows.
-  show(view, then = null) {
-    this.pending = { view, at: Date.now(), then };
+  // after: [name, args] to run once the view shows.
+  show(view, after = null) {
+    if (view === "home" && !find(layout(), "home")) view = "shep";
+    if (this.pending) {
+      this.pending.target = view;
+      this.pending.after = after;
+      return;
+    }
+    this.pending = { view, target: view, at: Date.now(), after };
     setView(view);
   }
 
@@ -1127,10 +1143,21 @@ export default class BercailShep extends View {
     if (!view) return view;
     if (this.launch) {
       this.launch = false;
-      if (view === "space") this.show("shep");
+      this.show("home");
     }
-    const then = this.pending?.view === view ? this.pending.then : null;
-    if (this.pending?.view === view || Date.now() - (this.pending?.at ?? 0) > 2000) this.pending = null;
+    // Hiding Home can arrive before either destination column shows.
+    const shown = this.pending?.view === view && columns(tree, view).every(([id, on]) => !find(tree, id).hidden === on);
+    const after = shown ? this.pending.after : null;
+    if (shown && this.pending.target !== view) {
+      // Finish one switch before starting the next, even a return to the original view.
+      const { target } = this.pending;
+      this.pending = null;
+      // An intermediate Shep column never took the keyboard from Home.
+      if (this.view !== "home") this.view = view;
+      this.show(target, after);
+      return view;
+    }
+    if (shown || Date.now() - (this.pending?.at ?? 0) > 2000) this.pending = null;
     // Start Shep once the core has listed its terminals (it lists them after the
     // layout): before that, terminals() can't tell whether Shep runs already.
     if (this.autostart && terminals().length > 0) {
@@ -1146,10 +1173,14 @@ export default class BercailShep extends View {
     } else if (plan.select) {
       run("layout.select", { stack: "shep-stack", child: plan.select });
     }
+    if (this.pending) return view;
     const f = focused();
     const ps = panes();
     const was = this.view;
-    this.view = view;
+    if (view === "home") {
+      // Herdr's sidebar shortcut can reveal the desk controls independently.
+      if (!find(tree, "sidebar").hidden) run("layout.hide", { id: "sidebar" });
+    }
     // Where the keyboard is in the space, kept while the space view stays: hiding the
     // Shep view moves it on its own first.
     if (view === "space" && was === "space" && f?.space) {
@@ -1168,10 +1199,18 @@ export default class BercailShep extends View {
       Boolean(shep) &&
       !plan.set &&
       Boolean(find(tree, "shep-stack")?.children?.some((c) => c.id === `shep-${shep.address}`));
+    // Keep the handoff from Home pending until Shep has a block to focus.
+    if (was !== "home" || view !== "shep" || ready) this.view = view;
     const space = spaces().find((s) => s.id === f?.space);
-    const to = focusPlan(view, was, f, shep, ready, this.back[f?.space], ps, space);
+    const back = this.back[f?.space];
+    const gone =
+      view === "space" &&
+      was !== "space" &&
+      back?.terminal &&
+      !terminals().some((t) => t.address === back.terminal && t.state === "live");
+    const to = focusPlan(view, was, f, shep, ready, gone ? null : back, ps, space);
     if (to) run("pane.focus", to);
-    if (then) run(...then);
+    if (after) run(...after);
     return view;
   }
 
@@ -1194,11 +1233,20 @@ export default class BercailShep extends View {
         return this.modal(t);
       case "discuss":
         return this.discussBar(t);
+      case "nav": {
+        const was = this.view;
+        this.sync();
+        // Herdr forbids focus during render. Take it once on entry, not over a picker.
+        if (!this.pending && this.view === "home" && was !== "home") {
+          cx.timer.after(0, () => {
+            if (viewOf(layout()) === "home") this.h.focus();
+          });
+        }
+        return div().track_focus(this.h);
+      }
+      case "home":
+        return this.home(t);
     }
-    const view = this.sync();
-    const shep = shepTerminal();
-    const on = view === "shep";
-    const dot = shep ? t.ansi2 : S.found === false ? t.blocked : t.dim;
     // The sidebar's rail (narrower than 160px): the mark alone.
     const rail = (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
     return h_flex()
@@ -1210,48 +1258,59 @@ export default class BercailShep extends View {
       .text_size(13)
       .child(
         h_flex()
-          .id("shep-row")
+          .id("home-row")
           .h(34)
           .px(8)
           .gap(9)
           .items_center()
           .rounded(8)
           .when(!rail, (el) => el.flex_1())
-          .when(on, (el) => el.bg(t.selected))
-          .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
+          .hover((s) => s.bg(t.hover))
           .cursor_pointer()
-          .tooltip(on ? "Shep, the orchestrator" : `Back to Shep (${KEY})`)
-          .on_click(() => {
-            if (view) this.show("shep");
-          })
+          .tooltip(`Home (${KEY})`)
+          .on_click(() => run("bercail-shep.home"))
           .child(
-            on || rail
-              ? h_flex()
-                  .size(18)
-                  .flex_none()
-                  .rounded(5)
-                  .bg(on ? t.solid : t.raised)
-                  .items_center()
-                  .justify_center()
-                  .text_size(10.5)
-                  .font_bold()
-                  .text_color(on ? t.solid_foreground : t.foreground)
-                  .child("S")
-              : svg("mods/workspace-chrome/chevron-left.svg").size(14).mx(2).flex_none().text_color(t.muted),
+            div()
+              .flex_1()
+              .text_color(t.foreground)
+              .font_medium()
+              .child(rail ? "H" : "Home"),
           )
-          .when(!rail, (el) =>
-            el
-              .child(
-                div()
-                  .flex_1()
-                  .truncate()
-                  .text_color(t.foreground)
-                  .font_medium()
-                  .child(on ? "Shep" : "Back to Shep"),
-              )
-              .when(!on, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(KEY)))
-              .child(div().size(7).mx(3).flex_none().rounded(4).bg(dot)),
-          ),
+          .when(!rail, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(KEY))),
+      );
+  }
+
+  home(t) {
+    const card = (id, title, key, action) =>
+      v_flex()
+        .id(id)
+        .w(316)
+        .max_w_full()
+        .p(16)
+        .gap(12)
+        .rounded(6)
+        .border(1)
+        .border_color(t.border)
+        .bg(t.raised)
+        .hover((s) => s.border_color(t.accent))
+        .cursor_pointer()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click(() => run(action))
+        .child(div().font_semibold().child(title))
+        .child(div().text_size(12).text_color(t.muted).child(key));
+    return v_flex()
+      .size_full()
+      .bg(t.background)
+      .text_color(t.foreground)
+      .text_size(16)
+      .child(div().px(20).py(14).bg(t.chrome).text_size(14).font_semibold().child("bercail"))
+      .child(
+        h_flex()
+          .flex_wrap()
+          .p(32)
+          .gap(16)
+          .child(card("home-shep", "Open Shep", KEY, "bercail-shep.show"))
+          .child(card("home-spaces", "Go to a space", "Ctrl+Space", "bercail-shep.goto")),
       );
   }
 
@@ -1297,7 +1356,12 @@ export default class BercailShep extends View {
       .child(div().text_color(color).child(word))
       .child(this.routinesToggle(t))
       .child(this.decisionsToggle(t))
-      .child(div().text_size(11).text_color(t.dim).child(`${KEY} spaces`));
+      .child(
+        div()
+          .text_size(11)
+          .text_color(t.dim)
+          .child(`${KEY} ${find(layout(), "home") ? "Home" : "spaces"}`),
+      );
   }
 
   // In the header: the person's click shows or hides the Routines panel, read afresh.

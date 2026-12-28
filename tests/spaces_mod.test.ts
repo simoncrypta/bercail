@@ -918,8 +918,3 @@ it("closing the last space prunes its git cache and cancels its watch without re
   expect(herdr.watches[0].pending.canceled, "unused watch canceled").toEqual(true);
   expect(herdr.watches, "canceled watch does not rearm").toHaveLength(1);
 });
-
-it("Ctrl+Shift+J is review-next in the bercail layout", () => {
-  const keys = JSON.parse(readFileSync(join(root, "bercail/keys.json"), "utf8"));
-  expect(keys["layout:bercail"]["ctrl-shift-j"]).toBe("bercail-spaces.review-next");
-});

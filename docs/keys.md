@@ -2,22 +2,24 @@
 
 Keyboard and mouse both work: `Ctrl+Shift` keys like the rest of the Herdr app, a file tree you can click, and `j`/`k` in tuicr.
 
-The window has two views. It opens on the **Shep view**: Shep's terminal (Pi) on the left, and the navigator (Shep, spaces, agents) on the right.
+The window opens on **Home**. Press `Ctrl+Space` to find a space or `Ctrl+Shift+H` to open the **Shep view**: Shep's terminal (Pi) on the left and the navigator on the right.
 
 ```
 ┌──────────────────────────────────────────┬─────────────┐
-│ Shep: bercail shep run (Pi)              │ ● Shep      │
+│ Shep: bercail shep run (Pi)              │ Home        │
 │                                          │ spaces      │
 │                                          │ agents      │
 └──────────────────────────────────────────┴─────────────┘
 ```
 
-Click a space and the **space view** shows it: the navigator moves to the left, beside that space's desk, tabs and panels. The navigator's top row reads **Back to Shep**.
+If the installer kept a pre-Home `bercail.json`, `Ctrl+Shift+H` still switches between the space and Shep, where you can open Decisions. To get Home, back up your customizations before replacing the old layout with `bercail update --force`.
+
+Click a space and the **space view** shows it: the navigator moves to the left, beside that space's desk, tabs and panels. Click **Home** to return without interrupting the desk.
 
 ```
 ┌─────────────┬─────────────────────────────────────────────────────┐
-│ ‹ Back to   │ tabs: Shell | Review* | …     Ctrl+Shift+S / R      │
-│   Shep      ├──────────────┬────────────────────────┬─────────────┤
+│ Home        │ tabs: Shell | Review* | …     Ctrl+Shift+S / R      │
+│             ├──────────────┬────────────────────────┬─────────────┤
 │ spaces      │ desk agent   │ the tab's panes        │ changes     │
 │ agents      │ Ctrl+Shift+A │ (tuicr on agent done)  │ or files    │
 │             │              │                        │ +G / +F     │
@@ -34,7 +36,7 @@ In the bercail layout (`~/.config/herdr-app/keys.json`, section `layout:bercail`
 
 | Key | Action |
 |-----|--------|
-| `Ctrl+Shift+H` | Shep view / space view |
+| `Ctrl+Shift+H` | Go Home from a space or Shep. From Home, open Shep's terminal |
 | `Ctrl+Space` | Go to…: Herdr's search for a space, tab or agent |
 | `Ctrl+Shift+A` | Focus the space's agent, or start it: a desk, or on a main checkout an explore session |
 | `Ctrl+Shift+R` | Review |
@@ -47,9 +49,9 @@ In the bercail layout (`~/.config/herdr-app/keys.json`, section `layout:bercail`
 | `Ctrl+Shift+J` | Next space whose work waits on your review, in the review queue's order ([Review in the Herdr app](shep.md#review-in-the-herdr-app)) |
 | `Ctrl+Shift+Q` | Close this space |
 
-The keys from `Ctrl+Space` to `Ctrl+Shift+J` act in the space view. Pressed in the Shep view, they show the space view first, with the keyboard where you left it, and act from there: `Alt+Down` from Shep opens the space after the last one you were in, and what you pick in Go to… shows. `Ctrl+Shift+H` goes back to Shep.
+From Home or Shep, `Ctrl+Space` and the desk shortcuts open the space view first. For example, `Alt+Down` opens the space after the last one you were in. In a terminal, `Esc` and `/` go to the program. `Esc` interrupts Pi's turn without leaving the desk or Shep.
 
-These keys go to the layout, never to the program in Shep or the desk. If your input method switches on `Ctrl+Space` (fcitx5's default, macOS's input sources), rebind it in that section. `Ctrl+Up`/`Down` and `Ctrl+Shift+Up`/`Down` are not bercail's: they reach Shep or the desk, and Pi jumps between prompts with them.
+The shortcuts in the table go to the layout, never to the program in Shep or the desk. If your input method switches on `Ctrl+Space` (fcitx5's default, macOS's input sources), rebind it in that section. `Ctrl+Up`/`Down` and `Ctrl+Shift+Up`/`Down` are not bercail's: they reach Shep or the desk, and Pi jumps between prompts with them.
 
 `Alt+Up`/`Down` belong to the layout, so Pi never sees them. Pi uses them for two things, which bercail moves: restoring queued messages to the editor (`Alt+Up`) becomes `Alt+Q`, Pi's own on Windows, and reordering models in `/scoped-models` (`Alt+Up`/`Down`) becomes `Shift+Up`/`Down`. `bercail update` sets `app.message.dequeue`, `app.models.reorderUp` and `app.models.reorderDown` in `~/.pi/agent/keybindings.json` and keeps the rest of that file. A value you set there yourself stays, and the update says so; `bercail uninstall` takes back only the keys bercail added. `bercail doctor` lists each Pi `app.*` key the layout still takes, as `shadowed`, with the file where you can bind it elsewhere.
 

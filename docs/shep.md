@@ -113,10 +113,10 @@ Dispatch, `job show` and `job comment` check that the trail is scoped to the che
 
 ## The Shep view
 
-The bercail layout opens on Shep: its terminal fills the window, with the spaces and agents on the right.
+The bercail layout opens on Home. Press `Ctrl+Shift+H` there to see Shep's terminal, with the spaces and agents on the right.
 
 - **Start.** The app starts Shep once per session as one hc terminal, `bercail-shep` (label `bercail.role=shep`), outside every space, running `bercail shep run`. A running Shep is shown again, never started twice. Quit it and it stays quit until **Start Shep**.
-- **Spaces.** Click a space, or `Ctrl+Space` and search, to fill the window with it. **Back to Shep**, or `Ctrl+Shift+H`, returns. Switching starts and stops nothing, and the keyboard goes back where it was.
+- **Spaces.** Click a space, or `Ctrl+Space` and search, to fill the window with it. Click **Home** or press `Ctrl+Shift+H` to go Home. Switching views leaves the terminals running. `Esc` in either Pi interrupts its turn in place.
 - **Agents.** Click an agent to open its terminal in a dialog; what you type goes to it, and nothing is sent for you. **Show in space** goes to its space.
 - **Decisions.** **Decisions N** shows or hides the [Decisions panel](#the-decisions-panel), in a column left of Shep's terminal that it shares with the Routines panel. With neither shown, the terminal takes the full width; drag the column's edge to widen it (280 to 520px).
 - **Routines.** **Routines** shows or hides the [Routines panel](routines.md#the-routines-panel): each routine's state, its last run and findings, and **Ask Shep** to send Shep your request about one.

@@ -1,7 +1,7 @@
 # bercail
 
-Run several coding agents at once and see every one of them. The window opens on
-Shep, the orchestrator, beside your spaces and agents. You ask Shep for a job, and
+Run several coding agents at once and see every one of them. From Home,
+open a space or Shep, the orchestrator. You ask Shep for a job, and
 it starts a desk for it: a coding agent in its own worktree and Herdr space,
 pinned in a column beside the space's tabs. A desk stages its work and leaves
 the commit to you or Shep. When one is done, Review opens on its change in tuicr
@@ -80,18 +80,17 @@ Second choice, the layout on its own, when the person says no:
 
 ## What you see
 
-Two views of one window, under no system title bar (`titlebar: "none"`,
-macOS traffic lights at 12,16). The **Shep view** (what the app opens on):
-Shep, then the sidebar on the right. The **space view**: the sidebar on the
-left, then the work column. The root row is `shep`, `sidebar`, `work`; a view
-is which of `shep` and `work` is hidden.
+The window opens on **Home**, with launch cards and no sidebar. The **Shep
+view** puts the sidebar to the right of Shep. The **space view** puts it to
+the left of the work column. All three use `titlebar: "none"` (macOS traffic
+lights at 12,16).
 
 - **Shep**, weight 1 (min 320), 8px padding: a card like the desk's
   (`background` fill, 1px `border`, radius 10, `accent` border on focus). A
   32px `chrome` header (draggable: `window_drag`): a 7px dot (`ansi2` while
   Shep runs, `blocked` without bercail, else `dim`), "Shep" semibold, the
   terminal's title or "the orchestrator for every desk" in `dim`, the state word (running, starting, stopped, bercail missing), and
-  "Ctrl+Shift+H spaces" at 11px. Below it, Shep's terminal with 6px padding.
+  "Ctrl+Shift+H Home" at 11px. Below it, Shep's terminal with 6px padding.
   Without one: "Shep is not running", a "Start Shep" button filled with
   `solid`, and "Runs Shep on Pi, in its own session." in `dim`; without bercail: "bercail is not installed", what to do, a
   "Check again" button, and "Your spaces work without it".
@@ -157,11 +156,8 @@ is which of `shep` and `work` is hidden.
   back to Shep while it runs, unless a press landed outside the field while
   the send was on its way.
 - **Sidebar**, 268px wide (min 44, max 480, not resizable), `chrome`
-  background. Herdr's own brand row (46px); the **Shep row** (44px): in the
-  Shep view a selected (`selected`) row with an 18px `solid` tile "S",
-  "Shep" and the dot; in the space view a chevron, "Back to Shep",
-  "Ctrl+Shift+H" in `dim` and the dot. On the rail (narrower than 160px)
-  only the tile. Then the spaces list and the agents list sharing the rest
+  background. Herdr's own brand row (46px), then **Home** (44px),
+  then the spaces list and the agents list sharing the rest
   equally (min 90px each), then the footer (69px, Settings / Add machine).
   While Shep shows, no space reads as selected.
 - **Work column**: the tab bar (42px), the work body, and the status bar
@@ -183,11 +179,9 @@ is which of `shep` and `work` is hidden.
 
 ## How it behaves
 
-- **Views.** The app opens on the Shep view once per app session, whatever
-  view was shown when it closed. Clicking a space (or making one with +)
-  selects it and shows the space view; the Shep row or `ctrl-shift-h` shows
-  the Shep view again. Hidden columns keep their terminals and mods running:
-  switching starts and stops nothing.
+- **Views.** The app opens on Home once per app session, whatever view was
+  shown when it closed. Clicking a space (or making one with +) selects it.
+  Click Home to return. Hidden terminals keep running.
 - **Shep** is one hc terminal, `bercail-shep` (label `bercail.role=shep`),
   in no space, running `bercail shep run`, which runs Shep on Pi in the
   terminal. It starts on its
@@ -216,7 +210,7 @@ is which of `shep` and `work` is hidden.
   is replaced. At most one automatic open per space every 15s; a space that
   isn't shown opens it the next time it is.
 - **Keys** (keys.json section `layout:bercail`):
-  - `ctrl-shift-h` switches between the Shep view and the space view.
+  - `ctrl-shift-h` goes Home. From Home it opens Shep. Esc stays with the program.
   - `ctrl-space` opens Herdr's Go to… search (`mod.open {name: "picker"}`).
   - `ctrl-shift-a` focuses the desk agent, or starts one: bstack's Pi lead.
   - `ctrl-shift-r` Review (opens even on a clean tree); `ctrl-shift-s` the
@@ -236,19 +230,20 @@ is which of `shep` and `work` is hidden.
   - `alt-shift-up/down` step through the agents: spaces in sidebar order,
     each space's desk first, then its pane agents. A desk is focused in its
     space's desk column.
-  - In the Shep view these keys (and `ctrl-space`, `ctrl-shift-a`, `-r`, `-s`,
+  - From Home or Shep these keys (and `ctrl-space`, `ctrl-shift-a`, `-r`, `-s`,
     `-f`, `-g`, `ctrl-alt-left/right`) show the space view first, with the
     keyboard back where it was in the space, then act from there.
   - `ctrl-shift-q` closes the space.
 - **Clicks**: the empty desk's "Start the agent" button starts the desk agent;
-  "Start Shep" and "Check again" in the Shep view; the Shep row; spaces and
+  "Start Shep" and "Check again" in the Shep view; Home; spaces and
   agents as above. Everything else is Herdr's own (tabs, panes, panels).
 - When a desk starts, an unnamed first tab is renamed Shell.
 
 ## Built from
 
 - `layouts/bercail.json`, cloned from Herdr's `main` (0.1.6). Node tree:
-  `root` row → `shep` column (padding 8; `shep-card` column: `shep-header`
+  `root` row → the navigator, `home` column (launch cards and desk keys),
+  `shep` column (padding 8; `shep-card` column: `shep-header`
   block = `bercail-shep` with `props: {role: "header"}`, `window_drag`;
   `shep-body` row: the hidden `shep-side` column of the hidden blocks
   `shep-decisions` and `shep-routines`, `bercail-shep` with
@@ -257,8 +252,8 @@ is which of `shep` and `work` is hidden.
   `props: {role: "empty"}`, plus the `{terminal: …}` block `shep-<address>`
   the mod adds;
   `shep-keys` block, 0px = `bercail-desk` with
-  `props: {role: "keys"}`), `sidebar` column (`brand` workspace-chrome, `shep-nav`
-  block = `bercail-shep` with `props: {role: "nav"}`, `sidebar-lists` column
+  `props: {role: "keys"}`), `sidebar` column (`brand` workspace-chrome, the
+  Home button, `sidebar-lists` column
   of `spaces` (`bercail-spaces`) and `agents`, `sidebar-footer`
   workspace-chrome with `props: {footer: true}`) and `work` column (shipped
   `hidden: true`; `tabs` mod, `work-body` row, `status` workspace-status). `work-body`: `desk` column (`desk-header`
@@ -291,22 +286,21 @@ is which of `shep` and `work` is hidden.
   the same mod with `props.role: "reviews"`, as a dialog), and takes
   `review-next` (`Ctrl+Shift+J`).
 - `mods/bercail-shep` (`place: "none"`), one script, several roles:
-  - `nav` (default): the Shep row. It is always shown, so it holds the logic:
-    on its first render of the app session (a flag on `globalThis`, which a
-    mod reload keeps) it shows the Shep view; once `terminals()` lists
+  - `nav` (default): always mounted, even with the sidebar hidden.
+    On its first render of the app session (a flag on `globalThis`, which a
+    mod reload keeps) it shows Home. Once `terminals()` lists
     anything it starts Shep: it finds bercail (see Watch out), then `hc run --bg
     --json --no-parent --no-notify --rm --name bercail-shep --cwd <home>
     --label bercail.role=shep -- bercail shep run` (hc refuses a second live
     `bercail-shep`: `name_taken` is no error). On every render it
     adds Shep's block to `shep-stack` with `layout.set` (once per terminal,
-    already active), selects it, or drops it when Shep ends, and moves the
-    keyboard: `pane.focus {terminal: <Shep>}` in the Shep view when it is in
-    a pane; on return to the space view, `pane.focus` to where it was in that
-    space (kept per space while the space view shows). Its commands
-    (`bercail-shep.toggle`, `.show`, `.space`, `.start`) switch views or
-    start Shep. `.goto` opens the picker, and `.desk:<command>` runs
-    `bercail-desk.<command>`: from the Shep view, once the space view shows
-    and the keyboard is back in the space.
+    already active), selects it, or drops it when Shep ends. Home takes the
+    keyboard with a focus handle. `pane.focus` gives it to Shep or restores
+    it in the space before `.goto` opens the picker or `.desk:<command>`
+    sends a desk command. `.review-next` shows Spaces before forwarding
+    `Ctrl+Shift+J` if the sidebar is hidden.
+  - `home`, `button`: the launch cards and the sidebar Home button send
+    `.show`, `.goto` or `.home` to the navigator.
   - `header`, `empty`: the Shep column's bar and placeholder.
   - `decisions`, `discuss`: the Decisions panel and a Discuss dialog's bar.
   - `routines`: the Routines panel. It reads `bercail routine list --json`
@@ -336,8 +330,8 @@ is which of `shep` and `work` is hidden.
     layout whose `panel` column Herdr dropped gets it back, as the stack,
     with `layout.set`.
   - `empty`: the empty desk, with one button that starts the agent.
-  - `keys`: draws nothing. In the Shep column, so it is the copy shown in
-    the Shep view: it sends each key to `bercail-shep.desk:<command>`, and
+  - `keys`: draws nothing. On Home and in Shep it sends each key to
+    `bercail-shep.desk:<command>`, and
     runs a `<command>:<terminal>` itself (it names its space).
 - A desk agent is an hc terminal: `hc run --bg --json --keep
   --outlive-parent --no-notify --parent <first pane of the first tab> --cwd
@@ -419,7 +413,7 @@ is which of `shep` and `work` is hidden.
   'PATH=${HOME}/.local/bin:${HOME}/.local/share/mise/shims:${PATH}'`, which
   env expands there. Every bercail call and `hc run` uses the argv that worked.
 - `layout.set` writes the whole tree: a `layout.show`/`layout.hide` sent in the
-  same moment is undone. The Shep row writes a view it has just asked for
+  same moment is undone. The navigator writes a view it has just asked for
   into the tree it sets.
 - At a mod's `init`, `layout()` is null and `terminals()` empty; right after,
   the layout arrives before the core's terminals. Starting Shep before
@@ -428,10 +422,10 @@ is which of `shep` and `work` is hidden.
   pane, switching spaces: never use it to put the keyboard in a dialog. The
   dialog takes the keyboard when it opens.
 - A hidden column's panes get no keys, but the keyboard stays there: move it
-  (into Shep, or back to the space) when the view changes.
+  (to Home, into Shep, or back to the space) when the view changes.
 - Hidden mods don't render, and `<mod>.<command>` reaches shown copies only:
-  in the Shep view the `header` is hidden, so the `keys` copy takes the
-  `bercail-desk` keys there. Exactly one of the two shows in each view.
+  on Home and in Shep the `header` is hidden, so a `keys` copy takes the
+  `bercail-desk` keys there. Exactly one reader shows in each view.
 
 - An agent block can't take the keyboard from a command, and `agent.focus`
   moves focus to the parent pane. The desk is a **terminal** block, not
@@ -473,15 +467,10 @@ is which of `shep` and `work` is hidden.
 
 - `herdr-app check` passes on `mods/bercail-desk`, `mods/bercail-shep`,
   `mods/bercail-spaces`, `mods/bercail-agents` and `mods/bercail-pane`, and `layout.switch
-  {"name":"bercail"}` shows the Shep view: Shep's terminal running
-  `bercail shep run` (one hc terminal `bercail-shep`) and the sidebar on
-  the right.
-- Restarting the app from the space view opens the Shep view again, on the
-  same `bercail-shep` terminal; `hc ls` shows one.
-- Clicking a space shows the space view with that space; "Back to Shep" (or
-  `ctrl-shift-h`) shows the same Shep session with its history, the keyboard
-  in it; going back to the space puts the keyboard where it was (the desk
-  too). The desks and shells are untouched.
+  {"name":"bercail"}` shows Home without the sidebar.
+- Restarting the app from a space opens Home again. `hc ls` shows the same
+  single `bercail-shep` terminal.
+- Switching views keeps Shep's session and restores keyboard focus in the space.
 - Clicking an agent in the agents list, from either view, opens its terminal
   in a dialog; typing reaches that agent; ✕ closes it with the keyboard back
   where it was.
@@ -517,10 +506,9 @@ Tell the person, briefly:
   `bercail bstack setup`, which asks before each sign-in. `bercail bstack
   status` shows what is connected and the login command for each plan that
   isn't. `bercail doctor` checks everything else.
-- **Shep first.** The window opens on Shep, running on Pi. Click a space to work in it;
-  "Back to Shep" returns. Click an agent to open its terminal over either view.
+- **Home.** Open Shep or find a space. Click Home to return.
 - **Keys** in the bercail layout:
-  - `Ctrl+Shift+H`: Shep view / space view. `Ctrl+Space`: go to a space.
+  - `Ctrl+Shift+H`: go Home or, from Home, open Shep. `Ctrl+Space`: go to a space.
   - `Ctrl+Shift+A`: the desk agent (starts it if there is none);
     `Ctrl+Alt+Right` goes back to the pane.
   - `Ctrl+Shift+R`: Review. `Ctrl+Shift+G`: show or hide Changes.

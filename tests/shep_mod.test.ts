@@ -1,4 +1,4 @@
-// The bercail-shep mod (the Shep and space views) and bercail-spaces' click, against
+// The bercail-shep mod (Home, Shep and space views) and bercail-spaces' click, against
 // tests/herdr-stub.ts and the shipped layout. Each case loads the mods afresh: Shep's
 // module keeps its config, ledger and routines between copies, as in the app.
 import { readFileSync } from "node:fs";
@@ -106,7 +106,7 @@ const noBercail = (cmd: string, args: string[] = []) => {
 };
 function setup(state: Partial<HerdrState> = {}) {
   herdr = setHerdr({
-    layout: structuredClone(shipped),
+    layout: withView(structuredClone(shipped), "shep"),
     spaces: SPACES,
     panes: PANES,
     focused: { space: "s1", pane: "p1", terminal: "t1" },
@@ -119,7 +119,10 @@ const cx: any = {
   spawn: (f: any) => f(cx),
   notify: () => {},
   stop_propagation: () => {},
-  timer: { every: (_ms: number, f: any) => (herdr.timers ??= []).push(f) },
+  timer: {
+    every: (_ms: number, f: any) => (herdr.timers ??= []).push(f),
+    after: (_ms: number, f: () => void) => queueMicrotask(f),
+  },
   focus_handle: () => ({ focus: () => (herdr.panelFocused = true), is_focused: () => Boolean(herdr.panelFocused) }),
 };
 function nav() {
@@ -359,18 +362,47 @@ const shown = async (cards: any[], state: Partial<HerdrState> = {}) => {
   return d;
 };
 
-it("the shipped layout opens on the Shep view, navigator on the right", async () => {
-  // The shipped layout opens on the Shep view: Shep's column shown, the work column hidden,
-  // the navigator (with its Shep row and bercail's spaces list) beside them.
-  setup();
-  expect(viewOf(shipped), "the shipped layout opens on").toBe("shep");
-  expect(find(shipped, "shep-nav")?.content?.props?.role, "the sidebar's Shep row").toBe("nav");
-  expect(find(shipped, "spaces")?.content?.mod, "the sidebar's spaces list").toBe("bercail-spaces");
-  expect(shipped.children.map((c: any) => c.id).join(), "root order").toBe("shep,sidebar,work");
+const columns = () => herdr.layout.children.filter((c: any) => !c.hidden && c.type === "column").map((c: any) => c.id);
+
+it("the shipped layout opens on Home alone, with the same live Shep behind it", async () => {
+  firstCopy();
+  setup({ layout: structuredClone(shipped), terminals: [shep] });
+  expect(columns()).toEqual(["home"]);
+  v = nav();
+  v.render(cx);
+  expect(herdr.panelFocused, "Herdr forbids focus during render").toBeFalsy();
+  await tick();
+  expect(herdr.panelFocused, "Home takes the keyboard").toBe(true);
+  expect(find(herdr.layout, "shep-stack").active).toBe("shep-t9");
+  expect(calls("pane.focus")).toEqual([]);
+  expect(runs()).toEqual([]);
 });
 
-it("launch shows the Shep view and starts Shep once, after the core lists terminals", async () => {
-  // Launch: once per app session the space view gives way to the Shep view, and Shep
+it("a retained layout without Home still starts and attaches Shep", async () => {
+  firstCopy();
+  setup({ terminals: [{ address: "t1", state: "live", labels: {} }] });
+  herdr.layout = withView(herdr.layout, "space");
+  herdr.layout.children = herdr.layout.children.filter((c: any) => c.id !== "home");
+  find(herdr.layout, "sidebar").id = "custom-sidebar";
+  v = nav();
+  v.sync();
+  await tick();
+  expect(runs()).toHaveLength(1);
+  herdr.terminals.push(shep);
+  v.sync();
+  expect(find(herdr.layout, "shep-stack").active).toBe("shep-t9");
+  for (const next of ["space", "shep"]) {
+    await v.command("toggle");
+    v.sync();
+    expect(viewOf(herdr.layout)).toBe(next);
+  }
+  expect(calls("pane.focus").at(-1)?.[1]).toEqual({ terminal: "t9" });
+  await v.command("review-next");
+  expect(calls("bercail-spaces.review-next")).toHaveLength(1);
+});
+
+it("launch shows Home and starts Shep once, after the core lists terminals", async () => {
+  // Launch: once per app session the space view gives way to Home, and Shep
   // starts once the core lists terminals. A second copy (a mod reload) does neither.
   firstCopy();
   setup({ terminals: [] });
@@ -378,7 +410,7 @@ it("launch shows the Shep view and starts Shep once, after the core lists termin
   v = nav();
   expect(calls("layout.show"), "the view changed before layout() was known").toHaveLength(0);
   v.sync();
-  expect(viewOf(herdr.layout), "launch must show the Shep view").toBe("shep");
+  expect(columns(), "launch from a saved space view").toEqual(["home"]);
   await tick();
   expect(runs(), "Shep started before the core listed its terminals").toHaveLength(0);
   herdr.terminals = [{ address: "t1", state: "live", labels: {} }];
@@ -690,30 +722,69 @@ it.each(["agent", "explore"])("a round trip through Shep puts the keyboard back 
   expect(calls("pane.focus").at(-1)?.[1], "desk restored after a round trip").toEqual({ terminal: "t5" });
 });
 
-it("Ctrl+Shift+H toggles the views; the Shep row comes back to Shep", async () => {
-  // Keys: toggle flips the views; the Shep row's click shows Shep.
-  setup({ terminals: [shep] });
-  v = nav();
-  await v.command("toggle");
-  expect(viewOf(herdr.layout), "toggle from Shep").toBe("space");
-  await v.command("toggle");
-  expect(viewOf(herdr.layout), "toggle back").toBe("shep");
+it("Ctrl+Shift+H goes Home from a desk or Shep and returns the keyboard to Shep from Home", async () => {
+  setup({ terminals: [shep, DESK("t5", "s1")], focused: f({ terminal: "t5" }) });
   herdr.layout = withView(herdr.layout, "space");
-  herdr.els.length = 0;
-  v.render(cx);
-  herdr.els.find((e) => e.id === "shep-row").on.on_click();
-  expect(viewOf(herdr.layout), "the Shep row must show Shep").toBe("shep");
-  expect(
-    herdr.els.some((e) => strings(e).includes("Ctrl+Shift+H")),
-    "the Back to Shep row must hint Ctrl+Shift+H",
-  ).toBeTruthy();
-  expect(keys["ctrl-shift-h"], "Ctrl+Shift+H must toggle the views").toBe("bercail-shep.toggle");
+  v = nav();
+  v.sync();
+  const toggle = shepCommand(keys["ctrl-shift-h"]);
+  for (const terminal of ["t5", "t9"]) {
+    herdr.focused = f({ terminal }); // focused() keeps naming it even when Home takes the keyboard
+    leave();
+    herdr.calls = [];
+    await v.command(toggle);
+    v.render(cx);
+    await tick();
+    expect(columns()).toEqual(["home"]);
+    expect(herdr.panelFocused).toBe(true);
+    expect(calls("pane.focus")).toEqual([]);
+    await v.command(toggle);
+    v.sync();
+    expect(columns()).toEqual(["shep", "sidebar"]);
+    expect(calls("pane.focus")).toEqual([["pane.focus", { terminal: "t9" }]]);
+  }
 });
 
-it("every bercail key reaches one shown mod copy in the Shep view and in the space view", async () => {
-  // Every mod key reaches exactly one shown copy that takes commands, in both views: a
-  // hidden copy gets no keys (the desk's header is in the hidden work column in the Shep
-  // view; its `keys` copy in the Shep column takes them there).
+function shepCommand(action: string) {
+  expect(action).toMatch(/^bercail-shep\./);
+  return action.slice("bercail-shep.".length);
+}
+
+// Click a rendered control and deliver its command as Herdr does to nextCommand().
+async function clickCommand(block: string, id: string) {
+  const node = find(herdr.layout, block);
+  expect(node?.content?.mod, block).toBe("bercail-shep");
+  copy(node.content.props.role).render(cx);
+  el(id).on.on_click();
+  const [name] = herdr.calls.at(-1)!;
+  herdr.send(shepCommand(name));
+  await tick();
+  v.sync();
+}
+
+it.each(["shep", "spaces"])("the sidebar button goes Home and the %s card opens its destination", async (card) => {
+  setup({ terminals: [shep, DESK("t5", "s1")], focused: f({ terminal: "t5" }) });
+  herdr.layout = withView(herdr.layout, "space");
+  v = nav();
+  v.sync();
+  v.sync();
+  await clickCommand("home-button", "home-row");
+  expect(columns()).toEqual(["home"]);
+  await clickCommand("home-cards", `home-${card}`);
+  if (card === "shep") {
+    expect(columns()).toEqual(["shep", "sidebar"]);
+    expect(calls("pane.focus")).toEqual([["pane.focus", { terminal: "t9" }]]);
+  } else {
+    expect(columns()).toEqual(["sidebar", "work"]);
+    expect(herdr.calls.slice(-2)).toEqual([
+      ["pane.focus", { terminal: "t5" }],
+      ["mod.open", { name: "picker" }],
+    ]);
+  }
+});
+
+it("every desk and Shep key reaches one shown command reader in each view", async () => {
+  // The desk's header is hidden outside a space; a `keys` copy takes its keys there.
   const shown = (n: any, out: any[] = []) => {
     if (!n || n.hidden) return out;
     if (n.content?.mod) out.push(n.content);
@@ -725,7 +796,7 @@ it("every bercail key reaches one shown mod copy in the Shep view and in the spa
     "bercail-shep": ["nav"],
     "bercail-review": [],
   };
-  for (const view of ["shep", "space"]) {
+  for (const view of ["home", "shep", "space"]) {
     const copies = shown(withView(structuredClone(shipped), view));
     for (const [key, action] of Object.entries<string>(keys)) {
       const mod = action.split(".")[0];
@@ -737,18 +808,16 @@ it("every bercail key reaches one shown mod copy in the Shep view and in the spa
     }
   }
   // Ctrl(+Shift)+Up/Down stay the program's: Pi jumps between prompts with them.
-  for (const k of ["ctrl-up", "ctrl-down", "ctrl-shift-up", "ctrl-shift-down"])
+  for (const k of ["ctrl-up", "ctrl-down", "ctrl-shift-up", "ctrl-shift-down", "escape", "esc", "/"])
     expect(keys[k], `${k} is bound: ${keys[k]}`).toBeFalsy();
 });
 
-it("a desk key in the Shep view shows the space view, then reaches the desk after the keyboard", async () => {
-  // A desk key from the Shep view shows the space view, then replays to the desk once the
-  // keyboard is back in the space, so a key that moves it (an agent) has the last word.
+it.each(["home", "shep"])("a desk key from %s reaches the desk after the keyboard", async (view) => {
+  // A key that moves the keyboard (an agent) has the last word.
   setup({ terminals: [shep], focused: f({ terminal: "t9" }) });
-  herdr.layout = withView(herdr.layout, "shep");
+  herdr.layout = withView(herdr.layout, view);
   v = nav();
   v.sync();
-  v.view = "shep";
   v.back.s1 = { pane: "p1" };
   herdr.calls = [];
   await v.command("desk:agent-next");
@@ -775,6 +844,82 @@ it("a desk key in the Shep view shows the space view, then reaches the desk afte
   herdr.layout = withView(herdr.layout, "space");
   v.sync();
   expect(calls("bercail-desk.review"), "a key whose view switch never showed must not replay later").toHaveLength(0);
+});
+
+it.each(["ctrl-space", "ctrl-shift-j"])(
+  "%s from Home restores the pane before calling its destination",
+  async (key) => {
+    setup({ layout: structuredClone(shipped), terminals: [shep] });
+    v = nav();
+    v.sync();
+    const dest = key === "ctrl-space" ? ["mod.open", { name: "picker" }] : ["bercail-spaces.review-next", undefined];
+    herdr.send(shepCommand(keys[key]));
+    await tick();
+    // The hide arrived before the two shows.
+    const shown = structuredClone(herdr.layout);
+    for (const id of ["work", "sidebar"]) find(herdr.layout, id).hidden = true;
+    v.sync();
+    expect(calls(dest[0] as string)).toEqual([]);
+    expect(calls("pane.focus")).toEqual([]);
+    find(herdr.layout, "sidebar").hidden = false;
+    await v.command(shepCommand(keys[key]));
+    expect(calls(dest[0] as string), "a repeat bypassed the handoff").toEqual([]);
+    herdr.layout = shown;
+    v.sync();
+    expect(columns()).toEqual(["sidebar", "work"]);
+    expect(herdr.calls.slice(-2)).toEqual([["pane.focus", { pane: "p1" }], dest]);
+  },
+);
+
+it.each(["home", "space"])("a picker request from %s waits for the earlier toggle to land", async (view) => {
+  setup({ layout: withView(structuredClone(shipped), view), terminals: [shep] });
+  v = nav();
+  v.sync();
+  const before = structuredClone(herdr.layout);
+  await v.command("toggle");
+  const toggled = herdr.layout;
+  if (view === "home") find(before, "home").hidden = true;
+  herdr.layout = before;
+  await v.command("goto");
+  v.sync();
+  expect(calls("mod.open")).toEqual([]);
+  expect(calls("pane.focus")).toEqual([]);
+  herdr.layout = toggled;
+  v.sync();
+  v.sync();
+  expect(columns()).toEqual(["sidebar", "work"]);
+  expect(calls("mod.open")).toHaveLength(1);
+  expect(herdr.calls.slice(-2)).toEqual([
+    ["pane.focus", { pane: "p1" }],
+    ["mod.open", { name: "picker" }],
+  ]);
+});
+
+it("a desk that closed while Home was open gives way to the active pane before the picker", async () => {
+  setup({ terminals: [shep, DESK("t5", "s1")], focused: f({ terminal: "t5" }) });
+  herdr.layout = withView(herdr.layout, "space");
+  v = nav();
+  v.sync();
+  v.sync();
+  await v.command("home");
+  v.sync();
+  herdr.terminals = [shep];
+  herdr.focused = f({ pane: "p1" });
+  await v.command("goto");
+  v.sync();
+  expect(herdr.calls.slice(-2)).toEqual([
+    ["pane.focus", { pane: "p1" }],
+    ["mod.open", { name: "picker" }],
+  ]);
+});
+
+it("Home stays full width after Herdr toggles the sidebar", () => {
+  setup({ layout: structuredClone(shipped) });
+  v = nav();
+  v.sync();
+  find(herdr.layout, "sidebar").hidden = false;
+  v.sync();
+  expect(columns()).toEqual(["home"]);
 });
 
 it("Ctrl+Space opens Herdr's Go to… search; from Shep, over the space view", async () => {

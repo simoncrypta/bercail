@@ -7,8 +7,52 @@
   "type": "row",
   "children": [
     {
+      "id": "shep-nav",
+      "type": "block",
+      "content": {
+        "mod": "bercail-shep",
+        "props": {
+          "role": "nav"
+        }
+      },
+      "size": {
+        "px": 0
+      }
+    },
+    {
+      "id": "home",
+      "type": "column",
+      "children": [
+        {
+          "id": "home-cards",
+          "type": "block",
+          "window_drag": true,
+          "content": {
+            "mod": "bercail-shep",
+            "props": {
+              "role": "home"
+            }
+          }
+        },
+        {
+          "id": "home-keys",
+          "type": "block",
+          "content": {
+            "mod": "bercail-desk",
+            "props": {
+              "role": "keys"
+            }
+          },
+          "size": {
+            "px": 0
+          }
+        }
+      ]
+    },
+    {
       "id": "shep",
       "type": "column",
+      "hidden": true,
       "children": [
         {
           "id": "shep-card",
@@ -141,6 +185,7 @@
     {
       "id": "sidebar",
       "type": "column",
+      "hidden": true,
       "children": [
         {
           "id": "brand",
@@ -154,12 +199,12 @@
           "window_drag": true
         },
         {
-          "id": "shep-nav",
+          "id": "home-button",
           "type": "block",
           "content": {
             "mod": "bercail-shep",
             "props": {
-              "role": "nav"
+              "role": "button"
             }
           },
           "size": {

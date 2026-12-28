@@ -294,7 +294,8 @@ Herdr app layout "bercail" (switch with Ctrl+Shift+L):
   Right: files / changes
 
 Keys in the bercail layout:
-  Ctrl+Shift+H         Shep view / space view
+  Ctrl+Shift+H         Go Home. From Home, open Shep's terminal
+  Esc in a terminal    Goes to the program (interrupt Pi, stay in place)
   Ctrl+Space           Go to a space, tab or agent (Herdr's search)
   Ctrl+Shift+A         Focus the space's agent (start it if there is none)
   Ctrl+Shift+R         Review
@@ -307,7 +308,7 @@ Keys in the bercail layout:
   Ctrl+Alt+Up/Down     Previous/next worktree space of this repo (main checkout too)
   Alt+Shift+Up/Down    Previous/next agent (desks too)
   Ctrl+Shift+Q         Close this space
-  From the Shep view, Ctrl+Space through Alt+Shift+Up/Down show the space view
+  From Home or Shep, Ctrl+Space through Alt+Shift+Up/Down show the space view
   first, then act there.
   Herdr's own keys: Ctrl+Shift+T/W tab, Ctrl+Shift+O/E split, Ctrl+Shift+X close
   pane, Alt+1-9 tabs, Alt+H/J/K/L panes, Ctrl+Shift+? all keys
@@ -406,7 +407,7 @@ Config:
   ~/.local/state/bercail/todos.jsonl          the todos bercail added, and the ones Shep marked done or superseded
   ~/.config/herdr-app/layouts/bercail.json    the layout
   ~/.config/herdr-app/mods/bercail-desk/      the desk mod
-  ~/.config/herdr-app/mods/bercail-shep/      the Shep view (bercail shep run) and Back to Shep
+  ~/.config/herdr-app/mods/bercail-shep/      Home and the Shep view (bercail shep run)
   ~/.config/herdr-app/keys.json               its "layout:bercail" keys, Herdr's defaults and Ctrl+Shift+C/V (update keeps yours)
   ~/.config/worktrunk/herdr-layout.sh
   ~/.config/worktrunk/config.toml             worktrunk hooks
