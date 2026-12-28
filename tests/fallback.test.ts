@@ -819,6 +819,28 @@ it("a hand switch to a model too small for the session is refused, idle or pause
   expect(reply()).toMatchObject({ status: "switched" });
 });
 
+it.each([
+  ["weekly, resets in 2d 23h", (2 * 24 + 23) * hour],
+  ["5-hour, resets in 4h 4m", 4 * hour + 4 * 60],
+  ["weekly, resets in 4d", 4 * 24 * hour],
+  ["weekly, resets in 4h later", 5 * 60],
+  ["weekly, resets in 0m", 5 * 60],
+  ["weekly, resets in -2h", 5 * 60],
+  ["weekly, resets in 9999d", 5 * 60],
+])("OpenCode Go (%s): the desk saves the reset and returns at %i seconds, not before", async (window, seconds) => {
+  const { desk, on, user } = await sizedDesk(glm);
+  const error = `429: {"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (${window})."}`;
+  await desk.settle(failed(glm, error), undefined, undefined, 0);
+  const saved = desk.entries("bercail-fallback-desk").at(-1).data.limited["opencode-go"];
+  const reset = now + seconds * 1000;
+  vi.setSystemTime(reset - 1);
+  await user();
+  const before = on();
+  vi.setSystemTime(reset);
+  await user();
+  expect({ saved, before, at: on() }).toEqual({ saved: reset, before: astra, at: glm });
+});
+
 it("a lead whose own model is on OpenCode returns to it at the first reset", async () => {
   chainProfile();
   const own = "opencode-go/deepseek-v4.1-flash";

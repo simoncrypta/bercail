@@ -115,6 +115,18 @@ type Saved = { home: string; level: Level; on: string; limited: Record<string, n
 
 const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
 
+// Go can report only a duration in the error. Never wait longer than the window it names.
+function goReset(error: string) {
+  const match = error.match(
+    /OpenCode Go usage limit reached \((5-hour|weekly|monthly), resets in(?: (\d+)d)?(?: (\d+)h)?(?: (\d+)m)?\)/,
+  );
+  if (!match) return;
+  const [, window, days = 0, hours = 0, minutes = 0] = match;
+  const total = (Number(days) * 24 + Number(hours)) * 60 + Number(minutes);
+  const maxHours = window === "5-hour" ? 5 : window === "weekly" ? 7 * 24 : 31 * 24;
+  if (total > 0 && total <= maxHours * 60) return Date.now() + total * 60_000;
+}
+
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((done) => {
     const finish = () => {
@@ -976,7 +988,11 @@ export default function (pi: ExtensionAPI) {
       const scope = claim && !planWindows.has(claim) ? current : assistant.provider;
       // Pi's Codex transport can give us only the rounded ChatGPT reset in the error.
       const minutes = gpt.test(current) && error.match(/Try again in ~(\d+) min\./i)?.[1];
-      const reset = codex?.reset ?? rejection?.reset ?? (minutes ? Date.now() + Number(minutes) * 60_000 : undefined);
+      const reset =
+        codex?.reset ??
+        rejection?.reset ??
+        (assistant.provider === "opencode-go" ? goReset(error) : undefined) ??
+        (minutes ? Date.now() + Number(minutes) * 60_000 : undefined);
       const refused = refusals.get(scope) ?? 0;
       if (!reset) refusals.set(scope, refused + 1);
       const lifts = reset
