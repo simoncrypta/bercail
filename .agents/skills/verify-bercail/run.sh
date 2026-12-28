@@ -7,13 +7,28 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 evidence="${1:-$repo/.bercail/verify/$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$evidence"
 evidence="$(cd "$evidence" && pwd)"
-real_pi="$(mise which pi 2>/dev/null || command -v pi || true)"
-# Resolved here: a mise shim on PATH would read the box's HOME.
+# Resolve Node and Pi before a mise shim on PATH would read the box's HOME.
 real_node="$(node -p process.execPath 2>/dev/null || true)"
 
+# Git supplies only the names. Restoring bytes and mtime after a swap still
+# changes ctime. lstat checks a tracked symlink, not what it points to.
+tracked_files() (
+  cd "$repo" || exit 1
+  git ls-files -z | "$real_node" -e '
+    const fs = require("node:fs"), { hash } = require("node:crypto");
+    for (const file of fs.readFileSync(0, "utf8").split("\0").slice(0, -1)) {
+      const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+      const digest = stat?.isFile() ? hash("sha256", fs.readFileSync(file)) : "";
+      console.log(`${stat?.ino} ${stat?.ctimeNs} ${digest}\t${JSON.stringify(file)}`);
+    }'
+)
+box="$(mktemp -d)" || exit 1
+trap 'rm -rf "$box"' EXIT
+snapshot_rc=0
+tracked_files >"$box/before" || snapshot_rc=$?
+real_pi="$(mise which pi 2>/dev/null || command -v pi || true)"
+
 # --- tests: a full plan goes to GitHub, never into a local slot ---
-box=""
-trap 'rm -rf ${box:+"$box"}' EXIT
 tests_rc=0
 printf 'verify-bercail: see %s/tests.out for test output and any wait for a slot\n' "$evidence" >&2
 bash "$repo/tests/run.sh" --affected origin/master >"$evidence/tests.out" 2>&1 </dev/null || tests_rc=$?
@@ -24,7 +39,6 @@ printf 'verify-bercail: see %s/lint.out for lint output and any wait for a slot\
 bash "$repo/tests/lint.sh" >"$evidence/lint.out" 2>&1 </dev/null || lint_rc=$?
 
 # --- launch: nothing below can reach the real HOME or a real Herdr core ---
-box="$(mktemp -d)"
 unset BASH_ENV HC_TERMINAL_ID HC_SESSION HC_SCOPE HC_TERMINAL_SOCKET EXA_API_KEY
 export __MISE_BASH_ENV_LOADED=1
 export HOME="$box/home" XDG_CONFIG_HOME="$box/home/.config" XDG_DATA_HOME="$box/home/.local/share" XDG_CACHE_HOME="$box/home/.cache"
@@ -264,6 +278,11 @@ check "start asks hc for the hidden bercail-routines terminal" \
 cp "$XDG_CONFIG_HOME/bercail/config.toml" "$evidence/config.toml"
 
 # --- result ---
+unchanged() {
+  ((snapshot_rc == 0)) && tracked_files >"$box/after" || return 1
+  diff "$box/before" "$box/after" | awk -F'\t' 'NF == 2 && !seen[$2]++ { print "changed during verification:", $2 }' >&2
+}
+check "tracked files unchanged" unchanged
 if ((failed)); then
   printf 'verify-bercail FAILED; evidence: %s\n' "$evidence"
   exit 1

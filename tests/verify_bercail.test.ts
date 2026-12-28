@@ -48,14 +48,11 @@ setup
   return (body: string) => direct(`verify_case() {${body}\n}\nverify_case`);
 }
 
-it("/validate reports affected test and lint failures and still drives the CLI", async (ctx) => {
+async function failingDrive(ctx: TestContext) {
   const bash = await fixture(ctx);
   await bash(String.raw`
-  # shellcheck disable=SC2016 # expands in the stand-in
-  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$LOG"' \
-    'echo "tests/plan.sh: affected, but too heavy to run here: tests/big.bats"' 'exit 1' >"$tree/tests/run.sh"
-  printf '%s\n' 'echo "$HOME" >>"$BATS_TEST_TMPDIR/lint.log"' 'echo "missing skill hash" >&2' 'exit 7' >"$tree/tests/lint.sh"
   printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/mise"
+  printf '#!/bin/sh\nexec "%s" "$@"\n' '${process.execPath}' >"$BATS_TEST_TMPDIR/bin/node"
   printf '#!/bin/sh\necho "$*" >>"$BATS_TEST_TMPDIR/real-bd"\n' >"$BATS_TEST_TMPDIR/bin/bd"
   chmod +x "$BATS_TEST_TMPDIR/bin/bd"
   # A bercail whose every command fails at once, but leaves the routine run
@@ -67,7 +64,17 @@ it("/validate reports affected test and lint failures and still drives the CLI",
     'd="$XDG_STATE_HOME/bercail/routines/verify-tick"' 'mkdir -p "$d" && echo "{}" >"$d/runs.jsonl"' 'exit 1' \
     >"$tree/bin/bercail"
   chmod +x "$BATS_TEST_TMPDIR/bin/mise" "$tree/bin/bercail"
-  cd "$BATS_TEST_TMPDIR"
+  cd "$BATS_TEST_TMPDIR"`);
+  return bash;
+}
+
+it("/validate reports affected test and lint failures and still drives the CLI", async (ctx) => {
+  const bash = await failingDrive(ctx);
+  await bash(String.raw`
+  # shellcheck disable=SC2016 # expands in the stand-in
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$LOG"' \
+    'echo "tests/plan.sh: affected, but too heavy to run here: tests/big.bats"' 'exit 1' >"$tree/tests/run.sh"
+  printf '%s\n' 'echo "$HOME" >>"$BATS_TEST_TMPDIR/lint.log"' 'echo "missing skill hash" >&2' 'exit 7' >"$tree/tests/lint.sh"
   run env LOG="$BATS_TEST_TMPDIR/suite.log" bash "$skill/run.sh" "$BATS_TEST_TMPDIR/evidence"
   [[ "$(cat "$BATS_TEST_TMPDIR/suite.log")" == "--affected origin/master" ]] || fail "the suite ran as: $(cat "$BATS_TEST_TMPDIR/suite.log")"
   [[ "$status" == 1 && "$output" == *'too heavy to run here: tests/big.bats'* ]] || fail "$output"
@@ -80,6 +87,38 @@ it("/validate reports affected test and lint failures and still drives the CLI",
   grep -qx 'missing skill hash' evidence/lint.out || fail "lint: $(cat evidence/lint.out)"
   grep -q $'^routine-start\t' evidence/summary.tsv || fail "the drive stopped early: $output"
   [[ ! -e "$BATS_TEST_TMPDIR/real-bd" ]] || fail "the drive reached the host bd: $(cat "$BATS_TEST_TMPDIR/real-bd")"`);
+});
+
+it.for([
+  [
+    "swaps a staged file and restores its bytes and mtime",
+    'echo master >candidate; cp -p "$BATS_TEST_TMPDIR/saved" candidate',
+    "FAIL",
+  ],
+  ["leaves a staged file edited", "echo master >candidate", "FAIL"],
+  ["only restages the same bytes", "git reset -q -- candidate; git add candidate", "ok"],
+])("run.sh checks tracked files when the suite %s", async ([, change, expected], ctx) => {
+  const bash = await failingDrive(ctx);
+  await bash(String.raw`
+  echo '.bercail/' >"$tree/.gitignore"
+  : >"$tree/tests/lint.sh"
+  cat >"$tree/tests/run.sh" <<'SUITE'
+set -e
+cd "$(dirname "$0")/.."
+${change}
+SUITE
+  repo_on_branch
+  echo staged >"$tree/candidate"
+  git -C "$tree" add candidate
+  cp -p "$tree/candidate" saved
+  local evidence="$tree/.bercail/verify"
+  run bash "$skill/run.sh" "$evidence"
+  grep -qx $'ok\ttests pass' "$evidence/checks.tsv" || fail "suite: $(cat "$evidence/tests.out")"
+  # The stub CLI fails either way; check the verifier's own verdict.
+  grep -qx $'${expected}\ttracked files unchanged' "$evidence/checks.tsv" || fail "checks: $(cat "$evidence/checks.tsv")"
+  if [[ ${expected} == FAIL ]]; then
+    [[ $status == 1 && "$output" == *candidate* ]] || fail "status $status: $output"
+  fi`);
 });
 
 it("github.sh makes a commit of the staged tree on HEAD and prints the push to a verify ref", async (ctx) => {

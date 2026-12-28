@@ -20,6 +20,13 @@ before the next step. The script prints the path to `tests.out` or `lint.out`
 before each step. If all slots are busy, that log shows who holds them.
 A failure in either step fails verification but doesn't stop the CLI drive.
 
+Keep tracked files still until the run ends. `run.sh` compares their names,
+inodes, change times and regular-file contents before tests and after the drive.
+It names changed files and fails even if you restored the bytes and mtime.
+Run again after the edits stop. This is a pair of reads, not a watcher: a swap
+that leaves no trace between them (for example, within one filesystem clock
+tick) can go unseen. Untracked files and Git's index refresh don't count.
+
 ## Tests
 
 `run.sh` starts with `bash tests/run.sh --affected origin/master`. Don't run
