@@ -148,7 +148,7 @@ case "$1" in
 esac
 HC
   chmod +x "$box/ps" "$box/journalctl" "$box/hc"
-  PATH="$box:$PATH" HC_BIN="$box/hc" "$ROOT/bin/bercail" desk restore >"$box/out" 2>&1 || fail "restore: $(cat "$box/out")"
+  PATH="$box:$PATH" HC_BIN="$box/hc" "$ROOT/bin/bercail" desk restore >"$box/out" 2>&1 || fail "restore: $(cat "$box/out")" || return
   cat "$box/sent"
   rm -f "$RECORDS/t8.json" "$box/sent"
 }
@@ -194,24 +194,23 @@ gpt_profile() {
   printf 'gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n' >"${"${GUARD%/*}"}/../models"
 }
 
+# Keep Pi alive through the start sweep. Only the watcher can write the next report.
+pi_waits_for_start_sweep() {
+  declare -f wait_for fail >>"$BATS_TEST_TMPDIR/bin/pi"
+  cat >>"$BATS_TEST_TMPDIR/bin/pi" <<'PI'
+report="$XDG_STATE_HOME/bercail/tmp-sweep.json"
+wait_for '[[ -s "$report" && -s "$BATS_TEST_TMPDIR/watcher.pid" ]]' || exit 1
+flock -w 10 "$XDG_RUNTIME_DIR/bercail-tmp-sweep.lock" mv "$report" "$report.start" || exit 1
+PI
+}
+
 # Run both sweeps with a desk at $1 and an old temp entry containing $2.
-# Leave the exit sweep its own report and a free lock, even on a short run.
 sweep_aged() {
   arrange_record
   mkdir -p "$1" "$2"
   touch "$2/uncommitted"
   find "$BERCAIL_TMP_ROOT/project" -exec touch -d '3 days ago' {} +
-  cat >>"$BATS_TEST_TMPDIR/bin/pi" <<'PI'
-report="$XDG_STATE_HOME/bercail/tmp-sweep.json"
-for _ in {1..100}; do
-  if [[ -s "$report" ]]; then
-    flock -w 10 "$XDG_RUNTIME_DIR/bercail-tmp-sweep.lock" mv "$report" "$report.start" && exit 0
-    exit 1
-  fi
-  sleep 0.1
-done
-exit 1
-PI
+  pi_waits_for_start_sweep
   (cd "$1" && TMPDIR="${"${3:-$TMPDIR}"}" desk pi) >/dev/null
   wait_for '[[ -s "$XDG_STATE_HOME/bercail/tmp-sweep.json" ]]'
   [[ -f "$2/uncommitted" ]] || fail "the sweep removed $2"
@@ -250,7 +249,7 @@ keep_desk() { # [keep] [labels]
 : >"$BATS_TEST_TMPDIR/pi-ran"
 printf 'pi'
 for a in "\$@"; do printf ' [%s]' "\$a"; done
-printf ' pid=%s cwd=%s role=%s token=%s term=%s\n' "\$\$" "\$PWD" "\${BERCAIL_ROLE:-none}" "\${OSC7577_TOKEN-unset}\${RESUME_TOKEN:+/leaked}" "\$TERM \${COLORTERM:-}"
+printf ' pid=%s cwd=%s role=%s reserved=%s token=%s term=%s\n' "\$\$" "\$PWD" "\${BERCAIL_ROLE:-none}" "\${BERCAIL_TASK_RESERVED-unset}" "\${OSC7577_TOKEN-unset}\${RESUME_TOKEN:+/leaked}" "\$TERM \${COLORTERM:-}"
 AGENT
   chmod +x "$BATS_TEST_TMPDIR/bin/pi"
   hash -r
@@ -424,7 +423,7 @@ it("a desk on --model records it, and its resume relaunches on it", async () => 
   ln -s "$ROOT/bin/bercail-desk-agent" "$BATS_TEST_TMPDIR/bin/bercail-desk-agent"
   desk --prompt 'Your job is beads issue bercail-ev6. Run it.' --model claude-bridge/fable:high >/dev/null
   expect "$(record '.args[0:2]')" '["--model","claude-bridge/fable:high"]' "the record's flags carry the swapped model"
-  cmd="$(restore_types "$(record '.session = "0199-r"')")"
+  cmd="$(restore_types "$(record '.session = "0199-r"')")" || return
   expect "$(bash -c "$cmd")" \
     "pi [--no-extensions] [--append-system-prompt] [] [--session-id] [0199-r] [--model] [claude-bridge/fable:high] [-e] [$GUARD] [--append-system-prompt] [/a b/instructions.md] [--skill] [/s] key=none" \
     "the resumed desk runs Pi on the model it had"`);
@@ -750,7 +749,19 @@ RM
 it("the exit sweep spares the desk inside an old temp folder", async () => {
   await deskCase(String.raw`
   local work="$BERCAIL_TMP_ROOT/project/checkout"
-  sweep_aged "$work" "$work"`);
+  # A lingering hc can also hold the checkout. Check the watcher's own fd at the scan.
+  cat >"$BATS_TEST_TMPDIR/bin/node" <<'NODE'
+#!/usr/bin/env bash
+if [[ "$2 $3" == 'scratch old' && -e "$XDG_STATE_HOME/bercail/tmp-sweep.json.start" ]]; then
+  watcher="$(<"$BATS_TEST_TMPDIR/watcher.pid")"
+  for fd in /proc/"$watcher"/fd/*; do
+    if [[ "$fd" -ef "$BERCAIL_TMP_ROOT/project/checkout" ]]; then : >"$BATS_TEST_TMPDIR/held"; fi
+  done
+fi
+exec "$TEST_REAL_PATH/node" "$@"
+NODE
+  sweep_aged "$work" "$work"
+  [[ -e "$BATS_TEST_TMPDIR/held" ]] || fail "the exit sweep did not hold the checkout open"`);
 });
 
 it("both sweeps spare the desk's inherited relative TMPDIR", async () => {
@@ -848,19 +859,18 @@ it("the desk runs on its own scratch TMPDIR, and its watcher sweeps it and a kil
   sleep 0 &
   local dead=$!
   wait "$dead"
-  # The agent leaves its TMPDIR and a sibling's left by a kill, then exits.
-  cat >"$BATS_TEST_TMPDIR/bin/pi" <<AGENT
-#!/usr/bin/env bash
+  # Create the sibling's abandoned folder too late for the start sweep to take it.
+  pi_waits_for_start_sweep
+  cat >>"$BATS_TEST_TMPDIR/bin/pi" <<AGENT
 printf '%s' "\$TMPDIR" >"$BATS_TEST_TMPDIR/seen"
 touch "\$TMPDIR/copy"
 mkdir -p "$root/$dead" && : >"$root/.$dead"
 AGENT
-  chmod +x "$BATS_TEST_TMPDIR/bin/pi"
-  hash -r
   desk pi >/dev/null
   seen="$(cat "$BATS_TEST_TMPDIR/seen")"
   [[ "$seen" =~ ^"$root"/[0-9]+$ ]] || fail "the desk's TMPDIR is <root>/<pid>: $seen"
-  wait_for '[[ ! -e "$seen" && ! -e "$root/$dead" ]]'`);
+  wait_for '[[ -s "$XDG_STATE_HOME/bercail/tmp-sweep.json" ]]'
+  [[ ! -e "$seen" && ! -e "$root/$dead" ]] || fail "the exit sweep left desk or sibling scratch"`);
 });
 
 it("a desk's detached command keeps its scratch folder when proc hides it, until that command exits", async (ctx) => {
@@ -972,6 +982,16 @@ it("the watcher keeps the record fresh while the agent runs", async () => {
   wait_for '[[ "$(stat -c %Y "$RECORDS/t9.json")" -gt 1600000000 ]]'
   kill "$pid"
   wait "$pid" 2>/dev/null || true`);
+});
+
+it("a kept desk starts Pi without the task reservation and writes no resume report to captured stdout", async () => {
+  await deskCase(String.raw`
+  local out
+  arrange_record
+  keep_desk
+  out="$(BERCAIL_TASK_RESERVED=1 OSC7577_TOKEN=tok desk pi)" || fail "launch: $out"
+  [[ "$out" == *" pid=$(record .pid) "*" reserved=unset token=unset "* ]] || fail "Pi launch: $out"
+  [[ "$out" != *']7577;'* ]] || fail "resume report on captured stdout: $(printf %q "$out")"`);
 });
 
 it("a failed signer prints no partial resume report and still starts Pi", async () => {
@@ -1121,7 +1141,7 @@ it("--resume starts the desk again from its record: its folder, session, flags, 
   [[ "$out" =~ pid=([0-9]+) ]] || fail "pi did not run: $out"
   pid="${"${BASH_REMATCH[1]}"}"
   want="pi [--no-extensions] [--append-system-prompt] [] [--append-system-prompt] [$HOME/.local/share/bercail/pi/agents/bstack-autopilot.md] [--session-id] [0199-s]"
-  want+="$(jq -r 'map(" [\(.)]") | join("")' <<<"$args") pid=$pid cwd=$WORK role=autopilot token=unset term=xterm-256color truecolor"
+  want+="$(jq -r 'map(" [\(.)]") | join("")' <<<"$args") pid=$pid cwd=$WORK role=autopilot reserved=unset token=unset term=xterm-256color truecolor"
   expect "$out" "$want" "the desk comes back as it was, in its folder, on its session and role"
   expect "$(record '[.pid, .session, .issue, .issue_title, .role, .cwd, .args]')" \
     "$(jq -cn --argjson pid "$pid" --arg cwd "$WORK" --argjson args "$args" '[$pid, "0199-s", "bercail-r1", "Resume it", "autopilot", $cwd, $args]')" \
@@ -1134,7 +1154,7 @@ it("--resume of a plain record runs what bercail desk restore would type, as a l
   arrange_resume "" '[]'
   ln -s "$ROOT/bin/bercail-desk-agent" "$BATS_TEST_TMPDIR/bin/bercail-desk-agent"
   native="$(BERCAIL_ROLE=autopilot TERM=dumb "$ROOT/bin/bercail-desk-agent" --resume)" || fail "resume: $native"
-  typed="$(restore_types "$(jq -c . "$RECORDS/t9.json")")"
+  typed="$(restore_types "$(jq -c . "$RECORDS/t9.json")")" || return
   expect "${"${native% pid=*}"}" "$(bash -c "$typed" | sed 's/ pid=.*//')" "the same Pi argv either way"
   [[ "$native" == "pi [--no-extensions] [--append-system-prompt] [] [--session-id] [0199-s] [--model] [lead/m:high] [-e] [npm:pi-claude-bridge@0.13.0] [-e] [$GUARD] pid="*" role=none "*" term=xterm-256color truecolor" ]] \
     || fail "an old plain record comes back on today's lead, as a lead: $native"`);
