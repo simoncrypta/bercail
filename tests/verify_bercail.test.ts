@@ -48,12 +48,13 @@ setup
   return (body: string) => direct(`verify_case() {${body}\n}\nverify_case`);
 }
 
-it("/validate's verify drive runs only affected tests locally and reports their failure", async (ctx) => {
+it("/validate reports affected test and lint failures and still drives the CLI", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
   # shellcheck disable=SC2016 # expands in the stand-in
   printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$LOG"' \
     'echo "tests/plan.sh: affected, but too heavy to run here: tests/big.bats"' 'exit 1' >"$tree/tests/run.sh"
+  printf '%s\n' 'echo "$HOME" >>"$BATS_TEST_TMPDIR/lint.log"' 'echo "missing skill hash" >&2' 'exit 7' >"$tree/tests/lint.sh"
   printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/mise"
   printf '#!/bin/sh\necho "$*" >>"$BATS_TEST_TMPDIR/real-bd"\n' >"$BATS_TEST_TMPDIR/bin/bd"
   chmod +x "$BATS_TEST_TMPDIR/bin/bd"
@@ -66,12 +67,18 @@ it("/validate's verify drive runs only affected tests locally and reports their 
     'd="$XDG_STATE_HOME/bercail/routines/verify-tick"' 'mkdir -p "$d" && echo "{}" >"$d/runs.jsonl"' 'exit 1' \
     >"$tree/bin/bercail"
   chmod +x "$BATS_TEST_TMPDIR/bin/mise" "$tree/bin/bercail"
+  cd "$BATS_TEST_TMPDIR"
   run env LOG="$BATS_TEST_TMPDIR/suite.log" bash "$skill/run.sh" "$BATS_TEST_TMPDIR/evidence"
   [[ "$(cat "$BATS_TEST_TMPDIR/suite.log")" == "--affected origin/master" ]] || fail "the suite ran as: $(cat "$BATS_TEST_TMPDIR/suite.log")"
   [[ "$status" == 1 && "$output" == *'too heavy to run here: tests/big.bats'* ]] || fail "$output"
   grep -qx $'tests\t1\tbash tests/run.sh --affected origin/master' "$BATS_TEST_TMPDIR/evidence/summary.tsv" ||
     fail "summary: $(cat "$BATS_TEST_TMPDIR/evidence/summary.tsv")"
   grep -qx $'FAIL\ttests pass' "$BATS_TEST_TMPDIR/evidence/checks.tsv" || fail "$output"
+  grep -qx $'lint\t7\tbash tests/lint.sh' evidence/summary.tsv || fail "summary: $(cat evidence/summary.tsv)"
+  grep -qx $'FAIL\tlint passes' evidence/checks.tsv || fail "$output"
+  [[ "$(cat lint.log)" == "$HOME" ]] || fail "expected lint once before the HOME switch"
+  grep -qx 'missing skill hash' evidence/lint.out || fail "lint: $(cat evidence/lint.out)"
+  grep -q $'^routine-start\t' evidence/summary.tsv || fail "the drive stopped early: $output"
   [[ ! -e "$BATS_TEST_TMPDIR/real-bd" ]] || fail "the drive reached the host bd: $(cat "$BATS_TEST_TMPDIR/real-bd")"`);
 });
 

@@ -14,9 +14,11 @@ At `/validate`, run the local checks once:
 ```
 
 It exits 0 when every step and check passed, and prints the evidence folder.
-`tests/run.sh` releases its [heavy-work slot](../../../docs/development.md#heavy-work)
-before the CLI drive starts. If all slots are busy, `tests.out` shows who
-holds them. The script prints that file's path before it runs the tests.
+After the affected tests, `run.sh` runs `bash tests/lint.sh`. Each takes its
+own [heavy-work slot](../../../docs/development.md#heavy-work) and releases it
+before the next step. The script prints the path to `tests.out` or `lint.out`
+before each step. If all slots are busy, that log shows who holds them.
+A failure in either step fails verification but doesn't stop the CLI drive.
 
 ## Tests
 

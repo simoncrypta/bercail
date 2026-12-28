@@ -19,6 +19,10 @@ printf 'verify-bercail: see %s/tests.out for test output and any wait for a slot
 bash "$repo/tests/run.sh" --affected origin/master >"$evidence/tests.out" 2>&1 </dev/null || tests_rc=$?
 grep '^tests/plan\.sh: ' "$evidence/tests.out" || true
 
+lint_rc=0
+printf 'verify-bercail: see %s/lint.out for lint output and any wait for a slot\n' "$evidence" >&2
+bash "$repo/tests/lint.sh" >"$evidence/lint.out" 2>&1 </dev/null || lint_rc=$?
+
 # --- launch: nothing below can reach the real HOME or a real Herdr core ---
 box="$(mktemp -d)"
 unset BASH_ENV HC_TERMINAL_ID HC_SESSION HC_SCOPE HC_TERMINAL_SOCKET EXA_API_KEY
@@ -109,6 +113,8 @@ check() {
 
 printf '%s\t%s\t%s\n' tests "$tests_rc" "bash tests/run.sh --affected origin/master" >>"$evidence/summary.tsv"
 check "tests pass" test "$tests_rc" -eq 0
+printf '%s\t%s\t%s\n' lint "$lint_rc" "bash tests/lint.sh" >>"$evidence/summary.tsv"
+check "lint passes" test "$lint_rc" -eq 0
 
 profile="$HOME/.local/share/bercail/pi"
 out_has() { grep -qF -- "$2" "$evidence/$1.out"; }
