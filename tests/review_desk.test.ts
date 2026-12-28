@@ -60,7 +60,11 @@ const setup = (ctx: TestContext) => {
     "bash",
     "-c",
     `set -euo pipefail; source "$ROOT/lib/common.sh"; source "$ROOT/lib/review-desk.sh"; R_STACK="$1"
-    session() { _review_stoppable node "$ROOT/tests/review_source_probe.ts" session "$ROOT/lib/pi-log.sh" "$BERCAIL_SHARE_DIR/pi" "$R_STACK" "$R_WT"; }
+    BERCAIL_SELF=/x/bercail
+    session() {
+      exec_compiled() { exec node "$ROOT/tests/review_source_probe.ts" session "$3" "$4" "$R_STACK" "$R_WT"; }
+      _review_take_over session
+    }
     ${line}`,
     "review",
     stack,
@@ -77,7 +81,7 @@ const setup = (ctx: TestContext) => {
     return child.pid!;
   };
   const signals = () => read(join(dir, "signals"));
-  const pass = `_review_take_over run-pass "$R_STACK" "\${R_WT-}" /x/bercail 7 ${sha}`;
+  const pass = `_review_take_over run -- 7 --head ${sha} --stack "$R_STACK"`;
   const saved = () => json(join(card, "run.json"));
   const asked = async () => {
     await until(() => readdirSync(inbox).some((name) => name.endsWith(".json")));
@@ -121,9 +125,10 @@ const atDesk = (shell: ReturnType<typeof setup>, pid: number) => {
   shell.env.BERCAIL_HERDR_LAYOUT = `${ROOT}/config/worktrunk/herdr-layout.sh`;
   resumes();
   space({ status: { state: "idle" }, labels: { "bercail.review.session": session } });
+  writeJson(join(shell.stack, "stack.json"), { ...json(join(shell.stack, "stack.json")), worktree: wt });
   const reviewer = { pid, session, model: sol, pin: null };
   shell.publish(JSON.stringify(reviewer));
-  return { reviewer, line: `R_WT="${wt}"; ${shell.pass}` };
+  return { reviewer, line: shell.pass };
 };
 const settled = '{"type":"agent_settled","aborted":false}\n';
 const answers = (card: unknown) =>
@@ -376,7 +381,6 @@ it("says why it has no desk", (ctx) => {
   );
 });
 
-// The gather and ui ask in an if, where an exit status alone would let them carry on.
 for (const background of [false, true]) {
   it(`a Ctrl-C while the desk starts ${background ? "does not reach a background pass" : "ends its caller"}`, async (ctx) => {
     const shell = setup(ctx);
@@ -385,7 +389,7 @@ for (const background of [false, true]) {
     resumes();
     space();
     const pid = await desk();
-    const asks = `if session; then echo ready; else echo went on; fi >"${dir}/after" 2>&1`;
+    const asks = `session >"${dir}/after" 2>&1`;
     const caller = start(bash(`R_WT="${wt}"; ${background ? `{ ${asks}; } & trap : INT; wait || wait` : asks}`));
     await until(() => did().length);
     const ended = once(caller, "exit");
@@ -394,12 +398,8 @@ for (const background of [false, true]) {
       await sleep(300);
       publish(JSON.stringify({ pid, session, model: sol, pin: null }));
     }
-    expect(await ended).toEqual(background ? [0, null] : [null, "SIGINT"]);
-    expect([read(join(dir, "after")), did().length, locks(stack)]).toEqual([
-      background ? `${session}\nready\n` : "",
-      1,
-      [],
-    ]);
+    expect(await ended).toEqual([background ? 0 : 130, null]);
+    expect([read(join(dir, "after")), did().length, locks(stack)]).toEqual([background ? `${session}\n` : "", 1, []]);
   });
 }
 
@@ -489,6 +489,39 @@ it("in the background of a script a pass outlasts a Ctrl-C and a pause, and a bl
   writeFileSync(out, answers({ blocked: "no diff" }) + settled);
   expect([await ended, read(join(dir, "status"))]).toEqual([[0, null], "ended 0\n"]);
   expect(saved().status).toBe("blocked");
+});
+
+it("a TERM the moment a background pass started ends its Pi too", async (ctx) => {
+  const { dir, env, stub, start, bash, pass, read } = setup(ctx);
+  env.BASH_ENV = join(dir, "slow");
+  // A shell that is slow to go on once it has forked.
+  writeFileSync(env.BASH_ENV, `trap() { [[ -z "\${!:-}" ]] || sleep 5; builtin trap "$@"; }\n`);
+  stub("pi", `echo "$$" >"${dir}/pi"; exec sleep 60`);
+  const script = `"$@" & echo $! >"${dir}/job"; wait $!; echo $? >"${dir}/status"`;
+  const caller = start(["bash", "-c", script, "caller", ...bash(pass)]);
+  await until(() => read(join(dir, "pi")));
+  process.kill(Number(read(join(dir, "job"))), "SIGTERM");
+  await once(caller, "exit");
+  expect([read(join(dir, "status")), alive(Number(read(join(dir, "pi"))))]).toEqual(["143\n", false]);
+});
+
+it("run takes the last word on a flag, and a head only beside a PR", (ctx) => {
+  const { dir, stub, card, run, bash } = setup(ctx);
+  writeFileSync(join(dir, "answer"), answer);
+  stub("pi", `cat "${dir}/answer"`);
+  const ask = (words: string) => run(bash(`_review_take_over run -- ${words}`));
+  const usage = (output: string) => ({ status: 2, output: `${output}\n` });
+  expect(ask('7x --stack "$R_STACK"')).toEqual(
+    usage(
+      'bercail review-pr: Invalid value for argument <pr>: "7x". Expected: a PR number; run bercail review-pr --help',
+    ),
+  );
+  expect(ask('7 --stack "$R_STACK" --head')).toEqual(usage("error: --head needs a value"));
+  expect(ask('-- 7 --stack "$R_STACK"')).toEqual(usage("error: unknown argument: --"));
+  expect(ask('9 --stack "$R_STACK"').output).toMatch(/^error: PR #9 is not in the stack/);
+  // One PR in the stack: that one, at its head.
+  expect(ask('--stack /none --head other --stack "$R_STACK"').status).toBe(0);
+  expect(json(join(card, "run.json")).status).toBe("ready");
 });
 
 it("a desk that is replaced ends the pass, and neither desk is signaled", async (ctx) => {
@@ -596,8 +629,17 @@ const again = (shell: ReturnType<typeof setup>, gather: string, select = "true")
   stub("pi", `echo "pass $(basename "$PWD")" >>"${dir}/steps"; cat "${dir}/answer"`);
   const does = `case "$2" in select) ${select} ;; *) ${gather} ;; esac`;
   stub("a bercail", `echo "$*|$PWD|$BERCAIL_ROOT" >>"${dir}/steps"; echo "said by $2"; ${does}`);
-  const line = (url = "a url", from = source) =>
-    `_review_take_over rereview "$R_STACK" "\${R_WT-}" "${dir}/bin/a bercail" 7 "${from}" "${url}" 2>"${dir}/said"`;
+  // The URL is the root PR's, not that of the PR it reviews.
+  const line = (url = "a url", from = source) => {
+    const saved = json(join(shell.stack, "stack.json"));
+    writeJson(join(shell.stack, "stack.json"), {
+      ...saved,
+      root: 5,
+      source: from,
+      prs: [{ ...pr, number: 5, url }, pr],
+    });
+    return `BERCAIL_SELF="${dir}/bin/a bercail"; _review_take_over rereview 7 --stack "$R_STACK" 2>"${dir}/said"`;
+  };
   const steps = () => read(join(dir, "steps")).split("\n").filter(Boolean);
   const said = () => read(join(dir, "said"));
   const gathers = `review-pr a url --no-run|${source}|`;
@@ -647,10 +689,9 @@ it("a re-review that cannot gather, select or reach its desk runs no pass, and s
   expect([run(bash(line())).status, steps()]).toEqual([1, [gathers, gathers, selects]]);
   expect(why()).toBe("said by select");
   // The desk comes first: a gather takes a while.
-  const { reviewer, line: placed } = atDesk(shell, await desk());
+  const { reviewer } = atDesk(shell, await desk());
   publish(JSON.stringify({ ...reviewer, session: "other" }));
-  const tree = placed.slice(0, placed.indexOf(";") + 1);
-  expect([run(bash(`${tree} ${line()}`)).status, steps().length, said()]).toEqual([1, 3, refusal]);
+  expect([run(bash(line())).status, steps().length, said()]).toEqual([1, 3, refusal]);
   expect(untouched()).toBe(true);
 });
 

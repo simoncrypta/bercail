@@ -39,15 +39,14 @@ const setup = (ctx: TestContext) => {
     "setsid",
     `[ -z "$BERCAIL_ROOT" ] || echo "BERCAIL_ROOT is set"; echo "$*" >>"${dir}/spawned"; echo err >&2; cat`,
   );
-  const script = `set -euo pipefail; source "$ROOT/lib/common.sh"; source "$ROOT/lib/review.sh"; BERCAIL_SELF="\${SELF:-/x/a bercail}"
-    R_STACK="$1"; _review_spawn_summary; echo went on`;
+  const probe = ["node", `${ROOT}/tests/review_source_probe.ts`, "spawn-summary", stack];
   return {
     ...shell,
     stack,
     card,
     read,
-    argv: ["bash", "-c", script, "review", stack],
-    spawn: (env = {}) => run(["bash", "-c", script, "review", stack], { input: "typed", env }),
+    spawn: (self = "/x/a bercail", env = {}) =>
+      run([...probe, self], { input: "typed", env: { BERCAIL_ROOT: ROOT, ...env } }),
     spawned: () => read(join(dir, "spawned")),
     asked: `-f /x/a bercail review-pr summarize --stack ${stack}\n`,
   };
@@ -93,7 +92,7 @@ const atDesk = ({ dir, home, stub, run, start, stack, read }: ReturnType<typeof 
 };
 const again = (stack: string) => `-f ${ROOT}/bin/bercail review-pr summarize --stack ${stack}\n`;
 const good = JSON.stringify(summary);
-const wentOn = { status: 0, output: "went on\n" };
+const wentOn = { status: 0, output: "" };
 
 it("starts a summary off the terminal, its output in summary.log, when every card is ready and none has these cards", async (ctx) => {
   const { spawn, spawned, asked, stack, card, read } = setup(ctx);
@@ -127,7 +126,7 @@ it("starts one without setsid, and when git cannot say whether the last is for t
   run(["bash", "-c", `. "${ROOT}/tests/tool_path.sh" && PATH="${process.env.PATH}" tool_path "${only}" ${tools}`]);
   const self = join(dir, "bercail");
   writeFileSync(self, `#!/bin/sh\nsleep 0.3; echo "$*"; readlink /proc/self/fd/0\n`, { mode: 0o755 });
-  expect(spawn({ PATH: only, SELF: self })).toEqual(wentOn);
+  expect(spawn(self, { PATH: only })).toEqual(wentOn);
   const log = () => readFileSync(join(stack, "summary.log"), "utf8");
   for (let i = 0; i < 200 && !log().includes("null"); i++) await sleep(25);
   expect(log()).toBe(`review-pr summarize --stack ${stack}\n/dev/null\n`);
@@ -137,16 +136,6 @@ it("a start that fails stops the caller", (ctx) => {
   const { stub, spawn } = setup(ctx);
   stub("setsid", "exit 7");
   expect(spawn()).toEqual({ status: 1, output: "" });
-});
-
-it("a Ctrl-C does not reach the check of a pass in the background", async (ctx) => {
-  const { dir, start, stub, argv, spawned, asked } = setup(ctx);
-  stub("git", `: >"${dir}/hashing"; sleep 0.7; echo x`);
-  const caller = start(["bash", "-c", '"$@" & trap : INT; wait || wait', "caller", ...argv]);
-  for (let i = 0; i < 400 && !existsSync(join(dir, "hashing")); i++) await sleep(25);
-  const ended = once(caller, "exit");
-  process.kill(-caller.pid!, "SIGINT");
-  expect([await ended, spawned()]).toEqual([[0, null], asked]);
 });
 
 it("asks the desk once for a summary of these exact cards, and keeps it until one changes", async (ctx) => {

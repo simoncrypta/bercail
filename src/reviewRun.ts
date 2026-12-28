@@ -21,7 +21,7 @@ import { need } from "./reviewOpen.ts";
 import { passResult, readTurn } from "./reviewPass.ts";
 import { deskSession } from "./reviewSession.ts";
 import { savedStack, Stack } from "./reviewState.ts";
-import { spawnSummary } from "./reviewSummary.ts";
+import { detached, spawnSummary } from "./reviewSummary.ts";
 import { deskTurn, piTurn, inPlace, stoppable } from "./reviewTurn.ts";
 
 // An unreadable display field must not cause a ready pass to run again.
@@ -53,6 +53,29 @@ export const eligiblePasses = (stack: string) =>
     return passes;
   });
 
+type Passes = Effect.Success<ReturnType<typeof eligiblePasses>>;
+const passArgs = (stack: string, self: string, number: number, sha: string) => [
+  self,
+  "review-pr",
+  "run",
+  String(number),
+  "--head",
+  sha,
+  "--stack",
+  stack,
+];
+
+// Starts PASSES off the caller's terminal, and gives their run dirs.
+export const launchPasses = (stack: string, self: string, passes: Passes) =>
+  Effect.forEach(passes, ({ number, sha }) =>
+    Effect.gen(function* () {
+      const dir = `${stack}/pr-${number}/${sha}`;
+      yield* need("pi");
+      yield* detached(`${dir}/pass.log`, passArgs(stack, self, number, sha));
+      return dir;
+    }),
+  );
+
 // A file that is gone when its last user is. A pass that outlives this program still has
 // somewhere to print, which a pipe would not be.
 const unnamed = async () => {
@@ -72,9 +95,12 @@ const pass = (stack: string, self: string, number: number, sha: string) =>
         const { BERCAIL_ROOT: _, ...env } = yield* (yield* Env).vars;
         // As a shell's background job: a Ctrl-C is for the run, not for its passes.
         const job = `trap '' INT QUIT; exec "$@" </dev/null`;
-        const args = [self, "review-pr", "run", String(number), "--head", sha, "--stack", stack];
         const ran = yield* (yield* Proc)
-          .run("sh", ["-c", job, "sh", ...args], { env, stdoutFd: out.fd, stderrFd: nothing.fd })
+          .run("sh", ["-c", job, "sh", ...passArgs(stack, self, number, sha)], {
+            env,
+            stdoutFd: out.fd,
+            stderrFd: nothing.fd,
+          })
           .pipe(Effect.orElseSucceed(() => ({ exitCode: 1 })));
         // From its start: the pass left the shared offset at its end.
         const text = yield* Effect.promise(async () => {

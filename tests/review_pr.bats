@@ -681,25 +681,20 @@ JS
   assert_eq 1 "$winners" "only one stale-lock contender ran"
 }
 
-@test "Ctrl-C before the gather execs Node stops the launcher without opening a desk" {
+@test "Ctrl-C before the gather's program runs stops it without opening a desk" {
   herdr_up
   cd "$WORK"
-  kill() { builtin kill "$@" && : >"$LOG/relayed"; }
-  export -f kill
   mv -f "$FAKE_BIN/node" "$FAKE_BIN/real-node"
   cat >"$FAKE_BIN/node" <<'SH'
 #!/usr/bin/env bash
-if [[ $2 == review-pr && $3 == gather ]]; then
-  builtin kill -INT "$PPID"
-  for ((i=0; i<500; i++)); do [[ ! -f $LOG/relayed ]] || break; sleep .02; done
-fi
+if [[ $2 == review-pr && $3 == gather ]]; then : >"$LOG/reached"; kill -INT "$$"; fi
 exec "${0%/*}/real-node" "$@"
 SH
   chmod +x "$FAKE_BIN/node"
   run "$NODE" -e 'console.log(require("node:child_process").spawnSync(process.argv[1], process.argv.slice(2)).signal)' \
     "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7
   assert_eq SIGINT "$output" 'Ctrl-C'
-  [[ -f $LOG/relayed && ! -s $LOG/hc && ! -e $LOG/spawned && ! -d $REVIEWS/stack-7 ]] || fail "$output"
+  [[ -f $LOG/reached && ! -s $LOG/hc && ! -e $LOG/spawned && ! -d $REVIEWS/stack-7 ]] || fail "$output"
 }
 
 @test "foreground Ctrl-C does not reach a background gather opening its space" {
@@ -1515,6 +1510,82 @@ SH
   cmp "$LOG/before/stack.md" "$stack/stack.md"
 }
 
+@test "Ctrl-C between two launches ends the launcher, starts no other pass and prints no report" {
+  stack_source
+  three_prs
+  cd "$WORK"
+  # What has detached by then goes on.
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >>"$LOG/launched"; echo "$$" >"$LOG/launcher"' \
+    'command -p setsid -f sh -c '"'sleep 1; : >\"\$LOG/passed\"'" \
+    'kill -INT "$(<"$LOG/owner")"; for ((i = 0; i < 100; i++)); do sleep .1; done' >"$FAKE_BIN/setsid"
+  # Through Node: a test runner in the background ignores Ctrl-C, and hands that on.
+  run "$NODE" -e 'const { signal, stdout } = require("node:child_process").spawnSync("bash", process.argv.slice(1)); console.log(signal + stdout)' \
+    -- -c 'echo "$$" >"$LOG/owner"; exec "$@"' owner "$BERCAIL" review-pr https://github.com/acme/widgets/pull/22
+  assert_eq SIGINT "$output" 'Ctrl-C, and no report'
+  assert_eq "-f $BERCAIL review-pr run 21 --head $sha21 --stack $stack" "$(<"$LOG/launched")" 'only the first pass'
+  [[ ! -L "$stack/context.lock" ]] || fail 'the gather kept its lock'
+  if kill -0 "$(<"$LOG/launcher")" 2>/dev/null; then fail 'the launcher goes on'; fi
+  wait_for "$LOG/passed"
+}
+
+@test "a gather whose first pass does not start exits with the launcher's status" {
+  stack_source
+  three_prs
+  cd "$WORK"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >>"$LOG/launched"; exit 42' >"$FAKE_BIN/setsid"
+  run "$BERCAIL" review-pr https://github.com/acme/widgets/pull/22
+  assert_eq 42 "$status" "$output"
+  assert_eq 1 "$(wc -l <"$LOG/launched")" launches
+}
+
+@test "a HUP to a background gather reaches what it runs as a HUP" {
+  herdr_up
+  cd "$WORK"
+  REAL_JQ="$(command -v jq)"
+  export REAL_JQ
+  cat >"$FAKE_BIN/jq" <<'SH'
+#!/usr/bin/env bash
+if [[ $* == *'stack.json' && $* == *'.space = '* ]]; then
+  trap '' TERM
+  trap 'echo HUP >"$LOG/received"; exit 129' HUP
+  kill -HUP -- "-$CALLER"
+  for ((i = 0; i < 150; i++)); do sleep .02; done
+fi
+exec "$REAL_JQ" "$@"
+SH
+  chmod +x "$FAKE_BIN/jq"
+  run "$NODE" -e 'console.log(require("node:child_process").spawnSync("bash", process.argv.slice(1), { detached: true }).status)' \
+    -- -c 'export CALLER=$$; "$@" & trap : HUP; wait $! || wait $!' caller "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 --no-run
+  assert_eq 129 "$output" status
+  [[ -f $LOG/received && ! -L $REVIEWS/stack-7/context.lock ]] || fail 'the writer got no HUP'
+}
+
+@test "Ctrl-C while a command looks for its stack ends its git, then the command" {
+  cd "$BATS_TEST_TMPDIR"
+  # Its group gets the signal, but this git heeds only a TERM.
+  printf '%s\n' '#!/usr/bin/env bash' 'trap "" INT; trap "exit 1" TERM; echo "$$" >"$LOG/git"' \
+    'kill -INT -- "-$PPID"; for ((i = 0; i < 100; i++)); do sleep .1; done' >"$FAKE_BIN/git"
+  chmod +x "$FAKE_BIN/git"
+  local sub
+  for sub in run ui summarize rereview; do
+    run "$NODE" -e 'const { signal, stderr } = require("node:child_process").spawnSync(process.argv[1], process.argv.slice(2), { detached: true }); console.log(signal + stderr)' \
+      "$BERCAIL" review-pr "$sub"
+    assert_eq SIGINT "$output" "$sub"
+    if kill -0 "$(<"$LOG/git")" 2>/dev/null; then fail "$sub left its git running"; fi
+  done
+}
+
+@test "run refuses a flag in place of a flag's value, and starts no pass" {
+  cd "$BATS_TEST_TMPDIR"
+  mkdir -p -- --/pr-7/head
+  echo '{"current":7,"prs":[{"number":7,"head_sha":"head"}]}' >--/stack.json
+  run "$BERCAIL" review-pr run --stack --
+  assert_eq '2 bercail review-pr: Missing value for flag --stack. Expected: string; run bercail review-pr --help' "$status $output" stack
+  run "$BERCAIL" review-pr run 7 --stack ./-- --head --
+  assert_eq '2 bercail review-pr: Missing value for flag --head. Expected: string; run bercail review-pr --help' "$status $output" head
+  [[ ! -e --/pr-7/head/run.json ]] || fail 'started a pass'
+}
+
 @test "a failed stack.md write leaves the previous stack, CI, notes and diff in place" {
   stack_source
   three_prs
@@ -1531,13 +1602,13 @@ SH
   printf '[]\n' >"$first/ci.json"
 
   # Block the last scratch write, after all three notes have been prepared.
-  mv -f "$FAKE_BIN/node" "$FAKE_BIN/real-node"
-  cat >"$FAKE_BIN/node" <<'SH'
+  mv -f "$FAKE_BIN/gh" "$FAKE_BIN/real-gh"
+  cat >"$FAKE_BIN/gh" <<'SH'
 #!/usr/bin/env bash
-if [[ $2 == review-pr && $3 == gather ]]; then mkdir "$7/stack.md"; fi
-exec "${0%/*}/real-node" "$@"
+if [[ $2 == checks ]]; then for order in "$TMPDIR"/*/order.json; do mkdir -p "${order%/*}/stack.md"; done; fi
+exec "${0%/*}/real-gh" "$@"
 SH
-  chmod +x "$FAKE_BIN/node"
+  chmod +x "$FAKE_BIN/gh"
   run "$BERCAIL" review-pr "$url" --no-run
   assert_eq 1 "$status" 'gather refused'
   assert_has "$output" 'could not prepare the review notes and checks for stack #21' 'preparation error'

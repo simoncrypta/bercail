@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import { Clock, Console, Effect, FileSystem, Option, Schema, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { makeDirectory, writeText } from "../files.ts";
+import { makeDirectory, nodeMessage } from "../files.ts";
 import { compact, nullable } from "../json.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
@@ -15,23 +15,23 @@ import { reviewReport, reviewState, runName, savedStack, Stack, StateStack } fro
 import { orSay } from "../reviewDesk.ts";
 import { reviewLayout, reviewPasses } from "../reviewLayout.ts";
 import { passesLive, withReviewLock } from "../reviewLock.ts";
-import { rereview, runPass, runWaiting } from "../reviewRun.ts";
+import { launchPasses, rereview, runPass, runWaiting } from "../reviewRun.ts";
 import { deskSession } from "../reviewSession.ts";
 import { showStack } from "../reviewSpace.ts";
 import { spawnSummary, summarize } from "../reviewSummary.ts";
-import { stoppable } from "../reviewTurn.ts";
+import { endedBySignal, stoppable } from "../reviewTurn.ts";
 import { localStack } from "../reviewClose.ts";
 import { closeArgs, reviewEntry, reviewInputs } from "../reviewEntry.ts";
 import { die } from "./config.ts";
-import { ExitWith, Failed } from "./failed.ts";
+import { ExitWith, Failed, usage } from "./failed.ts";
 
-// A short write must not leave the desk using a partial result or snapshot.
+// A short write must not leave the desk using a partial result.
 const write = (bytes: Buffer) =>
   Stdio.Stdio.use((stdio) => Stream.run(Stream.make(bytes), stdio.stdout({ endOnDone: false })));
 
 const writeResult = (value: unknown) => write(Buffer.from(`${compact(value)}\n`));
 
-const printReport = (stack: string, url: string, startedDirs: ReadonlyArray<string>) =>
+export const printReport = (stack: string, url: string, startedDirs: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const data = yield* savedStack(`${stack}/stack.json`);
     if (!data?.prs.length) {
@@ -40,109 +40,114 @@ const printReport = (stack: string, url: string, startedDirs: ReadonlyArray<stri
     yield* writeResult(yield* reviewReport(stack, data, url, new Set(startedDirs)));
   }).pipe(Effect.mapError(() => new Failed()));
 
-const report = Command.make(
-  "report",
-  {
-    stack: Argument.String("stack"),
-    url: Argument.String("url"),
-    startedDirs: Argument.String("run-dir").pipe(Argument.variadic()),
-  },
-  ({ stack, url, startedDirs }) => printReport(stack, url, startedDirs),
-);
-
 const LoadStack = Schema.Struct({
   ...StateStack.fields,
   worktree: nullable(Schema.String),
   git: nullable(Schema.String),
 });
 
-const read = (sub: "dir" | "card" | "state" | "load" | "select" | "checkout" | "open") =>
-  Command.make(
-    sub,
-    {
-      number: Argument.String("pr").pipe(
-        Argument.filter(
-          (n) => /^[0-9]+$/.test(n),
-          () => "a PR number",
-        ),
-        Argument.optional,
-      ),
-      stack: Flag.String("stack").pipe(
-        Flag.filter(
-          (dir) => dir !== "",
-          () => "a review stack directory",
-        ),
-        Flag.optional,
-        Flag.withDescription("Review stack directory"),
-      ),
-      head: Flag.String("head").pipe(
-        Flag.filter(
-          (sha) => sha !== "",
-          () => "a saved run",
-        ),
-        Flag.optional,
-        Flag.withDescription("Saved run to read for this PR"),
-      ),
-    },
-    ({ number, stack: directory, head }) =>
-      Effect.gen(function* () {
-        let stack = Option.getOrUndefined(directory) ?? (yield* variable("BERCAIL_REVIEW_STACK"));
-        if (!stack) {
-          stack = yield* localStack;
-        }
-        const file = `${stack}/stack.json`;
-        if (!stack || !(yield* isFile(file))) {
-          return yield* die("no review stack here; pass --stack DIR (bercail review-pr <url> prints it)");
-        }
-        const data = yield* sub === "state" ? savedStack(file) : saved(file, Stack);
-        if (!data) {
-          return yield* die(`cannot read review stack at ${file}`);
-        }
-        const n = Option.getOrElse(number, () => String(data.current));
-        const pr = data.prs.find((row) => String(row.number) === n);
-        if (!pr?.head_sha) {
-          return yield* die(`PR #${n} is not in the stack at ${stack}`);
-        }
-        const sha = Option.getOrElse(head, () => pr.head_sha);
-        const dir = `${stack}/pr-${n}/${sha}`;
-        const fs = yield* FileSystem.FileSystem;
-        if (
-          !runName(sha) ||
-          !(yield* fs.stat(dir).pipe(
-            Effect.map((stat) => stat.type === "Directory"),
-            Effect.orElseSucceed(() => false),
-          ))
-        ) {
-          return yield* die(`no run dir for PR #${n} at ${sha}`);
-        }
-        if (sub === "load" || sub === "select" || sub === "checkout" || sub === "open") {
-          if (!Schema.is(LoadStack)(data)) {
-            return yield* die(`cannot read review stack at ${file}`);
-          }
-          const { worktree, git, via, owner, repo, source, root, prs } = data;
-          const backend = git ?? (via === "origin" ? "origin" : via === "graphite" ? "gt" : "gh");
-          const url = prs.find((row) => row.number === root)?.url;
-          // _review_load reads NUL-terminated fields so paths can contain newlines.
-          const fields = [stack, n, sha, worktree, backend, String(prs.length), owner, repo, source, url];
-          if (fields.some((field) => field?.includes("\0"))) {
-            return yield* die(`cannot read review stack at ${file}`);
-          }
-          if (sub === "open") {
-            const where = { stack, dir, number: pr.number, worktree: worktree ?? "", origin: backend === "origin" };
-            return yield* openReview({ ...where, owner, repo });
-          }
-          if (sub !== "load") {
-            return yield* moveWorktree(stack, pr.number, worktree ?? "", sub === "checkout" ? dir : undefined);
-          }
-          return yield* write(Buffer.from(`${fields.join("\0")}\0`)).pipe(Effect.mapError(() => new Failed()));
-        }
-        if (sub === "state") {
-          const state = yield* reviewState(stack, data).pipe(Effect.catch((error) => die(error.message)));
-          return yield* Console.log(compact(state));
-        }
-        yield* Console.log(sub === "dir" ? dir : yield* reviewCard(pr, dir));
-      }),
+const address = {
+  number: Argument.String("pr").pipe(
+    Argument.filter(
+      (n) => /^[0-9]+$/.test(n),
+      () => "a PR number",
+    ),
+    Argument.optional,
+  ),
+  stack: Flag.String("stack").pipe(
+    Flag.filter(
+      (dir) => dir !== "",
+      () => "a review stack directory",
+    ),
+    Flag.optional,
+    Flag.withDescription("Review stack directory"),
+  ),
+  head: Flag.String("head").pipe(
+    Flag.filter(
+      (sha) => sha !== "",
+      () => "a saved run",
+    ),
+    Flag.optional,
+    Flag.withDescription("Saved run to read for this PR"),
+  ),
+};
+type Address = Record<keyof typeof address, Option.Option<string>>;
+
+// The saved run they name: by default the current PR's, in the stack of this checkout.
+const findRun = ({ number, stack: directory, head }: Address, state = false) =>
+  Effect.gen(function* () {
+    let stack = Option.getOrUndefined(directory) ?? (yield* variable("BERCAIL_REVIEW_STACK"));
+    if (!stack) {
+      stack = yield* localStack;
+    }
+    const file = `${stack}/stack.json`;
+    if (!stack || !(yield* isFile(file))) {
+      return yield* die("no review stack here; pass --stack DIR (bercail review-pr <url> prints it)");
+    }
+    const data = yield* state ? savedStack(file) : saved(file, Stack);
+    if (!data) {
+      return yield* die(`cannot read review stack at ${file}`);
+    }
+    const n = Option.getOrElse(number, () => String(data.current));
+    const pr = data.prs.find((row) => String(row.number) === n);
+    if (!pr?.head_sha) {
+      return yield* die(`PR #${n} is not in the stack at ${stack}`);
+    }
+    const sha = Option.getOrElse(head, () => pr.head_sha);
+    const dir = `${stack}/pr-${n}/${sha}`;
+    const fs = yield* FileSystem.FileSystem;
+    if (
+      !runName(sha) ||
+      !(yield* fs.stat(dir).pipe(
+        Effect.map((stat) => stat.type === "Directory"),
+        Effect.orElseSucceed(() => false),
+      ))
+    ) {
+      return yield* die(`no run dir for PR #${n} at ${sha}`);
+    }
+    return { stack, file, data, pr, sha, dir };
+  });
+
+// The same, with where its stack was gathered from and its worktree, "" for none.
+const findPlaced = (named: Address) =>
+  Effect.gen(function* () {
+    const { stack, file, data, pr, sha, dir } = yield* findRun(named);
+    if (!Schema.is(LoadStack)(data)) {
+      return yield* die(`cannot read review stack at ${file}`);
+    }
+    const { git, via, owner, repo, root, prs } = data;
+    const [worktree, source] = [data.worktree ?? "", data.source ?? ""];
+    const url = prs.find((row) => row.number === root)?.url ?? "";
+    if ([worktree, git, source, owner, repo, url].some((field) => field?.includes("\0"))) {
+      return yield* die(`cannot read review stack at ${file}`);
+    }
+    const origin = (git ?? via) === "origin";
+    return { stack, dir, number: pr.number, sha, worktree, source, url, origin, owner, repo, alone: prs.length === 1 };
+  });
+
+// The same for a command that then works: a signal meanwhile ends git, then the program itself.
+const findFirst = (named: Address) => endedBySignal(findPlaced(named));
+
+const read = (sub: "dir" | "card" | "state") =>
+  Command.make(sub, address, (named) =>
+    Effect.gen(function* () {
+      const { stack, data, pr, dir } = yield* findRun(named, sub === "state");
+      if (sub === "state") {
+        const state = yield* reviewState(stack, data).pipe(Effect.catch((error) => die(error.message)));
+        return yield* Console.log(compact(state));
+      }
+      yield* Console.log(sub === "dir" ? dir : yield* reviewCard(pr, dir));
+    }),
   );
+
+const move = (sub: "select" | "checkout") =>
+  Command.make(sub, address, (named) =>
+    Effect.flatMap(findPlaced(named), ({ stack, number, worktree, dir }) =>
+      moveWorktree(stack, number, worktree, sub === "checkout" ? dir : undefined),
+    ),
+  );
+
+const tuicr = Command.make("open", address, (named) => Effect.flatMap(findPlaced(named), openReview));
 
 // Root-first PR numbers on stdout, or a fork (2) or failure (1).
 const printOrder = (result: StackOrder) =>
@@ -198,107 +203,132 @@ const graphite = Command.make(
 const words = Argument.String("word").pipe(Argument.variadic());
 const close = Command.make("close", { words }, (a) => stoppable(closeArgs(a.words)));
 
-const deployed = { helper: Argument.String("helper"), profile: Argument.String("profile") };
-
-const tabbed = {
-  stack: Argument.String("stack"),
-  worktree: Argument.String("worktree"),
+// What lib/review-desk.sh puts before the words it was given.
+const deployed = {
+  helper: Argument.String("helper"),
+  profile: Argument.String("profile"),
   self: Argument.String("self"),
 };
 
-// One snapshot for Bash to launch after unlocking, even if a later gather changes the heads.
-const gather = Command.make(
-  "gather",
-  {
-    ...deployed,
-    dir: Argument.String("dir"),
-    self: tabbed.self,
-    seconds: Argument.Int("seconds"),
-    transfer: Argument.Int("transfer-seconds"),
-    words,
-  },
-  ({ dir, self, helper, profile, seconds, transfer, words }) => {
-    const work = Effect.gen(function* () {
-      const start = yield* Clock.currentTimeMillis;
-      const entry = yield* reviewEntry(words, seconds, transfer, dir);
-      const { stack, url, sibling: worktree, run } = entry;
-      yield* makeDirectory(stack, { recursive: true });
-      const busy = (why: string) =>
-        printReport(stack, url, []).pipe(
-          Effect.ignore,
-          Effect.andThen(die(`the review stack is busy ${why}; try again when it ends (${stack})`)),
-        );
-      const locked = Effect.gen(function* () {
-        if (yield* passesLive(stack)) {
-          return yield* busy("running a pass");
-        }
-        yield* reviewInputs(entry);
-        yield* publishReview({ ...entry, git: entry.backend, source: entry.main, worktree });
-        const layout = { helper, profile, stack, worktree, self, start, run };
-        // Finish the space write, then honor a pending stop before starting a desk.
-        const { ready, passes } = yield* Effect.uninterruptibleMask((restore) =>
-          Effect.flatMap(reviewLayout(layout), (space) => {
-            const select = reviewPasses(layout, space);
-            return space ? restore(select) : select;
-          }),
-        );
-        const fields = [stack, url, ready ? 1 : 0, ...passes.flatMap(({ number, sha }) => [number, sha])];
-        yield* writeText(`${dir}/eligible`, `${fields.join("\0")}\0`, { flag: "wx" });
-      });
-      yield* withReviewLock(`${stack}/context`, 0, busy("gathering"), locked);
-    }).pipe(Effect.catchTag("FileError", (error) => die(error.message)));
-    return stoppable(Effect.result(work)).pipe(
-      Effect.tapError(() => writeText(`${dir}/stopped`, "")),
-      Effect.flatMap(Effect.fromResult),
+const READ_SECONDS = 60;
+const TRANSFER_SECONDS = 300;
+
+// The stack gathered under context.lock, then its passes, or the summary when none waits.
+const gather = Command.make("gather", { ...deployed, words }, ({ helper, profile, self, words }) => {
+  const work = Effect.gen(function* () {
+    const start = yield* Clock.currentTimeMillis;
+    const dir = yield* FileSystem.FileSystem.use((fs) => fs.makeTempDirectoryScoped()).pipe(
+      Effect.catch((error) => die(nodeMessage(error))),
     );
-  },
-);
+    const entry = yield* reviewEntry(words, READ_SECONDS, TRANSFER_SECONDS, dir);
+    const { stack, url, sibling: worktree, run } = entry;
+    yield* makeDirectory(stack, { recursive: true });
+    const busy = (why: string) =>
+      printReport(stack, url, []).pipe(
+        Effect.ignore,
+        Effect.andThen(die(`the review stack is busy ${why}; try again when it ends (${stack})`)),
+      );
+    const locked = Effect.gen(function* () {
+      if (yield* passesLive(stack)) {
+        return yield* busy("running a pass");
+      }
+      yield* reviewInputs(entry);
+      yield* publishReview({ ...entry, git: entry.backend, source: entry.main, worktree });
+      const layout = { helper, profile, stack, worktree, self, start, run };
+      // Finish the space write, then honor a pending stop before starting a desk.
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.flatMap(reviewLayout(layout), (space) => {
+          const select = reviewPasses(layout, space);
+          return space ? restore(select) : select;
+        }),
+      );
+    });
+    const { ready, passes } = yield* withReviewLock(`${stack}/context`, 0, busy("gathering"), locked);
+    // Another gather can replace stack.json now: only the heads this one prepared.
+    const started = yield* launchPasses(stack, self, passes);
+    if (ready && !started.length) {
+      yield* spawnSummary(stack, self);
+    }
+    yield* printReport(stack, url, started).pipe(
+      Effect.catch(() => die(`could not report the review stack at ${stack}; check stack.json and retry`)),
+    );
+  });
+  return endedBySignal(
+    work.pipe(
+      Effect.scoped,
+      Effect.catchTag("FileError", (error) => die(error.message)),
+    ),
+  );
+});
 
 // ui: the Stack tab, then the desk and a summary the stack needs. A desk that is busy or
 // cannot start does not keep the saved cards from showing.
-const ui = Command.make("ui", { ...deployed, ...tabbed }, ({ helper, profile, stack, worktree, self }) =>
-  stoppable(
-    Effect.gen(function* () {
-      const space = yield* showStack(stack, worktree, self);
-      const ready = yield* orSay(deskSession(helper, profile, stack, worktree, space)).pipe(Effect.isSuccess);
-      yield* ready
-        ? spawnSummary(stack, self)
-        : Console.error("warning: the review desk is unavailable; showing saved cards without starting desk work");
-    }),
+const ui = Command.make("ui", { ...deployed, ...address }, ({ helper, profile, self, ...named }) =>
+  Effect.flatMap(findFirst(named), ({ stack, worktree }) =>
+    stoppable(
+      Effect.gen(function* () {
+        const space = yield* showStack(stack, worktree, self);
+        const ready = yield* orSay(deskSession(helper, profile, stack, worktree, space)).pipe(Effect.isSuccess);
+        yield* ready
+          ? spawnSummary(stack, self)
+          : Console.error("warning: the review desk is unavailable; showing saved cards without starting desk work");
+      }),
+    ),
   ),
 );
 
-// run with no PR named, for a stack of several (lib/review.sh).
-const waiting = Command.make("run-waiting", { ...deployed, ...tabbed }, (a) =>
-  orSay(runWaiting(a.helper, a.profile, a.stack, a.worktree, a.self)),
+// run's own words, as the parser takes them: its errors for a wrong one are not the
+// parser's, the last of a repeated one counts, and --head counts only beside a PR.
+const runArgs = (args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const given = { "--stack": "", "--head": "" };
+    let n = "";
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (arg === "--stack" || arg === "--head") {
+        const value = args[++i];
+        if (value === undefined) {
+          return yield* usage(`error: ${arg} needs a value`);
+        }
+        given[arg] = value;
+      } else if (/^[0-9]/.test(arg)) {
+        n = arg;
+      } else {
+        return yield* usage(`error: unknown argument: ${arg}`);
+      }
+    }
+    const flag = (name: keyof typeof given) => (given[name] ? [name, given[name]] : []);
+    return [...flag("--stack"), ...(n ? [n, ...flag("--head")] : [])];
+  });
+
+// run: the PR named, or the only one, even if thin; else every one that waits.
+const run = Command.make("run", { ...deployed, words }, ({ helper, profile, self, words }) => {
+  // Named for the errors of its parser, which send the reader to the group's help.
+  const addressed = Command.make("bercail review-pr", address, (named) =>
+    Effect.flatMap(findFirst(named), ({ stack, worktree, number, sha, alone }) =>
+      orSay(
+        Option.isSome(named.number) || alone
+          ? stoppable(runPass(helper, profile, stack, worktree, self, number, sha))
+          : runWaiting(helper, profile, stack, worktree, self),
+      ),
+    ),
+  );
+  return Effect.flatMap(runArgs(words), Command.runWith(addressed, { version: "" })).pipe(
+    // Said already.
+    Effect.catchTag("ShowHelp", () => new ExitWith({ code: 2 })),
+  );
+});
+
+const again = Command.make("rereview", { ...deployed, ...address }, ({ helper, profile, self, ...named }) =>
+  Effect.flatMap(findFirst(named), ({ stack, worktree, number, source, url }) =>
+    orSay(stoppable(rereview(helper, profile, stack, worktree, self, number, source, url))),
+  ),
 );
 
-// run of one PR.
-const one = Command.make(
-  "run-pass",
-  { ...deployed, ...tabbed, number: Argument.Int("pr"), sha: Argument.String("sha") },
-  (a) => orSay(stoppable(runPass(a.helper, a.profile, a.stack, a.worktree, a.self, a.number, a.sha))),
-);
-
-// rereview (lib/review.sh): a gather, then run of one PR.
-const again = Command.make(
-  "rereview",
-  {
-    ...deployed,
-    ...tabbed,
-    number: Argument.Int("pr"),
-    source: Argument.String("source"),
-    url: Argument.String("url"),
-  },
-  (a) => orSay(stoppable(rereview(a.helper, a.profile, a.stack, a.worktree, a.self, a.number, a.source, a.url))),
-);
-
-// The stack's summary (lib/review-desk.sh), and the start of one that is needed.
-const summary = Command.make("summary", { ...deployed, ...tabbed }, (a) =>
-  orSay(stoppable(summarize(a.helper, a.profile, a.stack, a.worktree, a.self))),
-);
-const spawn = Command.make("spawn-summary", { stack: tabbed.stack, self: tabbed.self }, (a) =>
-  spawnSummary(a.stack, a.self),
+const summary = Command.make("summarize", { ...deployed, ...address }, ({ helper, profile, self, ...named }) =>
+  Effect.flatMap(findFirst(named), ({ stack, worktree }) =>
+    orSay(stoppable(summarize(helper, profile, stack, worktree, self))),
+  ),
 );
 
 export const reviewPrCommand = Command.make("review-pr").pipe(
@@ -307,22 +337,18 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     read("dir"),
     read("card"),
     read("state"),
-    read("load"),
-    read("select"),
-    read("checkout"),
-    read("open"),
+    move("select"),
+    move("checkout"),
+    tuicr,
     gather,
-    report,
     order,
     walk,
     ghStackView,
     graphite,
     close,
     ui,
-    waiting,
-    one,
+    run,
     again,
     summary,
-    spawn,
   ]),
 );

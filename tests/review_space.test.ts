@@ -1,11 +1,12 @@
-// The review space and its Stack tab (src/reviewSpace.ts), through lib/review.sh as the
-// gather and ui ask. The Herdr app is a stand-in that logs what it is told to do, and hc,
+// The review space and its Stack tab (src/reviewSpace.ts), as the gather and ui ask, under
+// lib/review-desk.sh. The Herdr app is a stand-in that logs what it is told to do, and hc,
 // Pi, gh, origin and gt are ones that no case may call.
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, it, onTestFinished, type TestContext } from "vite-plus/test";
+import { pr, sha } from "./review_pr_fixture.ts";
 import { isolate, ROOT, writeJson } from "./shell.ts";
 
 const setup = (ctx: TestContext) => {
@@ -21,7 +22,7 @@ const setup = (ctx: TestContext) => {
   const stack = join(dir, 'stack "7"');
   const wt = join(dir, "widgets.review-7");
   const mod = join(home, ".config/herdr-app/mods/bercail-review");
-  for (const path of [stack, wt, mod]) mkdirSync(path, { recursive: true });
+  for (const path of [join(stack, `pr-7/${sha}`), wt, mod]) mkdirSync(path, { recursive: true });
   writeFileSync(join(mod, "main.js"), "");
   // The person looks at s0. A tab the app makes takes them to its space.
   stub(
@@ -44,18 +45,16 @@ const setup = (ctx: TestContext) => {
   };
   space();
   const did = () => read("did").split("\n").filter(Boolean);
-  const bash = (line: string, tree = wt) => [
-    "bash",
-    "-c",
-    `set -euo pipefail; source "$ROOT/lib/common.sh"; source "$ROOT/lib/review.sh"
-    R_STACK="$1" R_WT="$2"; _review_load() { :; }
-    ${line}`,
-    "review",
-    stack,
-    tree,
-  ];
-  const gather = `space="$(_review_stoppable node "$ROOT/tests/review_source_probe.ts" space "$R_STACK" "$R_WT" "$BERCAIL_SELF")" ||
-      { echo "did not open"; exit 1; }; echo "in $space"`;
+  const bash = (line: string, tree = wt) => {
+    writeJson(join(stack, "stack.json"), { current: 7, prs: [pr], worktree: tree });
+    const source = `set -euo pipefail; source "$ROOT/lib/common.sh"; source "$ROOT/lib/review.sh"`;
+    return ["bash", "-c", `${source}\n${line}`, "review", stack, tree];
+  };
+  // The gather's step alone, where its command would run.
+  const gather = `stack="$1" tree="$2"
+    exec_compiled() { exec node "$ROOT/tests/review_source_probe.ts" space "$stack" "$tree" "$BERCAIL_SELF"; }
+    _review_take_over space`;
+  const show = 'cmd_review_pr ui --stack "$1"';
   const props = { stack, bercail: "/x/bercail" };
   const made = `do tab.new ${JSON.stringify({ space: "s1", name: "Stack", mod: "bercail-review", props })}`;
   return {
@@ -71,7 +70,8 @@ const setup = (ctx: TestContext) => {
     made,
     gather: () => run(bash(gather)),
     asks: gather,
-    ui: (tree?: string) => run(bash("review_ui", tree)),
+    show,
+    ui: (tree?: string) => run(bash(show, tree)),
     // With no reviewer deployed here, ui stops at the desk (tests/review_summary.test.ts has one).
     shown: {
       status: 0,
@@ -90,9 +90,9 @@ const theirTab = { id: "tb2", name: "Stack", terminals: [{ terminal: "t2" }] };
 it("a gather puts one Stack tab in the review space, and the person keeps looking at theirs", (ctx) => {
   const { gather, space, did, made } = setup(ctx);
   space(otherMod, theirTab);
-  expect([gather(), did()]).toEqual([{ status: 0, output: "in s1\n" }, [made, "do space.select --id s0"]]);
+  expect([gather(), did()]).toEqual([{ status: 0, output: "s1\n" }, [made, "do space.select --id s0"]]);
   space(theirTab, stackTab);
-  expect([gather(), did()]).toEqual([{ status: 0, output: "in s1\n" }, []]);
+  expect([gather(), did()]).toEqual([{ status: 0, output: "s1\n" }, []]);
 });
 
 it("ui shows the Stack tab, made when it is not there, then asks for the desk", (ctx) => {
@@ -108,7 +108,7 @@ it("without the mod a gather warns and goes on with the space, and ui says what 
   rmSync(join(mod, "main.js"));
   const none = "the Herdr app has no bercail-review mod";
   const warning = `warning: ${none}, so the space has no Stack tab; run: bercail update\n`;
-  expect(gather()).toEqual({ status: 0, output: `${warning}in s1\n` });
+  expect(gather()).toEqual({ status: 0, output: `${warning}s1\n` });
   expect(ui()).toEqual({ status: 1, output: `error: ${none}; run: bercail update\n` });
   expect(did()).toEqual([]);
 });
@@ -121,7 +121,7 @@ it("a Stack tab the app does not make fails the gather's space and ui, with what
     [`echo '{"space":"s1"}'`, ""],
   ] as const) {
     answer(reply);
-    expect(gather()).toEqual({ status: 1, output: `${said}did not open\n` });
+    expect(gather()).toEqual({ status: 1, output: said });
     expect(ui()).toEqual({ status: 1, output: `${said}error: herdr-app did not open the Stack tab in s1: \n` });
   }
   expect(did()).toEqual([made, made, made, made]);
@@ -130,7 +130,7 @@ it("a Stack tab the app does not make fails the gather's space and ui, with what
 it("a space the app says it made but does not list is no space for the gather", (ctx) => {
   const { gather, dir, did } = setup(ctx);
   writeJson(join(dir, "spaces.json"), { spaces: [] });
-  expect(gather()).toEqual({ status: 1, output: "did not open\n" });
+  expect(gather()).toEqual({ status: 1, output: "" });
   expect(did()).toEqual([expect.stringMatching(/^do space\.new /)]);
 });
 
@@ -148,11 +148,11 @@ it("ui says why it has no review space to show, and touches none", (ctx) => {
 
 // A Ctrl-C reaches the app too, which can die of it before bercail sees its own.
 it("an app that a Ctrl-C ended first is no error, for the gather and ui", async (ctx) => {
-  const { start, bash, asks, answer, did, dir, read } = setup(ctx);
+  const { start, bash, asks, show, answer, did, dir, read } = setup(ctx);
   answer("kill -INT $$; sleep 1");
   for (const [line, ended] of [
     [asks, [null, "SIGINT"]],
-    ["review_ui", [130, null]],
+    [show, [130, null]],
   ] as const) {
     const [status, signal] = await once(start(bash(`{ ${line}; } >"${dir}/said" 2>&1`)), "exit");
     expect([status, signal, read("said")]).toEqual([...ended, ""]);
@@ -168,14 +168,14 @@ for (const [who, background] of [
   ["ui", true],
 ] as const) {
   it(`a Ctrl-C while the app makes the Stack tab ${background ? `does not reach a background ${who}` : `ends ${who}`}`, async (ctx) => {
-    const { start, bash, asks, answer, did, read, dir, shown } = setup(ctx);
+    const { start, bash, asks, show, answer, did, read, dir, shown } = setup(ctx);
     answer(`sleep 1; echo '{"tab":"tb9"}'`);
-    const job = `{ ${who === "ui" ? "review_ui" : asks}; } >"${dir}/said" 2>&1`;
+    const job = `{ ${who === "ui" ? show : asks}; } >"${dir}/said" 2>&1`;
     const caller = start(bash(background ? `${job} & trap : INT; wait || wait` : job));
     for (let i = 0; i < 400 && !did().length; i++) await sleep(25);
     const ended = once(caller, "exit");
     process.kill(-caller.pid!, "SIGINT");
-    const whole = who === "ui" ? shown.output : "in s1\n";
+    const whole = who === "ui" ? shown.output : "s1\n";
     expect([await ended, read("said")]).toEqual(
       background ? [[0, null], whole] : [who === "ui" ? [130, null] : [null, "SIGINT"], ""],
     );

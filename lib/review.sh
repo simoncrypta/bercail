@@ -26,139 +26,6 @@
 # shellcheck source=lib/review-desk.sh
 source "$(dirname "${BASH_SOURCE[0]}")/review-desk.sh"
 
-REVIEW_GH_TIMEOUT=60
-REVIEW_GH_TRANSFER_TIMEOUT=300
-
-# This bercail, for the commands the Stack tab runs.
-_review_self() {
-  if [[ -n "${BERCAIL_SELF:-}" ]]; then
-    printf '%s' "$BERCAIL_SELF"
-  else
-    command -v bercail
-  fi
-}
-
-_review_need() {
-  local bin
-  for bin in "$@"; do
-    command -v "$bin" >/dev/null 2>&1 || die "review-pr needs $bin on PATH"
-  done
-}
-
-# --- the stack ----------------------------------------------------------------
-
-# Use one snapshot for the command. Workers still recheck the head after locking.
-_review_load() {
-  local -a fields
-  mapfile -d '' -t fields < <(run_compiled review-pr load "$@")
-  wait "$!" || exit $?
-  [[ ${#fields[@]} -eq 10 ]] || die "incomplete review context; run review-pr <url> again"
-  R_STACK="${fields[0]}" R_N="${fields[1]}" R_SHA="${fields[2]}"
-  R_WT="${fields[3]}" R_COUNT="${fields[5]}"
-  R_SOURCE="${fields[8]}" R_ROOT_URL="${fields[9]}"
-}
-
-# Detach the decisions pass from whoever asked (Shep's shell, the Stack tab).
-_review_spawn() {
-  local log="$1"
-  shift
-  if command -v setsid >/dev/null 2>&1; then
-    setsid -f "$@" >"$log" 2>&1 </dev/null
-  else
-    nohup "$@" >"$log" 2>&1 </dev/null &
-  fi
-}
-
-# --- bercail review-pr <url-or-branch> ------------------------------------------
-
-# $! changes at fork, before the wrapper can save the owner's PID.
-_review_stop_gather() {
-  trap '' INT TERM HUP
-  if [[ ${!:-} != "$previous" ]]; then
-    kill -"$2" -- "$group$!" 2>/dev/null || :
-    wait -f "$!" || :
-  fi
-  trap - "$1"; kill -"$1" "$BASHPID"
-}
-
-review_start() {
-  local url tmp dir desk_ready num head_sha i rc=0 group='' previous=${!:-}
-  local -a fields started_dirs=()
-  tmp="$(mktemp -d)"
-  # shellcheck disable=SC2064
-  trap "rm -rf $(printf '%q' "$tmp")" EXIT
-
-  # Only a real Ctrl-C should stop the calling script. A backend can also exit 130.
-  if (builtin kill -INT "$BASHPID"); then set -m; group=-; fi
-  # An async launcher ignores INT until Node installs its signal handlers.
-  trap '_review_stop_gather INT TERM' INT
-  trap '_review_stop_gather TERM TERM' TERM
-  trap '_review_stop_gather HUP HUP' HUP
-  _review_deployed exec_compiled gather "$tmp" "$(_review_self)" "$REVIEW_GH_TIMEOUT" "$REVIEW_GH_TRANSFER_TIMEOUT" "$@" <&0 &
-  set +m
-  wait "$!" || rc=$?
-  trap - INT TERM HUP
-  [[ ! -f $tmp/stopped ]] || kill -s "$((rc-128))" "$BASHPID"
-  ((rc == 0)) || exit "$rc"
-  mapfile -d '' -t fields <"$tmp/eligible"
-  R_STACK="${fields[0]}" url="${fields[1]}" desk_ready="${fields[2]}"
-
-  # Another gather can replace stack.json after unlock. Queue only the heads we prepared.
-  for ((i = 3; i < ${#fields[@]}; i += 2)); do
-    num="${fields[i]}" head_sha="${fields[i+1]}"
-    dir="$R_STACK/pr-$num/$head_sha"
-    _review_need pi
-    _review_spawn "$dir/pass.log" "$(_review_self)" review-pr run "$num" --head "$head_sha" --stack "$R_STACK"
-    started_dirs+=("$dir")
-  done
-  [[ "$desk_ready" != 1 || ${#started_dirs[@]} -gt 0 ]] || _review_spawn_summary
-
-  run_compiled review-pr report -- "$R_STACK" "$url" "${started_dirs[@]}" \
-    || die "could not report the review stack at $R_STACK; check stack.json and retry"
-}
-
-# --- bercail review-pr run ------------------------------------------------------
-
-review_run() {
-  local stack="" head="" n=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --stack | --head) [[ $# -ge 2 ]] || usage "error: $1 needs a value"
-        if [[ "$1" == --stack ]]; then stack="$2"; else head="$2"; fi
-        shift 2 ;;
-      [0-9]*) n="$1"; shift ;;
-      *) usage "error: unknown argument: $1" ;;
-    esac
-  done
-  local -a load=()
-  [[ -z "$stack" ]] || load+=(--stack "$stack")
-  if [[ -n "$n" ]]; then
-    load+=("$n")
-    [[ -z "$head" ]] || load+=(--head "$head")
-  fi
-  _review_load "${load[@]}"
-  if [[ -n "$n" || "$R_COUNT" -eq 1 ]]; then
-    _review_take_over run-pass "$R_STACK" "$R_WT" "$(_review_self)" "$R_N" "$R_SHA"
-  else
-    # Every PR that is not thin, ready or running (src/reviewRun.ts).
-    _review_take_over run-waiting "$R_STACK" "$R_WT" "$(_review_self)"
-  fi
-}
-
-# --- ui -------------------------------------------------------------------------
-
-# Show the review space's Stack tab (the bercail-review mod), or make it.
-review_ui() {
-  _review_load "$@"
-  _review_take_over ui "$R_STACK" "$R_WT" "$(_review_self)"
-}
-
-# Re-review: gather the stack again, then run PR N's pass again (src/reviewRun.ts).
-review_rereview() {
-  _review_load "$@"
-  _review_take_over rereview "$R_STACK" "$R_WT" "$(_review_self)" "$R_N" "$R_SOURCE" "$R_ROOT_URL"
-}
-
 review_usage() {
   cat <<'EOF'
 Usage: bercail review-pr <command>
@@ -200,12 +67,11 @@ cmd_review_pr() {
   local sub="${1:-}"
   case "$sub" in
     ""|help|-h|--help) review_usage ;;
-    run) shift; review_run "$@" ;;
-    ui) shift; review_ui "$@" ;;
-    summarize) shift; review_summarize "$@" ;;
     select | checkout | open) exec_compiled review-pr "$@" ;;
-    rereview) shift; review_rereview "$@" ;;
     close) shift; exec_compiled review-pr close -- "$@" ;;
-    *) review_start "$@" ;;
+    ui | summarize | rereview) _review_take_over "$@" ;;
+    # Theirs is not the parser's word for a wrong argument.
+    run) shift; _review_take_over run -- "$@" ;;
+    *) _review_take_over gather -- "$@" ;;
   esac
 }

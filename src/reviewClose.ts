@@ -4,7 +4,7 @@ import { Console, Effect, FileSystem, Schema } from "effect";
 import { die } from "./commands/config.ts";
 import { ExitWith } from "./commands/failed.ts";
 import { directoryEntries, exists, readDirectory, readText, realPath } from "./files.ts";
-import { git, gitOk, gitOut } from "./git.ts";
+import { git, gitOk, gitOut, heedSignal } from "./git.ts";
 import { focusedSpace, hasHelper, hcQuiet, herdr, herdrQuiet, keepFocus, spaceDesk, spaceOn } from "./herdr.ts";
 import { jsonOf, nullable } from "./json.ts";
 import { Paths } from "./platform/capabilities.ts";
@@ -28,9 +28,9 @@ export const localStack = Effect.gen(function* () {
   if (yield* isFile("stack.json")) {
     return yield* logicalCwd;
   }
-  const gitDir = yield* gitOut(["rev-parse", "--absolute-git-dir"], { quiet: true });
+  const ran = yield* git(["rev-parse", "--absolute-git-dir"], { quiet: true }).pipe(Effect.flatMap(heedSignal));
   // A marker can outlive its stack.
-  const stack = gitDir.ok && (yield* markedStack(gitDir.out));
+  const stack = ran.exitCode === 0 && (yield* markedStack(ran.stdout.replaceAll("\0", "").replace(/\n+$/, "")));
   return stack && (yield* isFile(`${stack}/stack.json`)) ? stack : "";
 });
 

@@ -65,6 +65,10 @@ export const heedSigint = <A extends object>(ran: A) =>
     return ran;
   });
 
+// The same for any signal, by RAN's status alone: time for bercail to see its own.
+export const heedSignal = <A extends { readonly exitCode: number }>(ran: A) =>
+  ran.exitCode > 128 ? Effect.as(Effect.sleep("100 millis"), ran) : Effect.succeed(ran);
+
 // A git that cannot start exits 127, as a shell's would.
 export const git = (args: ReadonlyArray<string>, options: GitOptions = {}) =>
   Effect.gen(function* () {

@@ -4,12 +4,14 @@ import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { Console, Effect, Layer } from "effect";
 import { forgeViews } from "../src/commands/reviewForge.ts";
 import { gatherGit } from "../src/commands/reviewGit.ts";
+import { printReport } from "../src/commands/reviewPr.ts";
 import { InterruptOnChildSigint } from "../src/git.ts";
 import { platformLayer } from "../src/platform/layer.ts";
 import { detect } from "../src/platform/Platform.ts";
 import { orSay } from "../src/reviewDesk.ts";
 import { reviewEntry } from "../src/reviewEntry.ts";
-import { stoppable } from "../src/reviewTurn.ts";
+import { spawnSummary } from "../src/reviewSummary.ts";
+import { endedBySignal, stoppable } from "../src/reviewTurn.ts";
 import { gatherSpace } from "../src/reviewLayout.ts";
 import { placeWorktree } from "../src/reviewMove.ts";
 import { prepare } from "../src/reviewPublish.ts";
@@ -21,14 +23,16 @@ import { discoverStack } from "../src/reviewStack.ts";
 const [check, a, b, c, d, e, f, g] = process.argv.slice(2);
 Effect.gen(function* () {
   if (check === "entry") {
-    const entry = yield* stoppable(reviewEntry([a, "--no-run"], 10, 30, b));
+    const entry = yield* stoppable(reviewEntry([a, "--no-run"], Number(c ?? 10), 30, b));
     const { url, backend, host, owner, repo, n, run, stack, main, sibling, numbers } = entry;
     const fields = [url, backend, host, owner, repo, n, run ? 1 : 0, stack, main, sibling, ...numbers];
     process.stdout.write(`${fields.join("\0")}\0`);
     return;
   }
-  if (check === "space") return yield* Console.log(yield* gatherSpace(a, b, c));
-  if (check === "session") return yield* Console.log(yield* orSay(deskSession(a, b, c, d, "")));
+  if (check === "space") return yield* Console.log(yield* endedBySignal(gatherSpace(a, b, c)));
+  if (check === "session") return yield* Console.log(yield* orSay(stoppable(deskSession(a, b, c, d, ""))));
+  if (check === "spawn-summary") return yield* spawnSummary(a, b);
+  if (check === "report") return yield* printReport(a, b, process.argv.slice(5));
   if (check === "eligible") {
     const passes = yield* eligiblePasses(a);
     process.stdout.write(passes.map(({ number, sha }) => `${number}\0${sha}\0`).join(""));

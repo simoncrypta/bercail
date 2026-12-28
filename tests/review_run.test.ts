@@ -51,7 +51,7 @@ const setup = (ctx: TestContext) => {
     writeFileSync(join(dir, "a bercail"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   };
   env.BERCAIL_SELF = join(dir, "a bercail");
-  const script = `set -euo pipefail; source "$ROOT/lib/common.sh"; source "$ROOT/lib/review.sh"; review_run --stack "$1"`;
+  const script = `set -euo pipefail; source "$ROOT/lib/common.sh"; source "$ROOT/lib/review.sh"; cmd_review_pr run --stack "$1"`;
   const argv = ["bash", "-c", script, "review", stack];
   const log = () => read("log").split("\n").filter(Boolean).sort();
   const starts = (...numbers: number[]) =>

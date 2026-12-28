@@ -7,10 +7,11 @@ import { Clock, Deferred, Effect, Exit } from "effect";
 import { die } from "./commands/config.ts";
 import { ExitWith } from "./commands/failed.ts";
 import { makeDirectory, readText, remove, writeText } from "./files.ts";
+import { heedSignal } from "./git.ts";
 import { compact } from "./json.ts";
 import { writeWhole } from "./notify/inbox.ts";
 import { Env, Proc } from "./platform/capabilities.ts";
-import { trapSignals } from "./platform/signals.ts";
+import { trapSignals, untrapSignals } from "./platform/signals.ts";
 import { deskPi, deskReviewer, refuse, ReviewerError } from "./reviewDesk.ts";
 
 // TEXT over what FILE has, as a shell's >: the desk appends to the same file.
@@ -84,18 +85,14 @@ export const piTurn = (argv: ReadonlyArray<string>, stack: string, out: string, 
     const plan = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"].flatMap((name) => ["-u", name]);
     const print = ["-p", "--mode", "json", "--session-dir", `${stack}/sessions`, "--", prompt];
     const [stdout, stderr] = [yield* opened(out), yield* opened(err)];
-    const { exitCode } = yield* (yield* Proc).run("env", [...plan, "BERCAIL_GPT_SEAT=judge", ...argv, ...print], {
+    const ran = yield* (yield* Proc).run("env", [...plan, "BERCAIL_GPT_SEAT=judge", ...argv, ...print], {
       cwd: stack,
       env: { ...env, PWD: stack },
       keepOutputOnSignal: true,
       stdoutFd: stdout.fd,
       stderrFd: stderr.fd,
     });
-    // A signal to the whole group can end Pi before this program sees its own.
-    if (exitCode > 128) {
-      yield* Effect.sleep("100 millis");
-    }
-    return exitCode;
+    return (yield* heedSignal(ran)).exitCode;
   }).pipe(Effect.scoped, Effect.orDie);
 
 // WORK, ended by any of the three: what it holds is let go, and the status is bash's.
@@ -107,3 +104,16 @@ export const stoppable = <A, E, R>(work: Effect.Effect<A, E, R>) =>
     });
     return yield* Effect.raceFirst(work, Deferred.await(stop));
   }).pipe(Effect.scoped);
+
+// WORK as stoppable has it, but a signal then ends this program itself: a script that runs
+// it stops on a Ctrl-C, and goes on after a plain exit 130.
+export const endedBySignal = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+  stoppable(Effect.result(work)).pipe(
+    Effect.catch(({ code }) =>
+      untrapSignals.pipe(
+        Effect.andThen(Effect.sync(() => process.kill(process.pid, code - 128))),
+        Effect.andThen(Effect.never),
+      ),
+    ),
+    Effect.flatMap(Effect.fromResult),
+  );

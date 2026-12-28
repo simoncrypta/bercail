@@ -83,7 +83,7 @@ review_call() {
   git init -q "$BATS_TEST_TMPDIR/repo"
   cd "$BATS_TEST_TMPDIR/repo"
   export GH_HANG=1
-  run review_call run_compiled review-pr gather -- '' '' "$BATS_TEST_TMPDIR" '' 1 1 --no-run topic
+  run review_call node "$ROOT/tests/review_source_probe.ts" entry topic "$BATS_TEST_TMPDIR" 1
   [[ "$status" == 1 && "$output" == 'error: gh pr list --head topic failed' ]] || fail "$status $output"
   grep -qx 'pr list --head topic --state open --limit 20 --json number,url' "$GH_LOG" || fail "wrong lookup"
   [[ "$(cat "$REVIEW_RESULT")" == 1 ]] || fail "only the emergency timeout ended the read"

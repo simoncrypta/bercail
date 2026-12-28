@@ -2,7 +2,8 @@
 // all ready, for the Stack tab.
 import { Effect, Option, Schema } from "effect";
 import { die } from "./commands/config.ts";
-import { Failed } from "./commands/failed.ts";
+import { ExitWith, Failed } from "./commands/failed.ts";
+import { heedSignal } from "./git.ts";
 import { herdrQuiet } from "./herdr.ts";
 import { at, compact } from "./json.ts";
 import { writeWhole } from "./notify/inbox.ts";
@@ -43,26 +44,36 @@ const due = (stack: string) =>
     return has ? undefined : { input, fingerprint };
   });
 
+// exec: a stop before setsid has detached ends it, not a shell that waits for it.
 const detach = `log="$1"; shift
-if command -v setsid >/dev/null 2>&1; then setsid -f "$@" >"$log" 2>&1 </dev/null
+if command -v setsid >/dev/null 2>&1; then exec setsid -f "$@" >"$log" 2>&1 </dev/null
 else nohup "$@" >"$log" 2>&1 </dev/null & fi`;
 
-// Starts the summary STACK needs, off the caller's terminal, with the bercail SELF. Only
+// Starts COMMAND off the caller's terminal, printing to LOG. Fails with its launcher's status.
+export const detached = (log: string, command: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    // BERCAIL_ROOT is this program's own.
+    const { BERCAIL_ROOT: _, ...env } = yield* (yield* Env).vars;
+    const { exitCode } = yield* (yield* Proc)
+      .run("sh", ["-c", detach, "sh", log, ...command], { env, stderrFd: 2, keepOutputOnSignal: true })
+      .pipe(
+        Effect.orElseSucceed(() => ({ exitCode: 127 })),
+        Effect.flatMap(heedSignal),
+      );
+    if (exitCode !== 0) {
+      return yield* new ExitWith({ code: exitCode });
+    }
+  });
+
+// Starts the summary STACK needs with the bercail SELF. Only
 // a stack that needs one: a summarizer with nothing to do still holds summary.lock for a
 // moment, and close refuses while it does.
 export const spawnSummary = (stack: string, self: string) =>
   Effect.gen(function* () {
-    if (!(yield* due(stack))) {
-      return;
-    }
-    // BERCAIL_ROOT is this program's own.
-    const { BERCAIL_ROOT: _, ...env } = yield* (yield* Env).vars;
-    const args = [`${stack}/summary.log`, self, "review-pr", "summarize", "--stack", stack];
-    const started = yield* (yield* Proc)
-      .run("sh", ["-c", detach, "sh", ...args], { env, stderrFd: 2 })
-      .pipe(Effect.option);
-    if (Option.isNone(started) || started.value.exitCode !== 0) {
-      return yield* new Failed();
+    if (yield* due(stack)) {
+      yield* detached(`${stack}/summary.log`, [self, "review-pr", "summarize", "--stack", stack]).pipe(
+        Effect.mapError(() => new Failed()),
+      );
     }
   });
 
