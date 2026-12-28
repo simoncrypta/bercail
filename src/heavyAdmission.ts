@@ -1,4 +1,4 @@
-type Waiter = { ticket: string; kind: "short" | "ordinary" | "legacy"; spent?: boolean };
+export type Waiter = { ticket: string; kind: "short" | "ordinary" | "legacy"; spent?: boolean };
 type Slot = { fastSince?: number } | null;
 type Take = { ticket: string; slot: number; route: "fifo" | "reserve" | "pass"; charge?: string };
 

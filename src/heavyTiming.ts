@@ -36,22 +36,29 @@ const append = (path: string, flock: string | undefined, line: string) =>
     }
   }).pipe(Effect.scoped);
 
-export const recordTiming = ({ state, flock, root, argv, record }: Observation) =>
+export const recordTiming = (request: Observation) =>
   Effect.gen(function* () {
-    const job = yield* classify(root, argv);
+    if ("argv" in request) {
+      const job = yield* classify(request.root, request.argv);
+      process.send?.(job);
+      return;
+    }
+    const { state, flock, record } = request;
     if (flock === undefined) {
       yield* Effect.tryPromise(() => mkdir(state, { recursive: true }));
     }
-    yield* append(`${state}/heavy.jsonl`, flock, `${JSON.stringify({ ...record, ...job })}\n`);
+    yield* append(`${state}/heavy.jsonl`, flock, `${JSON.stringify(record)}\n`);
   }).pipe(Effect.ignore);
 
-// Register before the locks so even reading weights happens after release.
+// Read weights before joining. Register first so the log write follows lock release.
 export const measure = (root: string | undefined, argv: ReadonlyArray<string>, slots: number | null, flock?: string) =>
   Effect.gen(function* () {
+    const job = (yield* sendTiming({ root, argv })) ?? ({ class: "ordinary", estimate_ms: null } as const);
     const time = yield* Clock.currentTimeMillis;
     const joined = yield* Clock.monotonicTimeNanos;
     const blockers = new Set<"waiter" | "slots" | "folder">();
-    const timing = { start: flock === undefined ? joined : undefined, timeout: false, blockers };
+    const route = flock === undefined ? "unqueued" : "fifo";
+    const timing = { job, route, start: flock === undefined ? joined : undefined, timeout: false, blockers };
     yield* Effect.addFinalizer((exit) =>
       Effect.gen(function* () {
         const end = yield* Clock.monotonicTimeNanos;
@@ -62,10 +69,12 @@ export const measure = (root: string | undefined, argv: ReadonlyArray<string>, s
           wait_ms: Number((start - joined) / 1_000_000n),
           run_ms: Number((end - start) / 1_000_000n),
           outcome: Exit.isSuccess(exit) ? exit.value : timing.timeout ? "timeout" : "error",
-          route: flock === undefined ? "unqueued" : "fifo",
+          ...job,
+          classified: "entry",
+          route: timing.route,
           blockers: [...blockers],
         };
-        yield* sendTiming({ state: (yield* Paths).state, flock, root, argv, record });
+        yield* sendTiming({ state: (yield* Paths).state, flock, record });
       }),
     );
     return timing;

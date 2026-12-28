@@ -1816,7 +1816,7 @@ const sections = Effect.gen(function* () {
         Effect.map((ran) => ran.exitCode === 75),
         Effect.orElseSucceed(() => false),
       );
-    // The held and the waiting: each file's bytes, in the glob's order.
+    // Only the first line is for display. Keep its bytes, in glob order.
     const shown = { held: "", waiting: "" };
     for (const name of (yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed((): Array<string> => []))).sort()) {
       const file = `${dir}/${name}`;
@@ -1831,7 +1831,7 @@ const sections = Effect.gen(function* () {
           : /^[0-9]+$/.test(pid) && (yield* processes.alive(Number(pid)).pipe(Effect.orElseSucceed(() => false)));
       if (live) {
         shown[word] += yield* fs.readFile(file).pipe(
-          Effect.map((bytes) => Buffer.from(bytes).toString("latin1")),
+          Effect.map((bytes) => Buffer.from(bytes).toString("latin1").split("\n", 1)[0] + "\n"),
           Effect.orElseSucceed(() => ""),
         );
       }

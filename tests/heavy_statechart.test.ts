@@ -18,8 +18,9 @@ import { join as path } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { NodeServices } from "@effect/platform-node";
 import { Effect, Exit, FileSystem, Scope } from "effect";
+import { TestClock } from "effect/testing";
 import { afterAll, expect, test } from "vite-plus/test";
-import { ahead, inside, join, lockFolder, nextTicket, poll, type Queue } from "../src/heavy.ts";
+import { inside, join, live, lockFolder, nextTicket, poll, type Queue } from "../src/heavy.ts";
 import { Processes } from "../src/platform/capabilities.ts";
 import { holdFlock, lockFd, openLock } from "../src/platform/flock.ts";
 import { Unsupported } from "../src/platform/Platform.ts";
@@ -159,25 +160,25 @@ class World {
       case "ClearDead": {
         const [dead] = changed(from.ticket, to.ticket);
         const waiter = Object.keys(from.pc).find((j) => j !== dead && from.pc[j] === "waiting")!;
-        expect(await this.run(ahead(this.q, this.files.get(waiter)!))).toBeUndefined();
+        expect((await this.run(live(this.q)))[0]?.ticket).toBe(this.files.get(waiter));
         return;
       }
       case "Take": {
         // The model allows either free slot. To reach slot 2 when both are free,
-        // let a shared probe like doctor's block the runner's first choice.
+        // block the first choice for this legacy poll only.
         const id = to.had[job]!;
         const take = this.poll(job);
         const seen =
           id === 2 && from.slot[1] === 0
             ? await this.run(
                 openLock(this.slot(1)).pipe(
-                  Effect.flatMap((fd) => lockFd(flock, fd, this.slot(1), ["-n", "-s"])),
+                  Effect.flatMap((fd) => lockFd(flock, fd, this.slot(1), ["-n"])),
                   Effect.andThen(take),
                   Effect.scoped,
                 ),
               )
             : await this.run(take);
-        expect(seen).toEqual({ slot: this.slot(id) });
+        expect(seen).toEqual({ slot: this.slot(id), route: "fifo" });
         return;
       }
       case "GiveUp":
@@ -279,7 +280,7 @@ const expected = ({ pc, ticket, slot, folder }: Vars) => ({
   folder: folder.length > 0,
 });
 
-test("the chart, both graphs and the proof come from the spec, configs and views as they are now", () => {
+test("the chart, graphs and proof come from the spec, configs and views as they are now", () => {
   const stale = ["sha256sums", "proof/sha256sum"].flatMap((sums) =>
     readFileSync(path(SPEC, sums), "utf8")
       .trim()
@@ -293,6 +294,49 @@ test("the chart, both graphs and the proof come from the spec, configs and views
   );
   expect(stale, "run tests/statechart/heavy-queue/check.sh with Lean 4").toEqual([]);
   expect(readFileSync(path(SPEC, "proof/report.md"), "utf8")).toContain("\nClean. Closed proof");
+});
+
+// LaneSpec starts inside a poll. Rebuild each live snapshot from scratch so
+// that a permitted take cannot change what the next waiter sees.
+test.skipIf(!flock && !process.env.CI)("every lane poll on real flocks", { timeout: 300_000 }, async () => {
+  type Lane = Vars & { lane: { legacy: number; fast: number; spent: number[] } };
+  const graph: Graph = JSON.parse(readFileSync(path(SPEC, "graph-lane.json"), "utf8"));
+  const { actionsFrom } = stepPaths(graph);
+  const polls = graph.states.flatMap(({ vars }, i) =>
+    Object.entries(vars.ticket).flatMap(([j, t]) => (t ? [{ i, j }] : [])),
+  );
+  const replay = ({ i, j }: (typeof polls)[number]) =>
+    Effect.gen(function* () {
+      const { ticket, slot, lane } = graph.states[i]!.vars as Lane;
+      const to = actionsFrom(i).find((m) => m.action === "LaneTake" && m.to.slot[m.to.had[j]!] === Number(j))?.to as
+        | Lane
+        | undefined;
+      const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ directory: root });
+      const file = (k: number) => `${dir}/wait.${k}.${pidOf(k)}`;
+      const holder = (s: string | number) => `${dir}/slot.${s}`;
+      for (const k of Object.values(ticket).filter(Boolean)) {
+        yield* holdFlock(flock, file(k), "-n");
+        const meta = lane.legacy === k ? "" : k >= 3 ? "v1 short\n" : "v1 ordinary\n";
+        writeFileSync(file(k), `job ${k}\n${meta}`);
+        if (lane.spent.includes(k)) yield* (yield* FileSystem.FileSystem).chmod(file(k), 0o400);
+      }
+      for (const [s, k] of Object.entries(slot)) {
+        if (!k) continue;
+        yield* holdFlock(flock, holder(s), "-n");
+        const meta = k === lane.fast ? "v1 fast 30000\n" : s === "3" && k >= 3 ? "v1 fast 0\n" : "";
+        if (meta) yield* holdFlock(flock, `${dir}/fast.${s}`, "-n");
+        writeFileSync(holder(s), `job ${k}\n${meta}`);
+      }
+      yield* TestClock.adjust("30 seconds");
+      const seen = yield* poll({ dir, flock }, file(Number(j)), 3, "new\n");
+      expect(seen.slot, `${i}:${j}`).toBe(to && holder(to.had[j]!));
+      if (seen.slot)
+        expect(readFileSync(seen.slot, "utf8")).toBe(to!.lane.fast === Number(j) ? "new\nv1 fast 30000\n" : "new\n");
+      for (const k of Object.values(to?.ticket ?? ticket).filter(Boolean)) {
+        expect((statSync(file(k)).mode & 0o200) === 0).toBe((to?.lane ?? lane).spent.includes(k));
+      }
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer()));
+  await Effect.runPromise(Effect.forEach(polls, replay, { concurrency: 8 }).pipe(Effect.provide(NodeServices.layer)));
 });
 
 // Linux: it reads /proc/locks. CI must have flock.

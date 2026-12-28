@@ -6,8 +6,9 @@
    A job j is one `bercail heavy` process (its runner) and the command it runs.
    The runner locks the queue's folder, reads the highest ticket there, makes
    the file wait.TICKET.PID, locks it and lets go of the folder. Then it polls:
-   an earlier wait file nobody locks is a dead runner's and goes; with no
-   earlier file left, it takes any free slot file's lock, removes its own wait
+   under the folder lock it clears dead tickets. With legacy tickets (Spec)
+   the head takes any free slot lock; LaneSpec below covers new tickets.
+   After a take it removes its own wait
    file and starts the command. The slot is free once the command ends. Each
    lock is a flock, so the kernel drops it when the runner dies.
 
@@ -138,7 +139,7 @@ Start(j, s) ==
 
 Take(j, s) ==
   /\ (\A i \in Jobs : ~Before(i, j)) \/ BugSkipLine
-  /\ Start(j, s) /\ UNCHANGED lane
+  /\ folder = {} /\ Start(j, s) /\ UNCHANGED lane
   /\ jumped' = (jumped \/ \E i \in Jobs : pc[i] = "waiting" /\ came[i] < came[j])
 
 GiveUp(j) ==
@@ -221,7 +222,7 @@ SlotFreed == \A s \in SlotIds : slot[s] \in Jobs => pc[slot[s]] = "running"
    ahead or a job inside another never holds up the line for good. *)
 EveryJobEnds == \A j \in Jobs : pc[j] = "asked" ~> pc[j] \in Ended
 
-(* src/heavyAdmission.ts, before wiring: start after the live files are sorted.
+(* src/heavy.ts poll: start after the live files are sorted under the lock.
    1 and 2 are long (2 may be legacy); 3 and 4 short. Both can return at
    the tail forever. No GiveUp or Kill. A tick crosses the 30s boundary. *)
 N == Cardinality(SlotIds)

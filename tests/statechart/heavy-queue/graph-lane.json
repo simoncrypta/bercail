@@ -1,4 +1,4 @@
-{"spec": "HeavyQueue.tla", "spec_sha256": "55ce76cf5c2d390ae5e65a3afc784be7d8dfa71ed546f9ea17a2d7516d926844",
+{"spec": "HeavyQueue.tla", "spec_sha256": "f4c7f894c0bd8f01f397adaeb8e3fd8892bb611ceeba89a74903e72589716ef8",
  "config": "lane.cfg", "config_sha256": "dd413573f03bb4de911e6dc54aadd35faea62b8cdeacb908d40aef13b92bf111",
  "states": [
   {"start":true,"vars":{"folder":[],"came":{"1":1,"2":2,"3":3,"4":4},"had":{"1":0,"2":0,"3":0,"4":0},"lane":{"bug":"ok","legacy":0,"fast":0,"spent":[]},"ticket":{"1":1,"2":2,"3":3,"4":4},"pc":{"1":"waiting","2":"waiting","3":"waiting","4":"waiting"},"olds":0,"slot":{"1":0,"2":0,"3":0},"outer":{"1":0,"2":0,"3":0,"4":0},"arrivals":4,"stray":{"1":false,"2":false,"3":false,"4":false},"jumped":false,"read":{"1":0,"2":0,"3":0,"4":0}}},

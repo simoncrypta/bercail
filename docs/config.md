@@ -43,7 +43,7 @@ spawn_timeout = 600                  # seconds task dispatch gives handoff-spawn
 decision_timeout = 30                # minutes a two-way door waits for you, then takes Shep's pick; 0: never
 
 [tests]                              # optional: the queue for heavy work
-slots = 2                            # bercail heavy jobs at once; each gets cores / slots
+slots = 2                            # jobs at once, including one reserved for short jobs when slots > 1
 
 [routine.my-check]                   # optional: a routine, one table each
 command = ["~/bin/my-check", "--json"]   # or run = "<built-in>"
@@ -72,6 +72,12 @@ After you edit it, `bercail reconfigure` re-reads it, refreshes the skills and b
 Those are all the keys bercail reads. `bercail doctor` names any other key in the file (`unknown  [shep] session (nothing reads it)`), a `[git]` value that is not a backend, and a line it cannot read; none of them counts as a failure. `bercail config get <section> <key>` prints one value as bercail reads it. `bercail config set <section> <key> <value>` and `unset <section> <key>` change one of those keys and print the lines they changed ([cli](cli.md)); Shep's goes to a [guard card](shep.md#guard-asks) that waits for your Allow, and other agents may not run them. bercail itself writes only from a terminal or with the card's `--expect`, so from a shell with no terminal, such as an agent's, a command an older guard let through prints its diff and changes nothing. That stops a mistake, not an agent set on it: `--expect` pins the diff, not who runs it. The file is read as a subset of TOML: quoted and `"""` strings, `true` and `false`, whole numbers, and one-line arrays.
 
 `config set` does not write arrays. To add a [command routine](routines.md#declare-one), `bercail routine enable <name> --at <when> --command '<json>'` writes the command and time together in a new table. Shep can propose it on one card. You decide what runs by checking every argument and choosing Allow.
+
+## Heavy work
+
+With `[tests] slots = 1`, jobs run in order. Above one, the last slot waits for checkout lint or an explicit set of known test files totaling at most 20 seconds by weight. Unknown commands use the ordinary queue. At four slots, new runners admit up to three ordinary jobs at once. If the reserved job runs past 30 seconds, it keeps its slot, but the next short job may take a free ordinary slot ahead of the same ordinary waiter only once. Older checkouts can use any slot and their tickets cannot be passed.
+
+Pause new jobs and drain the queue before changing the count. Each job reads it once for both admission and its [CPU share](development.md#heavy-work).
 
 ## Git policy per repo
 

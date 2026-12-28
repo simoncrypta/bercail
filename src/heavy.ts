@@ -4,12 +4,15 @@
 //
 // A slot is a file in test-slots/ that this process holds a flock on while its
 // job runs, with a line naming the job. A waiter takes the next ticket and holds
-// a lock on its own file, wait.TICKET.PID; only the first in line tries for a
-// slot. The kernel drops the locks of a process that dies. Older checkouts
+// a lock on its own file, wait.TICKET.PID. Admission metadata follows the
+// first line. The kernel drops a dead process's locks. Older checkouts
 // queue on the same files from bash, so their names and locks must not change.
 import { randomUUID } from "node:crypto";
+import { fchmodSync } from "node:fs";
 import { cpus } from "node:os";
 import { Clock, Console, Effect, Exit, FileSystem, Option, Schema, Scope } from "effect";
+import { admit } from "./heavyAdmission.ts";
+import type { Waiter } from "./heavyAdmission.ts";
 import { measure } from "./heavyTiming.ts";
 import { Env, Paths, Processes, Proc, Which } from "./platform/capabilities.ts";
 import { configValue, UserConfig } from "./platform/config.ts";
@@ -27,13 +30,9 @@ export interface Queue {
 const TICKET = /^wait\.([0-9]+)\.[0-9]+$/;
 
 const fs = FileSystem.FileSystem;
-const firstLine = (file: string) =>
-  fs
-    .use((f) => f.readFileString(file))
-    .pipe(
-      Effect.map((text) => text.split("\n", 1)[0] ?? ""),
-      Effect.orElseSucceed(() => ""),
-    );
+const read = (file: string) => fs.use((f) => f.readFileString(file)).pipe(Effect.orElseSucceed(() => ""));
+const firstLine = (file: string) => read(file).pipe(Effect.map((text) => text.split("\n", 1)[0] ?? ""));
+const millis = Clock.monotonicTimeNanos.pipe(Effect.map((ns) => Number(ns / 1_000_000n)));
 const remove = (file: string) => fs.use((f) => f.remove(file, { force: true }));
 const now = Clock.currentTimeMillis.pipe(Effect.map((ms) => new Date(ms).toTimeString().slice(0, 8)));
 
@@ -70,72 +69,104 @@ export const join = (q: Queue, pid: number, who: string, wait: number) =>
     );
   });
 
-// The line of the first waiter ahead of MINE, or none. A file nobody locks is a
-// dead waiter's, even when its pid runs something else now, and goes. Opened to
-// read, so the probe cannot make a file again that its waiter just removed.
-export const ahead = (q: Queue, mine: string) =>
+// An unlocked file is dead even if the pid now runs something else. Only the
+// prefix through the first short or legacy ticket can affect this decision.
+export const live = (q: Queue) =>
   Effect.gen(function* () {
+    const line: Array<Waiter & { label: string }> = [];
     for (const name of yield* waiting(q)) {
       const file = `${q.dir}/${name}`;
-      if (file === mine) {
-        return undefined;
-      }
       const why = yield* openLock(file, "r").pipe(
         Effect.flatMap((fd) => lockFd(q.flock, fd, file, ["-n", "-s"])),
         Effect.andThen(remove(file)),
         Effect.as(undefined),
         Effect.catchTags({
           FlockFailed: (error) => Effect.succeed(error.busy ? "" : `could not check ${file} (${error.message}): `),
-          FlockOpen: () => Effect.undefined,
+          FlockOpen: (error) => Effect.succeed(`${error.message}: `),
         }),
         Effect.scoped,
       );
       // A waiter that left between the listing and the probe is not ahead.
       if (why !== undefined && (yield* fs.use((f) => f.exists(file)))) {
-        return `${why}${(yield* firstLine(file)) || file}`;
+        const [label, meta] = (yield* read(file)).split("\n");
+        const info = yield* fs.use((f) => f.stat(file)).pipe(Effect.orElseSucceed(() => undefined));
+        const spent = !info || !(info.mode & 0o200);
+        const kind = why ? "legacy" : meta === "v1 ordinary" ? "ordinary" : meta === "v1 short" ? "short" : "legacy";
+        line.push({ ticket: file, kind, spent, label: why + (label || file) });
+        if (kind !== "ordinary") {
+          break;
+        }
       }
     }
-    return `cannot find our ticket ${mine}`;
+    return line;
   });
 
-// A free slot of COUNT, locked until the scope closes, or none.
-const freeSlot = (q: Queue, count: number) =>
+// Seal a bypassed ticket read-only on the descriptor we probed. Unlike a
+// write this leaves deskRoom's join time (mtime) intact even across a kill.
+const probe = (q: Queue, file: string, action: "check" | "charge" = "check") =>
   Effect.gen(function* () {
-    const held = yield* Effect.scope;
-    for (let n = 1; n <= count; n++) {
-      const file = `${q.dir}/slot.${n}`;
-      const attempt = yield* Scope.fork(held);
-      const taken = yield* holdFlock(q.flock, file, "-n").pipe(
-        Scope.provide(attempt),
-        Effect.as(true),
-        Effect.catchIf(
-          (error) => error._tag === "FlockFailed" && error.busy,
-          () => Effect.succeed(false),
-        ),
-      );
-      if (taken) {
-        return file;
-      }
-      yield* Scope.close(attempt, Exit.void);
+    const fd = yield* openLock(file, action === "charge" ? "r" : "a");
+    const busy = yield* lockFd(q.flock, fd, file, ["-n", "-s"]).pipe(
+      Effect.as(false),
+      Effect.catch((error) => (error.busy ? Effect.succeed(true) : Effect.fail(error))),
+    );
+    if (action === "charge" && busy) {
+      yield* Effect.try(() => fchmodSync(fd, 0o400));
     }
-    return undefined;
-  });
+    return busy;
+  }).pipe(Effect.scoped);
 
-// One look at the queue from MINE: the slot it took, whose line then says WHO,
-// or the waiter ahead of it, or neither when every slot is held.
-export const poll = (q: Queue, mine: string, count: number, who: string) =>
+const tryLock = (lock: ReturnType<typeof lockFolder>) =>
+  Effect.catch(lock, (error) => (error._tag === "FlockFailed" && error.busy ? Effect.undefined : Effect.fail(error)));
+
+// A probe is not a reservation: an older runner can still win the real flock.
+const decide = (q: Queue, mine: string, count: number, who: string, held: Scope.Closeable) =>
   Effect.gen(function* () {
-    const behind = yield* ahead(q, mine);
-    if (behind !== undefined) {
+    if ((yield* lockFolder(q, 0).pipe(tryLock)) === undefined) {
+      return { folder: true };
+    }
+    const line = yield* live(q);
+    const behind = line[0]?.ticket === mine ? undefined : line[0]?.label;
+    if (!line.some((w) => w.ticket === mine)) {
       return { behind };
     }
-    const slot = yield* freeSlot(q, count);
-    if (slot === undefined) {
-      return {};
+    const slots = [];
+    for (let n = 1; n <= count; n++) {
+      const file = `${q.dir}/slot.${n}`;
+      const busy = yield* probe(q, file);
+      const fast = busy && /^v1 fast (\d+)$/.exec((yield* read(file)).split("\n")[1] ?? "");
+      // A legacy runner can lock the slot before replacing stale metadata.
+      const priority = fast && (yield* probe(q, `${q.dir}/fast.${n}`));
+      slots.push(!busy ? null : fast && priority ? { fastSince: Number(fast[1]) } : {});
     }
-    yield* fs.use((f) => f.writeFileString(slot, who));
+    const take = admit(line, slots, yield* millis, mine);
+    if (!take) {
+      return { behind, vacancy: slots.includes(null) };
+    }
+    const slot = `${q.dir}/slot.${take.slot}`;
+    const claim = (file: string) => holdFlock(q.flock, file, "-n").pipe(Scope.provide(held), tryLock);
+    const priority = take.route !== "fifo";
+    if (
+      (yield* claim(slot)) === undefined ||
+      (priority && (yield* claim(`${q.dir}/fast.${take.slot}`)) === undefined) ||
+      (take.charge && !(yield* probe(q, take.charge, "charge").pipe(Effect.orElseSucceed(() => false))))
+    ) {
+      return { behind, vacancy: true };
+    }
+    const meta = priority ? `v1 fast ${yield* millis}\n` : "";
+    yield* fs.use((f) => f.writeFileString(slot, who + meta));
     yield* remove(mine);
-    return { slot };
+    return { slot, route: take.route };
+  }).pipe(Effect.scoped);
+
+export const poll = (q: Queue, mine: string, count: number, who: string) =>
+  Effect.gen(function* () {
+    const held = yield* Scope.fork(yield* Effect.scope);
+    const seen = yield* decide(q, mine, count, who, held);
+    if (!seen.slot) {
+      yield* Scope.close(held, Exit.void);
+    }
+    return seen;
   });
 
 // Whether PID runs inside the job that holds SLOT: the pid its line names, the
@@ -271,8 +302,9 @@ export const heavy = (argv: readonly [string, ...Array<string>], name: string | 
     // One line, and not the whole command, which may hold a token.
     const what = (name ?? argv.slice(0, 2).join(" ").slice(0, 60)).replaceAll(/\s+/g, " ");
     const who = `${what} in ${process.cwd()}${env.HC_TERMINAL_ID ? `, desk ${env.HC_TERMINAL_ID}` : ""}`;
-    const line = `${who}, pid ${process.pid}`;
-    const mine = yield* join(q, process.pid, `${line}, waiting since ${yield* now}\n`, limit).pipe(
+    const line = `${who.replaceAll("\n", " ")}, pid ${process.pid}`;
+    const ticket = `${line}, waiting since ${yield* now}\nv1 ${timing.job.class}\n`;
+    const mine = yield* join(q, process.pid, ticket, limit).pipe(
       Effect.tapError((error) => {
         if (error._tag === "FlockFailed" && error.busy) {
           timing.blockers.add("folder");
@@ -294,6 +326,7 @@ export const heavy = (argv: readonly [string, ...Array<string>], name: string | 
         ),
       );
       if (seen.slot !== undefined) {
+        timing.route = seen.route;
         timing.start = yield* Clock.monotonicTimeNanos;
         // The machine's cores: availableParallelism is only a job's share inside one.
         const share = Math.max(1, Math.floor((cpus().length * 100) / count));
@@ -301,19 +334,22 @@ export const heavy = (argv: readonly [string, ...Array<string>], name: string | 
         const [program = "", ...args] = words;
         return yield* foreground([program, ...args], { ...env, BERCAIL_TEST_SLOT: seen.slot });
       }
-      timing.blockers.add(seen.behind === undefined ? "slots" : "waiter");
+      timing.blockers.add(seen.folder ? "folder" : seen.behind === undefined ? "slots" : "waiter");
       if (!said) {
         yield* Console.error(
           seen.behind === undefined
-            ? `${what}: waiting for a heavy-work slot; all ${count} ([tests] slots) are taken by:\n${yield* holders(q, count)}`
+            ? seen.folder || seen.vacancy
+              ? `${what}: waiting for a heavy-work slot; ${seen.folder ? "queue folder busy" : "no eligible slot this poll"}`
+              : `${what}: waiting for a heavy-work slot; all ${count} ([tests] slots) are taken by:\n${yield* holders(q, count)}`
             : `${what}: waiting for a heavy-work slot; first in line:\n  ${seen.behind}`,
         );
       }
       if ((yield* Clock.currentTimeMillis) >= deadline) {
         timing.timeout = true;
         return yield* new HeavyError({
-          message:
-            seen.behind === undefined
+          message: seen.folder
+            ? `gave up after ${limit}s waiting for the queue folder lock. Run it again or check ${q.dir}`
+            : seen.behind === undefined
               ? `gave up after ${limit}s waiting for a heavy-work slot. Run it again once one of those ends, or raise [tests] slots in ~/.config/bercail/config.toml`
               : `gave up after ${limit}s waiting for a heavy-work slot. Check the first waiter:\n  ${seen.behind}`,
         });

@@ -101,7 +101,7 @@ inductive Step : State → State → Prop where
                       arrivals := s.arrivals + 1, came := upd s.came j (s.arrivals + 1) }
   | clearDead (s j i) : s.pc j = .waiting → Before s i j → s.pc i ≠ .waiting →
       Step s { s with ticket := upd s.ticket i 0 }
-  | take (s j n h) : s.pc j = .waiting → s.slot n = .free → 1 ≤ n → n ≤ s.limit → Eligible s j n h →
+  | take (s j n h) : s.folder = none → s.pc j = .waiting → s.slot n = .free → 1 ≤ n → n ≤ s.limit → Eligible s j n h →
       Step s { s with slot := upd s.slot n (.job j), ticket := upd s.ticket j 0, pc := upd s.pc j .running,
                       fast := if j ≠ h ∨ (s.lanes = true ∧ n = s.limit ∧ 1 < n ∧ s.kind j = .short) then some j else s.fast,
                       passes := fun i => if i = h ∧ j ≠ h ∧ n < s.limit then s.passes i + 1 else s.passes i,

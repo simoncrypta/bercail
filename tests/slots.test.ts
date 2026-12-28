@@ -137,7 +137,7 @@ setup
     direct(`slot_case() {${body}\n}\n(trap '! declare -F teardown >/dev/null || teardown' EXIT; slot_case)`);
 }
 
-it("records the checkout's estimate after running the test without reading config again", async (ctx) => {
+it("records the checkout's entry estimate without reading config again", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
   cp "$ROOT/bin/bercail" "$tree/bin/"
@@ -145,7 +145,8 @@ it("records the checkout's estimate after running the test without reading confi
   ln -s "$ROOT/src" "$tree/src"
   ln -s "$ROOT/node_modules/effect" "$tree/node_modules/effect"
   touch "$MEET/release" "$tree/tests/light.bats"
-  printf 'echo "tests/light.bats\t2.5" >"%s/tests/weights.tsv"\n' "$tree" >>"$tree/node_modules/.bin/bats"
+  printf 'tests/light.bats\t2.5\n' >"$tree/tests/weights.tsv"
+  printf 'echo "tests/light.bats\t35" >"%s/tests/weights.tsv"\n' "$tree" >>"$tree/node_modules/.bin/bats"
   cat >"$MEET/gate.cjs" <<'EOF'
 const fs = require('node:fs');
 const read = fs.readFile;
@@ -157,8 +158,9 @@ require('node:module').syncBuiltinESMExports();
 EOF
   RUN=light NODE_OPTIONS="--require=$MEET/gate.cjs" run timeout 10 bash "$tree/tests/run.sh" tests/light.bats
   [[ $status == 0 && ! -e "$MEET/reread" ]] || fail "status $status or recorder read config: $output"
-  jq -se 'length == 1 and .[0].class == "short" and .[0].estimate_ms == 2500' \
-    "$XDG_STATE_HOME/bercail/heavy.jsonl" || fail "no estimate for the wrapper"`);
+  grep -qx $'tests/light.bats\t35' "$tree/tests/weights.tsv" || fail "job did not change the estimate"
+  jq -se 'length == 1 and .[0].class == "short" and .[0].estimate_ms == 2500 and .[0].classified == "entry"' \
+    "$XDG_STATE_HOME/bercail/heavy.jsonl" || fail "$(cat "$XDG_STATE_HOME/bercail/heavy.jsonl")"`);
 });
 
 it("without flock only the outer call records an unqueued job", async (ctx) => {
@@ -710,6 +712,95 @@ const doctorSetup = String.raw`
     ${DOCTOR} 2>&1 | sed -n '/^Heavy work/,/^$/p'
   }`;
 
+const lane = String.raw`
+  cp "$ROOT/bin/bercail" "$tree/bin/"
+  cp "$ROOT/lib/common.sh" "$tree/lib/"
+  ln -s "$ROOT/src" "$tree/src"
+  ln -s "$ROOT/node_modules/effect" "$tree/node_modules/effect"
+  dir="$XDG_STATE_HOME/bercail/test-slots"
+  mkdir -p "$dir"
+  printf 'touch "$MEET/started.$RUN"\nwhile [[ ! -e "$MEET/release" ]]; do sleep 0.1; done\n' >"$tree/tests/lint.sh"
+  short=("$tree/bin/bercail" heavy --name tests/run.sh -- bash "$tree/tests/lint.sh")`;
+
+it("three ordinary holders leave a fourth share for lint, not another long job", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  ${lane}
+  slots 4
+  systemd_run
+  for job in a b c; do start "$job"; await "$MEET/started.$job"; done
+  start long
+  long=$!
+  await_waiter long
+  RUN=fast ${'"${short[@]}"'} & fast=$!
+  await "$MEET/started.fast"
+  [[ ! -e "$MEET/started.long" ]] || fail "reserve consumed"
+  grep -q "pid $fast," "$dir/slot.4" && ! flock -n "$dir/fast.4" true || fail "wrong priority holder"
+  [[ $(grep -c 'CPUQuota=${cpus().length * 25}% .*--unit bercail-heavy-' "$MEET/systemd-run") == 4 ]] || fail "wrong shares"
+  touch "$MEET/release"
+  wait "$long" "$fast"
+  await "$MEET/started.long"
+  jq -se 'any(.[]; .route == "reserve" and .class == "short")' "$XDG_STATE_HOME/bercail/heavy.jsonl"`);
+});
+
+it("an overrun allows one pass per live head, not per vacancy or failed slot lock", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  ${lane}
+  slots 3
+  touch "$MEET/release"
+  head="$dir/wait.000000000001.$$"
+  exec 7>"$head" 8>"$dir/slot.3"
+  flock 7; flock 8
+  printf 'long\nv1 ordinary\n' >&7
+  touch -d @1234567890 "$head"
+  printf 'overrun\nv1 fast 0\n' >&8
+  export REAL_FLOCK=$(command -v flock) BERCAIL_TEST_SLOT_WAIT=0
+  cat >"$BATS_TEST_TMPDIR/bin/flock" <<'EOF'
+#!/bin/bash
+if [[ $RUN == folder && $1 == -x ]] && compgen -G "$XDG_STATE_HOME/bercail/test-slots/wait.*.$PPID" >/dev/null; then
+  exec 9<"$XDG_STATE_HOME/bercail/test-slots"; "$REAL_FLOCK" -n 9
+fi
+if [[ "$*" == '-n 3' && $(readlink /proc/self/fd/3) == */slot.1 ]]; then touch "$MEET/lost"; exit 1; fi
+exec "$REAL_FLOCK" "$@"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/flock"
+  RUN=folder run ${'"${short[@]}"'}
+  [[ $status == 75 && $output == *folder* && $output != *'raise [tests]'* ]] || fail "$output"
+  jq -e '.blockers == ["folder"]' "$XDG_STATE_HOME/bercail/heavy.jsonl" || fail "wrong blocker"
+  RUN=stale run ${'"${short[@]}"'}
+  [[ $status == 75 && ! -e "$MEET/lost" ]] || fail "legacy holder inherited stale priority"
+  exec 6>"$dir/fast.3"; flock 6
+  RUN=lost run ${'"${short[@]}"'}
+  [[ $status == 75 && -e "$MEET/lost" && $(stat -c %a "$head") != 400 ]] || fail "spent on lock loss: $output"
+  rm "$BATS_TEST_TMPDIR/bin/flock"
+  exec 5>"$dir/fast.1"; flock 5
+  RUN=conflict run ${'"${short[@]}"'}
+  [[ $status == 75 && $(stat -c %a "$head") != 400 ]] || fail "spent without priority lock"
+  exec 5>&-
+  RUN=pass ${'"${short[@]}"'}
+  [[ $(stat -c %a "$head") == 400 ]] || fail "did not charge head"
+  [[ $(stat -c %Y "$head") == 1234567890 ]] || fail "reset the queue age used by deskRoom"
+  exec 9>"$dir/slot.1" 5>"$dir/fast.1"; flock 9; flock 5
+  printf 'another overrun\nv1 fast 0\n' >&9
+  RUN=again run ${'"${short[@]}"'}
+  [[ $status == 75 && ! -e "$MEET/started.again" ]] || fail "passed twice"
+  exec 7>&-
+  next="$dir/wait.000000000002.$$"
+  exec 7>"$next"; flock 7; printf 'new\nv1 ordinary\n' >&7
+  touch -d @1234567890 "$next"
+  # Die as soon as the charge reaches disk, before publication.
+  cat >"$MEET/crash.cjs" <<'EOF'
+const fs = require('node:fs'), seal = fs.fchmodSync;
+fs.fchmodSync = (...args) => { seal(...args); process.kill(process.pid, 'SIGKILL'); };
+require('node:module').syncBuiltinESMExports();
+EOF
+  RUN=next NODE_OPTIONS="--require=$MEET/crash.cjs" run ${'"${short[@]}"'}
+  [[ $status == 137 && ! -e "$head" && $(stat -c %a:%Y "$next") == 400:1234567890 ]] || fail "wrong charge or age: $output"
+  RUN=retry run ${'"${short[@]}"'}
+  [[ $status == 75 && ! -e "$MEET/started.retry" ]] || fail "crash renewed the pass"`);
+});
+
 it("a legacy Bash waiter blocks the current runner even with a free second slot", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
@@ -739,7 +830,8 @@ it("a legacy Bash waiter blocks the current runner even with a free second slot"
   waiter=$!
   await "$MEET/queued"
 
-  start current
+  ${lane}
+  (cd "$tree" && RUN=current exec ${'"${short[@]}"'}) >"$MEET/current.out" 2>&1 &
   runner=$!
   await_waiter current
   first="old waiter, pid $waiter, waiting since 01:02:04"
@@ -756,12 +848,18 @@ it("a legacy Bash waiter blocks the current runner even with a free second slot"
     [[ $rc == 75 ]] || fail "expected lock on $*; flock exited $rc"
   }
   locked 8
+  grep -qx 'v1 short' "$mine" || fail "not a short waiter"
   IFS= read -r ahead <"$mine"
   [[ "$ahead" =~ ^"tests/run.sh in $tree, pid $runner, waiting since "[0-9:]{8}$ ]] || fail "$ahead"
   old="old holder, pid $holder, since 01:02:03"
   run doctor
   [[ "$output" == *"  held  $old"*"  waiting  $first"*"  waiting  $ahead"* ]] || fail "$output"
 
+  RUN=dead ${'"${short[@]}"'} >"$MEET/dead.out" 2>&1 & dead=$!
+  await_waiter dead
+  kill -9 "$dead"; wait "$dead" || [[ $? == 137 ]]
+  later="$dir/wait.000000000004.$$"
+  exec 7>"$later"; flock 7; echo legacy >&7
   touch "$MEET/withdraw"
   wait "$waiter"
   await "$MEET/started.current"
@@ -771,7 +869,11 @@ it("a legacy Bash waiter blocks the current runner even with a free second slot"
   locked "$dir/slot.2" true
   read -r line <"$dir/slot.2"
   [[ "$line" =~ ,\ pid\ ([0-9]+),\ since\ [0-9:]+$ && ${"${BASH_REMATCH[1]}"} == "$runner" ]] || fail "$line"
+  exec 7>&-
+  run doctor
+  [[ $output == *"  held  $line"* && $output != *'v1 '* ]] || fail "$output"
   BERCAIL_TEST_SLOT_WAIT=0 run "$tree/bin/bercail" heavy -- true
+  ! compgen -G "$dir/wait.*" >/dev/null || fail "dead or timed-out waiter left behind"
   [[ $status == 75 && "$output" == *"all 2 "*"  $old"*"  $line"* ]] || fail "status $status: $output"
 
   touch "$MEET/release"

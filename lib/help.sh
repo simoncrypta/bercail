@@ -27,6 +27,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 calls reach a core of its own, never yours (bercail refuses a scratch HOME that kept your runtime dir)
   heavy         [--name WHAT] -- CMD: run CMD (a test suite, a build) when its turn comes in this machine's queue for
                 heavy work: [tests] slots jobs at once, 2 by default, each limited to its share of the cores.
+                Above one slot, the last is for checkout lint and known test files totaling at most 20s.
                 When the outer job ends, so do processes left in its systemd scope.
                 Wait and run times go in the private state log heavy.jsonl, without commands or paths.
                 Exits with CMD's status, or 75 when it got no slot in time and ran nothing
