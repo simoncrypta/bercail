@@ -159,14 +159,44 @@ it.effect("dispatch is the only task command, and an unknown flag is refused bef
 
 // A refused dispatch as Shep reads it (shep/SHEP.md, "When dispatch refuses"):
 // nothing on stdout, the error document as the last line on stderr, and the exit code.
-const refusal = (stdin: unknown) =>
+const refusal = (stdin: unknown, ...flags: Array<string>) =>
   Effect.gen(function* () {
-    const error = yield* Effect.flip(cli(["shep", "task", "dispatch"], stdin));
+    const error = yield* Effect.flip(cli(["shep", "task", "dispatch", ...flags], stdin));
     expect(yield* TestConsole.logLines).toEqual([]);
     const last = (yield* TestConsole.errorLines).at(-1);
     return { exit: Runtime.getErrorExitCode(error), document: JSON.parse(String(last)) as Json };
   });
 const DISPATCH = ["bercail", "shep", "task", "dispatch"];
+
+it.effect("a follow-up gets a retry step when the desk record or foreground names an ended process", () =>
+  Effect.gen(function* () {
+    const request = w.request();
+    const old = w.pid;
+    w.processes.delete(old);
+    const retry = (argv: Array<string>) => ({
+      exit: 1,
+      document: {
+        reason: "dispatch_refused",
+        message: expect.stringContaining("ended"),
+        next: [{ argv, when: expect.stringContaining("same JSON") }],
+      },
+    });
+    const preview = yield* refusal(request, "--dry-run");
+    expect(preview).toMatchObject(retry([...DISPATCH, "--dry-run"]));
+    w.restore();
+    const desk = w.terminals.get("t9")!;
+    desk.foreground = { pid: old };
+    expect(yield* refusal(request)).toMatchObject(retry(DISPATCH));
+    desk.foreground = { pid: w.pid };
+    yield* cli(preview.document.next[0].argv.slice(1), request);
+    expect(w.followUps()).toEqual([]);
+    expect(yield* w.dispatch(request)).toMatchObject({
+      status: "queued",
+      owner: { desk: "t9", session: "s1", pid: w.pid },
+    });
+    expect(w.queuedIds("t9")).toEqual(["r1"]);
+  }),
+);
 
 it.effect("a held dispatch lock is refused as dispatch_lock_held, naming the lock", () =>
   Effect.gen(function* () {

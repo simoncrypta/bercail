@@ -20,7 +20,7 @@ import type { Unsupported } from "../platform/Platform.ts";
 import { variable } from "../platform/env.ts";
 import { closed, failed, owned, terminal, terminals } from "./history.ts";
 import type { Handoff, Terminal } from "./history.ts";
-import { bin, DispatchError, DryRun, fail, git, mainOf, run, state } from "./host.ts";
+import { bin, DispatchError, DryRun, fail, git, mainOf, processEnded, run, state } from "./host.ts";
 import type { Creation, Owner } from "./model.ts";
 
 const text = loose(Schema.String);
@@ -50,10 +50,16 @@ const claimOf = (path: string) =>
   );
 const Header = Schema.Struct({ type: text, id: text, cwd: text });
 
-// A /proc read, failing with Node's message as the old readFileSync did.
+// During a restart the desk record or foreground can still name a process that has ended.
 const kernel = <A>(read: (processes: Processes["Service"]) => Effect.Effect<A, Unsupported | PlatformError>) =>
   Effect.flatMap(Processes, read).pipe(
-    Effect.catchTag("PlatformError", (error) => Effect.fail(new FileError({ message: nodeMessage(error) }))),
+    Effect.catchTag("PlatformError", (error) =>
+      Effect.flatMap(DryRun, (dry) =>
+        Effect.fail(
+          error.reason._tag === "NotFound" ? processEnded(dry) : new FileError({ message: nodeMessage(error) }),
+        ),
+      ),
+    ),
   );
 export const processTicks = (pid: number) => kernel((p) => p.startTicks(pid));
 // Whether pid runs a Pi binary, still named after an upgrade removed it.

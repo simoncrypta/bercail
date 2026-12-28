@@ -45,6 +45,13 @@ export const lockHeld = (lock: string) =>
 // them run as in a real dispatch.
 export const DryRun = Context.Reference<boolean>("bercail/dispatch/DryRun", { defaultValue: () => false });
 
+export const processEnded = (dry: boolean) =>
+  new CommandError({
+    reason: "dispatch_refused",
+    message: "a process needed to verify the desk has ended",
+    next: [step(dry ? [...DISPATCH, "--dry-run"] : DISPATCH, "once the desk is up, with the same JSON on stdin")],
+  });
+
 export const state = Effect.map(Paths, (paths) => paths.state);
 
 export const bin = (name: string) => Effect.map(variable(`${name.toUpperCase()}_BIN`), (value) => value || name);
