@@ -7,10 +7,8 @@ import { NodeServices } from "@effect/platform-node";
 import { vi } from "@effect/vitest";
 import type { Effect as E } from "effect";
 import { Cause, ConfigProvider, Effect, Exit, Layer, Runtime, Sink, Stdio, Stream } from "effect";
-import { Command } from "effect/cli";
 import { TestConsole } from "effect/testing";
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
+import { runCli } from "../src/usage.ts";
 import { OptionalLocks } from "../src/git.ts";
 import { Env } from "../src/platform/capabilities.ts";
 import { platformLayer } from "../src/platform/layer.ts";
@@ -137,9 +135,7 @@ export const compiledDescribe = (sub: string, ...words: Array<string>): Promise<
   const captured = capturedStdio();
   return Effect.gen(function* () {
     const exit = yield* Effect.exit(
-      Command.runWith(bercail, { version: manifest.version })(["describe", sub, ...words]).pipe(
-        Effect.provideService(Stdio.Stdio, captured.stdio),
-      ),
+      runCli(["describe", sub, ...words]).pipe(Effect.provideService(Stdio.Stdio, captured.stdio)),
     );
     const text = (lines: ReadonlyArray<unknown>) => lines.map((line) => `${String(line)}\n`).join("");
     return {

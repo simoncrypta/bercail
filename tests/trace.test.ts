@@ -102,6 +102,22 @@ it("trace.sh writes the tracked paths each test file opened, and * for one that 
   [[ ! -e "$tree/tests/readers.tsv" ]] || fail "wrote the planner cache"`);
 });
 
+it("trace.sh skips packing for the traced Bats run but not a runner started by a test", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  mkdir -p "$readers" "$tree/src" "$tree/node_modules/.bin"
+  touch "$readers/a.bats.reads" "$tree/src/main.ts"
+  cp "$ROOT/tests/run.sh" "$tree/tests/"
+  printf '%s\n' '#!/bin/sh' 'echo 1' >"$BATS_TEST_TMPDIR/bin/node" # slots.ts count
+  printf '%s\n' '#!/bin/sh' 'echo "$1" >>"$MEET/ran"' >"$tree/node_modules/.bin/vp"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "$PWD/tests/a.bats" >>"$(cat "$MEET/opens")"' \
+    'echo bats >>"$MEET/ran"' '[[ "$*" != *tests/a.bats* ]] || bash tests/run.sh tests/b.bats' >"$tree/node_modules/.bin/bats"
+  chmod +x "$tree/node_modules/.bin/"*
+  trace tests/a.bats
+  [[ "$status" -eq 0 ]] || fail "status $status: $output $stderr"
+  [[ "$(cat "$MEET/ran")" == $'bats\npack\nbats' ]] || fail "ran: $(cat "$MEET/ran")"`);
+});
+
 it("trace.sh replaces the sidecars it traced, once each, keeps the others, and drops those of test files that are gone", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`

@@ -149,7 +149,10 @@ export NODE_COMPILE_CACHE="$tmp/node-compile-cache"
 # a release ships it, bercail starts in a quarter of the time. bin/bercail
 # (lib/common.sh) and the land tests run it for this checkout only; without
 # it they run src/main.ts.
-if [[ -f src/main.ts ]]; then
+if [[ "${TESTS_TRACE:-}" == 1 ]]; then
+  # Packing opens every command. Trace source reads, but let nested runners pack.
+  unset TESTS_TRACE TESTS_BUNDLE TESTS_BUNDLE_OF
+elif [[ -f src/main.ts ]]; then
   if "$vp" pack src/main.ts --no-config -f esm --platform node -d "$tmp/bundle" >"$tmp/pack.log" 2>&1; then
     export TESTS_BUNDLE="$tmp/bundle/main.mjs" TESTS_BUNDLE_OF="$PWD"
   else

@@ -105,7 +105,7 @@ trace_one() {
     rm -rf node_modules/.vitest-cache
     node_modules/.bin/vp test --run "$file" >"$tmp/out" 2>&1 || rc=$?
   else
-    bash tests/run.sh "$file" >"$tmp/out" 2>&1 || rc=$?
+    TESTS_TRACE=1 bash tests/run.sh "$file" >"$tmp/out" 2>&1 || rc=$?
   fi
   # The last opens, written before the watcher stops.
   sleep 1

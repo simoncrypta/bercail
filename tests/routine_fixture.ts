@@ -8,10 +8,8 @@ import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, it, vi } from "@effect/vitest";
 import { Cause, ConfigProvider, Effect, Exit, Layer, Runtime, Stdio, Stream } from "effect";
-import { Command } from "effect/cli";
 import { TestClock, TestConsole } from "effect/testing";
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
+import { runCli } from "../src/usage.ts";
 import { platformLayer } from "../src/platform/layer.ts";
 import { capturedStdio } from "./parity_harness.ts";
 
@@ -52,7 +50,7 @@ export const routineIn = (now: string, input: string, verb: string, ...words: Ar
     const before = (yield* TestConsole.errorLines).length;
     const captured = capturedStdio();
     const exit = yield* Effect.exit(
-      Command.runWith(bercail, { version: manifest.version })(["routine", verb, "--", ...words]).pipe(
+      runCli(["routine", verb, "--", ...words]).pipe(
         Effect.provideService(
           Stdio.Stdio,
           Stdio.make({ ...captured.stdio, stdin: Stream.make(new TextEncoder().encode(input)) }),

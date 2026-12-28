@@ -4,9 +4,8 @@
 import { Console, Effect } from "effect";
 import { CliConfig, CliError, CliOutput, Command, GlobalFlag } from "effect/cli";
 import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "./cli.ts";
+import { bercail, load, routine } from "./cli.ts";
 import { ExitWith } from "./commands/failed.ts";
-import { routineArgs } from "./commands/routine.ts";
 
 // What went wrong, from the first error only, with at most one suggestion.
 const what = (error: CliError.NonShowHelpErrors) => {
@@ -53,30 +52,38 @@ const presenter: CliOutput.Presenter = {
 const parserArgs = (args: ReadonlyArray<string>) => {
   const verb = args[1] ?? "";
   if (args[0] === "routine" && verb === "--") {
-    return routineArgs(args.slice(2));
+    return load("routine", routine).pipe(Effect.map(({ routineArgs }) => routineArgs(args.slice(2))));
   }
   // Pass even --version literally. All but show take a word in its place, a directory or a pin.
   if (args[0] === "policy" && ["show", "preview", "untrust", "trust", "trust-pinned"].includes(verb)) {
-    return ["policy", verb, "--", ...args.slice(2)];
+    return Effect.succeed(["policy", verb, "--", ...args.slice(2)]);
   }
   // The guard takes one literal word after --reason, even "--version". Join
   // it only for Effect; desk answer checks the original argv from Stdio.
-  return args[0] === "desk" && args[1] === "answer" && args[6] === "--reason" && args[7]?.startsWith("-")
-    ? [...args.slice(0, 6), `--reason=${args[7]}`, ...args.slice(8)]
-    : args;
+  return Effect.succeed(
+    args[0] === "desk" && args[1] === "answer" && args[6] === "--reason" && args[7]?.startsWith("-")
+      ? [...args.slice(0, 6), `--reason=${args[7]}`, ...args.slice(8)]
+      : args,
+  );
 };
 
 // The run of the tree with the presenter, no --wizard or --log-level, and a
 // usage error's exit status 2 in place of effect/cli's 1 (0 for implicit help).
-export const runCli = (args: ReadonlyArray<string>) =>
-  Command.runWith(bercail, { version: manifest.version })(parserArgs(args)).pipe(
-    Effect.catchIf(
-      (error) => CliError.isCliError(error) && error._tag === "ShowHelp",
-      () => Effect.fail(new ExitWith({ code: 2 })),
-    ),
-    Effect.provideService(CliOutput.Presenter, presenter),
-    Effect.provideService(CliConfig.CliConfig, {
-      // Bash expects a NUL record from load, never a successful text reply.
-      builtIns: helpless(args) ? [] : [GlobalFlag.Help, GlobalFlag.Version, GlobalFlag.Completions],
-    }),
-  );
+export const prepareCli = (args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const words = yield* parserArgs(args);
+    const tree = yield* bercail(words);
+    return Command.runWith(tree, { version: manifest.version })(words).pipe(
+      Effect.catchIf(
+        (error) => CliError.isCliError(error) && error._tag === "ShowHelp",
+        () => Effect.fail(new ExitWith({ code: 2 })),
+      ),
+      Effect.provideService(CliOutput.Presenter, presenter),
+      Effect.provideService(CliConfig.CliConfig, {
+        // Bash expects a NUL record from load, never a successful text reply.
+        builtIns: helpless(args) ? [] : [GlobalFlag.Help, GlobalFlag.Version, GlobalFlag.Completions],
+      }),
+    );
+  });
+
+export const runCli = (args: ReadonlyArray<string>) => Effect.flatten(prepareCli(args));

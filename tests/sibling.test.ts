@@ -10,11 +10,9 @@ import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "@effect/vitest";
 import { ConfigProvider, Effect, Exit, Fiber, Layer, Stream } from "effect";
-import { Command } from "effect/cli";
 import { TestClock, TestConsole } from "effect/testing";
-import manifest from "../manifest.json" with { type: "json" };
 import fallback from "../bstack/pi/extensions/fallback.ts";
-import { bercail } from "../src/cli.ts";
+import { runCli } from "../src/usage.ts";
 import { Proc } from "../src/platform/capabilities.ts";
 import { platformLayer } from "../src/platform/layer.ts";
 
@@ -83,7 +81,7 @@ const hc = Layer.succeed(
 // The command in this process, reading this test's environment.
 const sibling = (...words: Array<string>) =>
   Effect.gen(function* () {
-    const exit = yield* Effect.exit(Command.runWith(bercail, { version: manifest.version })(["sibling", ...words]));
+    const exit = yield* Effect.exit(runCli(["sibling", ...words]));
     return { ok: Exit.isSuccess(exit), stdout: yield* TestConsole.logLines, stderr: yield* TestConsole.errorLines };
   }).pipe(
     Effect.provide(

@@ -1,6 +1,8 @@
 // The usage contract of the compiled bercail (src/usage.ts, docs/cli.md#exit-codes):
 // a usage error is one line on stderr, nothing on stdout, and exit 2; help asked
 // for still prints on stdout and succeeds.
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { Cause, ConfigProvider, Effect, Exit, Layer, Runtime } from "effect";
@@ -33,6 +35,35 @@ const run = (...args: Array<string>) =>
     ),
     Effect.runPromise,
   );
+
+it("version does not load routine, and a broken routine reports a load failure, not a usage error", () => {
+  const hook = `import { registerHooks } from 'node:module';
+    registerHooks({ load(url, context, next) {
+      if (url.endsWith('/commands/routine.ts')) throw new Error('broken routine');
+      return next(url, context);
+    }});`;
+  const cli = (...args: Array<string>) =>
+    spawnSync(
+      process.execPath,
+      [
+        "--import",
+        `data:text/javascript,${encodeURIComponent(hook)}`,
+        join(import.meta.dirname, "../src/main.ts"),
+        ...args,
+      ],
+      { encoding: "utf8" },
+    );
+  const version = cli("version");
+  const literal = cli("version", "--", "--completions");
+  const routine = cli("routine");
+  expect(version).toMatchObject({ status: 0, stderr: "", stdout: expect.stringMatching(/^bercail /) });
+  expect(literal).toMatchObject({ status: 2, stderr: expect.stringContaining('unexpected argument "--completions"') });
+  expect(routine).toMatchObject({
+    status: 1,
+    stdout: "",
+    stderr: expect.stringMatching(/could not load routine.*broken routine/),
+  });
+});
 
 const usage = (stderr: string) => ({ stdout: "", stderr: `${stderr}\n`, status: 2 });
 

@@ -1,10 +1,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { Command } from "effect/cli";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
+import { runCli } from "../src/usage.ts";
 import { ExitWith } from "../src/commands/failed.ts";
 import { bd as dispatchBd, run } from "../src/dispatch/host.ts";
 import { bd } from "../src/shep/context.ts";
@@ -31,16 +29,9 @@ afterEach(() => {
 const show = async (raw: string) => {
   writeFileSync(join(f.repo, ".beads/show"), raw);
   return nativeRan(
-    Command.runWith(bercail, { version: manifest.version })([
-      "shep",
-      "context",
-      "--",
-      "bd-issue",
-      f.repo,
-      "a-1",
-      "2",
-      "1",
-    ]).pipe(Effect.match({ onSuccess: () => 0, onFailure: (e) => (e instanceof ExitWith ? e.code : -1) })),
+    runCli(["shep", "context", "--", "bd-issue", f.repo, "a-1", "2", "1"]).pipe(
+      Effect.match({ onSuccess: () => 0, onFailure: (e) => (e instanceof ExitWith ? e.code : -1) }),
+    ),
     { BEADS_ACTOR: "actor", BEADS_DIR: "foreign", GIT_DIR: "elsewhere", BD_DB: "other" },
   );
 };

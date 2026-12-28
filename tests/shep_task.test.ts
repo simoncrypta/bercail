@@ -118,7 +118,8 @@ it.effect("bd gets at least 10 seconds a call, past the old 3, so a slow bd is w
 // bercail shep task as bin/bercail forwards it, with stdin: the World's
 // capabilities, and the platform's own for what the other commands need.
 const cli = (args: ReadonlyArray<string>, stdin: unknown) =>
-  Command.runWith(bercail, { version: manifest.version })(args).pipe(
+  bercail(args).pipe(
+    Effect.flatMap((tree) => Command.runWith(tree, { version: manifest.version })(args)),
     Effect.provide(
       Layer.merge(w.layer(), Stdio.layerTest({ stdin: Stream.make(new TextEncoder().encode(JSON.stringify(stdin))) })),
     ),

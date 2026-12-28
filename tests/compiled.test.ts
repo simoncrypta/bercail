@@ -23,7 +23,6 @@ import { dirname, join, relative } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { describe, expect, it, onTestFinished, vi } from "@effect/vitest";
 import { ConfigProvider, Console, Effect, Fiber, FileSystem, Layer, Option } from "effect";
-import { Command } from "effect/cli";
 import * as PlatformError from "effect/PlatformError";
 import { ChildProcessSpawner } from "effect/process";
 import { TestClock, TestConsole } from "effect/testing";
@@ -31,7 +30,7 @@ import deps from "../lib/deps.json" with { type: "json" };
 import manifest from "../manifest.json" with { type: "json" };
 import { catalog, known } from "../src/bstack.ts";
 import { claudeReady } from "../src/bstackLogins.ts";
-import { bercail } from "../src/cli.ts";
+import { runCli } from "../src/usage.ts";
 import { bstackProfileFiles } from "../src/bstackProfile.ts";
 import {
   AgentShell,
@@ -119,7 +118,7 @@ const hostWith = (
 
 it.effect("version prints the release version and the build it runs", () =>
   Effect.gen(function* () {
-    yield* Command.runWith(bercail, { version: manifest.version })(["version"]);
+    yield* runCli(["version"]);
     expect(yield* TestConsole.logLines).toEqual([`bercail ${manifest.version} windows-x64`]);
   }).pipe(Effect.provide(host(windows))),
 );
@@ -457,7 +456,7 @@ it("names the Linux distro by os-release's ID, linux without one, unknown with n
 });
 
 describe("doctor", () => {
-  const raw = Command.runWith(bercail, { version: manifest.version })(["doctor"]);
+  const raw = runCli(["doctor"]);
   const RUNTIME = "Runtime identity (read-only):";
   const UNAVAILABLE = "  UNKNOWN  runtime evidence unavailable (Node and the compiled bercail are required)";
   // The runtime cases read doctor whole through `raw`; the rest read it

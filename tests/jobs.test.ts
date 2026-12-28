@@ -9,10 +9,8 @@ import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "@effect/vitest";
 import { ConfigProvider, Effect, Layer } from "effect";
-import { Command } from "effect/cli";
 import { TestConsole } from "effect/testing";
-import manifest from "../manifest.json" with { type: "json" };
-import { bercail } from "../src/cli.ts";
+import { runCli } from "../src/usage.ts";
 import { mergeJob } from "../src/jobs/merge.ts";
 import { job } from "../src/jobs/show.ts";
 import { blockedBy, trailShow, waitingOn } from "../src/jobs/trails.ts";
@@ -158,7 +156,7 @@ it.effect("stdout and stderr share the 8 MiB, and the error names entire's first
 );
 
 describe("the job command", () => {
-  const run = (...args: Array<string>) => Command.runWith(bercail, { version: manifest.version })(args);
+  const run = (...args: Array<string>) => runCli(args);
 
   it.effect("with no op is a usage error, in a checkout", () =>
     Effect.gen(function* () {
