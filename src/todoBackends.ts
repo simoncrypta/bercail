@@ -1,16 +1,15 @@
 // Cards through fizzy 4.1 and its --json envelope ({ok, data}, or ok false and an error).
 import { Buffer, isUtf8 } from "node:buffer";
 import { closeSync, openSync } from "node:fs";
-import { dirname } from "node:path";
-import { Console, Effect, FileSystem } from "effect";
+import { basename, dirname, isAbsolute } from "node:path";
+import { Console, Effect, FileSystem, Option } from "effect";
 import type { Schema } from "effect";
 import { Failed } from "./commands/failed.ts";
 import { jqText } from "./desk/resume.ts";
 import { nodeMessage, readText } from "./files.ts";
 import { at, compact, isJsonObject, jqCompare, jqEqual, literalAt, numberAs, numbersOf, savedJson } from "./json.ts";
-import { Proc } from "./platform/capabilities.ts";
+import { Env, Paths, Proc, Which } from "./platform/capabilities.ts";
 import { UserConfig } from "./platform/config.ts";
-import { variable } from "./platform/env.ts";
 import { killOnSignal } from "./platform/signals.ts";
 import type { State } from "./todo.ts";
 import { given, targetNames, TodoError } from "./todo.ts";
@@ -42,7 +41,20 @@ type Command = "board show" | "card list" | "card show" | "card create" | "card 
 // a file, which one outside the group can hold.
 const ask = (account: string, command: Command, args: ReadonlyArray<string>, uncertain?: string) =>
   Effect.gen(function* () {
-    const bin = (yield* variable("FIZZY_BIN")) ?? "fizzy";
+    const env = yield* (yield* Env).vars;
+    const bin = env.FIZZY_BIN || "fizzy";
+    const cannotRun = `fizzy ${command} failed: cannot run ${bin}`;
+    const { home: cwd, join } = yield* Paths;
+    // Find the executable here, but let Fizzy search for .fizzy.yaml from home.
+    // With PATH absent (not empty), leave bare names to the system's default search.
+    let exe = bin;
+    if (env.PATH !== undefined || basename(bin) !== bin) {
+      const found = yield* (yield* Which).find(bin);
+      if (Option.isNone(found)) {
+        return yield* fail(cannotRun);
+      }
+      exe = isAbsolute(found.value) ? found.value : join(process.cwd(), found.value);
+    }
     const argv = [...command.split(" "), ...args, "--profile", account, "--json"];
     const errors = yield* FileSystem.FileSystem.use((fs) => fs.makeTempFileScoped()).pipe(
       Effect.catch((error) => fail(`cannot make a temporary file: ${nodeMessage(error)}`)),
@@ -53,14 +65,9 @@ const ask = (account: string, command: Command, args: ReadonlyArray<string>, unc
     yield* killOnSignal(() => group);
     const options = { killGroup: true, killAfter: 1000, boundChild: true, keepOutputOnSignal: true, stderrFd, started };
     const create = command === "card create";
-    const ran = yield* (yield* Proc).run(bin, argv, { ...options, stdoutEncoding: create ? "latin1" : "utf8" }).pipe(
-      Effect.catch(() =>
-        fail(
-          uncertain && group !== undefined
-            ? `fizzy ${command}: ${uncertain}`
-            : `fizzy ${command} failed: cannot run ${bin}`,
-        ),
-      ),
+    const proc = yield* Proc;
+    const ran = yield* proc.run(exe, argv, { ...options, cwd, stdoutEncoding: create ? "latin1" : "utf8" }).pipe(
+      Effect.catch(() => fail(uncertain && group !== undefined ? `fizzy ${command}: ${uncertain}` : cannotRun)),
       Effect.ensuring(
         Effect.sync(() => {
           group = undefined;

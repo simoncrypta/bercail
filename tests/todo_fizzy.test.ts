@@ -54,6 +54,37 @@ it("a Fizzy board is a target: add makes a card with the due date on top, list r
   ]);
 });
 
+it.for(["list", "add"])("todo %s from outside home runs Fizzy in HOME", (op, ctx) => {
+  const { bercailBoard, env, fizzy, home, stub, ok } = todo(ctx);
+  bercailBoard();
+  fizzy();
+  stub(
+    "fizzy",
+    `[ . -ef "$HOME" ] || { echo '{"ok":false,"error":"No API token configured"}'; exit 3; }
+    exec bash "$ROOT/tests/fixtures/fizzy.sh" "$@"`,
+  );
+  if (op === "list") {
+    env.PATH = `.:${env.PATH}`;
+    writeFileSync(join(home, "fizzy"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    expect(ok("list")).toBe("bercail:\n- no open todos");
+  } else {
+    env.FIZZY_BIN = "./bin/fizzy";
+    expect(ok("add", "New step")).toBe(`added to bercail: New step · ${fizzyCard}/40`);
+  }
+});
+
+it("a bare Fizzy name searches the caller on an empty PATH but not a missing one", (ctx) => {
+  const { bercailBoard, checked, dir, env } = todo(ctx);
+  bercailBoard();
+  env.FIZZY_BIN = "test-fizzy-in-caller";
+  writeFileSync(join(dir, env.FIZZY_BIN), `#!/bin/sh\necho '{"data":[]}'\n`, { mode: 0o755 });
+  const list = [process.execPath, join(env.ROOT!, "src/main.ts"), "todo", "list", "--", "15"];
+  expect(checked(["env", "PATH=", ...list])).toBe("bercail:\n- no open todos");
+  expect(checked(["env", "-u", "PATH", ...list], 1)).toBe(
+    "bercail todo: fizzy card list failed: cannot run test-fizzy-in-caller",
+  );
+});
+
 it("a note that only starts with Due and a date keeps its text and sets no due date", (ctx) => {
   const { fizzy, ok } = todo(ctx);
   fizzy();
@@ -235,8 +266,8 @@ it.for(["add", "done"])(
     stub(
       "fizzy",
       `if [ "$2" = show ]; then echo '{"ok":true,"data":{"number":7,"board":{"id":"03fboard1"}}}'; exit; fi
-    : >ready
-    until [ -f release ]; do sleep 0.02; done
+    : >"${dir}/ready"
+    until [ -f "${dir}/release" ]; do sleep 0.02; done
     echo '{"ok":true,"data":{}}'`,
     );
     const child = start([...cli, op, "7"]);

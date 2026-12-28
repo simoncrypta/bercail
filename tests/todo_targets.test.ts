@@ -219,7 +219,10 @@ it("SIGTERM to the public target add PID stops the board lookup without saving",
   const { dir, targets, start, stub, bercailBoard } = todo(ctx);
   bercailBoard();
   const before = read(targets);
-  stub("fizzy", `echo $$ >ready; until [ -f release ]; do sleep 0.02; done; echo '{"ok":true,"data":{}}'`);
+  stub(
+    "fizzy",
+    `echo $$ >"${dir}/ready"; until [ -f "${dir}/release" ]; do sleep 0.02; done; echo '{"ok":true,"data":{}}'`,
+  );
   const child = start([...cli, "target", "add", "home", fizzyBoard]);
   const exited = once(child, "exit");
   const ready = join(dir, "ready");
