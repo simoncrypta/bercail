@@ -170,6 +170,17 @@ it.live("a bd call that runs out of time is an unknown_outcome, and frees the di
   }),
 );
 
+it.live("a dry run whose bd show times out refuses without an unknown outcome", () =>
+  Effect.gen(function* () {
+    const error = yield* Effect.flip(taskCommand(request(), { waitReady: false, dryRun: true })).pipe(
+      Effect.provide(host((args) => (args[0] === "show" ? "before" : null))),
+    );
+    expect(error.message).toMatch(/^bd show did not answer/);
+    expect(error).not.toHaveProperty("reason");
+    expect(issue().metadata).toBeUndefined();
+  }),
+);
+
 it.live("a bd read that runs out of time for a request with no id is no unknown outcome: nothing was recorded", () =>
   Effect.gen(function* () {
     const { requestId: _, ...noId } = request();

@@ -13,7 +13,7 @@ import type { Answer } from "./create.ts";
 import { decidedBefore } from "./decisions.ts";
 import { closed, owned, partial, records, terminals } from "./history.ts";
 import { DispatchError, DryRun, fail, git, lockHeld, mainOf, unknownOutcome } from "./host.ts";
-import { allIssues, issue, logicalTarget, prFacts, reserve, save, supersededBy, taskField } from "./issue.ts";
+import { allIssues, issue, logicalTarget, prFacts, save, supersededBy, taskField } from "./issue.ts";
 import { checked, KINDS } from "./input.ts";
 import { migrated, same, taskOf } from "./model.ts";
 import type { Adoption, Request, Task } from "./model.ts";
@@ -57,10 +57,10 @@ export const dispatch = (json: unknown) =>
     }
     // A dispatch stopped by a signal leaves the lock, as a killed one did: what
     // it had started is for a person to inspect. A bd call that ran out of
-    // time may still have written this request; one with no id writes nothing.
+    // time may still have written this request, unless dry or missing an id.
     return yield* locked(repo, common, raw, input).pipe(
       Effect.mapError((error) =>
-        error instanceof DispatchError && error.timedOut && input.requestId
+        !dry && error instanceof DispatchError && error.timedOut && input.requestId
           ? unknownOutcome(error.message, input.requestId)
           : error,
       ),
@@ -459,7 +459,6 @@ const locked = (
       next: "Inspect visible creation result",
     };
     const decided = adoption || restart ? undefined : yield* decidedBefore(common, value, all);
-    yield* reserve(repo, value, task);
     const done = yield* create(repo, value, task, {
       existing: existing || (restart && (yield* kept(task.branch))),
       reuse: false,

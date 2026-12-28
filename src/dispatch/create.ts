@@ -13,7 +13,7 @@ import { variable } from "../platform/env.ts";
 import { closed, idle, partial, terminal, terminals } from "./history.ts";
 import type { Handoff } from "./history.ts";
 import { DispatchError, DryRun, fail, git, run, unknownOutcome } from "./host.ts";
-import { save } from "./issue.ts";
+import { reserve, save } from "./issue.ts";
 import type { Job } from "./issue.ts";
 import type { Stack, Task } from "./model.ts";
 import { terminalsIn } from "./owner.ts";
@@ -234,6 +234,7 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
     const parent = opts.adoption ? undefined : yield* baseOf(repo, task.stack);
     const spawn = yield* spawner;
     const secs = yield* spawnTimeout;
+    yield* reserve(repo, value, task);
     const args = [
       "--branch",
       task.branch,

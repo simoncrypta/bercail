@@ -9,7 +9,7 @@ import type { Answer } from "./create.ts";
 import { partial } from "./history.ts";
 import type { Handoff } from "./history.ts";
 import { DispatchError, fail } from "./host.ts";
-import { prFacts, reserve, save } from "./issue.ts";
+import { prFacts, save } from "./issue.ts";
 import type { Job } from "./issue.ts";
 import { same } from "./model.ts";
 import type { Creation, Owner, Request, Task } from "./model.ts";
@@ -100,7 +100,6 @@ export const retryCreation = ({ repo, value, task, prior, target, history, input
         prior.next = path
           ? `Finishing the partial creation in ${path}`
           : "Starting the creation again: the last one left no worktree";
-        yield* reserve(repo, value, task);
         const done = yield* create(repo, value, task, {
           existing: existing || (!path && (yield* kept(task.branch))),
           reuse: !!path,

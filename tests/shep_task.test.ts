@@ -189,6 +189,28 @@ it.effect("a held dispatch lock is refused as dispatch_lock_held, naming the loc
   }),
 );
 
+it.effect("an invalid spawn_timeout refuses without reserving, so the same request can start after correction", () =>
+  Effect.gen(function* () {
+    w.terminals.clear();
+    w.handoffs();
+    w.spawn = w.spawnOk("t21", `${w.repo}.fresh`);
+    const request = w.create("r1");
+    w.env.BERCAIL_SPAWN_TIMEOUT = "bad";
+    expect(yield* refusal(request)).toMatchObject({
+      exit: 1,
+      document: {
+        reason: "dispatch_refused",
+        message: "[shep] spawn_timeout must be a whole number of seconds, not bad; no launch occurred",
+      },
+    });
+    expect(w.task()).toBeUndefined();
+    expect(w.spawns).toHaveLength(0);
+    w.env.BERCAIL_SPAWN_TIMEOUT = "60";
+    expect(yield* w.dispatch(request)).toMatchObject({ status: "started", creation: { desk: "t21" } });
+    expect(w.task()?.creation).toMatchObject({ id: "r1", status: "started" });
+  }),
+);
+
 it.effect("a spawn that runs out of time is an unknown_outcome naming its request", () =>
   Effect.gen(function* () {
     w.slowLaunch();
