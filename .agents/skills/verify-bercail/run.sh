@@ -43,7 +43,8 @@ unset BASH_ENV HC_TERMINAL_ID HC_SESSION HC_SCOPE HC_TERMINAL_SOCKET EXA_API_KEY
 export __MISE_BASH_ENV_LOADED=1
 export HOME="$box/home" XDG_CONFIG_HOME="$box/home/.config" XDG_DATA_HOME="$box/home/.local/share" XDG_CACHE_HOME="$box/home/.cache"
 export XDG_STATE_HOME="$box/state" XDG_RUNTIME_DIR="$box/run" INSTALL_SRC="$repo"
-export HC_BIN="$box/bin/hc" HC_CALLS="$evidence/hc-calls.log" REAL_PI="$real_pi" REAL_NODE="$real_node"
+export HERDR_APP_BIN="$box/bin/herdr-app" HC_BIN="$box/bin/hc" HC_CALLS="$evidence/hc-calls.log"
+export REAL_PI="$real_pi" REAL_NODE="$real_node"
 # A desk's sweep takes this as /tmp: the run never removes anything from the real one.
 export BERCAIL_TMP_ROOT="$box/system-tmp"
 export PATH="$box/bin:$PATH"
@@ -72,8 +73,15 @@ chmod +x "$box/bin/op"
 
 # Doctor and Shep resolve the main checkout even in this HOME. In a private
 # PID and network namespace, even bd list can delete its live Dolt pointers.
-printf '#!/bin/sh\necho "bd: offline in verify-bercail" >&2\nexit 1\n' >"$box/bin/bd" || exit 1
-chmod +x "$box/bin/bd" || exit 1
+# The drive also probes the Herdr window, account logins and repo visibility.
+for tool in bd herdr-app claude entire gh; do
+  printf '#!/bin/sh\necho "%s: offline in verify-bercail" >&2\nexit 1\n' "$tool" >"$box/bin/$tool" || exit 1
+  chmod +x "$box/bin/$tool" || exit 1
+done
+if [[ "$(command -v herdr-app)" != "$HERDR_APP_BIN" ]]; then
+  echo 'verify-bercail: herdr-app does not resolve to the stand-in' >&2
+  exit 1
+fi
 
 # hc: one live desk at a bare shell. Every call is logged.
 cat >"$box/bin/hc" <<'HC'

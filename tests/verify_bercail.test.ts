@@ -53,14 +53,23 @@ async function failingDrive(ctx: TestContext) {
   await bash(String.raw`
   printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/mise"
   printf '#!/bin/sh\nexec "%s" "$@"\n' '${process.execPath}' >"$BATS_TEST_TMPDIR/bin/node"
-  printf '#!/bin/sh\necho "$*" >>"$BATS_TEST_TMPDIR/real-bd"\n' >"$BATS_TEST_TMPDIR/bin/bd"
-  chmod +x "$BATS_TEST_TMPDIR/bin/bd"
+  export HERDR_APP_BIN="$BATS_TEST_TMPDIR/bin/herdr-app"
+  for tool in bd herdr-app claude entire gh; do
+    printf '#!/bin/sh\necho "$0 $*" >>"$BATS_TEST_TMPDIR/host-calls"\n' >"$BATS_TEST_TMPDIR/bin/$tool"
+    chmod +x "$BATS_TEST_TMPDIR/bin/$tool"
+  done
   # A bercail whose every command fails at once, but leaves the routine run
   # the drive waits ten seconds for.
   mkdir -p "$tree/bin"
   # shellcheck disable=SC2016 # expands in the stand-in
   printf '%s\n' '#!/bin/sh' \
-    'case "$1 $2" in "doctor ") bd dolt status --json ;; "shep repos"|"shep run") bd list --all --json --limit 0 ;; esac' \
+    'case "$1 $2" in' \
+    '  "doctor ") bd dolt status --json' \
+    '    claude auth status --json; entire auth status; gh repo view' \
+    '    herdr-app status; bare=$?' \
+    '    "${"${HERDR_APP_BIN:-herdr-app}"}" status; echo "herdr status: $bare $?" ;;' \
+    '  "shep repos"|"shep run") bd list --all --json --limit 0 ;;' \
+    'esac' \
     'd="$XDG_STATE_HOME/bercail/routines/verify-tick"' 'mkdir -p "$d" && echo "{}" >"$d/runs.jsonl"' 'exit 1' \
     >"$tree/bin/bercail"
   chmod +x "$BATS_TEST_TMPDIR/bin/mise" "$tree/bin/bercail"
@@ -86,7 +95,8 @@ it("/validate reports affected test and lint failures and still drives the CLI",
   [[ "$(cat lint.log)" == "$HOME" ]] || fail "expected lint once before the HOME switch"
   grep -qx 'missing skill hash' evidence/lint.out || fail "lint: $(cat evidence/lint.out)"
   grep -q $'^routine-start\t' evidence/summary.tsv || fail "the drive stopped early: $output"
-  [[ ! -e "$BATS_TEST_TMPDIR/real-bd" ]] || fail "the drive reached the host bd: $(cat "$BATS_TEST_TMPDIR/real-bd")"`);
+  [[ ! -e host-calls ]] || fail "the drive reached host tools: $(cat host-calls)"
+  grep -qx 'herdr status: 1 1' evidence/doctor.out || fail "status probes: $(cat evidence/doctor.out)"`);
 });
 
 it.for([

@@ -77,6 +77,9 @@ find the real main checkout through Git despite the temporary HOME. In a
 private PID and network namespace a real `bd list` can delete that checkout's
 Dolt PID and port files.
 
+`herdr-app` reports no window, both on `PATH` and through `HERDR_APP_BIN`.
+The drive stops before launch if `herdr-app` resolves elsewhere. Stand-ins for
+`claude`, `entire` and `gh` keep login and repo visibility checks offline.
 `hc` answers for one live desk at a bare shell, accepts `run`, and logs every
 call; the real `hc` would start or reach a Herdr core. `pi` reports the real
 Pi's version, a catalog with Opus and Astra and no login, and installs
