@@ -3576,17 +3576,30 @@ function plainGlobal(global: string[]): boolean {
   return flag === "-C" && !more.length && isAbsolute(folder) && !/(^|\/)\.\.?(\/|$)/.test(folder);
 }
 
-// The shape ownDeskPush may allow, read from the words alone, before any git or remote read:
-// one git push to origin, no global option, only its harmless flags, a refspec named.
-function mayPushOwn(command: string): boolean {
-  const git = parseGit(command.trim().split(/ +/), undefined);
-  if (git?.sub !== "push" || git.global.length) return false;
+// A candidate for ownDeskPush, before any git or remote read. With -C, only
+// the literal git -C <desk worktree> push origin <branch> qualifies.
+function deskPushCandidate(command: string, cwd: string): GitCall | undefined {
+  const words = command.trim().split(/ +/);
+  const git = parseGit(words, undefined);
+  if (git?.sub !== "push") return undefined;
   const facts = pushFacts(git.args);
-  return (
-    facts.remote === "origin" &&
-    facts.refspecs.length > 0 &&
-    git.args.every((arg) => !arg.startsWith("-") || deskPushFlags.has(arg))
-  );
+  if (
+    facts.remote !== "origin" ||
+    !facts.refspecs.length ||
+    git.args.some((arg) => arg.startsWith("-") && !deskPushFlags.has(arg))
+  )
+    return undefined;
+  if (!git.global.length) return git;
+  const [flag, folder, ...more] = git.global;
+  if (flag !== "-C" || !folder || more.length || git.args.length !== 2) return undefined;
+  if (command !== command.trim() || !words.every((word) => plainWord.test(word))) return undefined;
+  try {
+    // Git follows links before .., unlike resolve() or join().
+    const at = isAbsolute(folder) ? folder : `${cwd}/${folder}`;
+    if (realpathSync.native(at) === cwd) return git;
+  } catch {
+    return undefined;
+  }
 }
 
 // A desk's push of only its own branch to origin, from its worktree, with refspecs named:
@@ -3636,8 +3649,7 @@ function decideGit(git: GitCall, input: GuardInput, unread: boolean): GuardDecis
   const risky = git.config.find((key) => riskyConfig.test(key)) ?? (sub === "config" ? configWrite(args) : undefined);
   if (risky) return configBlock(risky);
   if (sub === "push") {
-    // A desk's own-branch push is plain: no -c or other global option, not even a -C,
-    // whose folder git may reach through a link the guard reads by name only.
+    // The live guard already removed the one -C a desk's own push may use.
     // A scratch push may name its folder with -C: scratchPushAt read the remote from there.
     const here = {
       ...input,
@@ -5066,6 +5078,7 @@ async function deskBranchAt(
   desk: string,
   cwd: string,
   signal: AbortSignal | undefined,
+  requested: string | undefined,
 ): Promise<GuardInput["deskBranch"]> {
   let lines: string[];
   try {
@@ -5083,6 +5096,7 @@ async function deskBranchAt(
   const { path, branch } = record ?? {};
   // Its worktree is where the push runs, before git reads anything there or at origin.
   if (path !== cwd || !isAbsolute(path) || typeof branch !== "string" || !branch || isMainRef(branch)) return undefined;
+  if (requested !== undefined && requested !== branch) return undefined;
   try {
     const git = (...args: string[]) => pi.exec("git", ["-C", path, ...args], { timeout: 5000, signal });
     // One place it pushes to, the one ls-remote reads origin's default from below.
@@ -8040,12 +8054,12 @@ export default function (pi: ExtensionAPI) {
     const { why: notAlone, siblings } = whyNotAlone(event, messages);
     const json = await startJson(ctx.cwd);
     const desk = process.env.HC_TERMINAL_ID;
-    // Only for a command that could take the own-branch push: no remote read for any other.
-    const deskBranch =
-      (process.env.BERCAIL_ROLE ?? "") === "" && desk && notAlone === undefined && command && mayPushOwn(command)
-        ? await deskBranchAt(pi, desk, ctx.cwd, ctx.signal)
-        : undefined;
     const role = process.env.BERCAIL_ROLE ?? "";
+    // Only for a command that could take the own-branch push: no remote read for any other.
+    const candidate =
+      role === "" && desk && notAlone === undefined && command ? deskPushCandidate(command, ctx.cwd) : undefined;
+    const requested = candidate?.global.length ? candidate.args[1] : undefined;
+    const deskBranch = desk && candidate ? await deskBranchAt(pi, desk, ctx.cwd, ctx.signal, requested) : undefined;
     const scratchPush =
       notAlone === undefined && command && !noChange(role)
         ? await scratchPushAt(pi, command, ctx.cwd, ctx.signal)
@@ -8128,7 +8142,17 @@ export default function (pi: ExtensionAPI) {
       }
       return undefined;
     };
-    const live = await decideLive(event.toolName, command, { ...guardInput, gitSteps }, input.path, lookups);
+    // Only an own-branch push can drop -C to prevent a link redirect. A miss
+    // must still use the original path for policy and scratch checks.
+    const checked =
+      candidate &&
+      requested &&
+      !scratchPush &&
+      deskBranch &&
+      ownDeskPush(candidate.args, pushFacts(candidate.args), ctx.cwd, deskBranch, guardInput) === true
+        ? `git push origin ${deskBranch.branch}`
+        : command;
+    const live = await decideLive(event.toolName, checked, { ...guardInput, gitSteps }, input.path, lookups);
     let decision = live.decision;
     guardInput = live.input;
     const earlier = message && gitStepOf.get(message);
@@ -8239,6 +8263,7 @@ export default function (pi: ExtensionAPI) {
         decision = { ...decision, warnings: [...(decision.warnings ?? []), answeredYes] };
       }
     } else if (decision.action === "allow") {
+      if (checked && checked !== command) input.command = checked;
       if (decision.approved?.length) logApproval(logged, decision.approved, guardInput);
     } else if (decision.action === "block") {
       return refuse(decision.reason);

@@ -84,7 +84,7 @@ test("a desk's push of anything but its own branch, to origin, from its worktree
     "git -C /other push origin feature",
     "git -c remote.origin.url=https://example.com/r.git push origin feature",
     "git --git-dir=/work/.git push origin feature",
-    // git follows links in a -C folder that the guard reads by name only.
+    // Without the live guard's path check, the spelling alone proves nothing.
     "git -C /work push origin feature",
     // A short :dst may resolve to a tag of that name on the remote.
     "git push origin HEAD:feature",
@@ -629,13 +629,20 @@ test("the extension reads a desk's own branch from its handoff record, and not w
   vi.stubEnv("BERCAIL_ROLE", "");
   const state = join(process.env.XDG_STATE_HOME!, "bercail");
   mkdirSync(state, { recursive: true });
+  const root = realpathSync(mkdtempSync(join(process.env.HOME!, "desk-push-")));
+  const work = join(root, "work");
+  const other = join(root, "other");
+  mkdirSync(work);
+  mkdirSync(join(other, "sub"), { recursive: true });
+  symlinkSync(work, join(root, "self"));
+  symlinkSync(join(other, "sub"), join(work, "link"));
   const record = (branch: string) =>
     writeFileSync(
       join(state, "handoffs.jsonl"),
       [
-        JSON.stringify({ desk: "t1", path: "/work", branch: "old" }),
-        JSON.stringify({ desk: "t2", path: "/work", branch: "theirs" }),
-        JSON.stringify({ desk: "t1", path: "/work", branch }),
+        JSON.stringify({ desk: "t1", path: work, branch: "old" }),
+        JSON.stringify({ desk: "t2", path: work, branch: "theirs" }),
+        JSON.stringify({ desk: "t1", path: work, branch }),
         "not json",
       ].join("\n"),
     );
@@ -647,6 +654,7 @@ test("the extension reads a desk's own branch from its handoff record, and not w
   let pushUrls = "https://example.com/r.git";
   // What the branch's own name resolves to.
   let full = "refs/heads/feature";
+  let workPolicy = "ask";
   const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
   const exec = vi.fn(async (cmd: string, args: string[]) => {
     if (cmd === "git" && args.includes("ls-remote"))
@@ -658,18 +666,22 @@ test("the extension reads a desk's own branch from its handoff record, and not w
     if (cmd === "git") return { code: 0, stdout: "feature\n", stderr: "" };
     return {
       code: 0,
-      stdout: JSON.stringify({ repo: "/work", policy: { push: "ask", agent_may_release: false } }),
+      stdout: JSON.stringify({
+        repo: args[3],
+        policy: { push: args[3] === work ? workPolicy : "ask", agent_may_release: false },
+      }),
       stderr: "",
     };
   });
   const confirm = vi.fn(async () => false);
   guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
-  const ctx = { hasUI: true, cwd: "/work", ui: { confirm } };
+  const ctx = { hasUI: true, cwd: work, ui: { confirm } };
   // Each push is the one tool call of its message, as Pi reports it first, unless told how many.
-  const push = async (command: string, calls = 1) => {
+  const push = async (call: string | { command: string }, calls = 1) => {
+    const input = typeof call === "string" ? { command: call } : call;
     const content = Array.from({ length: calls }, (_, i) => ({ type: "toolCall", id: i ? `q${i}` : "p" }));
     await handlers.message_end({ message: { role: "assistant", content } }, ctx);
-    return handlers.tool_call({ toolName: "bash", toolCallId: "p", input: { command } }, ctx);
+    return handlers.tool_call({ toolName: "bash", toolCallId: "p", input }, ctx);
   };
   record("feature");
   expect(await push("git push -u origin feature")).toBeUndefined();
@@ -725,20 +737,22 @@ test("the extension reads a desk's own branch from its handoff record, and not w
   full = "refs/heads/feature";
   expect(await push("git push origin feature")).toBeUndefined();
   // A command that could not be the desk's own push, or one run outside its worktree, asks
-  // git nothing about origin: printf push, push's help, another remote, a -C. The scratch
+  // git nothing about origin: printf push, push's help, another remote, a -C elsewhere. The scratch
   // push's read (get-url ... -- <remote>) is its own.
   const remoteReads = () =>
     exec.mock.calls.filter(
       ([, args]) => args.includes("ls-remote") || (args.includes("get-url") && !args.includes("--")),
     );
   exec.mockClear();
-  for (const command of [
-    "printf push",
-    "git push --help",
-    "git push upstream feature",
-    "git -C /work push origin feature",
-  ])
-    await push(command);
+  for (const command of ["printf push", "git push --help", "git push upstream feature"]) await push(command);
+  const asks = async (command: string, calls = 1) => {
+    confirm.mockClear();
+    expect(await push(command, calls), command).toMatchObject({ block: true });
+    expect(confirm, command).toHaveBeenCalledOnce();
+  };
+  // Collapsing .. before checking the filesystem would mistake both paths for work.
+  for (const dir of [other, `${work}/missing`, `${work}/missing/..`, `${work}/link/..`])
+    await asks(`git -C ${dir} push origin feature`);
   // Nor one of two tool calls of its message.
   await push("git push origin feature", 2);
   expect(remoteReads()).toStrictEqual([]);
@@ -748,6 +762,43 @@ test("the extension reads a desk's own branch from its handoff record, and not w
     { ...ctx, cwd: "/elsewhere" },
   );
   expect(remoteReads()).toStrictEqual([]);
+  const git = `git -C ${work}`;
+  const ownPush = `${git} push origin feature`;
+  await asks(`${git} push origin main`);
+  await asks(`${git} push origin unrelated`);
+  await asks(`${ownPush} other`);
+  await asks(`${git} push origin refs/tags/feature`);
+  await asks(`${git} push upstream feature`);
+  await asks(`${git} -C . push origin feature`);
+  await asks(`git status && ${ownPush}`);
+  await asks(ownPush, 2);
+  expect(remoteReads()).toStrictEqual([]);
+  originHead = "refs/heads/feature";
+  await asks(ownPush);
+  originHead = "refs/heads/master";
+  config = "remote.origin.push feature:main\n";
+  await asks(ownPush);
+  // The mapping rules out own-branch approval. Keep the original path's policy
+  // even though following the link before .. lands in the more permissive worktree.
+  mkdirSync(join(work, "sub"));
+  symlinkSync(join(work, "sub"), join(other, "link"));
+  workPolicy = "branch";
+  await asks(`git -C ${other}/link/.. push origin feature`);
+  workPolicy = "ask";
+  config = "";
+  for (const flag of ["--force", "--no-verify"]) {
+    confirm.mockClear();
+    expect(await push(`${git} push ${flag} origin feature`), flag).toMatchObject({ block: true });
+    expect(confirm, flag).not.toHaveBeenCalled();
+  }
+  confirm.mockClear();
+  for (const dir of [work, ".", join(root, "self")]) {
+    const input = { command: `git -C ${dir} push origin feature` };
+    expect(await push(input), dir).toBeUndefined();
+    // Retargeting self after the check cannot move the push.
+    expect(input.command).toBe("git push origin feature");
+  }
+  expect(confirm).not.toHaveBeenCalled();
   // Another terminal's record is not this desk's.
   confirm.mockClear();
   vi.stubEnv("HC_TERMINAL_ID", "t3");
