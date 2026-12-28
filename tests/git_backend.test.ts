@@ -245,6 +245,20 @@ exit 1`);
   expect(await ok("grep", "-q", "using gh", interrupted)).toBe(false);
 });
 
+it("exported SHELLOPTS lets a Bash worker inherit pipefail without letting its child hold the pipe open", async () => {
+  const { stdout } = await fixture();
+  const result = await stdout(`
+    export SHELLOPTS
+    before=$(declare -p SHELLOPTS)
+    _git_backend_bounded 2 bash -c '
+      shopt -qo pipefail || exit 42
+      (sleep 4; echo leaked) &
+      echo done
+    ' || exit $?
+    [[ $(declare -p SHELLOPTS) == "$before" ]]`);
+  expect(result).toEqual({ status: 0, output: "done" });
+});
+
 it("the shared bounder cleans up children on success and preserves command streams and exit status", async (ctx) => {
   const { dir, need, localOut, stdout } = await fixture();
   need(ctx, "timeout");
@@ -269,14 +283,14 @@ it("the shared bounder cleans up children on success and preserves command strea
     const result = await stdout(
       `exec timeout 8 bash -c "$1" _ "$ROOT/lib/git-backend.sh" "$2" "$3"`,
       `source "$1"
+      rc=0
       capture="$(_git_backend_bounded 2 bash -c '
         sleep 60 &
         printf "%s\\n" "$!" >"$1/child"
         printf "out\\n"
         printf "err\\n" >&2
         exit "$2"
-      ' _ "$2" "$3" 2>"$2/err")"
-      rc=$?
+      ' _ "$2" "$3" 2>"$2/err")" || rc=$?
       printf "%s\\n" "$capture"
       exit "$rc"`,
       dir,
