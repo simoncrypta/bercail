@@ -51,12 +51,14 @@ VARIABLES
   had,     \* [Jobs -> SlotIds \cup {0}]: the slot its environment names
   came,    \* [Jobs -> Nat]: its place in the order of arrival
   arrivals, \* how many have joined
-  jumped,  \* BOOLEAN: a job started while one that came before it still waited
-  olds     \* 0..MaxOld: old runs so far
+  jumped,  \* BOOLEAN: an illegal bypass occurred
+  olds,    \* 0..MaxOld: old runs so far
+  lane     \* disabled for the two src/heavy.ts FIFO replays (80f0aa8888da)
 
-vars == <<pc, outer, stray, folder, read, ticket, slot, had, came, arrivals, jumped, olds>>
+vars == <<pc, outer, stray, folder, read, ticket, slot, had, came, arrivals, jumped, olds, lane>>
 
 Init ==
+  /\ lane = FALSE
   /\ pc = [j \in Jobs |-> "new"] /\ outer = [j \in Jobs |-> 0] /\ stray = [j \in Jobs |-> FALSE]
   /\ folder = {} /\ read = [j \in Jobs |-> 0] /\ ticket = [j \in Jobs |-> 0]
   /\ slot = [s \in SlotIds |-> 0] /\ had = [j \in Jobs |-> 0]
@@ -71,14 +73,14 @@ Locked(i) == pc[i] = "waiting"
 (* bercail heavy from a desk or a shell. *)
 Ask(j) ==
   /\ pc[j] = "new" /\ pc' = [pc EXCEPT ![j] = "asked"]
-  /\ UNCHANGED <<outer, stray, folder, read, ticket, slot, had, came, arrivals, jumped, olds>>
+  /\ UNCHANGED <<outer, stray, folder, read, ticket, slot, had, came, arrivals, jumped, olds, lane>>
 
 (* From inside a running job, which waits for it. *)
 AskInside(j, i) ==
   /\ Inside /\ i # j /\ pc[j] = "new" /\ pc[i] = "running"
   /\ pc' = [pc EXCEPT ![j] = "asked"]
   /\ outer' = [outer EXCEPT ![j] = i] /\ had' = [had EXCEPT ![j] = had[i]]
-  /\ UNCHANGED <<stray, folder, read, ticket, slot, came, arrivals, jumped, olds>>
+  /\ UNCHANGED <<stray, folder, read, ticket, slot, came, arrivals, jumped, olds, lane>>
 
 (* From something a job left behind or opened, with that job's environment. *)
 AskStray(j, i) ==
@@ -86,7 +88,7 @@ AskStray(j, i) ==
   /\ pc' = [pc EXCEPT ![j] = "asked"]
   /\ outer' = [outer EXCEPT ![j] = i] /\ stray' = [stray EXCEPT ![j] = TRUE]
   /\ had' = [had EXCEPT ![j] = had[i]]
-  /\ UNCHANGED <<folder, read, ticket, slot, came, arrivals, jumped, olds>>
+  /\ UNCHANGED <<folder, read, ticket, slot, came, arrivals, jumped, olds, lane>>
 
 (* Whether the outer job runs and j is under it. *)
 Shares(j) ==
@@ -97,7 +99,7 @@ Shares(j) ==
 Share(j) ==
   /\ pc[j] = "asked" /\ Shares(j)
   /\ pc' = [pc EXCEPT ![j] = "sharing"]
-  /\ UNCHANGED <<outer, stray, folder, read, ticket, slot, had, came, arrivals, jumped, olds>>
+  /\ UNCHANGED <<outer, stray, folder, read, ticket, slot, had, came, arrivals, jumped, olds, lane>>
 
 (* flock on the folder, then the highest ticket in it. *)
 ReadTickets(j) ==
@@ -105,49 +107,53 @@ ReadTickets(j) ==
   /\ folder' = folder \cup {j}
   /\ read' = [read EXCEPT ![j] = Highest + 1]
   /\ pc' = [pc EXCEPT ![j] = "reading"]
-  /\ UNCHANGED <<outer, stray, ticket, slot, had, came, arrivals, jumped, olds>>
+  /\ UNCHANGED <<outer, stray, ticket, slot, had, came, arrivals, jumped, olds, lane>>
 
 (* The wait file is there, and not locked yet. *)
 MakeFile(j) ==
   /\ pc[j] = "reading"
   /\ ticket' = [ticket EXCEPT ![j] = read[j]]
   /\ pc' = [pc EXCEPT ![j] = "made"]
-  /\ UNCHANGED <<outer, stray, folder, read, slot, had, came, arrivals, jumped, olds>>
+  /\ UNCHANGED <<outer, stray, folder, read, slot, had, came, arrivals, jumped, olds, lane>>
 
 LockFile(j) ==
   /\ pc[j] = "made"
   /\ pc' = [pc EXCEPT ![j] = "waiting"] /\ folder' = folder \ {j}
   /\ read' = [read EXCEPT ![j] = 0]
   /\ arrivals' = arrivals + 1 /\ came' = [came EXCEPT ![j] = arrivals + 1]
-  /\ UNCHANGED <<outer, stray, ticket, slot, had, jumped, olds>>
+  /\ UNCHANGED <<outer, stray, ticket, slot, had, jumped, olds, lane>>
 
 (* A poll: a file ahead that nobody locks goes. *)
 ClearDead(j, i) ==
   /\ pc[j] = "waiting" /\ Before(i, j) /\ ~Locked(i) /\ ~BugDeadBlocks
   /\ ticket' = [ticket EXCEPT ![i] = 0]
-  /\ UNCHANGED <<pc, outer, stray, folder, read, slot, had, came, arrivals, jumped, olds>>
+  /\ UNCHANGED <<pc, outer, stray, folder, read, slot, had, came, arrivals, jumped, olds, lane>>
 
-(* A poll: first in line and a slot is free. *)
-Take(j, s) ==
+Start(j, s) ==
   /\ pc[j] = "waiting" /\ ticket[j] # 0 /\ slot[s] = 0
-  /\ (\A i \in Jobs : ~Before(i, j)) \/ BugSkipLine
   /\ slot' = [slot EXCEPT ![s] = j] /\ had' = [had EXCEPT ![j] = s]
   /\ ticket' = [ticket EXCEPT ![j] = 0]
   /\ pc' = [pc EXCEPT ![j] = "running"]
-  /\ jumped' = (jumped \/ \E i \in Jobs : pc[i] = "waiting" /\ came[i] < came[j])
   /\ UNCHANGED <<outer, stray, folder, read, came, arrivals, olds>>
+
+Take(j, s) ==
+  /\ (\A i \in Jobs : ~Before(i, j)) \/ BugSkipLine
+  /\ Start(j, s) /\ UNCHANGED lane
+  /\ jumped' = (jumped \/ \E i \in Jobs : pc[i] = "waiting" /\ came[i] < came[j])
 
 GiveUp(j) ==
   /\ GivesUp /\ pc[j] = "waiting"
   /\ pc' = [pc EXCEPT ![j] = "gaveup"] /\ ticket' = [ticket EXCEPT ![j] = 0]
-  /\ UNCHANGED <<outer, stray, folder, read, slot, had, came, arrivals, jumped, olds>>
+  /\ UNCHANGED <<outer, stray, folder, read, slot, had, came, arrivals, jumped, olds, lane>>
 
 (* The command ends, by itself or killed, once the jobs inside it have. *)
-Finish(j) ==
+EndRun(j) ==
   /\ pc[j] \in {"running", "sharing", "orphan"}
   /\ \A k \in Jobs : outer[k] = j /\ ~stray[k] => pc[k] \in Ended
   /\ pc' = [pc EXCEPT ![j] = "done"] /\ slot' = Free(j)
   /\ UNCHANGED <<outer, stray, folder, read, ticket, had, came, arrivals, jumped, olds>>
+
+Finish(j) == EndRun(j) /\ UNCHANGED lane
 
 (* kill -9 on the runner. Its locks go, its wait file stays. The command it had
    started and the jobs inside it end in the same step here. *)
@@ -157,17 +163,17 @@ Kill(j) ==
      pc' = [k \in Jobs |-> IF k = j THEN cut
                            ELSE IF pc[k] = "sharing" /\ outer[k] = j /\ ~BugOrphan THEN "killed" ELSE pc[k]]
   /\ folder' = folder \ {j} /\ slot' = Free(j) /\ read' = [read EXCEPT ![j] = 0]
-  /\ UNCHANGED <<outer, stray, ticket, had, came, arrivals, jumped, olds>>
+  /\ UNCHANGED <<outer, stray, ticket, had, came, arrivals, jumped, olds, lane>>
 
 (* A run from a checkout without tickets. *)
 OldTakes(s) ==
   /\ olds < MaxOld /\ slot[s] = 0
   /\ slot' = [slot EXCEPT ![s] = Old] /\ olds' = olds + 1
-  /\ UNCHANGED <<pc, outer, stray, folder, read, ticket, had, came, arrivals, jumped>>
+  /\ UNCHANGED <<pc, outer, stray, folder, read, ticket, had, came, arrivals, jumped, lane>>
 
 OldEnds(s) ==
   /\ slot[s] = Old /\ slot' = [slot EXCEPT ![s] = 0]
-  /\ UNCHANGED <<pc, outer, stray, folder, read, ticket, had, came, arrivals, jumped, olds>>
+  /\ UNCHANGED <<pc, outer, stray, folder, read, ticket, had, came, arrivals, jumped, olds, lane>>
 
 (* Every job ended: nothing left to do. *)
 Rest == /\ \A j \in Jobs : pc[j] \in Ended \cup {"new"}
@@ -202,7 +208,7 @@ NoneOutside ==
     /\ pc[j] = "sharing" => ~stray[j] /\ \E s \in SlotIds : slot[s] = outer[j]
     /\ pc[j] # "orphan"
 
-(* "Jobs start in the order they came." *)
+(* FIFO in Spec. In LaneSpec only eligible shorts can go ahead. *)
 InOrder == ~jumped
 
 (* "A job never loses its place": the file of a live waiter stays. *)
@@ -214,4 +220,58 @@ SlotFreed == \A s \in SlotIds : slot[s] \in Jobs => pc[slot[s]] = "running"
 (* "Every job gets its turn", unless it gave up or was killed: a dead one
    ahead or a job inside another never holds up the line for good. *)
 EveryJobEnds == \A j \in Jobs : pc[j] = "asked" ~> pc[j] \in Ended
+
+(* src/heavyAdmission.ts, before wiring: start after the live files are sorted.
+   1 and 2 are long (2 may be legacy); 3 and 4 short. Both can return at
+   the tail forever. No GiveUp or Kill. A tick crosses the 30s boundary. *)
+N == Cardinality(SlotIds)
+Short == {3, 4}
+LaneStart(bug) ==
+  /\ lane \in {[legacy |-> l, fast |-> 0, spent |-> {}, bug |-> bug] : l \in {0, 2}}
+  /\ pc = [j \in Jobs |-> "waiting"] /\ ticket = [j \in Jobs |-> j] /\ came = ticket
+  /\ arrivals = Cardinality(Jobs) /\ jumped = FALSE /\ olds = 0
+  /\ folder = {} /\ outer = [j \in Jobs |-> 0] /\ stray = [j \in Jobs |-> FALSE]
+  /\ read = outer /\ had = outer /\ slot = [s \in SlotIds |-> 0]
+
+Head(h) == Locked(h) /\ (\A i \in Jobs : ~Before(i, h))
+Priority(j) ==
+  /\ N > 1 /\ j \in Short /\ Locked(j) /\ lane.fast = 0
+  /\ \A i \in Jobs : Before(i, j) => i # lane.legacy /\ i \notin Short
+Reserve(j) == Priority(j) /\ slot[N] = 0
+Pass(j,h) == Priority(j) /\ j # h /\ slot[N] \in Short /\ (h \notin lane.spent \/ lane.bug = "twice")
+Ordinary(s,h) == (s < N \/ N = 1 \/ h = lane.legacy) /\ (\A r \in SlotIds : r < s => slot[r] # 0)
+
+LaneTake(j,s) ==
+  /\ Locked(j) /\ slot[s] = 0
+  /\ \E h \in Jobs :
+    /\ Head(h)
+    /\ \/ Reserve(j) /\ s = N
+       \/ Ordinary(s,h) /\ (Pass(j,h) \/ (j = h /\ ~Reserve(h) /\ ~(\E k \in Short : Pass(k,h))))
+    /\ Start(j,s)
+    /\ lane' = [lane EXCEPT !.fast = IF j # h \/ Reserve(j) THEN j ELSE @,
+                            !.spent = IF j # h /\ s < N THEN @ \cup {h} ELSE @]
+    /\ jumped' = (jumped \/ (j # h /\ (N = 1 \/ j \notin Short \/ lane.fast # 0
+                 \/ (s < N /\ (h \in lane.spent \/ slot[N] \notin Short))
+                 \/ (\E i \in Jobs : Locked(i) /\ came[i] < came[j] /\ (i = lane.legacy \/ i \in Short)))))
+
+LaneFinish(j) == EndRun(j) /\ lane' = [lane EXCEPT !.fast = IF @ = j /\ lane.bug # "stuck" THEN 0 ELSE @]
+Expire == /\ lane.fast # 0 /\ pc[lane.fast] = "running" /\ lane' = [lane EXCEPT !.fast = 0]
+          /\ UNCHANGED <<pc, outer, stray, folder, read, ticket, slot, had, came, arrivals, jumped, olds>>
+Return(j) == /\ pc[j] = "done" /\ (j = 4 \/ ~Locked(4))
+          /\ pc' = [pc EXCEPT ![j] = "waiting"] /\ ticket' = [ticket EXCEPT ![j] = j]
+          /\ UNCHANGED <<outer, stray, folder, read, slot, had, came, arrivals, jumped, olds, lane>>
+LanePoll(j) == \E s \in SlotIds : LaneTake(j,s)
+LaneNext == (\E j \in Short : Return(j)) \/ Expire \/ Rest \/ (\E j \in Jobs : LanePoll(j) \/ LaneFinish(j))
+LaneFair == WF_vars(Expire) /\ (\A j \in Jobs : SF_vars(LanePoll(j)) /\ WF_vars(LaneFinish(j)))
+LaneSpec == LaneStart("ok") /\ [][LaneNext]_vars /\ LaneFair
+SecondSpec == LaneStart("twice") /\ [][LaneNext]_vars /\ LaneFair
+StuckSpec == LaneStart("stuck") /\ [][LaneNext]_vars /\ LaneFair
+
+(* No departed holder may keep the reserve stuck. *)
+Ready == lane.fast = 0 \/ pc[lane.fast] = "running"
+(* A long job gets its turn even if new shorts keep coming. *)
+Starts == \A j \in Jobs : Locked(j) ~> pc[j] = "running"
+(* Each holder consumes one fixed share, never an extra share on expiry. *)
+Capacity == LET busy == Cardinality({j \in Jobs : pc[j] = "running"}) IN
+            busy <= N /\ busy * (100 \div N) <= 100
 =============================================================================

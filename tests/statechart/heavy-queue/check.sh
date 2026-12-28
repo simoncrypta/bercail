@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks HeavyQueue.tla in every config (on tla-ts), and writes what the repo
 # keeps: chart/ (Simon's chart, from chart.cfg), the two graphs that
-# tests/heavy_statechart.test.ts replays on src/heavy.ts and sha256sums (what
+# tests/heavy_statechart.test.ts replays on src/heavy.ts, the pure admission
+# graph for tests/heavyAdmission.test.ts and sha256sums (what
 # they were made from; that test fails when they are stale). With Lean 4 it
 # also proves HeavyQueue.lean and writes proof/, with proof/sha256sum. Needs
 # tla-ts: [bstack] statechart = true, or TLA_TS. Run it after any change here.
@@ -19,6 +20,11 @@ expect=(
   "replay-two:holds"
   "one:holds"
   "full:holds"
+  "lane:holds"
+  "lane-one:holds"
+  "lane-two:holds"
+  "bug-Second:InOrder"
+  "bug-Stuck:Ready"
   "bug-NoFolderLock:InOrder KeepsPlace EveryJobEnds"
   "bug-SkipLine:InOrder"
   "bug-DeadBlocks:EveryJobEnds"
@@ -30,7 +36,7 @@ bad=0
 for pair in "${expect[@]}"; do
   cfg="${pair%%:*}" want="${pair#*:}" code=0 view=view.mjs
   # The chart follows one job; a bug's path takes steps of others too.
-  [[ "$cfg" != bug-* ]] || view="view-all.mjs"
+  [[ "$cfg" != bug-* && "$cfg" != lane* ]] || view="view-all.mjs"
   "$statechart" HeavyQueue.tla --config "$cfg.cfg" --view "$view" --out "$tmp/$cfg" >"$tmp/$cfg.log" 2>&1 || code=$?
   broke="$(sed -n 's/^## \(.*\) breaks$/\1/p' "$tmp/$cfg/report.md" 2>/dev/null | sort | xargs)" || broke=""
   if [[ "$want" == holds ]]; then
@@ -49,7 +55,8 @@ mkdir chart
 cp "$tmp/chart/report.md" "$tmp/chart/chart.mmd" "$tmp/chart/chart.pi.md" chart/
 "$statechart" graph HeavyQueue.tla replay.cfg graph.json
 "$statechart" graph HeavyQueue.tla replay-two.cfg graph-two.json
-sha256sum HeavyQueue.tla ./*.cfg ./*.mjs graph.json graph-two.json >sha256sums
+"$statechart" graph HeavyQueue.tla lane.cfg graph-lane.json
+sha256sum HeavyQueue.tla ./*.cfg ./*.mjs graph.json graph-two.json graph-lane.json >sha256sums
 
 # The proof: the same rules for any number of jobs and slots. Without Lean it is
 # skipped, and proof/ stays as the last run with Lean wrote it.

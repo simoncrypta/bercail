@@ -5,6 +5,7 @@ tests/statechart/shep-inbox/chart/** linguist-generated=true
 # Written by tests/statechart/heavy-queue/check.sh, including the Lean proof report.
 tests/statechart/heavy-queue/graph.json linguist-generated=true
 tests/statechart/heavy-queue/graph-two.json linguist-generated=true
+tests/statechart/heavy-queue/graph-lane.json linguist-generated=true
 tests/statechart/heavy-queue/sha256sums linguist-generated=true
 tests/statechart/heavy-queue/chart/** linguist-generated=true
 tests/statechart/heavy-queue/proof/** linguist-generated=true
