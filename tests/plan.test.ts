@@ -161,6 +161,35 @@ it("a changed path runs the test files that opened it, the whole-tree copiers an
     || fail "$(plan --affected base)"`);
 });
 
+it.for([
+  ["routineEntireDispatch", "routine_entire_dispatch"],
+  ["routineMistakes", "routine_mistakes"],
+  ["routineNight", "routine_night"],
+  ["routineReady", "routine_issues", "routine_night", "shep_queue_cli"],
+  ["routineDeps", "routine_deps"],
+] as const)(
+  "changing src/%s.ts selects its command tests instead of all Vitest files",
+  async ([source, ...readers], ctx) => {
+    const bash = await fixture(ctx);
+    await bash(String.raw`
+  traced
+  mkdir "$tree/src"
+  touch "$tree/src/${source}.ts"
+  local file
+  set -- ${readers.join(" ")}
+  for file; do
+    touch "$tree/tests/$file.test.ts"
+    cp "$ROOT/tests/readers/$file.test.ts.reads" "$tree/tests/readers/"
+    printf 'tests/%s.test.ts\t10\n' "$file" >>"$tree/tests/weights.tsv"
+  done
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm routines
+  printf 'more\n' >>"$tree/src/${source}.ts"
+  run plan --affected HEAD --vitest
+  [[ "$status" == 0 && "$output" == "$(printf 'tests/%s.test.ts\n' "$@")" ]] || fail "$output"`);
+  },
+);
+
 it("a doc runs only the test files that opened it, not the copiers, and one no test opened only the smoke file", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`

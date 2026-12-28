@@ -53,7 +53,9 @@ trap '[[ -z "$watcher" ]] || kill "$watcher" 2>/dev/null; chmod -R u+w "$tmp" 2>
 # The recordings themselves are neither dependencies nor part of the tree
 # size used to recognize tests that copy most of the checkout.
 git ls-files -- ':(exclude)tests/readers/*.reads' | LC_ALL=C sort >"$tmp/tracked"
-# The paths already listed by any recording.
+# A partial trace can't establish the first readers of a source file. For
+# example, every test loading src/commands/routine.ts opens the compiled
+# queries. Recording just one would hide the rest from the planner.
 if (($#)); then
   awk '$0 != "*"' "${readers[@]}" | tr ' ' '\n' | LC_ALL=C sort -u >"$tmp/known"
 else
