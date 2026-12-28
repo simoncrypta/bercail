@@ -1,37 +1,37 @@
 # shellcheck shell=bash
 
-# Stub bd: knows $BD_KNOWN ids, logs comments, reports $BD_BEADS_DIR.
-# $BD_BUSY counts down the reads refused by the maintenance gate.
+# Stub bd: knows $FAKE_BD_KNOWN ids, logs comments, reports $FAKE_BD_BEADS_DIR.
+# $FAKE_BD_BUSY counts down the reads refused by the maintenance gate.
 
 _bd_stub() {
   mkdir -p "$BATS_TEST_TMPDIR/bdbin"
   cat >"$BATS_TEST_TMPDIR/bdbin/bd" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$*" >>"${BD_CALLS:-/dev/null}"
-if [[ -s "${BD_BUSY:-}" ]] && (( $(cat "$BD_BUSY") > 0 )); then
+printf '%s\n' "$*" >>"${FAKE_BD_CALLS:-/dev/null}"
+if [[ -s "${FAKE_BD_BUSY:-}" ]] && (( $(cat "$FAKE_BD_BUSY") > 0 )); then
   [[ "$1" == comment || "${BEADS_GATE_WAIT_TIMEOUT:-}" == 500ms ]] || exit 124
-  echo $(( $(cat "$BD_BUSY") - 1 )) >"$BD_BUSY"
+  echo $(( $(cat "$FAKE_BD_BUSY") - 1 )) >"$FAKE_BD_BUSY"
   busy='a maintenance operation is running on this workspace; retry when it completes: workspacegate: held by another bd process: workspace gate busy'
-  if [[ -n "${BD_BUSY_STDERR:-}" ]]; then echo "Error: $busy" >&2; else jq -nc --arg e "$busy" '{error:$e}'; fi
+  if [[ -n "${FAKE_BD_BUSY_STDERR:-}" ]]; then echo "Error: $busy" >&2; else jq -nc --arg e "$busy" '{error:$e}'; fi
   exit 1
 fi
-[[ -z "${BD_FAIL:-}" ]] || { echo "$BD_FAIL" >&2; exit 1; }
+[[ -z "${FAKE_BD_FAIL:-}" ]] || { echo "$FAKE_BD_FAIL" >&2; exit 1; }
 case "$1" in
   show)
-    [[ " ${BD_KNOWN:-} " == *" $2 "* ]] || { echo '{"error":"no issues found matching the provided IDs"}'; echo "Issue $2 not found" >&2; exit 1; }
-    if [[ -n "${BD_TITLE:-}" ]]; then
-      jq -nc --arg id "$2" --arg title "$BD_TITLE" '[{id:$id, title:$title}]'
+    [[ " ${FAKE_BD_KNOWN:-} " == *" $2 "* ]] || { echo '{"error":"no issues found matching the provided IDs"}'; echo "Issue $2 not found" >&2; exit 1; }
+    if [[ -n "${FAKE_BD_TITLE:-}" ]]; then
+      jq -nc --arg id "$2" --arg title "$FAKE_BD_TITLE" '[{id:$id, title:$title}]'
     else
       jq -nc --arg id "$2" '[{id:$id}]'
     fi
     ;;
   comment)
     [[ "${3:-}" == --stdin ]] || exit 3
-    printf '%s\t%s\n' "$2" "$(cat)" >>"${BD_COMMENTS:?}"
+    printf '%s\t%s\n' "$2" "$(cat)" >>"${FAKE_BD_COMMENTS:?}"
     ;;
   context)
-    printf '{"beads_dir":"%s"}\n' "${BD_BEADS_DIR:-$PWD/.beads}"
+    printf '{"beads_dir":"%s"}\n' "${FAKE_BD_BEADS_DIR:-$PWD/.beads}"
     ;;
   *) exit 2 ;;
 esac
@@ -43,8 +43,7 @@ STUB
   printf '#!/bin/sh\n[ "$1 $2" = "job log" ] || exit 1\nexec "%s/bin/bercail" "$@"\n' "$ROOT" >"$BATS_TEST_TMPDIR/bdbin/bercail"
   chmod +x "$BATS_TEST_TMPDIR/bdbin/bercail"
   export BERCAIL_BIN="$BATS_TEST_TMPDIR/bdbin/bercail"
-  export BD_KNOWN="$ISSUE"
-  export BD_COMMENTS="$BATS_TEST_TMPDIR/bd-comments"
+  export FAKE_BD_KNOWN="$ISSUE" FAKE_BD_COMMENTS="$BD_COMMENTS"
   : >"$BD_COMMENTS"
 }
 
@@ -66,7 +65,7 @@ _start_fixture() {
   mkdir -p "$wt"
   _bd_stub
   _pi_ready
-  unset BD_BEADS_DIR
+  unset FAKE_BD_BEADS_DIR
 }
 
 # A headless run whose agent writes $2 as its result.

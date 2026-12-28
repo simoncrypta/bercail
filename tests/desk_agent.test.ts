@@ -462,6 +462,20 @@ it("a given command runs as is; a given pi gets the desk extension and no Anthro
   expect "$(desk --prompt x other --verbose)" "other [--verbose] [x]" "a given command runs as is, the prompt last"`);
 });
 
+it("desk Pi drops inherited BD_* for its first bd show, but other commands keep them", async () => {
+  await deskCase(String.raw`
+  arrange_lead
+  export BD_ALLOW_MIGRATE=1 BD_ALLOW_REMOTE_MIGRATE=1 BD_OTHER=sentinel BEADS_ACTOR=desk
+  printf '%s\n' '#!/bin/sh' 'exec bd show bercail-1' >"$BATS_TEST_TMPDIR/bin/pi"
+  cat >"$BATS_TEST_TMPDIR/bin/bd" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$* $BEADS_ACTOR" "${"${!BD_@}"}"
+STUB
+  chmod +x "$BATS_TEST_TMPDIR/bin/bd"
+  expect "$(desk --prompt 'Run bd show bercail-1')" 'show bercail-1 desk' 'Pi reads the issue as the desk'
+  expect "$(desk bash -c 'echo "$BD_ALLOW_MIGRATE $BD_ALLOW_REMOTE_MIGRATE $BD_OTHER"')" '1 1 sentinel' 'non-Pi command'`);
+});
+
 it("a Pi command that loads no guard gets it, the reviewer's gate stands in for it, and no Pi starts without one", async () => {
   await deskCase(String.raw`
   local out cmd review="$HOME/.local/share/bercail/pi/extensions/review.ts"

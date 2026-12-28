@@ -9,6 +9,13 @@ import type { ProcResult } from "./platform/capabilities.ts";
 // its live Dolt PID for a reused one and removes the pid and port files.
 export const bdEnv = { COLUMNS: "32768" };
 export const readEnv = { ...bdEnv, BEADS_GATE_WAIT_TIMEOUT: "500ms" };
+
+// An inherited BD_ALLOW_MIGRATE can authorize a one-way store migration.
+export const bdChildEnv = (vars: Readonly<Record<string, string>>, settings = bdEnv) => ({
+  ...Object.fromEntries(Object.entries(vars).filter(([key]) => !key.startsWith("BD_"))),
+  ...settings,
+});
+
 export const isBdRead = (args: ReadonlyArray<string>) =>
   ["show", "list", "blocked", "ready", "export"].includes(args[0]) || (args[0] === "comments" && args[1] !== "add");
 

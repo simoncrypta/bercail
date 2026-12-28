@@ -1319,10 +1319,14 @@ if [ "$2" = land-step ] && [ "$4" = check ]; then pwd >"$STATE/cwd"; fi
 SH
   out="$(cd "$WT" && GIT_DIR=bad GIT_WORK_TREE=bad GIT_INDEX_FILE=bad GIT_COMMON_DIR=bad GIT_OBJECT_DIRECTORY=bad \
     GIT_NAMESPACE=bad GIT_ALTERNATE_OBJECT_DIRECTORIES=bad GIT_CONFIG_COUNT=bad GIT_CONFIG_GLOBAL=bad GIT_TERMINAL_PROMPT=1 \
+    BEADS_ACTOR=desk BD_ALLOW_MIGRATE=1 BD_ALLOW_REMOTE_MIGRATE=1 BD_OTHER='' \
     run_worker 2>&1)" || fail "worker: $out"
   [[ "$out" == "$token: landed" ]] || fail "worker said: $out"
   [[ "$(cat "$STATE/git-env")" == GIT_TERMINAL_PROMPT=0 ]] || fail "git environment at claim: $(cat "$STATE/git-env")"
   [[ "$(cat "$STATE/cwd")" == / ]] || fail "worker still in $(cat "$STATE/cwd")"
+  # After cleanup, the worker reads the job and closes it as the desk, without inherited BD_*.
+  [[ "$(tail -n 2 "$STATE/bd-env")" == "show desk 32768 500ms []
+close desk 32768 unset []" ]] || fail "bd environment: $(tail -n 2 "$STATE/bd-env")"
   sha="$(trunk)"
   [[ "$(log_steps "$token")" == "T check "$'\n'"T commit tree ${tree:0:12} on ${base:0:12}
 T push ${sha:0:12} to ${ci_ref#refs/heads/}

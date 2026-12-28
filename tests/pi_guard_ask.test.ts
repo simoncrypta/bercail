@@ -990,6 +990,33 @@ test("a cleanup --gone pins a checkout whose path is an empty folder", async () 
 const comments = (...texts: string[]) =>
   writeFileSync(join(dir, "comments.json"), JSON.stringify(texts.map((text) => ({ issue_id: "bc-1", text }))));
 
+test.each(["bd", "desk-issues"])("cleanup reads through %s keep the actor but drop inherited BD_*", async (name) => {
+  vi.stubEnv("XDG_STATE_HOME", join(dir, "state"));
+  vi.stubEnv("PATH", `${join(dir, "bin")}:${process.env.PATH}`);
+  vi.stubEnv("HANDOFF_BD_BIN", name === "bd" ? undefined : join(dir, "bin", name));
+  vi.stubEnv("BEADS_ACTOR", "desk");
+  vi.stubEnv("BD_ALLOW_MIGRATE", "1");
+  vi.stubEnv("BD_ALLOW_REMOTE_MIGRATE", "1");
+  vi.stubEnv("BD_OTHER", "");
+  writeFileSync(
+    join(dir, "bin", name),
+    `#!/bin/sh
+printf '%s:%s%s%s%s\\n' "$1" "$BEADS_ACTOR" "\${BD_ALLOW_MIGRATE+:local}" "\${BD_ALLOW_REMOTE_MIGRATE+:remote}" "\${BD_OTHER+:other}" >> "$HOME/bd.env"
+case "$1" in
+  context) printf '{"beads_dir":"%s"}\\n' "$PWD/.beads" ;;
+  comments) cat "$HOME/comments.json" ;;
+  show) echo '[{"id":"bc-1","status":"open"}]' ;;
+esac\n`,
+    { mode: 0o755 },
+  );
+  const gone = join(dir, "repo.feature");
+  handoffs({ path: gone, branch: "feature", issue: "bc-1" }, { path: repo, issue: "bc-1" });
+  comments(`bercail handoff: linked worktree ${gone} (branch feature)`);
+  await pin(`bercail cleanup --gone ${gone}`);
+  await pin(`bercail cleanup ${repo}`);
+  expect(readFileSync(join(dir, "bd.env"), "utf8")).toBe("context:desk\ncomments:desk\nshow:desk\n");
+});
+
 // A handoff from before records carried repo: worktrunk put its checkout beside the main one,
 // and handoff-spawn said so on the job's issue in that repo's beads.
 test("a cleanup --gone of a handoff with no repo pins the main checkout its path is <repo>.<branch> of, once the issue there names the checkout", async () => {

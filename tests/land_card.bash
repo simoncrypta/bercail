@@ -141,6 +141,7 @@ SH
   cat >"$FAKE/bd" <<'SH'
 #!/usr/bin/env bash
 printf 'bd %s\n' "$*" >>"$LOG"
+printf '%s %s %s %s [%s]\n' "$1" "$BEADS_ACTOR" "$COLUMNS" "${BEADS_GATE_WAIT_TIMEOUT:-unset}" "${!BD_*}" >>"$STATE/bd-env"
 case "$1" in
   show)
     [[ -f "$STATE/issue-$2.json" ]] || exit 1

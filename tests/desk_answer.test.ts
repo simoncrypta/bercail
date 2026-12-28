@@ -270,6 +270,22 @@ posixOnly("desk answer no delivers the answer, waits for the guard to take it, a
   }),
 );
 
+posixOnly("desk answer keeps the actor but drops inherited BD_* from bd comment", () =>
+  Effect.gen(function* () {
+    pending();
+    vi.stubEnv("BEADS_ACTOR", "desk");
+    vi.stubEnv("BD_ALLOW_MIGRATE", "1");
+    vi.stubEnv("BD_ALLOW_REMOTE_MIGRATE", "1");
+    vi.stubEnv("BD_OTHER", "");
+    writeFileSync(
+      join(dir, "bin/bd"),
+      `#!/usr/bin/env bash\necho "$1 $BEADS_ACTOR $COLUMNS [\${!BD_*}]" >"${dir}/bd.env"\n`,
+    );
+    expect((yield* answered("taken", "t9", "yes", "--prompt", "p-1")).ok).toBe(true);
+    expect(log("bd.env")).toBe("comment desk 32768 []\n");
+  }),
+);
+
 posixOnly("the answer file is private", () =>
   Effect.gen(function* () {
     pending();

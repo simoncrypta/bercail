@@ -20,8 +20,6 @@ async function fixture(ctx: TestContext, ...tools: string[]) {
   env.BATS_TEST_DIRNAME = join(ROOT, "tests");
   // The headless comment asks bercail for the repo's policy. Never run the installed one.
   env.BERCAIL_BIN = join(dir, "no-bercail");
-  // Nor let the real bd send its usage metrics.
-  env.BD_DISABLE_METRICS = "1";
   const { direct } = await source(String.raw`{
 source "$BATS_TEST_DIRNAME/test_helper.bash"
 
@@ -33,6 +31,10 @@ setup() {
 
 # The real bd and a fresh store in the main checkout.
 real_bd() {
+  # Disable metrics for direct calls and again after handoff drops inherited BD_*.
+  export BD_DISABLE_METRICS=1 HANDOFF_BD_BIN="$BATS_TEST_TMPDIR/offline-bd"
+  printf '%s\n' '#!/bin/sh' 'BD_DISABLE_METRICS=1 exec bd "$@"' >"$HANDOFF_BD_BIN"
+  chmod +x "$HANDOFF_BD_BIN"
   git_init "$main"
   (cd "$main" && bd init --non-interactive --quiet --prefix beadwt >/dev/null 2>&1)
   git -C "$main" add -A
@@ -50,7 +52,7 @@ fake_bd() {
 #!/usr/bin/env bash
 set -euo pipefail
 jq -nc --arg cwd "$PWD" --arg beads_dir "${"${BEADS_DIR:-}"}" '{cwd:$cwd, beads_dir:$beads_dir, argv:$ARGS.positional}' \
-  --args -- "$@" >>"$BD_CALLS"
+  --args -- "$@" >>"$0.calls"
 if [[ -f .beads/redirect ]]; then
   store="$(cat .beads/redirect)"
 elif [[ -d .beads/embeddeddolt ]]; then
@@ -66,7 +68,8 @@ case "$1" in
 esac
 STUB
   chmod +x "$bin/bd"
-  export PATH="$bin:$PATH" BD_CALLS="$BATS_TEST_TMPDIR/bd-calls"
+  export PATH="$bin:$PATH"
+  BD_CALLS="$bin/bd.calls"
   git_init "$main"
   mkdir -p "$main/.beads/embeddeddolt"
   printf '*\n!.gitignore\n' >"$main/.beads/.gitignore"

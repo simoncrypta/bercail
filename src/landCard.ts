@@ -11,7 +11,7 @@ import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import { Clock, Console, Effect, Exit, FileSystem, Fiber, Option, Schema } from "effect";
-import { bdEnv, bdProblem, readEnv, repeatBdRead } from "./bd.ts";
+import { bdChildEnv, bdProblem, readEnv, repeatBdRead } from "./bd.ts";
 import { Failed } from "./commands/failed.ts";
 import { descState, stamp, title as titleOf } from "./describe.ts";
 import { childEnv, git, gitOk, gitOut } from "./git.ts";
@@ -355,7 +355,7 @@ const landExec = (
     return yield* (yield* Proc)
       .run("timeout", ["-k", "10", String(limit), command, ...args], {
         cwd: options?.cwd,
-        env: command === "bd" ? { ...env, ...bdEnv } : env,
+        env: command === "bd" ? bdChildEnv(env) : env,
         killGroup: true,
         inheritFd: options?.lockFd,
         keepOutputOnSignal: true,
@@ -1518,7 +1518,7 @@ const jobStatus = (chain: Chain, main: string, issue: string) =>
     const ran = yield* (yield* Proc)
       .run("bd", ["show", issue, "--json"], {
         cwd: main,
-        env: { ...(yield* childEnv), ...readEnv },
+        env: bdChildEnv(yield* childEnv, readEnv),
         timeout: 60_000,
         killGroup: true,
         keepOutputOnSignal: true,

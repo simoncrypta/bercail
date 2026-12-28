@@ -5675,12 +5675,20 @@ export function guardOperation(command: string, cwd: string | undefined, home: s
 /** A read the pinning makes: its stdout without the newline that ends it, or a throw. */
 export type Read = (command: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv) => Promise<string>;
 
+const bdBin = () => process.env.HANDOFF_BD_BIN || "bd";
+
 // No GIT_DIR, GIT_CONFIG or the like of the caller's: they would point git elsewhere.
-export function cleanEnv(): NodeJS.ProcessEnv {
+// A bd read must not inherit permission to migrate the store.
+export function cleanEnv(command?: string): NodeJS.ProcessEnv {
+  const bd = command === bdBin();
   return {
     ...Object.fromEntries(
       Object.entries(process.env).filter(
-        ([key]) => !gitPlace.test(key) && !gitConfigVar.test(key) && key !== "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        ([key]) =>
+          !gitPlace.test(key) &&
+          !gitConfigVar.test(key) &&
+          key !== "GIT_ALTERNATE_OBJECT_DIRECTORIES" &&
+          !(bd && key.startsWith("BD_")),
       ),
     ),
     GIT_TERMINAL_PROMPT: "0",
@@ -5692,7 +5700,7 @@ export const readOut: Read = (command, args, cwd, env) =>
     execFile(
       command,
       args,
-      { cwd, env: { ...cleanEnv(), ...env }, timeout: 30000, maxBuffer: 8 * 1024 * 1024, encoding: "utf8" },
+      { cwd, env: { ...cleanEnv(command), ...env }, timeout: 30000, maxBuffer: 8 * 1024 * 1024, encoding: "utf8" },
       (error, stdout, stderr) => {
         // Only the newline: a URL that ends in a space is another URL.
         if (!error) return done(stdout.replace(/\n+$/, ""));
@@ -6175,7 +6183,7 @@ function isEmptyFolder(path: string): boolean {
 async function readBd(read: Read, repo: string, ...args: string[]) {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await read(process.env.HANDOFF_BD_BIN || "bd", [...args, "--json", "--readonly"], repo, {
+      return await read(bdBin(), [...args, "--json", "--readonly"], repo, {
         BEADS_GATE_WAIT_TIMEOUT: "500ms",
       });
     } catch (error) {
@@ -6225,8 +6233,7 @@ async function pinGone(read: Read, path: string) {
   // bd may read another store than the folder's own (BEADS_DIR, a redirect): only its own vouches.
   if (
     unrecorded.length &&
-    JSON.parse(await read(process.env.HANDOFF_BD_BIN || "bd", ["context", "--json", "--readonly"], repo))?.beads_dir !==
-      join(repo, ".beads")
+    JSON.parse(await read(bdBin(), ["context", "--json", "--readonly"], repo))?.beads_dir !== join(repo, ".beads")
   )
     fail(
       `bd in ${recorded} reads another store than ${join(repo, ".beads")}, so its issues cannot say it owns ${path}`,

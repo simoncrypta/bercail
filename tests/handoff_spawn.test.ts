@@ -37,7 +37,8 @@ async function handoff(body: string, { node = false, needs }: Options = {}) {
     )
     export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
     source "$ROOT/skills/handoff/scripts/handoff-spawn"
-    export BD_COMMENTS="$BATS_TEST_TMPDIR/bd-comments"
+    unset "${"${!FAKE_BD_@}"}"
+    BD_COMMENTS="$BATS_TEST_TMPDIR/bd-comments"
     ISSUE="bercail-0s1"
 
 # A Pi whose --list-models knows claude-bridge/fable and logs its argv.
@@ -385,11 +386,11 @@ it("each headless prompt points at the issue; Pi has no --add-dir", async () => 
     printf '%s' "$out" | jq -e 'any(.command[]; . == "--add-dir")|not' >/dev/null \
       || fail "$stage argv must not pass --add-dir: $out"
   done
-  export BD_BEADS_DIR="$BATS_TEST_TMPDIR/main-checkout/.beads"
+  export FAKE_BD_BEADS_DIR="$BATS_TEST_TMPDIR/main-checkout/.beads"
   out="$(cd "$wt" && "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" --dry-run)"
   printf '%s' "$out" | jq -e 'any(.command[]; . == "--add-dir")|not' >/dev/null \
     || fail "an outside .beads still gets no --add-dir: $out"
-  unset BD_BEADS_DIR`,
+  unset FAKE_BD_BEADS_DIR`,
     { node: true },
   );
 });
@@ -469,6 +470,52 @@ it("missing bd or an unknown issue writes a blocked result and starts nothing", 
   );
 });
 
+it("handoff drops inherited BD_* for direct bd calls, keeping the desk actor", async () => {
+  await handoff(String.raw`
+  local wt="$BATS_TEST_TMPDIR/bd-env"
+  mkdir -p "$wt"
+  export HANDOFF_BD_BIN="$wt/bd" BEADS_ACTOR=desk NOT_BD_TEST=kept
+  export BD_ALLOW_MIGRATE=1 BD_ALLOW_REMOTE_MIGRATE=1 BD_OTHER=sentinel
+  cat >"$HANDOFF_BD_BIN" <<'STUB'
+#!/usr/bin/env bash
+printf '%s %s %s\n' "$1" "$BEADS_ACTOR" "$NOT_BD_TEST" >>"$0.calls"
+compgen -A variable BD_ >>"$0.calls"
+echo '{"beads_dir":".beads"}'
+STUB
+  chmod +x "$HANDOFF_BD_BIN"
+  handoff_issue_exists "$wt" "$ISSUE"
+  [[ "$(handoff_beads_dir "$wt")" == .beads ]] || fail "missing context"
+  handoff_issue_comment "$wt" "$ISSUE" "hello"
+  [[ "$(cat "$HANDOFF_BD_BIN.calls")" == $'show desk kept\ncontext desk kept\ncomment desk kept' ]] || fail "$(cat "$HANDOFF_BD_BIN.calls")"
+  [[ "$BD_ALLOW_MIGRATE $BD_ALLOW_REMOTE_MIGRATE $BD_OTHER" == "1 1 sentinel" ]] || fail "changed the caller's environment"`);
+});
+
+it("headless Pi drops inherited BD_* for its first bd show, keeping the desk actor", async () => {
+  await handoff(
+    String.raw`
+  local wt="$BATS_TEST_TMPDIR/pi-bd-env"
+  cd "$BATS_TEST_TMPDIR"
+  _start_fixture "$wt"
+  export HANDOFF_PI_BIN="$BATS_TEST_TMPDIR/bin/pi" BEADS_ACTOR=desk
+  export BD_ALLOW_MIGRATE=1 BD_ALLOW_REMOTE_MIGRATE=1 BD_OTHER=sentinel
+  cat >"$HANDOFF_PI_BIN" <<'STUB'
+#!/usr/bin/env bash
+bd show "$BERCAIL_ISSUE" >pi-read || exit 1
+echo '{"status":"ready","summary":"read the issue"}' >"$BERCAIL_RESULT_PATH"
+echo '{"type":"agent_settled"}'
+STUB
+  cat >"$BATS_TEST_TMPDIR/bin/bd" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$* $BEADS_ACTOR $HANDOFF_BD_BIN" "${"${!BD_@}"}"
+STUB
+  chmod +x "$HANDOFF_PI_BIN" "$BATS_TEST_TMPDIR/bin/bd"
+  handoff_run_headless bstack "$wt" "$ISSUE" "" 0 >/dev/null
+  [[ "$(cat "$wt/pi-read")" == "show $ISSUE desk $HANDOFF_BD_BIN" ]] || fail "$(cat "$wt/pi-read")"
+  [[ "$BD_ALLOW_MIGRATE $BD_ALLOW_REMOTE_MIGRATE $BD_OTHER" == "1 1 sentinel" ]] || fail "changed the caller's environment"`,
+    { node: true },
+  );
+});
+
 it("a narrow terminal cannot clip the Dolt process name during a handoff's bd read or comment", async () => {
   await handoff(String.raw`
   local wt="$BATS_TEST_TMPDIR/narrow"
@@ -487,26 +534,26 @@ it("bd reads wait out a busy workspace gate, ten tries half a second apart; a co
   mkdir -p "$wt"
   _bd_stub
   _fast_sleep
-  export BD_CALLS="$BATS_TEST_TMPDIR/bd-calls" BD_BUSY="$BATS_TEST_TMPDIR/bd-busy" BD_TITLE="Busy job"
+  export FAKE_BD_CALLS="$BATS_TEST_TMPDIR/bd-calls" FAKE_BD_BUSY="$BATS_TEST_TMPDIR/bd-busy" FAKE_BD_TITLE="Busy job"
 
-  echo 3 >"$BD_BUSY"
+  echo 3 >"$FAKE_BD_BUSY"
   handoff_issue_exists "$wt" "$ISSUE" || fail "an issue behind a busy gate read as missing"
-  [[ "$(grep -c '^show ' "$BD_CALLS")" -eq 4 ]] || fail "three busy shows, then one that answers: $(cat "$BD_CALLS")"
+  [[ "$(grep -c '^show ' "$FAKE_BD_CALLS")" -eq 4 ]] || fail "three busy shows, then one that answers: $(cat "$FAKE_BD_CALLS")"
   [[ "$(cat "$BATS_TEST_TMPDIR/sleeps")" == $'0.5\n0.5\n0.5' ]] || fail "sleeps: $(cat "$BATS_TEST_TMPDIR/sleeps")"
 
-  echo 1 >"$BD_BUSY"
-  [[ "$(BD_BUSY_STDERR=1 handoff_issue_title "$wt" "$ISSUE")" == "Busy job" ]] || fail "busy on stderr should be retried for the title"
+  echo 1 >"$FAKE_BD_BUSY"
+  [[ "$(FAKE_BD_BUSY_STDERR=1 handoff_issue_title "$wt" "$ISSUE")" == "Busy job" ]] || fail "busy on stderr should be retried for the title"
 
-  : >"$BD_CALLS"
-  echo 99 >"$BD_BUSY"
+  : >"$FAKE_BD_CALLS"
+  echo 99 >"$FAKE_BD_BUSY"
   err="$(handoff_issue_exists "$wt" "$ISSUE" 2>&1)" || rc=$?
   [[ "$rc" -eq 2 && "$err" == *"workspace gate busy"* ]] || fail "busy gate read as missing: $rc [$err]"
-  [[ "$(grep -c '' "$BD_CALLS")" -eq 10 ]] || fail "ten tries at most: $(grep -c '' "$BD_CALLS")"
+  [[ "$(grep -c '' "$FAKE_BD_CALLS")" -eq 10 ]] || fail "ten tries at most: $(grep -c '' "$FAKE_BD_CALLS")"
 
-  : >"$BD_CALLS"
+  : >"$FAKE_BD_CALLS"
   err="$(handoff_issue_comment "$wt" "$ISSUE" "hello" 2>&1)"
-  [[ "$(grep -c '' "$BD_CALLS")" -eq 1 && "$err" == *"could not add the handoff comment"* ]] \
-    || fail "a write is tried once: $(cat "$BD_CALLS") [$err]"`);
+  [[ "$(grep -c '' "$FAKE_BD_CALLS")" -eq 1 && "$err" == *"could not add the handoff comment"* ]] \
+    || fail "a write is tried once: $(cat "$FAKE_BD_CALLS") [$err]"`);
 });
 
 it("a bd that fails for another reason is reported with its error, once, not as an unknown issue", async () => {
@@ -516,7 +563,7 @@ it("a bd that fails for another reason is reported with its error, once, not as 
   _start_fixture "$wt"
   _bd_stub
   _pi_ready
-  export BD_CALLS="$BATS_TEST_TMPDIR/bd-calls" BD_FAIL="Error: database disk image is malformed"
+  export FAKE_BD_CALLS="$BATS_TEST_TMPDIR/bd-calls" FAKE_BD_FAIL="Error: database disk image is malformed"
 
   mkdir -p "$BATS_TEST_TMPDIR/bin"
   printf '#!/bin/sh\necho ran >"%s/pi-ran"\n' "$BATS_TEST_TMPDIR" >"$stub"
@@ -524,15 +571,15 @@ it("a bd that fails for another reason is reported with its error, once, not as 
   rc=0
   out="$(cd "$wt" && HANDOFF_PI_BIN="$stub" "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" 2>/dev/null)" || rc=$?
   [[ "$rc" -ne 0 ]] || fail "an unreadable issue should exit nonzero"
-  jq -e --arg e "$BD_FAIL" '.status=="blocked" and (.summary | contains($e)) and (.summary | contains("not found") | not)' \
+  jq -e --arg e "$FAKE_BD_FAIL" '.status=="blocked" and (.summary | contains($e)) and (.summary | contains("not found") | not)' \
     "$wt/.bercail/handoff-result.json" >/dev/null || fail "headless block: $(cat "$wt/.bercail/handoff-result.json")"
   [[ ! -f "$BATS_TEST_TMPDIR/pi-ran" ]] || fail "pi must not start on an unreadable issue"
 
   _desk_fixture bd-broken-desk
-  : >"$BD_CALLS"
+  : >"$FAKE_BD_CALLS"
   out="$(_desk_spawn 2>&1)" && fail "a desk started on an unreadable issue: $out"
-  [[ "$out" == *"$BD_FAIL"* && "$out" != *"not found"* ]] || fail "--branch: $out"
-  [[ "$(grep -c '^show ' "$BD_CALLS")" -eq 1 ]] || fail "only a busy gate is retried: $(cat "$BD_CALLS")"`,
+  [[ "$out" == *"$FAKE_BD_FAIL"* && "$out" != *"not found"* ]] || fail "--branch: $out"
+  [[ "$(grep -c '^show ' "$FAKE_BD_CALLS")" -eq 1 ]] || fail "only a busy gate is retried: $(cat "$FAKE_BD_CALLS")"`,
     { node: true },
   );
 });
@@ -1016,19 +1063,19 @@ it("a title is truncated, one line, and a missing bd or issue is a bare id", asy
   _bd_stub
   long="$(printf '%70s' '' | tr ' ' 'x')"
   want="${"${long:0:59}"}"$'…'
-  got="$(BD_TITLE="$long" handoff_issue_title "$wt" "$ISSUE")" || fail "title lookup failed"
+  got="$(FAKE_BD_TITLE="$long" handoff_issue_title "$wt" "$ISSUE")" || fail "title lookup failed"
   [[ "$got" == "$want" ]] || fail "70-char title should be 60 with an ellipsis: ${"${#got}"} [$got]"
   [[ "$(handoff_issue_prompt "$ISSUE" "$got")" == "Your job is beads issue $ISSUE: $want Run ${"\\`bd show $ISSUE\\`"} (read its comments too) and do the work it describes." ]] \
     || fail "truncated title in the prompt: $(handoff_issue_prompt "$ISSUE" "$got")"
 
   messy="$(printf 'say "hi" \\ path\n\tand')"
-  got="$(BD_TITLE="$messy" handoff_issue_title "$wt" "$ISSUE")" || fail "messy title lookup failed"
+  got="$(FAKE_BD_TITLE="$messy" handoff_issue_title "$wt" "$ISSUE")" || fail "messy title lookup failed"
   [[ "$got" == 'say "hi" \ path and' ]] || fail "normalised title: [$got]"
   if grep -q '[[:cntrl:]]' <<<"$got"; then fail "title must be one line: [$got]"; fi
 
   err="$(HANDOFF_BD_BIN="$BATS_TEST_TMPDIR/no-such-bd" handoff_issue_title "$wt" "$ISSUE" 2>&1)" || fail "missing bd must not fail the lookup"
   [[ -z "$err" ]] || fail "missing bd should print nothing: $err"
-  err="$(BD_KNOWN=other handoff_issue_title "$wt" "$ISSUE" 2>&1)" || fail "unknown issue must not fail the lookup"
+  err="$(FAKE_BD_KNOWN=other handoff_issue_title "$wt" "$ISSUE" 2>&1)" || fail "unknown issue must not fail the lookup"
   [[ -z "$err" ]] || fail "unknown issue should print nothing: $err"`);
 });
 
@@ -1040,7 +1087,7 @@ it("headless JSON and the result file carry the title, or the bare id", async ()
   mkdir -p "$BATS_TEST_TMPDIR/bin"
   _start_fixture "$wt"
   messy="$(printf 'say "hi" \\ path\n\tand')"
-  out="$(cd "$wt" && BD_TITLE="$messy" \
+  out="$(cd "$wt" && FAKE_BD_TITLE="$messy" \
     "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" --dry-run 2>"$BATS_TEST_TMPDIR/title-dry.err")" \
     || fail "dry-run with a title failed: $out $(cat "$BATS_TEST_TMPDIR/title-dry.err")"
   [[ ! -s "$BATS_TEST_TMPDIR/title-dry.err" ]] || fail "title lookup must not write stderr: $(cat "$BATS_TEST_TMPDIR/title-dry.err")"
@@ -1053,12 +1100,12 @@ it("headless JSON and the result file carry the title, or the bare id", async ()
 
   long="$(printf '%70s' '' | tr ' ' 'x')"
   want="${"${long:0:59}"}"$'\u2026'
-  out="$(cd "$wt" && BD_TITLE="$long" \
+  out="$(cd "$wt" && FAKE_BD_TITLE="$long" \
     "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" --dry-run)"
   printf '%s' "$out" | jq -e --arg t "$want" '.issue_title == $t and (.command[-1] | contains($t))' >/dev/null \
     || fail "dry-run should carry the truncated title: $out"
 
-  out="$(cd "$wt" && BD_KNOWN=other \
+  out="$(cd "$wt" && FAKE_BD_KNOWN=other \
     "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" --dry-run 2>"$BATS_TEST_TMPDIR/title-unk.err")" \
     || fail "unknown issue dry-run must not fail: $(cat "$BATS_TEST_TMPDIR/title-unk.err")"
   printf '%s' "$out" | jq -e --arg id "$ISSUE" '(has("issue_title") | not) and (.command[-1] | startswith("Your job is beads issue " + $id + "."))' >/dev/null \
@@ -1070,7 +1117,7 @@ it("headless JSON and the result file carry the title, or the bare id", async ()
 jq -nc '{status:"ready", summary:"done the work"}' >"$BERCAIL_RESULT_PATH"
 STUB
   chmod +x "$stub"
-  out="$(cd "$wt" && BD_TITLE="$title" HANDOFF_PI_BIN="$stub" \
+  out="$(cd "$wt" && FAKE_BD_TITLE="$title" HANDOFF_PI_BIN="$stub" \
     "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt")" \
     || fail "titled run failed: $out"
   printf '%s' "$out" | jq -e --arg t "$title" --arg id "$ISSUE" '.issue == $id and .issue_title == $t' >/dev/null \
@@ -1083,7 +1130,7 @@ STUB
 
   rm -f "$wt/.bercail/handoff-result.json"
   rc=0
-  out="$(cd "$wt" && BD_TITLE="$title" HANDOFF_PI_BIN="$BATS_TEST_TMPDIR/no-such-pi" \
+  out="$(cd "$wt" && FAKE_BD_TITLE="$title" HANDOFF_PI_BIN="$BATS_TEST_TMPDIR/no-such-pi" \
     "$ROOT/skills/handoff/scripts/handoff-spawn" --stage bstack --issue "$ISSUE" --worktree "$wt" 2>/dev/null)" || rc=$?
   [[ "$rc" -ne 0 ]] || fail "missing harness should still block"
   jq -e --arg t "$title" --arg id "$ISSUE" \
@@ -1123,7 +1170,7 @@ it("a --branch spawn puts the title in JSON, handoffs.jsonl, and the desk labels
   await handoff(String.raw`
   local out title='Say "hi"'
   _desk_fixture title-branch
-  out="$(BD_TITLE="$title" _desk_spawn 2>"$BATS_TEST_TMPDIR/title-branch.err")" \
+  out="$(FAKE_BD_TITLE="$title" _desk_spawn 2>"$BATS_TEST_TMPDIR/title-branch.err")" \
     || fail "branch spawn failed: $out $(cat "$BATS_TEST_TMPDIR/title-branch.err")"
   printf '%s' "$out" | jq -e --arg t "$title" --arg id "$ISSUE" \
     '.issue == $id and .issue_title == $t and .agent_started == true' >/dev/null \

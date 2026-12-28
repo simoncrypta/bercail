@@ -25,6 +25,12 @@ handoff_bd_bin() {
   printf '%s' "${HANDOFF_BD_BIN:-bd}"
 }
 
+# Neither bd nor the Pi we ask to run it may inherit permission to migrate a store.
+handoff_without_bd_env() (
+  unset -v "${!BD_@}" || exit 1
+  "$@"
+)
+
 # Beads ids are a prefix, a dash, and a hash, with optional .N children
 # (bercail-0s1, bercail-0s1.2), or trail:N. Reject anything that could be a flag or a path.
 handoff_issue_id_ok() {
@@ -61,7 +67,7 @@ handoff_bd_read() {
   errf="$(mktemp)" || return 2
   for ((try = 1; ; try++)); do
     rc=0
-    out="$(cd "$dir" && COLUMNS=32768 BEADS_GATE_WAIT_TIMEOUT=500ms "$(handoff_bd_bin)" "$@" 2>"$errf")" || rc=$?
+    out="$(cd "$dir" && COLUMNS=32768 BEADS_GATE_WAIT_TIMEOUT=500ms handoff_without_bd_env "$(handoff_bd_bin)" "$@" 2>"$errf")" || rc=$?
     ((rc)) || break
     err="$(<"$errf")"
     why="$(jq -r '.error? // empty' <<<"$out" 2>/dev/null || true)"
@@ -96,7 +102,7 @@ handoff_issue_exists() {
 # the worktree.
 handoff_beads_dir() {
   local dir="$1" out
-  out="$(cd "$dir" && "$(handoff_bd_bin)" context --json 2>/dev/null)" || return 1
+  out="$(cd "$dir" && handoff_without_bd_env "$(handoff_bd_bin)" context --json 2>/dev/null)" || return 1
   out="$(jq -r '.beads_dir // empty' <<<"$out" 2>/dev/null)" || return 1
   [[ -n "$out" ]] || return 1
   printf '%s' "$out"
@@ -132,7 +138,7 @@ handoff_issue_comment() {
       || printf 'handoff: could not add the handoff comment to %s\n' "$id" >&2
     return 0
   fi
-  printf '%s' "$text" | (cd "$dir" && COLUMNS=32768 "$(handoff_bd_bin)" comment "$id" --stdin >/dev/null) \
+  printf '%s' "$text" | (cd "$dir" && COLUMNS=32768 handoff_without_bd_env "$(handoff_bd_bin)" comment "$id" --stdin >/dev/null) \
     || printf 'handoff: could not add the handoff comment to %s\n' "$id" >&2
 }
 
@@ -564,7 +570,7 @@ handoff_run_headless() {
   export BERCAIL_SESSION_ID="$session"
   export BERCAIL_STAGE="$stage"
   set +e
-  (cd "$worktree" && "${HANDOFF_START_ARGV[@]}" >"$log" 2>&1)
+  (cd "$worktree" && handoff_without_bd_env "${HANDOFF_START_ARGV[@]}" >"$log" 2>&1)
   rc=$?
   set -e
   # A log that cannot be read, here or for its provider error, may hide a failed
