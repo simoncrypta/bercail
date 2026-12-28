@@ -85,6 +85,69 @@ it("init previews explicit guarded policy without writing any destination or own
   await check('[[ "$(sha256sum "$CONFIG" "$TRUST" "$REPO/.git/index")" == "$before" && ! -e "$TOOL_CALLS" ]]');
 });
 
+it("compiled init still previews when unrelated commands cannot load", async () => {
+  const { direct, check } = await fixture();
+  const hook = `import { registerHooks } from 'node:module';
+    registerHooks({ load(url, context, next) {
+      if (/\\/src\\/commands\\/(?!failed\\.ts$|policy\\.ts$)/.test(url)) throw new Error('unexpected command: ' + url);
+      return next(url, context);
+    }});`;
+  await direct(
+    'capture node --import "$1" "$ROOT/src/main.ts" policy init --repo "$REPO" --profile guarded --backend gh',
+    `data:text/javascript,${encodeURIComponent(hook)}`,
+  );
+  await check('[[ "$status" -eq 0 && "$output" == *"Preview only:"* ]]', "$output");
+});
+
+it("compiled init previews the exact diff before creating both targets without trust", async () => {
+  const { direct, check } = await fixture();
+  await direct(`declare file before preview escaped
+    export LC_ALL=C
+    mv "$REPO" "$REPO-é"
+    REPO="$REPO-é"
+    printf -v escaped %q "$REPO"
+    native_init() { node "$ROOT/src/main.ts" policy init --repo "$REPO" --profile branch-pr --backend gh --verify example "$@"; }
+    before="$(sha256sum "$CONFIG" "$TRUST")"
+    capture native_init`);
+  await check('[[ "$status" -eq 0 && ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]', "$output");
+  await check(
+    '[[ "$output" == *"policy show --json $escaped"* && "$output" == *"policy trust $escaped"* ]]',
+    "$output",
+  );
+  await direct(`preview="$output"
+    capture native_init --write`);
+  await check('[[ "$status" -eq 0 && "$(sha256sum "$CONFIG" "$TRUST")" == "$before" ]]', "$output");
+  for (const path of [".bercail/policy.toml", ".agents/skills/verify-example/SKILL.md"]) {
+    await direct('file="$REPO/$1"', path);
+    await check(
+      `[[ -s "$file" && "$preview" == *"Target: $file
+sha256: $(sha256sum "$file" | cut -d' ' -f1)
+$(diff -u --label /dev/null --label "$file" /dev/null "$file")"* ]]`,
+      "$preview",
+    );
+  }
+});
+
+it("init quotes its next commands in the shell's fallback locale", async () => {
+  const { direct, check } = await fixture();
+  await direct(`mv "$REPO" "$REPO-é"
+    REPO="$REPO-é"
+    LC_ALL=C printf -v escaped %q "$REPO"
+    capture env LC_ALL=unavailable_locale "$ROOT/bin/bercail" policy init --repo "$REPO" --profile guarded --backend gh`);
+  await check(
+    '[[ "$status" -eq 0 && "$output" == *"policy show --json $escaped"* && "$output" == *"policy trust $escaped"* ]]',
+    "$output",
+  );
+});
+
+it.runIf(process.platform === "linux")("init reports a failed preview even for an identical target", async () => {
+  const { direct, check } = await fixture();
+  await direct(`init_guarded --write >/dev/null
+    preview() { init_guarded >/dev/full; }
+    capture preview`);
+  await check('[[ "$status" -eq 1 ]]', "$output");
+});
+
 it("init refuses bootstrap without explicit repo profile and backend", async () => {
   const { direct, check } = await fixture();
   await direct("declare args");
@@ -421,8 +484,12 @@ it("init refuses a split backend key that could hide a conflicting override", as
   }
 });
 
-it("init resolves a relative override from the caller's logical directory", async () => {
+it.each([true, false])("init resolves relative overrides from logical PWD (export PWD: %s)", async (exported) => {
   const { direct, check } = await fixture();
+  if (!exported) {
+    await direct(`export BASH_ENV="$BATS_TEST_TMPDIR/startup"
+      echo 'export -n PWD' >"$BASH_ENV"`);
+  }
   await direct(String.raw`declare other="$BATS_TEST_TMPDIR/other"
     mkdir -p "$other/start"
     ln -s "$other/start" "$BATS_TEST_TMPDIR/start"
@@ -438,6 +505,75 @@ it("init resolves a relative override from the caller's logical directory", asyn
     capture init_guarded --verify sample --write`);
   await check(`[[ "$status" -eq 1 && "$output" == *'offline backend evidence'* ]]`, "$output");
   await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+});
+
+it("init checks relative input for symlinks even when Bash does not export PWD", async () => {
+  const { direct, check } = await fixture();
+  await direct(`ln -s "$REPO" "$BATS_TEST_TMPDIR/start"
+    cd "$BATS_TEST_TMPDIR/start"
+    export BASH_ENV="$BATS_TEST_TMPDIR/startup"
+    echo 'export -n PWD' >"$BASH_ENV"
+    capture policy init --repo . --profile guarded --backend gh --write`);
+  await check(
+    '[[ "$status" -eq 1 && "$output" == *"refusing symlink component"* && ! -e "$REPO/.bercail" ]]',
+    "$output",
+  );
+});
+
+it("init cannot fall back to the physical directory for an undecodable logical override base", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`mkdir -p "$BATS_TEST_TMPDIR/other/start" "$BATS_TEST_TMPDIR/other/repo with spaces"
+    ln -s other/start "$BATS_TEST_TMPDIR/"$'start\xff'
+    cd "$BATS_TEST_TMPDIR/"$'start\xff'
+    printf '[git]\n"../repo with spaces" = "origin"\n' >"$CONFIG"
+    capture init_guarded --write`);
+  await check(
+    '[[ "$status" -eq 1 && "$output" == *"ambiguous Git environment"* && ! -e "$REPO/.bercail" ]]',
+    "$output",
+  );
+});
+
+it.each([true, false])("init refuses a lossy PATH before running Git (matching override: %s)", async (override) => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`other="$BATS_TEST_TMPDIR/other"
+    git init -q "$other"
+    export REAL_GIT="$(command -v git)" OTHER="$other"
+    shim="$BATS_TEST_TMPDIR/shim-�"
+    mkdir "$shim"
+    printf '%s\n' '#!/bin/bash' 'echo git >>"$TOOL_CALLS"' 'cd "$OTHER"' 'shift 2' 'exec "$REAL_GIT" "$@"' >"$shim/git"
+    chmod +x "$shim/git"
+    export PATH="$BATS_TEST_TMPDIR/"$'shim-\xff'":$PATH"`);
+  if (override) {
+    await direct(String.raw`printf '[git]\n"%s" = "gh"\n"%s" = "gh"\n' "$REPO" "$other" >"$CONFIG"`);
+  }
+  await direct("capture init_guarded --write");
+  await check(
+    '[[ "$status" -eq 1 && ! -e "$TOOL_CALLS" && ! -e "$REPO/.bercail" && ! -e "$other/.bercail" ]]',
+    "$output",
+  );
+});
+
+it("init refuses a lossy Bash startup path before a Git wrapper can load another file", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`export REAL_GIT="$(command -v git)"
+    printf '[git]\n"%s" = "gh"\n' "$REPO" >"$CONFIG"
+    startup="$BATS_TEST_TMPDIR/"$'startup-\xff'
+    printf 'export MARKER=original\n' >"$startup"
+    printf 'export MARKER=lookalike\n' >"$BATS_TEST_TMPDIR/startup-�"
+    printf '%s\n' '#!/bin/bash' 'echo "$MARKER" >>"$TOOL_CALLS"' 'exec "$REAL_GIT" "$@"' >"$BATS_TEST_TMPDIR/bin/git"
+    chmod +x "$BATS_TEST_TMPDIR/bin/git"
+    capture env BASH_ENV="$startup" "$ROOT/bin/bercail" policy init --repo "$REPO" --profile guarded --backend gh
+    if [[ -e "$TOOL_CALLS" ]]; then output+=" $(<"$TOOL_CALLS")"; fi`);
+  await check('[[ "$status" -eq 1 && "$output" == *"ambiguous Git environment"* && ! -e "$TOOL_CALLS" ]]', "$output");
+});
+
+it("init does not impose the launcher's Bash options on Git wrappers", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`export REAL_GIT="$(command -v git)"
+    printf '%s\n' '#!/bin/bash' '[[ $6 == -z ]] && echo listed >>"$TOOL_CALLS"' 'exec "$REAL_GIT" "$@"' >"$BATS_TEST_TMPDIR/bin/git"
+    chmod +x "$BATS_TEST_TMPDIR/bin/git"
+    capture env -u SHELLOPTS -u BASHOPTS "$ROOT/bin/bercail" policy init --repo "$REPO" --profile guarded --backend gh`);
+  await check('[[ "$status" -eq 0 && -s "$TOOL_CALLS" ]]', "$output");
 });
 
 it("init follows symlinks before .. when Bash uses physical cd", async () => {
@@ -460,6 +596,14 @@ it("init does not discard a conflict when Bash matches keys without case", async
       --profile guarded --backend gh --verify sample --write`);
   await check('[[ "$status" -eq 1 && "$output" == *"bercail policy:"* ]]', "$output");
   await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+});
+
+it("init refuses case-folded arguments as a shell mode conflict", async () => {
+  const { direct, check } = await fixture();
+  await direct(
+    `capture env BASHOPTS=nocasematch "$ROOT/bin/bercail" policy init --repo "$REPO" --profile GUARDED --backend gh --write`,
+  );
+  await check('[[ "$status" -eq 1 && "$output" == *nocasematch* && ! -e "$REPO/.bercail" ]]', "$output");
 });
 
 it("init does not let a CDPATH-sensitive override bypass offline evidence", async () => {
@@ -947,6 +1091,31 @@ it("concurrent static file creation is never overwritten", async () => {
   await check(`[[ "$(<"$RACE_TARGET")" == 'concurrent writer' ]]`);
 });
 
+it("compiled init loses the exclusive create even to a concurrent identical file", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`init_guarded --write >/dev/null
+    export TARGET="$REPO/.bercail/policy.toml"
+    mv "$TARGET" "$HOME/expected"
+    printf '#!/bin/sh\ncp "$HOME/expected" "$TARGET"\n' >"$BATS_TEST_TMPDIR/bin/mkdir"
+    chmod +x "$BATS_TEST_TMPDIR/bin/mkdir"
+    capture node "$ROOT/src/main.ts" policy init --repo "$REPO" --backend gh --profile guarded --write`);
+  await check('[[ "$status" -eq 1 && "$output" == *"without overwriting"* && "$output" != *"Created:"* ]]', "$output");
+  await check('cmp "$HOME/expected" "$TARGET"');
+});
+
+it("init refuses Bash-local Git selectors before invoking Git", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`export BASH_ENV="$BATS_TEST_TMPDIR/startup"
+    echo 'GIT_DIR=' >"$BASH_ENV"
+    printf '#!/bin/bash\necho git >>"$TOOL_CALLS"\nexit 71\n' >"$BATS_TEST_TMPDIR/bin/git"
+    chmod +x "$BATS_TEST_TMPDIR/bin/git"
+    capture init_guarded --write`);
+  await check(
+    '[[ "$status" -eq 1 && "$output" == *"unset GIT_DIR"* && ! -e "$TOOL_CALLS" && ! -e "$REPO/.bercail" ]]',
+    "$output",
+  );
+});
+
 it("ambient git directory selectors cannot redirect explicit repo writes", async () => {
   const { direct, check } = await fixture();
   await direct("declare var");
@@ -964,6 +1133,15 @@ it("ambient git directory selectors cannot redirect explicit repo writes", async
   }
 });
 
+it("init refuses Unicode line breaks in a checkout name even in the C locale", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`export LC_ALL=C
+    mv "$REPO" "$REPO"$'\xe2\x80\xa8'
+    REPO="$REPO"$'\xe2\x80\xa8'
+    capture init_guarded --write`);
+  await check('[[ "$status" -eq 1 && "$output" == *"control characters"* && ! -e "$REPO/.bercail" ]]', "$output");
+});
+
 it("control characters in a resolved repo path are refused even with dot input", async () => {
   const { direct, check } = await fixture();
   await direct(String.raw`declare odd="$BATS_TEST_TMPDIR/repo"$'\n'"hidden"
@@ -972,6 +1150,23 @@ it("control characters in a resolved repo path are refused even with dot input",
     capture policy init --repo . --profile guarded --backend gh --write`);
   await check(`[[ "$status" -ne 0 && "$output" == *'control characters'* ]]`, "newline cwd accepted: $output");
   await check('[[ ! -e "$odd/.bercail" ]]');
+});
+
+it("init never treats the first line of a main checkout path as another repo's identity", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`declare odd="$REPO"$'\n'other wt="$BATS_TEST_TMPDIR/linked"
+    git clone -q "$REPO" "$odd"
+    git -C "$odd" worktree add -q -b linked "$wt"
+    capture policy init --repo "$wt" --profile guarded --backend gh --write`);
+  await check('[[ "$status" -eq 1 && "$output" == *"control characters"* ]]', "$output");
+  await check('[[ ! -e "$wt/.bercail" && ! -e "$odd/.bercail" && ! -e "$REPO/.bercail" ]]');
+});
+
+it("init refuses an undecodable subdirectory before Node can select a lookalike", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`mkdir "$REPO/"$'\xff' "$REPO/�"
+    capture policy init --repo "$REPO/"$'\xff' --profile guarded --backend gh --write`);
+  await check('[[ "$status" -eq 1 && "$output" == *"ambiguous checkout path"* && ! -e "$REPO/.bercail" ]]', "$output");
 });
 
 it("directory write errors return failure without claiming completion", async () => {

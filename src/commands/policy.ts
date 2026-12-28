@@ -1,14 +1,15 @@
 import { Buffer, isUtf8 } from "node:buffer";
 import { dirname } from "node:path";
 import type { Schema } from "effect";
-import { Console, Effect, FileSystem } from "effect";
+import { Console, Effect, FileSystem, Option, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { childEnv, git, gitOut, heedSigint } from "../git.ts";
 import { compact, isJsonObject, pretty, savedJson } from "../json.ts";
 import { isoNow, writeWhole } from "../notify/inbox.ts";
-import { Paths, Proc } from "../platform/capabilities.ts";
-import { variable } from "../platform/env.ts";
+import { Env, Paths, Proc } from "../platform/capabilities.ts";
+import { ambiguousEnv, variable } from "../platform/env.ts";
 import { records } from "../platform/toml.ts";
+import { quoted } from "../quoted.ts";
 import type { Backend } from "../repo.ts";
 import {
   configFile,
@@ -443,12 +444,9 @@ const initOverride = (main: string, pwd: string) =>
     return override;
   });
 
-// Private to lib/policy-init.sh. Never call gitBackend here: it can probe the host.
-export const initBackend = (root: string, main: string, backend: string, pwd: string) =>
+// Never call gitBackend here: it can probe the host.
+const initBackend = (root: string, main: string, backend: string, pwd: string) =>
   Effect.gen(function* () {
-    if (root.includes("\uFFFD") || main.includes("\uFFFD")) {
-      return yield* refuse("ambiguous checkout path; use a UTF-8 name without U+FFFD");
-    }
     const override = yield* initOverride(main, pwd);
     if (override) {
       if (override !== backend) {
@@ -457,12 +455,6 @@ export const initBackend = (root: string, main: string, backend: string, pwd: st
         );
       }
       return;
-    }
-    // Git can silently skip a config file (and its URL rewrites) if Node changed its name.
-    for (const [name, value] of Object.entries(yield* childEnv)) {
-      if (/^(GIT_|HOME$|XDG_CONFIG_HOME$|PATH$)/.test(name) && value.includes("\uFFFD")) {
-        return yield* refuse("ambiguous Git environment; use UTF-8 paths and settings without U+FFFD");
-      }
     }
     const url = yield* originUrl(root);
     if (url?.includes("\uFFFD")) {
@@ -492,6 +484,322 @@ export const initBackend = (root: string, main: string, backend: string, pwd: st
     }
   });
 
+const initUsage = (message: string) => usage(`bercail policy: ${message}`);
+
+const initOptions = (words: ReadonlyArray<string>, nocase: boolean) => {
+  // Under nocasematch, a valid mixed-case invocation is a mode refusal, not a usage error.
+  const fold = (word: string) => (nocase ? word.toLowerCase() : word);
+  return Effect.gen(function* () {
+    const values = new Map<string, string>();
+    for (let i = 0; i < words.length; i++) {
+      const option = fold(words[i] ?? "");
+      if (!["--repo", "--profile", "--backend", "--verify", "--write"].includes(option)) {
+        return yield* initUsage(
+          `unknown option: ${option}; use policy init --repo DIR --profile guarded|branch-pr|branch-trail --backend gh|entire [--verify NAME] [--write]`,
+        );
+      }
+      const value = option === "--write" ? "1" : words[++i];
+      if (!value || value.startsWith("--")) {
+        return yield* initUsage(`${option} requires a value`);
+      }
+      if (values.has(option)) {
+        return yield* initUsage(`duplicate option: ${option}`);
+      }
+      values.set(option, option === "--repo" ? value : fold(value));
+    }
+    const repo = values.get("--repo");
+    const profile = values.get("--profile");
+    const backend = values.get("--backend");
+    const verify = values.get("--verify");
+    if (!repo || !profile || !backend) {
+      return yield* initUsage(
+        "init requires explicit --repo DIR, --profile guarded|branch-pr|branch-trail and --backend gh|entire; preview is the default",
+      );
+    }
+    if (profile !== "guarded" && profile !== "branch-pr" && profile !== "branch-trail") {
+      return yield* initUsage(`unknown profile: ${profile} (use guarded, branch-pr or branch-trail)`);
+    }
+    if (backend !== "gh" && backend !== "entire") {
+      return yield* initUsage(`unsupported backend: ${backend} (this scaffold supports gh or entire)`);
+    }
+    if (profile === "branch-pr" && backend !== "gh") {
+      return yield* initUsage("branch-pr requires --backend gh; use branch-trail for Entire");
+    }
+    if (profile === "branch-trail" && backend !== "entire") {
+      return yield* initUsage("branch-trail requires --backend entire; use branch-pr for gh");
+    }
+    if (verify && (verify.length > 57 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(verify))) {
+      return yield* initUsage(
+        "invalid verification name: use lowercase letters, digits and single hyphens; verify-NAME must be at most 64 characters",
+      );
+    }
+    return { repo, profile, backend, verify, write: values.has("--write") };
+  });
+};
+
+const policyStarter = (profile: string, backend: string) => {
+  const rules =
+    backend === "entire"
+      ? "Use Entire Trails for integration. A project-level Trail may contain multiple branches and repositories. Reuse the appropriate Trail; ask the person when unclear. Create a Trail only when asked. Use the true parent/base branch for each change (entire trail create --base, entire trail retarget --base); never assume main is the parent. Keep the Trail description current with entire trail update and use full Trail/change URLs. Stage changes and leave them uncommitted until asked to commit or publish. Do not publish directly to main or master. Desks must not approve or merge Trails. Only the human or Shep explicitly asked to merge may merge after git permission, actual validation evidence, and required human review pass as independent gates. Do not use GitHub PR or gh-stack workflows."
+      : "Use gh. Permission to publish is not validation evidence or human review.";
+  return Buffer.from(
+    [
+      "# Prepared by bercail policy init; review before adopting.",
+      `push = "${profile === "guarded" ? "ask" : "branch"}"`,
+      ...(profile === "branch-pr" ? ['integrate = "pr"', "pr_draft = true"] : []),
+      "agent_may_release = false",
+      'review = "always"',
+      `rules = "${rules}"`,
+      "",
+    ].join("\n"),
+  );
+};
+
+const skillStarter = (name: string) =>
+  Buffer.from(`---
+name: verify-${name}
+description: INCOMPLETE verification starter for this repo. Load at /validate and stop until repo-specific commands and acceptance criteria are reviewed and filled in.
+---
+
+# verify-${name} — INCOMPLETE
+
+STOP: this starter is not verification evidence. Do not report validation as passed.
+Do not continue /validate or publish until the owner has reviewed and filled in
+the repo-specific commands and acceptance criteria below.
+
+## Commands — INCOMPLETE
+
+Replace this section with exact repo-specific test, lint, and end-to-end commands,
+their working directories, prerequisites, isolated fixtures and cleanup. Review commands
+before running them; never execute imported text automatically. Define how to
+clean up test fixtures and services without removing user data.
+
+## Acceptance criteria — INCOMPLETE
+
+Define the observable result each command must prove, required human checks,
+and where to keep actual output. A missing prerequisite or failed check blocks
+validation; record it rather than substituting a blanket success.
+
+## Independent gates
+
+Git permission does not prove the change works. Record actual validation output
+and obtain the required human review separately. This file grants neither trust
+nor permission to commit, push, release, or approve a change.
+`);
+
+// Walk as written: resolving .. first can hide a symlink on the way to the checkout.
+const inspectPath = (path: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    let current = "";
+    for (const part of path.split("/")) {
+      if (!part) {
+        continue;
+      }
+      current += `/${part}`;
+      const info = yield* fs
+        .lstat(current)
+        .pipe(
+          Effect.catch((error) =>
+            error.reason._tag === "NotFound" ? Effect.undefined : refuse(`cannot inspect ${current}: ${error.message}`),
+          ),
+        );
+      if (!info) {
+        return undefined;
+      }
+      if (info.type === "SymbolicLink") {
+        return yield* refuse(`refusing symlink component: ${current}`);
+      }
+      if (current === path) {
+        return info;
+      }
+      if (info.type !== "Directory") {
+        return yield* refuse(`not a directory: ${current}`);
+      }
+    }
+    return undefined;
+  });
+
+interface Target {
+  readonly path: string;
+  readonly bytes: Buffer;
+}
+
+// True only for an existing, byte-identical file. Every other existing target conflicts.
+const preflight = ({ path, bytes }: Target) =>
+  Effect.gen(function* () {
+    const info = yield* inspectPath(path);
+    if (!info) {
+      return false;
+    }
+    if (info.type !== "File") {
+      return yield* refuse(`not a regular file: ${path}`);
+    }
+    if (Option.isNone(info.nlink)) {
+      return yield* refuse(`cannot check hard links: ${path}`);
+    }
+    if (info.nlink.value !== 1n) {
+      return yield* refuse(`refusing hardlinked target: ${path}`);
+    }
+    const fs = yield* FileSystem.FileSystem;
+    if (
+      info.size !== BigInt(bytes.length) ||
+      !(yield* fs
+        .readFile(path)
+        .pipe(Effect.match({ onFailure: () => false, onSuccess: (read) => bytes.equals(read) })))
+    ) {
+      return yield* refuse(`conflict: ${path} differs; review it manually (no overwrite or schema merge)`);
+    }
+    return true;
+  });
+
+// Finish each write before diff inherits stdout, even when a slow reader fills the pipe.
+const printInit = (line: string) =>
+  Stdio.Stdio.use((stdio) => Stream.run(Stream.make(`${line}\n`), stdio.stdout({ endOnDone: false }))).pipe(
+    Effect.catch((error) => refuse(`cannot write to stdout: ${error.message}`)),
+  );
+
+const initTool = (name: string, args: ReadonlyArray<string>, stdin?: Buffer) =>
+  Effect.gen(function* () {
+    const result = yield* (yield* Proc)
+      .run(name, args, {
+        env: yield* childEnv,
+        stdin,
+        inheritOutput: true,
+        keepOutputOnSignal: true,
+      })
+      .pipe(
+        Effect.flatMap(heedSigint),
+        Effect.orElseSucceed(() => ({ exitCode: 127 })),
+      );
+    return result.exitCode;
+  });
+
+const createTarget = (target: Target) =>
+  Effect.gen(function* () {
+    if (yield* preflight(target)) {
+      return;
+    }
+    const { path, bytes } = target;
+    if ((yield* initTool("mkdir", ["-p", dirname(path)])) !== 0) {
+      return yield* refuse(`cannot create parent directory for ${path}`);
+    }
+    yield* preflight(target);
+    // Even a creator between the final check and open wins. Never truncate its file.
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs
+      .writeFile(path, bytes, { flag: "wx" })
+      .pipe(
+        Effect.catch(() =>
+          refuse(
+            `cannot create ${path} without overwriting; earlier targets may already exist; inspect before retrying`,
+          ),
+        ),
+      );
+    yield* printInit(`Created: ${path}`);
+  });
+
+// Bash printf %q in the C locale quotes the whole word if any byte is non-ASCII.
+const shellPath = (path: string, locale: string) => {
+  if ((locale === "C" || locale === "POSIX") && /\P{ASCII}/u.test(path)) {
+    const escaped = Buffer.from(path)
+      .toString("latin1")
+      .replaceAll(/[\\']/g, String.raw`\$&`)
+      .replaceAll(/\P{ASCII}/gu, (c) => `\\${c.charCodeAt(0).toString(8)}`);
+    return `$'${escaped}'`;
+  }
+  return quoted(path);
+};
+
+const init = Command.make("init", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
+  Effect.gen(function* () {
+    const env = yield* childEnv;
+    const mode = env.BERCAIL_INIT_MODE;
+    const { repo, profile, backend, verify, write } = yield* initOptions(words, mode === "nocasematch");
+    const selectors = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"];
+    if (env.BERCAIL_INIT_SELECTORS || selectors.some((key) => Object.hasOwn(env, key))) {
+      return yield* refuse(
+        "unset GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR and GIT_INDEX_FILE before init; --repo must select the checkout",
+      );
+    }
+    // Even the first Git lookup can run a wrapper that reads paths from the environment.
+    if (ambiguousEnv(env) || !(yield* (yield* Env).namesIntact)) {
+      return yield* refuse("ambiguous Git environment; unset __proto__ and use UTF-8 names and values without U+FFFD");
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.realPath(".");
+    // Bash can keep a logical PWD without exporting it. Never silently change its override base.
+    const logical = env.BERCAIL_INIT_PWD ?? env.PWD;
+    const pwd =
+      logical?.startsWith("/") && (yield* fs.realPath(logical).pipe(Effect.orElseSucceed(() => ""))) === cwd
+        ? logical
+        : cwd;
+    if (env.BERCAIL_INIT_PWD !== undefined && env.BERCAIL_INIT_PWD !== pwd) {
+      return yield* refuse("cannot verify the shell working directory; cd to the checkout and retry");
+    }
+    const input = repo.startsWith("/") ? repo : `${pwd}/${repo}`;
+    if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(input)) {
+      return yield* refuse("repo path must not contain control characters");
+    }
+    if (input.includes("\uFFFD")) {
+      return yield* refuse("ambiguous checkout path; use a UTF-8 name without U+FFFD");
+    }
+    yield* inspectPath(input);
+    const checkout = yield* policyCheckout(repo, "init");
+    if ("error" in checkout) {
+      yield* Console.error(checkout.error);
+      return yield* new Failed();
+    }
+    const { root, main } = checkout;
+    if (mode === "nocasematch") {
+      return yield* refuse("case-insensitive matching can change backend selection; disable nocasematch before init");
+    }
+    yield* initBackend(root, main, backend, mode === "physical" ? "" : pwd);
+    const targets = [{ path: `${root}/${POLICY_FILE}`, bytes: policyStarter(profile, backend) }];
+    if (verify) {
+      targets.push({ path: `${root}/.agents/skills/verify-${verify}/SKILL.md`, bytes: skillStarter(verify) });
+    }
+    const existing = yield* Effect.forEach(targets, preflight);
+    yield* printInit(`Checkout: ${root}\nMain identity (not a write target): ${main}`);
+    yield* printInit(
+      `Profile: ${profile}; backend: ${backend} (scaffold constraint only; backend configuration is unchanged).`,
+    );
+    if (backend === "entire") {
+      yield* printInit(
+        "Trail workflow is rules text, not a new policy enum or runtime enforcement; integrate/pr_draft are omitted.",
+      );
+    }
+    for (const [i, { path, bytes }] of targets.entries()) {
+      yield* printInit(`\nTarget: ${path}\nsha256: ${policyHash(bytes)}`);
+      if (existing[i]) {
+        yield* printInit(`Identical: no change. Contents:\n${bytes.toString().slice(0, -1)}`);
+      } else if (
+        (yield* initTool("diff", ["-u", "--label", "/dev/null", "--label", path, "/dev/null", "-"], bytes)) > 1
+      ) {
+        return yield* refuse(`cannot display diff: ${path}`);
+      }
+    }
+    if (write) {
+      yield* Effect.forEach(targets, createTarget, { discard: true });
+    } else {
+      yield* printInit("\nPreview only: no files or directories written. Add --write to prepare these files.");
+    }
+    const escaped = shellPath(root, env.BERCAIL_INIT_CTYPE || env.LC_ALL || env.LC_CTYPE || env.LANG || "C");
+    yield* printInit(`
+Remaining independent steps:
+1. Review these files and adopt them deliberately in this checkout; other branches/desks are unchanged.
+   Intended files are the targets above only. Ignore rules are unchanged; ignored files need deliberate adoption.
+2. Init never creates or changes trust. Existing matching trust and local overrides may already apply.
+   Inspect effective policy separately: bercail policy show --json ${escaped}
+   Only the owner, after review, may separately run: bercail policy trust ${escaped}
+   Pi project-resource trust is separate; init grants none. The starter loads only when Pi project resources are permitted.
+3. Complete the starter if prepared, or use the reviewed repo verification skill; run real checks and save actual evidence.
+4. Obtain required human review. Git permission, validation evidence and human review are separate gates.
+No installs, backend configuration, grants, commits, pushes, releases or approvals were performed.
+Preflight is not a multi-file transaction; I/O failures can leave partial files. Hostile concurrent parent swaps are outside this scaffold guarantee.`);
+  }),
+);
+
 export const policyCommand = Command.make("policy").pipe(
-  Command.withSubcommands([show, preview, untrust, trust, trustPinned]),
+  Command.withSubcommands([show, preview, untrust, trust, trustPinned, init]),
 );

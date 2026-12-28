@@ -19,10 +19,6 @@ const command = <K extends string, A extends Record<K, Command.Command.Any>>(
 };
 
 /* oxlint-disable typescript/no-require-imports, typescript/no-unsafe-return -- Node's require is untyped. */
-export const policy = from(
-  () => import(/* @vite-ignore */ "./commands/policy.ts"),
-  () => require("./commands/policy.ts"),
-);
 export const routine = from(
   () => import(/* @vite-ignore */ "./commands/routine.ts"),
   () => require("./commands/routine.ts"),
@@ -98,7 +94,11 @@ const commands = {
     () => import(/* @vite-ignore */ "./commands/notify.ts"),
     () => require("./commands/notify.ts"),
   ),
-  policy: async () => (await policy()).policyCommand,
+  policy: command(
+    "policyCommand",
+    () => import(/* @vite-ignore */ "./commands/policy.ts"),
+    () => require("./commands/policy.ts"),
+  ),
   "review-pr": command(
     "reviewPrCommand",
     () => import(/* @vite-ignore */ "./commands/reviewPr.ts"),

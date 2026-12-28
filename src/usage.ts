@@ -55,8 +55,8 @@ const parserArgs = (args: ReadonlyArray<string>) => {
   if (args[0] === "routine" && verb === "--") {
     return load("routine", routine).pipe(Effect.map(({ routineArgs }) => routineArgs(args.slice(2))));
   }
-  // Pass even --version literally. All but show take a word in its place, a directory or a pin.
-  if (args[0] === "policy" && ["show", "preview", "untrust", "trust", "trust-pinned"].includes(verb)) {
+  // Policy verbs handle their own options. Pass even --version literally.
+  if (args[0] === "policy" && ["show", "preview", "untrust", "trust", "trust-pinned", "init"].includes(verb)) {
     return Effect.succeed(["policy", verb, "--", ...args.slice(2)]);
   }
   // The guard takes one literal word after --reason, even "--version". Join

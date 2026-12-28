@@ -17,6 +17,9 @@ import { Failed } from "../commands/failed.ts";
 import { readText, realPath } from "../files.ts";
 import { at, parseJson } from "../json.ts";
 import { Env, Paths, Proc, Which } from "../platform/capabilities.ts";
+import { quoted } from "../quoted.ts";
+
+export { quoted };
 
 // What jq reads in text: a JSON value, or nothing where jq fails.
 export const parsed = (text: string) => parseJson(text).pipe(Effect.orElseSucceed(() => undefined));
@@ -107,22 +110,6 @@ export const jqLine = (value: unknown) => JSON.stringify(value).replaceAll("\u00
 
 // jq's text for a value in a string: text as it is, anything else as JSON.
 export const jqText = (value: unknown) => (typeof value === "string" ? value : jqLine(value ?? null));
-
-// bash's printf %q in a UTF-8 locale: $'...' when a character is not printable, else backslashes.
-const UNPRINTABLE = /[\p{Cc}\p{Cn}\p{Cs}\p{Zl}\p{Zp}]/u;
-// ansic_quote's escapes: ESC as \E, then BEL, VT, BS, FF, LF, CR, TAB, backslash and quote.
-const ANSI_C = new Map(Array.from("\u001b\u0007\v\b\f\n\r\t\\'", (c, i) => [c, `\\${String.raw`Eavbfnrt\'`[i]}`]));
-// A character it writes as its UTF-8 bytes in octal.
-const octal = (c: string) => Array.from(Buffer.from(c), (byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("");
-export const quoted = (value: string) => {
-  if (value === "") {
-    return "''";
-  }
-  if (!UNPRINTABLE.test(value)) {
-    return value.replaceAll(/[ \t\n!"$&'()*,;<>?[\\\]^`{|}]|^[#~]|(?<=[:=])~/g, String.raw`\$&`);
-  }
-  return `$'${Array.from(value, (c) => ANSI_C.get(c) ?? (UNPRINTABLE.test(c) ? octal(c) : c)).join("")}'`;
-};
 
 // A jq filter that stopped on an error (startswith on a number, say): its
 // caller fails as the jq did.

@@ -269,7 +269,7 @@ export const policyTrust = (main: string) =>
     return entry === undefined || isJsonObject(entry) ? { entry } : { code: 5 };
   });
 
-export const policyCheckout = (dir: string, mode?: "show" | "preview" | "untrust" | "trust") =>
+export const policyCheckout = (dir: string, mode?: "show" | "preview" | "untrust" | "trust" | "init") =>
   Effect.gen(function* () {
     // Node replaces invalid bytes in argv and Git output with U+FFFD, possibly naming another checkout.
     const ambiguous = (path: string) => mode !== undefined && path.includes("\uFFFD");
@@ -291,8 +291,25 @@ export const policyCheckout = (dir: string, mode?: "show" | "preview" | "untrust
       return brokenName;
     }
     const root = yield* physical(named);
+    if (mode === "init") {
+      if (ambiguous(root)) {
+        return badPath;
+      }
+      // Reject a trailing newline in the checkout name, not Git's final newline.
+      if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(top.stdout.replace(/\n$/, "") + root)) {
+        return { error: "bercail policy: repo path must not contain control characters" };
+      }
+    }
     const unknownMain = { error: `bercail policy: cannot determine the main checkout for ${root}` };
-    const checkout = yield* mainCheckoutPaths(root, mode === "show");
+    const checkout = yield* mainCheckoutPaths(root, mode === "show" || mode === "init");
+    if (mode === "init") {
+      if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(checkout.listed + (checkout.main ?? ""))) {
+        return { error: "bercail policy: main checkout path must not contain control characters" };
+      }
+      if (!checkout.main) {
+        return { error: `bercail policy: cannot resolve main checkout for ${root}` };
+      }
+    }
     if (mode === "show" && !checkout.listed) {
       return unknownMain;
     }

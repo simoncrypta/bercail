@@ -3,27 +3,12 @@
 // the capabilities of the platform it runs on.
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { Effect, Layer, Runtime } from "effect";
-import { load, policy } from "./cli.ts";
 import { InterruptOnChildSigint } from "./git.ts";
 import { recordTiming } from "./heavyTiming.ts";
 import type { Observation } from "./platform/heavyRecorder.ts";
 import { platformLayer } from "./platform/layer.ts";
 import { detect } from "./platform/Platform.ts";
 import { prepareCli } from "./usage.ts";
-
-// The Bash scaffold needs a status, not a public compiled subcommand.
-const prepare = (args: ReadonlyArray<string>) => {
-  const [command, flag, root, main, backend, pwd] = args;
-  return command === "policy" &&
-    flag === "--init-backend" &&
-    root &&
-    main &&
-    backend &&
-    pwd !== undefined &&
-    args.length === 6
-    ? load("policy", policy).pipe(Effect.map(({ initBackend }) => initBackend(root, main, backend, pwd)))
-    : prepareCli(args);
-};
 
 if (process.send && process.argv.length === 3 && process.argv[2] === "--heavy-recorder") {
   process.once("disconnect", () => process.kill(process.pid, "SIGKILL"));
@@ -34,7 +19,7 @@ if (process.send && process.argv.length === 3 && process.argv[2] === "--heavy-re
 } else {
   // Keep Node's SIGTERM and SIGINT defaults until imports finish. NodeRuntime
   // treats both as interrupts (130), even before the command has started.
-  const program = await Effect.runPromiseExit(prepare(process.argv.slice(2)));
+  const program = await Effect.runPromiseExit(prepareCli(process.argv.slice(2)));
   // lib/todo.sh execs these commands. Remember TERM even during config loading,
   // then let the runtime interrupt the backend and report any uncertain write.
   let terminated = false;

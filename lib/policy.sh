@@ -11,28 +11,7 @@
 #   bercail policy trust [repo]
 #   bercail policy trust-pinned SHA256 MAIN REPO
 #   bercail policy untrust [repo]
-
-# shellcheck source=lib/git-backend.sh
-source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
-
-POLICY_FILE=".bercail/policy.toml"
-
-_policy_err() {
-  printf 'bercail policy: %s\n' "$*" >&2
-}
-
-# sha256 of a file, or of stdin with no file, hex. macOS has shasum, not sha256sum.
-# Read from stdin either way: given a name with a backslash or a line break,
-# sha256sum writes a \ before the hash.
-_policy_hash() {
-  if (($#)); then
-    _policy_hash <"$1"
-  elif command -v sha256sum >/dev/null 2>&1; then
-    sha256sum | cut -d' ' -f1
-  else
-    shasum -a 256 | cut -d' ' -f1
-  fi
-}
+#   bercail policy init --repo DIR --profile PROFILE --backend BACKEND [--verify NAME] [--write]
 
 cmd_policy() {
   local sub="${1:-show}"
@@ -41,9 +20,16 @@ cmd_policy() {
     # Keep dispatch with the libs: an update can replace them before the launcher.
     show | preview | untrust | trust | trust-pinned) run_compiled policy "$sub" "$@" ;;
     init)
-      # shellcheck source=lib/policy-init.sh
-      source "$(dirname "${BASH_SOURCE[0]}")/policy-init.sh"
-      _policy_init "$@" ;;
+      # Exporting SHELLOPTS would turn on nounset and errexit in Git wrappers.
+      local mode=logical ctype=UTF-8
+      # An unavailable locale can leave Bash quoting bytes as in C despite LC_ALL.
+      [[ é == [[:print:]] ]] || ctype=C
+      if shopt -q nocasematch; then mode=nocasematch
+      elif [[ -o physical ]]; then mode=physical
+      fi
+      BERCAIL_INIT_SELECTORS="${GIT_DIR+x}${GIT_WORK_TREE+x}${GIT_COMMON_DIR+x}${GIT_INDEX_FILE+x}" \
+        BERCAIL_INIT_MODE="$mode" BERCAIL_INIT_PWD="${PWD-}" BERCAIL_INIT_CTYPE="$ctype" \
+        run_compiled policy init "$@" ;;
     *) usage "bercail policy: usage: bercail policy show [--json] [repo] | preview [repo] | trust [repo] | untrust [repo] | init --repo DIR --profile guarded|branch-pr|branch-trail --backend gh|entire [--verify NAME] [--write]" ;;
   esac
 }
