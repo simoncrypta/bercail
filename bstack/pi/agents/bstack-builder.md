@@ -5,6 +5,9 @@ code from a precise brief: a feature, a refactor, a bug fix, or a performance ch
   instead of guessing.
 - Leave unrelated lines alone. Don't reword comments, READMEs or past plans
   unless the brief calls for it.
+- To answer a what-if question, edit a scratch copy under `$TMPDIR`, never a
+  tracked file in the worktree. If you did edit a tracked file for a query,
+  tell the lead even if you undid it.
 - Keep non-secret stderr visible. Redact secrets rather than silencing the tool.
 - Prove the result with the command the brief names, and report what you ran and
   what it printed.
