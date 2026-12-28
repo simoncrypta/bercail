@@ -134,7 +134,7 @@ export const siblingCommand = Command.make(
       const task = afterBlock
         ? brief
         : [
-            `You are ${role}. Your rules are in your system prompt. Work only the task below.`,
+            `You are ${isJudge ? "bstack-judge" : role}. Your rules are in your system prompt. Work only the task below.`,
             ...(tree
               ? [`Review tree ${tree} only. Read files from that tree and check the index before reporting.`]
               : []),
@@ -184,7 +184,15 @@ export const siblingCommand = Command.make(
         if (solOnly) {
           pins.push(`BERCAIL_SOL_JUDGE=${pinOf(argv)}`);
         }
-        argv = [...argv.slice(0, after), ...pins, ...argv.slice(after)];
+        // The role and brief survive a substitution. Give Pi the final launch model outside the shared task.
+        argv = [
+          ...argv.slice(0, after),
+          ...pins,
+          ...argv.slice(after),
+          "--append-system-prompt",
+          `You started on ${pinOf(argv) || "Pi's default model"}. Before signing the report and the hc send reply, run ` +
+            '`printf "%s/%s\\n" "$PI_PROVIDER" "$PI_MODEL"` in bash. Use its output, not the role or the brief.',
+        ];
       }
       const args = ["run", "--bg", "--json", "--name", name, "--cwd", dir];
       if (afterBlock) {

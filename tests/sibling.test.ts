@@ -226,6 +226,8 @@ const on = (role: string, model: string) => ["env", `BERCAIL_ROLE=${role}`, "pi"
 const ASTRA = on("judge", "openai/gpt-6.3-astra:high");
 const SOL = on("judge", "openai/gpt-6.2-sol:high");
 const OPUS = on("judge", "claude-bridge/claude-opus-5-5:high");
+const reportModel = (model: string) => ["--append-system-prompt", expect.stringContaining(model)];
+const solPi = [...SOL.slice(2), ...reportModel("openai/gpt-6.2-sol")];
 // The argv hc was asked to run, between -- and the brief.
 const ran = () => calls[1]?.args.slice(calls[1].args.indexOf("--") + 1, -1);
 
@@ -312,6 +314,8 @@ it.effect(
       expect(more).toEqual([]);
       expect(glm).toContain(`${GLM}:high`);
       expect(glm!.at(-1)).toBe(sol!.at(-1));
+      expect(glm!.slice(-3, -1)).toEqual(reportModel(GLM));
+      expect(glm!.at(-2)).not.toContain("openai/gpt-6.2-sol");
       for (const word of [`BERCAIL_CANDIDATE=${tree}`, "bercail.space=s1", "bercail.role=bstack-judge-sol"])
         for (const args of [sol, glm]) expect(args).toContain(word);
       // A child of the judge would end with it.
@@ -411,7 +415,7 @@ it.effect("a GPT lead gets only the Sol judge even when the trial asks for Fable
         "BERCAIL_ROLE=judge",
         "BERCAIL_AUTHOR_MODELS=gpt-6.3-astra",
         "BERCAIL_SOL_JUDGE=openai/gpt-6.2-sol",
-        ...SOL.slice(2),
+        ...solPi,
       ]);
       expect(calls[1]?.args).toContain("bercail.role=bstack-judge-sol");
     }
@@ -491,11 +495,22 @@ it.effect("a non-GPT lead still needs an independent stand-in for its own model"
     calls = [];
     writeFileSync(ROLES, JSON.stringify({ "bstack-judge": OPUS, "bstack-judge-sol": SOL }));
     expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).ok).toBe(true);
-    expect(ran()).toEqual([...SOL.slice(0, 2), "BERCAIL_AUTHOR_MODELS=claude-opus-5-5", ...SOL.slice(2)]);
+    expect(ran()).toEqual([...SOL.slice(0, 2), "BERCAIL_AUTHOR_MODELS=claude-opus-5-5", ...solPi]);
   }),
 );
 
 const SONNET = on("judge", "claude-bridge/claude-sonnet-5-5:high");
+
+it.effect("a stand-in under the Sol role gets its own model for the report", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("PI_MODEL", "claude-opus-5-5");
+    caller({ "bercail.worked.t700": "gpt-6.2-sol" });
+    writeFileSync(ROLES, JSON.stringify({ "bstack-judge-sol": SOL, "bstack-judge-claude": SONNET }));
+    expect((yield* sibling("bstack-judge-sol", "--name", "j", "Review it.")).ok).toBe(true);
+    expect(starts()[0]).toContain("bercail.role=bstack-judge-sol");
+    expect(ran()?.slice(-2)).toEqual(reportModel("claude-bridge/claude-sonnet-5-5"));
+  }),
+);
 
 it.effect("a judge on the model a builder fell back to is swapped, and told every model that did the work", () =>
   Effect.gen(function* () {
@@ -509,7 +524,7 @@ it.effect("a judge on the model a builder fell back to is swapped, and told ever
     expect(ran()).toEqual([
       ...SOL.slice(0, 2),
       "BERCAIL_AUTHOR_MODELS=claude-opus-5-5,gpt-6.3-astra,claude-sonnet-5-5",
-      ...SOL.slice(2),
+      ...solPi,
     ]);
   }),
 );
@@ -544,7 +559,7 @@ it.effect("with an empty PI_MODEL a judge goes by the lead's record, and without
     writeFileSync(ROLES, JSON.stringify({ "bstack-judge": OPUS, "bstack-judge-sol": SOL }));
     caller({ "bercail.worked.t657": "claude-opus-5-5" });
     expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).ok).toBe(true);
-    expect(ran()).toEqual([...SOL.slice(0, 2), "BERCAIL_AUTHOR_MODELS=claude-opus-5-5", ...SOL.slice(2)]);
+    expect(ran()).toEqual([...SOL.slice(0, 2), "BERCAIL_AUTHOR_MODELS=claude-opus-5-5", ...solPi]);
     calls = [];
     // A builder's record says nothing of the lead's own model.
     caller({ "bercail.worked.t700": "gpt-6.3-astra" });
@@ -562,7 +577,12 @@ it.effect("a judge on another model than the lead's, and a builder on the lead's
     const builder = on("builder", "claude-bridge/claude-opus-5-5:high");
     writeFileSync(ROLES, JSON.stringify({ "bstack-judge": ASTRA, "bstack-judge-sol": SOL, "bstack-builder": builder }));
     expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).stderr).toEqual([]);
-    expect(ran()).toEqual([...ASTRA.slice(0, 2), "BERCAIL_AUTHOR_MODELS=claude-opus-5-5", ...ASTRA.slice(2)]);
+    expect(ran()).toEqual([
+      ...ASTRA.slice(0, 2),
+      "BERCAIL_AUTHOR_MODELS=claude-opus-5-5",
+      ...ASTRA.slice(2),
+      ...reportModel("openai/gpt-6.3-astra"),
+    ]);
     calls = [];
     expect((yield* sibling("bstack-builder", "--name", "b", "Build it.")).stderr).toEqual([]);
     expect(ran()).toEqual(builder);
