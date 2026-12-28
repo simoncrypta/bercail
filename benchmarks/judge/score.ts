@@ -114,6 +114,13 @@ const main = () => {
   const [verb, dir] = process.argv.slice(2);
   if (!dir || (verb !== "blind" && verb !== "table")) throw new Error("usage: score.ts blind|table DIR");
   const archive = resolve(dir);
+  const runsDir = join(archive, "runs");
+  const folders = verb === "table" && existsSync(runsDir) ? readdirSync(runsDir) : [];
+  const models = folders.filter((model) => {
+    const dir = join(runsDir, model);
+    return readdirSync(dir).some((run) => ["result.json", "log.jsonl"].some((f) => existsSync(join(dir, run, f))));
+  });
+  if (verb === "table" && !models.length) throw new Error(`no runs to score in ${archive}`);
   const cases = new Map(
     readdirSync(join(archive, "cases"))
       .filter((name) => name.endsWith(".json"))
@@ -168,7 +175,7 @@ const main = () => {
   });
   if (bad.length) throw new Error(`fix these labels first:\n${bad.join("\n")}`);
   // A model's folder, not its kept runs, puts it in the table: attempts that all broke still cost money.
-  const rows = readdirSync(join(archive, "runs")).map((dir) =>
+  const rows = models.map((dir) =>
     row(
       dir.replace("_", "/"),
       runs,
@@ -178,7 +185,7 @@ const main = () => {
       spending(archive, (folder) => folder === dir),
     ),
   );
-  const names = Object.keys(rows[0] ?? {}) as Array<keyof (typeof rows)[number]>;
+  const names = Object.keys(rows[0]) as Array<keyof (typeof rows)[number]>;
   console.log(`| ${names.join(" | ")} |\n|${names.map(() => "---").join("|")}|`);
   for (const r of rows) console.log(`| ${names.map((name) => r[name]).join(" | ")} |`);
 };

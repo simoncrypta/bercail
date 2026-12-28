@@ -21,8 +21,9 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
-import { cost, PRICES, REFUSED, SOL, worst, type Usage } from "./prices.ts";
+import { cost, isGo, PRICES, REFUSED, SOL, worst, type Usage } from "./prices.ts";
 
 export interface Case {
   id: string;
@@ -150,6 +151,7 @@ interface Setup {
   archive: string;
   calls: number;
   minutes: number;
+  hold: number;
   key: string;
 }
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -164,7 +166,6 @@ const contest = async (setup: Setup, model: string, it: Case, run: number, allow
   const out = `${base}.${attempt}`;
   const scratch = mkdtempSync(join(tmpdir(), "judge-"));
   const work = join(scratch, "work");
-  mkdirSync(out, { recursive: true });
   build(join(archive, "cases"), it, work);
   // A fresh agent dir cannot supply a plan login, models.json or other overrides.
   const agent = join(scratch, "agent");
@@ -192,7 +193,8 @@ const contest = async (setup: Setup, model: string, it: Case, run: number, allow
     JUDGE_CALLS: String(setup.calls),
     JUDGE_MODEL: model,
     JUDGE_PROMPT: readFileSync(join(here, "judge.md"), "utf8").replace("{{calls}}", String(setup.calls)),
-    ...(paid(model) ? { JUDGE_KEY: setup.key, JUDGE_ALLOWANCE: String(allowance) } : {}),
+    ...((paid(model) || isGo(model)) && { JUDGE_KEY: setup.key }),
+    ...(paid(model) && { JUDGE_ALLOWANCE: String(allowance) }),
   };
   const bridge = join(homedir(), ".pi/agent/npm/node_modules/pi-claude-bridge");
   const args = [
@@ -219,6 +221,17 @@ const contest = async (setup: Setup, model: string, it: Case, run: number, allow
     "bash",
     `The goal of the change: ${it.goal}\n\nReview the staged change.`,
   ];
+  // Building a checkout can take longer than the meter's freshness window.
+  if (isGo(model)) {
+    try {
+      await checkGo(setup.key, setup.hold);
+    } catch (error) {
+      rmSync(scratch, { recursive: true, force: true });
+      console.error(`stop ${model}: ${String(error)}`);
+      process.exit(2);
+    }
+  }
+  mkdirSync(out, { recursive: true });
   const started = Date.now();
   const stdout = openSync(join(out, "events.jsonl"), "w");
   const stderr = openSync(join(out, "stderr.txt"), "w");
@@ -276,7 +289,8 @@ const contest = async (setup: Setup, model: string, it: Case, run: number, allow
     reason: late ? "out of time" : broken || (said ? "" : "no json block"),
     verdict: said?.verdict ?? "",
     findings: status === "done" ? (said?.findings ?? []) : [],
-    cost: cost(model, usage),
+    // A DeepSeek run can cross a peak-price boundary between requests.
+    cost: isGo(model) ? spentIn(events).reported : cost(model, usage),
     usage,
     calls,
     seconds,
@@ -334,6 +348,36 @@ export const used = (archive: string, model: string) => {
     .reduce((most, [, value]) => Math.max(most, Number(value)), 0);
 };
 
+// Go shares all three windows across models. Check them once per review, not per tool turn.
+const checkGo = async (key: string, hold: number) => {
+  if (!(hold > 0 && hold <= 1)) throw new Error("Go needs --hold above 0 and at most 1");
+  const response = await fetch("https://opencode.ai/inference/go/v1/usage", {
+    headers: { Authorization: `Bearer ${key}` },
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => undefined);
+  if (!response?.ok) throw new Error("Go usage unavailable");
+  type Meter = { status: string; percent: number; resetsAt: string };
+  const data = (await response.json().catch(() => null)) as { usage?: Record<string, Meter> } | null;
+  const now = Date.now();
+  const date = Date.parse(response.headers.get("date") ?? "");
+  const age = Number(response.headers.get("age"));
+  if (!(Math.abs(now - date) <= 30_000 && age >= 0 && age <= 30)) throw new Error("missing or stale Go usage date");
+  for (const name of ["rolling", "weekly", "monthly"]) {
+    const m = data?.usage?.[name];
+    if (!m || m.status !== "ok" || !Number.isInteger(m.percent) || m.percent < 0)
+      throw new Error(`missing, invalid or limited Go ${name} window`);
+    if (
+      typeof m.resetsAt !== "string" ||
+      !/^\d{4}-\d\d-\d\dT/.test(m.resetsAt) ||
+      !(Date.parse(m.resetsAt) > Math.max(date, now))
+    )
+      throw new Error(`missing or expired Go ${name} reset`);
+    if (m.percent / 100 >= hold) throw new Error(`Go ${name} is ${m.percent}% used, at or above --hold ${hold}`);
+  }
+};
+
 const main = async () => {
   const { values } = parseArgs({
     options: {
@@ -346,6 +390,7 @@ const main = async () => {
       minutes: { type: "string", default: "30" },
       cap: { type: "string", default: "0" },
       hold: { type: "string", default: "0.75" },
+      "go-balance-off": { type: "boolean" },
       key: { type: "string" },
     },
   });
@@ -354,9 +399,10 @@ const main = async () => {
   if (archive === repo || archive.startsWith(`${repo}/`))
     throw new Error("keep the archive outside the checkout: it holds the answers");
   for (const model of values.model) {
-    if (!Object.hasOwn(PRICES, model) || (!paid(model) && !model.startsWith("claude-bridge/")))
+    if (!Object.hasOwn(PRICES, model) || (!paid(model) && !isGo(model) && !model.startsWith("claude-bridge/")))
       throw new Error(`no approved login for ${model}`);
   }
+  if (values.model.some(isGo) && !values.model.every(isGo)) throw new Error("run Go separately from other providers");
   const cases = readdirSync(join(archive, "cases"))
     .filter((name) => name.endsWith(".json"))
     .map((name) => JSON.parse(readFileSync(join(archive, "cases", name), "utf8")) as Case)
@@ -364,30 +410,55 @@ const main = async () => {
     // An order that says nothing about a case, since a cut takes the last ones.
     .toSorted((a, b) => (digest(a.id) < digest(b.id) ? -1 : 1));
   const cap = Number(values.cap);
-  const setup: Setup = { archive, calls: Number(values.calls), minutes: Number(values.minutes), key: "" };
+  const setup: Setup = {
+    archive,
+    calls: Number(values.calls),
+    minutes: Number(values.minutes),
+    hold: Number(values.hold),
+    key: "",
+  };
   if (cases.some((it) => !/^[a-z0-9_-]+$/.test(it.id))) throw new Error("invalid case id");
-  const have = new Set(
-    results(archive)
-      .filter((r) => r.status !== "infra")
-      .map((r) => `${r.model} ${r.case} ${r.run}`),
-  );
-  const todo = [...new Set(values.model)]
-    .flatMap((model) =>
-      // Twice each, which is what the table's "either" and "both" compare.
-      [1, 2].flatMap((run) => cases.map((it) => ({ model, it, run }))),
-    )
-    .filter((t) => !have.has(`${t.model} ${t.it.id} ${t.run}`));
+  for (const id of values.pilot) {
+    if (values.case && !values.case.includes(id)) throw new Error(`--case excludes --pilot ${id}`);
+    if (!cases.some((it) => it.id === id)) throw new Error(`unknown --pilot case: ${id}`);
+  }
+  const pending = () => {
+    const have = new Set(
+      results(archive)
+        .filter((r) => r.status !== "infra")
+        .map((r) => `${r.model} ${r.case} ${r.run}`),
+    );
+    return [...new Set(values.model)]
+      .flatMap((model) =>
+        // Twice each, which is what the table's "either" and "both" compare.
+        [1, 2].flatMap((run) => cases.map((it) => ({ model, it, run }))),
+      )
+      .filter((t) => !have.has(`${t.model} ${t.it.id} ${t.run}`));
+  };
+  let todo = pending();
+  const go = todo.some((t) => isGo(t.model));
+  if (go) {
+    if (!values["go-balance-off"]) throw new Error("turn off Use balance in Go, then confirm with --go-balance-off");
+    if (!process.stdin.isTTY) setup.key = (await text(process.stdin)).trim();
+    if (!setup.key) throw new Error("supply the Go key on stdin");
+  }
   const paying = todo.some((t) => paid(t.model));
   if (paying) {
     if (!(cap > 0 && cap <= 25) || !values.key?.startsWith("op://"))
       throw new Error("Sol needs --cap DOLLARS (at most 25) and --key op://…");
     if (cap - billed(archive) < worst(SOL)) throw new Error("not enough budget for one Sol request");
-    // One paying worker per archive. If the parent dies, do not resume over a live Pi.
-    const lock = join(archive, "paid.lock");
+  }
+  // One budgeted worker per archive. If the parent dies, do not resume over a live Pi.
+  const lock = join(archive, "paid.lock");
+  if (paying || go) {
     writeFileSync(lock, String(process.pid), { flag: "wx" });
     process.on("exit", (code) => {
-      if (code === 0) rmSync(lock);
+      if (code === 0 || (go && code === 2)) rmSync(lock);
     });
+    // Another runner may have finished while this one waited for stdin.
+    if (go) todo = pending();
+  }
+  if (paying && values.key) {
     // The real op, which asks the person on screen: held here and in the paid Pi only.
     const read = spawnSync("/usr/bin/op", ["read", "--no-newline", values.key], { encoding: "utf8" });
     if (read.status !== 0 || !read.stdout.startsWith("sk-")) {
@@ -415,7 +486,7 @@ const main = async () => {
             console.log(`skip ${model} ${it.id} ${run}: $${spent.toFixed(2)} spent of $${cap}`);
             continue;
           }
-        } else if (used(archive, model) >= Number(values.hold)) {
+        } else if (!go && used(archive, model) >= setup.hold) {
           // The plan is the person's, for their other work too.
           console.log(`skip ${model} ${it.id} ${run}: the plan is ${Math.round(used(archive, model) * 100)}% used`);
           continue;
@@ -426,9 +497,13 @@ const main = async () => {
           `${r.status} ${r.model} ${r.case} ${r.run}: ${r.verdict || r.reason}, ${r.findings.length} findings, ` +
             `$${r.cost.toFixed(3)}, ${r.calls} calls, ${r.seconds} s`,
         );
+        if (go && r.status === "infra") {
+          console.error(`stop ${model}: ${r.reason}`);
+          process.exit(2);
+        }
       }
     };
-    await Promise.all(Array.from({ length: paying ? 1 : Number(values.jobs) }, worker));
+    await Promise.all(Array.from({ length: paying || go ? 1 : Number(values.jobs) }, worker));
   };
 
   await drain([...first]);

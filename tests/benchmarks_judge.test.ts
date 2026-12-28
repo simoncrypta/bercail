@@ -129,6 +129,7 @@ it("keeps one result a run, and never one the network or the cap ended", () => {
 
 const score = (verb: string, archive: string) =>
   spawnSync(process.execPath, [join(import.meta.dirname, "../benchmarks/judge/score.ts"), verb, archive], {
+    env: { HOME: archive, TMPDIR: archive, PATH: archive },
     encoding: "utf8",
   });
 const finding = { file: "x", line: 1, severity: "minor", problem: "p", evidence: "read only" };
@@ -144,6 +145,15 @@ const played = () => {
   };
   return { archive, add };
 };
+
+it.each(["absent", "empty", "scaffold"])("explains why there is no table when the runs directory is %s", (state) => {
+  const { archive } = played();
+  if (state === "empty") mkdirSync(join(archive, "runs"));
+  if (state === "scaffold") mkdirSync(join(archive, "runs/m/a-1.1"), { recursive: true });
+  const table = score("table", archive);
+  expect(table.status).toBe(1);
+  expect(table.stderr).toContain("no runs to score");
+});
 
 it("asks for a new blind batch when the reviews change, and blind then settles it", () => {
   const { archive, add } = played();
@@ -174,10 +184,14 @@ it("shows what a model cost when none of its attempts became a review", () => {
     { type: "usage", usage: tokens, cost: 2 },
     { type: "request", most: 1.5 },
   ];
-  add("a-1.1", result("a", 1, { status: "infra" }), events);
+  add("a-1.1", result("a", 1));
+  const dir = join(archive, "runs/openai_gpt-6.2-sol/a-1.1");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "log.jsonl"), events.map((e) => `${JSON.stringify(e)}\n`).join(""));
   const table = score("table", archive);
-  expect(table.stdout).toContain("| m | 0 | - |");
-  expect(table.stdout).toContain("| $2.00 | $1.50 | - | - | - |");
+  expect(table.status).toBe(0);
+  expect(table.stdout).toContain("| m | 1 |");
+  expect(table.stdout).toContain(`| ${SOL} | 0 | - | - | - | - | - | - | 0 | 0 | $2.00 | $1.50 | - | - | - |`);
 });
 
 it("does not count an unplayed second review as a miss", () => {

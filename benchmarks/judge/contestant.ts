@@ -5,7 +5,7 @@
 import { createBashTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
-import { cost, OUTPUT, SOL, WINDOW, worst } from "./prices.ts";
+import { cost, isGo, OUTPUT, SOL, WINDOW, worst } from "./prices.ts";
 
 const need = (name: string) => {
   const value = process.env[name];
@@ -122,18 +122,25 @@ export default function (pi: ExtensionAPI) {
   });
 
   let spent = 0;
+  const go = isGo(model);
   const most = model === SOL ? worst(model) : 0;
+  let requested: Date | undefined;
   pi.on("before_provider_request", (event, ctx) => {
-    if (!most) return undefined;
+    if (!most && !go) return undefined;
     const current = ctx.model;
     if (
       !current ||
-      `${current.provider}/${current.id}` !== SOL ||
-      current.contextWindow > WINDOW ||
-      current.api !== "openai-responses"
+      `${current.provider}/${current.id}` !== model ||
+      (go
+        ? current.api !== "openai-completions" || current.baseUrl !== "https://opencode.ai/inference/go/openai/v1"
+        : current.contextWindow > WINDOW || current.api !== "openai-responses")
     ) {
       note({ type: "wrong-model", window: current?.contextWindow, api: current?.api });
       process.exit(3);
+    }
+    if (go) {
+      requested = new Date();
+      return undefined;
     }
     if (!(spent + most <= allowance)) {
       note({ type: "allowance", spent, most });
@@ -151,9 +158,10 @@ export default function (pi: ExtensionAPI) {
   pi.on("message_end", (event) => {
     if (event.message.role !== "assistant") return;
     const { usage, provider, api, stopReason, errorMessage } = event.message;
-    const dollars = cost(model, usage);
-    if (usage.input + usage.cacheRead + usage.cacheWrite + usage.output > 0) spent += dollars - most;
+    const dollars = cost(model, usage, requested);
+    if (most && usage.input + usage.cacheRead + usage.cacheWrite + usage.output > 0) spent += dollars - most;
     note({ type: "usage", usage, provider, api, stopReason, cost: dollars });
+    if (go && (stopReason === "error" || stopReason === "aborted")) process.exit(4);
     if (most && stopReason === "error") {
       const projectLimit = /project_spend_limit_exceeded|project has reached its configured enforced spend limit/i.test(
         errorMessage ?? "",
@@ -163,5 +171,6 @@ export default function (pi: ExtensionAPI) {
   });
 
   // An extension load failure must leave Pi without a usable API key.
-  if (most) process.env.OPENAI_API_KEY = need("JUDGE_KEY");
+  if (go) process.env.OPENCODE_API_KEY = need("JUDGE_KEY");
+  else if (most) process.env.OPENAI_API_KEY = need("JUDGE_KEY");
 }
