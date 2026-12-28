@@ -56,6 +56,11 @@ function piCode(ctx: TestContext) {
     writeFileSync(join(dir, "environ"), `HOME=${home}\0HC_TERMINAL_ID=${terminal}\0`);
     writeFileSync(join(dir, "stat"), `${pid} (${argv[0]}) S ${ppid} ${"0 ".repeat(17)}${(started - 1000) * ticks}\n`);
   }
+  function record(address: string, pid: number, extra = {}) {
+    const dir = join(home, ".local/state/bercail/desk-sessions");
+    mkdirSync(dir, { recursive: true });
+    writeJson(join(dir, `${address}.json`), { address, harness: "pi", pid, ...extra });
+  }
   function libs(command: string) {
     return checked([
       "bash",
@@ -72,7 +77,7 @@ function piCode(ctx: TestContext) {
   const report = () => bercail("shep", "stale-code", "--report");
   const deploy = () => libs("deploy_shep");
   const staleJson = () => bercail("shep", "stale-code");
-  return { ...shell, share, guard, hc, code, processAt, report, deploy, staleJson };
+  return { ...shell, share, guard, hc, code, processAt, record, report, deploy, staleJson };
 }
 
 it("update names each live Pi whose loaded code or its imports changed after it started, and how to restart it", (ctx) => {
@@ -170,6 +175,64 @@ it("update says nothing when every live Pi started after its code last changed",
   code("pi/extensions/guard.ts", 1500);
   processAt(201, 1, 2000, "t2", "pi", "-e", guard);
   expect(report()).toBe("");
+});
+
+it("a desk missing today's lead extensions is stale even when the files predate its start", (ctx) => {
+  const { home, share, guard, hc, code, processAt, record, staleJson } = piCode(ctx);
+  const actor = join(share, "pi/extensions/actor.ts");
+  const siblings = join(share, "pi/extensions/siblings.ts");
+  for (const name of ["guard", "actor", "siblings", "review"]) code(`pi/extensions/${name}.ts`, 1500);
+  code("shep/pi/background.ts", 1500);
+  const lead = ["pi", "-e", "npm:bridge", "--no-extensions", "-e", guard, "-e", actor, "-e", siblings];
+  writeJson(join(share, "pi/lead.json"), [...lead, "-e", `${home}/other.ts`]);
+  processAt(201, 1, 2000, "t2", "pi", "-e", guard, "-e", `${home}/actor.ts`, "--name", `--extension=${siblings}`);
+  record("t2", 201, { start_ticks: "100000" });
+  processAt(202, 201, 2000, "t2", "pi", "-e", guard); // Inherited the desk's terminal.
+  const current = ["pi", "-e", guard, `--extension=${actor}`, "--extension", siblings];
+  processAt(301, 1, 2000, "t3", ...current, "-e", `${home}/mine.ts`);
+  record("t3", 301);
+  processAt(401, 1, 2000, "t4", "pi", "-e", `${share}/pi/extensions/review.ts`);
+  record("t4", 401);
+  processAt(501, 1, 2000, "t5", "pi", "-e", guard, "-e", `${share}/shep/pi/background.ts`);
+  record("t5", 501);
+  processAt(601, 1, 2000, "t6", "pi", "-e", guard); // No desk record, as for a sibling.
+  processAt(701, 1, 2000, "t7", "pi", "-e", guard);
+  record("t7", 701, { start_ticks: "123" }); // Reused PID.
+  processAt(801, 1, 2000, "t8", "pi", "-e", guard);
+  record("t8", 801, { explore: true });
+  expect(JSON.parse(staleJson())).toMatchObject([{ pid: 201, terminal: "t2", changed: [actor, siblings] }]);
+  expect(readdirSync(hc)).toEqual([]);
+});
+
+it("a desk with every lead extension is stale if it lacks the installed wrapper extension", (ctx) => {
+  const { share, guard, code, processAt, record, staleJson } = piCode(ctx);
+  const wrapper = "pi-extensions/bercail-desk.ts";
+  code(wrapper, 1500);
+  code("pi/extensions/guard.ts", 1500);
+  const lead = ["pi", "-e", guard];
+  writeJson(join(share, "pi/lead.json"), lead);
+  processAt(201, 1, 2000, "t2", ...lead);
+  record("t2", 201);
+  expect(JSON.parse(staleJson())).toMatchObject([{ pid: 201, changed: [join(share, wrapper)] }]);
+});
+
+it("a desk extension named only after -- is missing and update warns that restart can reuse the saved list", (ctx) => {
+  const { share, guard, hc, code, processAt, record, staleJson, report } = piCode(ctx);
+  const actor = join(share, "pi/extensions/actor.ts");
+  const wrapper = "pi-extensions/bercail-desk.ts";
+  code(wrapper, 1500);
+  code("pi/extensions/guard.ts", 1500);
+  code("pi/extensions/actor.ts", 1500);
+  writeJson(join(share, "pi/lead.json"), ["pi", "-e", guard, "-e", actor]);
+  processAt(201, 1, 2000, "t2", "pi", "-e", guard, "-e", join(share, wrapper), "--", "-e", actor);
+  record("t2", 201, { args: ["-e", guard] });
+  writeJson(join(hc, "t2.json"), { pid: 201, labels: { "bercail.role": "agent" } });
+  const stale = JSON.parse(staleJson());
+  const out = report();
+  expect.soft(stale).toMatchObject([{ pid: 201, changed: [actor] }]);
+  expect.soft(out).toContain("missing: actor.ts");
+  expect.soft(out).toContain("restart can reuse the saved extension list");
+  expect(out).not.toContain("restart each to load it");
 });
 
 it("update names a role's Pi by its terminal, and an extension folder by its name", (ctx) => {
