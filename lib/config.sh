@@ -562,6 +562,12 @@ deploy_compiled() {
     info "[dry-run] would bundle $src/src/main.ts into $dest/bercail.mjs"
     return 0
   fi
+  # A bundle can start even with an older version of a dependency.
+  if ! log="$(bash "$(dirname "${BASH_SOURCE[0]}")/node_modules_fresh.sh" "$src" 2>&1 9>&-)"; then
+    run rm -rf "$dest"
+    warn "no compiled bercail installed from $src: $log"
+    return 0
+  fi
   out="$(mktemp -d)"
   # A host release's binary from an earlier install would run before the bundle,
   # and a bundle of older code is worse than none.

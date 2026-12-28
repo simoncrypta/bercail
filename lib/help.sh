@@ -54,7 +54,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 Herdr layout, mods and keys, and the CLI; from a clone, only a clean
                 checkout of the latest release, or BERCAIL_REF=<tag>|HEAD); then names each
                 live Pi still running older bercail code, and how to restart it.
-                Stops the web holder only if its key-handling code changed
+                Stops the web holder only if its key-handling code changed.
+                A clone with stale node_modules leaves no compiled bercail. Run npm ci in the clone first.
   tool          update NAME --path FILE [--version X.Y.Z]: install a tool's release (entire) over FILE,
                 the copy PATH finds, once its archive matches the release's checksums.txt; the guard asks first
   root          --issue ID --why TEXT -- PROGRAM ARG...: one command as root, once you approve it in
