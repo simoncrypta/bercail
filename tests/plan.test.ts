@@ -638,9 +638,10 @@ it("with no merge base, the plan is everything and says why", async (ctx) => {
 it("a git that cannot list the change runs everything and says why", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
+  traced
   printf 'more\n' >>"$tree/docs/guide.md"
   printf 'broken\n' >"$BATS_TEST_TMPDIR/index"
   GIT_INDEX_FILE="$BATS_TEST_TMPDIR/index" run --separate-stderr plan --affected base
   [[ "$status" -eq 0 && "$output" == "$(plan)" ]] || fail "status $status: $output"
-  [[ -n "$stderr" ]] || fail "the fallback said nothing"`);
+  [[ "$stderr" == *"tests/plan.sh: git could not list the change since base"* ]] || fail "wrong fallback: $stderr"`);
 });

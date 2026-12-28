@@ -42,6 +42,11 @@ setup() {
   printf '%s\n' '#!/usr/bin/env bash' 'name="${"${1#tests/}"}"' 'name="${"${name%.bats}"}"' \
     'while IFS= read -r p; do printf "%s/%s\n" "$PWD" "$p"; done <"tests/$name.reads" >>"$(cat "$MEET/opens")"' \
     '[[ ! -e "$MEET/other" ]] || grep -F "$(cat "$MEET/watched")/" "$MEET/other" >>"$(cat "$MEET/opens")" || true' \
+    'if [[ -e "$MEET/short" ]]; then' \
+    '  read -r watcher <"$MEET/watcher" && kill "$watcher" || exit 1' \
+    '  timeout 10 tail --pid="$watcher" -f -s 0.01 /dev/null || exit 1' \
+    '  touch "$MEET/stopped"' \
+    'fi' \
     '[[ ! -e "$MEET/fail.$name" ]] || exit 1' '[[ ! -e "$MEET/touch.$name" ]] || touch new-file' >"$tree/tests/run.sh"
   printf 'tests/a.bats\n' >"$tree/tests/a.reads"
   printf 'tests/b.bats\n' >"$tree/tests/b.reads"
@@ -53,7 +58,7 @@ setup() {
   printf '%s\n' '#!/usr/bin/env bash' '[[ ! -e "$MEET/dead" ]] || exit 1' \
     'printf "%s\n" "${"${!#}"}" >"$MEET/watched"' \
     'while (($#)); do [[ "$1" != -o ]] || printf "%s\n" "$2" >"$MEET/opens"; shift; done' \
-    'echo "Watches established." >&2' '[[ ! -e "$MEET/short" ]] || exit 0' 'exec sleep 300' \
+    'echo $$ >"$MEET/watcher"' 'echo "Watches established." >&2' 'exec sleep 300' \
     >"$BATS_TEST_TMPDIR/bin/inotifywait"
   chmod +x "$BATS_TEST_TMPDIR/bin/inotifywait"
   export BERCAIL_TEST_SLOT=none PATH="$BATS_TEST_TMPDIR/bin:$PATH"
@@ -161,6 +166,7 @@ it("a trace whose watcher died before or during the test, or that lacks the test
   rm "$MEET/dead"
   touch "$MEET/short"
   trace tests/a.bats
+  [[ -e "$MEET/stopped" ]] || fail "runner did not stop the watcher: $stderr"
   [[ "$status" -eq 1 ]] || fail "stopped during the test: status $status: $stderr"
   rm "$MEET/short"
   : >"$tree/tests/a.reads"
