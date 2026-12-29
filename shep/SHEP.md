@@ -934,8 +934,14 @@ and `--issue` when there is one, and say so in one line with its link:
   rebuild. Ignore superseded events. Before pushing a ready SHA, check it and
   the jobs against the current stack and fetched trunk. Close each job only
   once its own commit is on the trunk. On moved, fetch and rebuild what's left.
-  On red, find the broken change by hand. Return it to its desk and rebuild
-  without it. A refused change lands separately after catch-up and /validate.
+  On red, find the broken change by hand in the failed event's `land.jobs`.
+  Resolve pending pushes and cards first, then fetch. Stop unless the desk is
+  idle and clean on the recorded branch at `own` and neither `own` nor its
+  stack copy (`commit`) is on trunk. Before sending the `ci` follow-up, run
+  `git -C <worktree> reset --soft <own>^` to stage the change on its original
+  base. Ask the desk to stage the fix and run `/validate` once on the whole
+  change. Rebuild without it. A refused change lands separately after catch-up
+  and /validate.
   To publish the commit under another branch name (a restack that would
   need a force push), run land with `--ci-branch <name>`; never rename the
   desk's branch for CI, which breaks dispatch to its desk.
