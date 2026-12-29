@@ -4,11 +4,12 @@ import { Clock, Console, Effect, FileSystem, Schema } from "effect";
 import { ExitWith } from "../commands/failed.ts";
 import { FileError, makeDirectory, readText, writeText } from "../files.ts";
 import { byBytes, compact, isJsonObject, nullable, savedJson } from "../json.ts";
-import { Paths } from "../platform/capabilities.ts";
+import { Locks, Paths } from "../platform/capabilities.ts";
 import { atomic, badUsage, mainOf, problem, short, stateDir, validId } from "./context.ts";
 
 const HEAD = "# Standing rules the person gave Shep. Edit them with bercail shep remember, forget, and list.";
-const REMEMBER = 'usage: bercail shep remember "RULE" [--scope all|REPO|ISSUE|DESK]';
+const REMEMBER =
+  'usage: bercail shep remember "RULE" [--scope all|REPO|ISSUE|DESK] [--replaces "exact numbered line from bercail shep list"]';
 const GROUP = 'usage: bercail shep mistake group ID "NAME" --against process|tool|conduct [KEY...]';
 const MISTAKE =
   'usage: bercail shep mistake KEY "WHAT" [--group ID] [--repo DIR] [--issue ID] | mistake group ID "NAME" --against process|tool|conduct [KEY...] | mistake list [--json]';
@@ -22,20 +23,22 @@ const clean = (s: string) =>
     .replace(/^ /, "")
     .replace(/ $/, "");
 
-// The last value of an option wins, whether given as --flag value or --flag=value.
+// The last value wins except on replacement, where the target and scope must be unambiguous.
 const parse = (args: ReadonlyArray<string>, flags: ReadonlyArray<string>, usage: string, limit?: [number, string]) =>
   Effect.gen(function* () {
     const words: Array<string> = [];
     const options = new Map<string, string>();
+    const replacing = flags.includes("--replaces") && args.some((arg) => /^--replaces(?:=|$)/.test(arg));
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
       if (arg.startsWith("-")) {
         const eq = arg.indexOf("=");
         const flag = eq < 0 ? arg : arg.slice(0, eq);
-        if (!flags.includes(flag)) {
+        const value = eq < 0 ? (args[++i] ?? "") : arg.slice(eq + 1);
+        if (!flags.includes(flag) || (replacing && (options.has(flag) || value.startsWith("--")))) {
           return yield* badUsage(usage);
         }
-        options.set(flag, eq < 0 ? (args[++i] ?? "") : arg.slice(eq + 1));
+        options.set(flag, value);
       } else if (limit && words.length === limit[0]) {
         return yield* badUsage(`${usage} (quote ${limit[1]})`);
       } else if (arg || words.length >= 2) {
@@ -69,39 +72,56 @@ export const savedRules = Effect.gen(function* () {
 });
 export const rules = savedRules.pipe(Effect.orElseSucceed(() => []));
 
-const remember = (args: ReadonlyArray<string>) =>
+const listed = (line: string, i: number) => `${i + 1}. ${line.slice(2)}`;
+const remember = (path: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
-    const { words, options } = yield* parse(args, ["--scope"], REMEMBER, [1, "the rule"]);
+    const { words, options } = yield* parse(args, ["--scope", "--replaces"], REMEMBER, [1, "the rule"]);
     const rule = clean(words[0] ?? "");
-    const scope = (options.get("--scope") ?? "all")
+    const target = options.get("--replaces");
+    const inherited = target?.match(/^[1-9]\d*\. \d{4}-\d{2}-\d{2} \[([^\]]+)\] [^\n]+$/)?.[1];
+    const scope = (options.get("--scope") ?? inherited ?? "all")
       .replaceAll(/[[\]\n\t\r]/g, "")
       .replace(/^ +/, "")
       .replace(/ +$/, "");
-    if (!scope || !rule) {
+    if (!scope || !rule || (target !== undefined && !inherited)) {
       return yield* badUsage(REMEMBER);
     }
-    const dir = yield* stateDir;
-    const path = `${dir}/preferences.md`;
+    if (inherited && scope !== inherited) {
+      return yield* problem(`the rule has scope [${inherited}]; check bercail shep list and omit --scope`);
+    }
     const text = yield* contents(path);
+    const lines = text.replace(/\n$/, "").split("\n");
+    let count = 0;
+    const index = target ? lines.findIndex((line) => isRule(line) && listed(line, count++) === target) : -1;
+    if (target && index < 0) {
+      return yield* problem("no such numbered rule; copy the current line from bercail shep list");
+    }
     const want = `[${scope}] ${rule}`;
-    const old = text.split("\n").find((line) => isRule(line) && line.slice(line.indexOf("[")) === want);
+    const old = lines.find((line) => isRule(line) && line.slice(line.indexOf("[")) === want);
     if (old) {
-      return yield* Console.log(`already a standing rule: ${old.slice(2)}`);
+      const message = `already a standing rule: ${old.slice(2)}`;
+      return yield* target ? problem(`not replaced: ${message}`) : Console.log(message);
     }
     const date = new Date(yield* Clock.currentTimeMillis);
     const line = `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${want}`;
-    yield* makeDirectory(dir, { recursive: true });
-    yield* writeText(path, `${text ? "" : `${HEAD}\n\n`}- ${line}\n`, { flag: "a" });
+    if (target) {
+      // The rules routine uses file order to decide which rule came later.
+      const [gone] = lines.splice(index, 1);
+      lines.push(`- ${line}`);
+      yield* atomic(path, `${lines.join("\n")}\n`);
+      yield* Console.log(`replaced: ${gone.slice(2)}`);
+    } else {
+      yield* writeText(path, `${text ? "" : `${HEAD}\n\n`}- ${line}\n`, { flag: "a" });
+    }
     yield* Console.log(`remembered: ${line}`);
   });
 
-const forget = (args: ReadonlyArray<string>) =>
+const forget = (path: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const [n] = args;
     if (args.length !== 1 || !/^\d+$/.test(n) || Number(n) < 1) {
       return yield* badUsage("usage: bercail shep forget N (N from bercail shep list)");
     }
-    const path = `${yield* stateDir}/preferences.md`;
     const lines = (yield* contents(path)).replace(/\n$/, "").split("\n");
     let count = 0;
     const index = lines.findIndex((line) => isRule(line) && ++count === Number(n));
@@ -358,11 +378,17 @@ const listMistakes = (args: ReadonlyArray<string>) =>
 
 export const store = (verb: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
-    if (verb === "remember") {
-      return yield* remember(args);
-    }
-    if (verb === "forget") {
-      return yield* forget(args);
+    if (verb === "remember" || verb === "forget") {
+      const dir = yield* stateDir;
+      yield* makeDirectory(dir, { recursive: true });
+      const write = verb === "remember" ? remember : forget;
+      return yield* (yield* Locks)
+        .withLock(`${dir}/preferences.lock`, write(`${dir}/preferences.md`, args))
+        .pipe(
+          Effect.catchTag("LockHeld", (e) =>
+            problem(`rules busy: ${e.message}; check bercail shep list before retrying`),
+          ),
+        );
     }
     if (verb === "list") {
       if (args.length > 0) {
@@ -371,7 +397,7 @@ export const store = (verb: string, args: ReadonlyArray<string>) =>
       const lines = yield* rules;
       return yield* Console.log(
         lines.length
-          ? lines.map((line, i) => `${i + 1}. ${line.slice(2)}`).join("\n")
+          ? lines.map(listed).join("\n")
           : 'no standing rules yet; add one with: bercail shep remember "RULE" [--scope SCOPE]',
       );
     }

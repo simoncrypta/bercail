@@ -349,6 +349,17 @@ it("finds a while-out-of-capacity rule once a later rule says that capacity, or 
   ]);
 });
 
+it("a capacity reset cannot end a replacement remembered after it", (ctx) => {
+  const { rule, run, query } = rules(ctx);
+  rule(CLAUDE_OUT);
+  rule(CLAUDE_BACK);
+  const merged =
+    "While Claude is out of capacity, use GPT for desks (Simon, 2026-12-17). Keep reviews independent (Simon, 2026-12-15).";
+  const result = run([join(ROOT, "bin/bercail"), "shep", "remember", "--replaces", `1. ${CLAUDE_OUT}`, merged]);
+  expect(result.status, result.detail).toBe(0);
+  expect(query()).toBe("");
+});
+
 it("leaves a while-out-of-capacity rule when the reset came before it, is of something else, is a condition, or is for another scope", (ctx) => {
   const { finds } = rules(ctx);
   expect(

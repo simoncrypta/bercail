@@ -734,6 +734,9 @@ at once and say so in one line:
 
     bercail shep remember "<the rule, in their words>" --scope <repo|issue|desk|all>
 
+Only if the person says or plainly means to replace part of a rule, never to tidy up, use `bercail shep remember --replaces "<exact numbered line from bercail shep list>" "<whole current rule>"` instead.
+Check later rules first. Keep only what still applies, each part in their words with its date. Never renew an old reset or ended condition by copying it.
+
 `bercail shep list` numbers them; `bercail shep forget N` drops one they take
 back. A rule for every bercail user belongs in SHEP.md or a repo's policy:
 tell the person. A standing rule widens what Shipping allows only within its

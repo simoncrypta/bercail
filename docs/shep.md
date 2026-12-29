@@ -282,8 +282,14 @@ Shep records a rule you give it in conversation as soon as you say it, so it out
 ```bash
 bercail shep remember "Merge finished desk work straight to master and push" --scope bercail
 bercail shep list        # 1. 2026-11-11 [bercail] Merge finished desk work straight to master and push
-bercail shep forget 1
+# To change just the push rule, quote the exact line from list, then give the whole current rule:
+bercail shep remember --replaces "1. 2026-11-11 [bercail] Merge finished desk work straight to master and push" \
+  "Merge finished desk work straight to master (Simon, 2026-11-11). Ask before pushing (Simon, 2026-12-25)."
 ```
+
+`--replaces` prints the old rule and moves the merged rule to the end, keeping its scope. Check later rules first and include only what still applies, in your words with each part's date. The routine treats the whole line as new, even a reset with an old date.
+
+A missing or changed line, a different scope, a duplicate in that scope or a busy writer stops the change. Check `bercail shep list` again before retrying. If a killed writer left `preferences.lock` beside the rules file, check that its process has stopped before removing the lock. To drop a whole rule, use `bercail shep forget 1` with its current number.
 
 They are `- DATE [SCOPE] RULE` lines in `~/.local/state/bercail/shep/preferences.md` (`--scope` is a repo, issue, desk, or `all`, the default; a repeat is kept once), in the start context and every compaction summary. A rule for everyone belongs in [`shep/SHEP.md`](../shep/SHEP.md) or a repo's [policy](config.md#git-policy-per-repo). The [rules routine](routines.md#the-rules-routine) finds the ones that no longer apply: a past night or day, a desk that is gone, a once-only permission already used, or one a later rule may cover. Shep asks you before it forgets any. A rule to work through the night acts only when something wakes Shep; the [night routine](routines.md#the-night-routine) checks every hour of the night, or in the hours and as often as you set, and wakes it while ready work and room remain.
 

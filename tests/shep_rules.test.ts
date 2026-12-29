@@ -28,6 +28,71 @@ it("shep remember, list and forget keep dated rules with their scope in Shep's p
   expect(usage("remember", "one", "two")).toContain("(quote the rule)");
 });
 
+const old = "2026-12-24 [app] Keep a slot free. Wait for 10%.";
+const target = `2. ${old}`;
+const merged = "Keep a slot free (Simon, 2026-12-24). Wait for 20% (Simon, 2026-12-25).";
+function standingRules(ctx: TestContext) {
+  const shell = shepContext(ctx);
+  const file = join(shell.state, "preferences.md");
+  const text = `# Rules\n- 2026-12-23 [all] ${merged}\n\n# App\n- ${old}\n- 2026-12-24 [app] Ask first.`;
+  appendFileSync(file, text);
+  return { ...shell, file, text };
+}
+
+it("remember --replaces writes the merged rule last with the old scope and prints both rules", (ctx) => {
+  const { ok, file, text } = standingRules(ctx);
+  const line = ok("list").split("\n")[1];
+  const current = `${new Date().toISOString().slice(0, 10)} [app] ${merged}`;
+  expect(ok("remember", "--replaces", line, merged)).toBe(`replaced: ${old}\nremembered: ${current}`);
+  expect(read(file)).toBe(`${text.replace(`- ${old}\n`, "")}\n- ${current}\n`);
+  expect(ok("list").split("\n")[2]).toBe(`3. ${current}`);
+});
+
+it("remember --replaces refuses a shifted number, a missing rule or any change to the listed line", (ctx) => {
+  const { ok, fail, file, text } = standingRules(ctx);
+  for (const line of [`4. ${old}`, target.replace("24", "23"), target.replace("app", "all"), target.slice(0, -1)]) {
+    expect(fail("remember", "--replaces", line, merged)).toContain("bercail shep list");
+  }
+  expect(read(file)).toBe(text);
+  ok("forget", "1");
+  const shifted = read(file);
+  expect(fail("remember", "--replaces", target, merged)).toContain("bercail shep list");
+  expect(read(file)).toBe(shifted);
+});
+
+it("remember needs one full numbered line, its scope and the whole new rule", (ctx) => {
+  const { usage, fail, file, text } = standingRules(ctx);
+  expect(usage("remember", "--replaces", "2", merged)).toContain("bercail shep list");
+  expect(usage("remember", merged, "--replaces")).toContain("--replaces");
+  expect(usage("remember", "--replaces", target)).toContain("--replaces");
+  expect(usage("remember", "--replaces", target, `--replaces=${target}`, merged)).toContain("--replaces");
+  expect(usage("remember", "--scope", "--replaces", merged)).toContain("--replaces");
+  expect(usage("remember", "--scope=all", "--scope=app", "--replaces", target, merged)).toContain("--scope");
+  expect(fail("remember", "--replaces", target, "--scope", "all", merged)).toContain("scope");
+  expect(read(file)).toBe(text);
+});
+
+it("remember --replaces refuses to replace a rule with another one already in that scope", (ctx) => {
+  const { fail, file, text } = standingRules(ctx);
+  expect(fail("remember", `--replaces=${target}`, "--scope=app", "Ask first.")).toContain(
+    "not replaced: already a standing rule: 2026-12-24 [app] Ask first.",
+  );
+  expect(read(file)).toBe(text);
+});
+
+it.for([
+  ["remember", "Wait."],
+  ["forget", "1"],
+  ["remember", "--replaces", target, merged],
+])("a busy rules file refuses %s %s and tells the writer to list again", (args, ctx) => {
+  const { fail, state, file, text } = standingRules(ctx);
+  const lock = join(state, "preferences.lock");
+  appendFileSync(lock, "123 2026-12-25T12:00:00Z\n");
+  expect(fail(...args)).toMatch(/busy.*bercail shep list/);
+  expect(read(file)).toBe(text);
+  expect(existsSync(lock)).toBe(true);
+});
+
 function mistakes(ctx: TestContext) {
   const shell = shepContext(ctx);
   const { ok, state } = shell;

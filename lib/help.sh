@@ -91,7 +91,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 repos [--json] (your known repos) | board (open jobs, orphaned sessions, what waits on you) |
                 brief ISSUE [--repo DIR] [--budget CHARS] (desk state, staged change or report check, latest report) |
                 queue [--repo DIR] [--json] (bounded status; UNKNOWN is not an empty queue or a dispatch gate) |
-                remember "RULE" [--scope SCOPE] | list | forget N (Shep's standing rules) |
+                remember "RULE" [--scope SCOPE] [--replaces "NUMBERED LINE FROM LIST"] | list | forget N (Shep's standing rules) |
                 mistake KEY "WHAT" [--group ID] [--repo DIR] [--issue ID] | mistake group ID "NAME" --against process|tool|conduct [KEY...] |
                 mistake list [--json] (the mistakes ledger, by group) |
                 diagram [FILE] (filter click and link statements from a Mermaid file or stdin; needs the compiled bercail) |
