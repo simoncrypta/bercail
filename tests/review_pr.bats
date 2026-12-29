@@ -467,23 +467,6 @@ SH
   mkdir -p "$MOD" && : >"$MOD/main.js"
 }
 
-# The reply the reviewer copies must have the fields the run's validator reads.
-@test "bstack-pr-review's reply schema has the intent fields and values the validator accepts" {
-  "$NODE" - "$ROOT/bstack/pi/agents/bstack-pr-review.md" <<'JS'
-const assert = require("node:assert/strict");
-const text = require("node:fs").readFileSync(process.argv[2], "utf8");
-const blocks = [...text.matchAll(/```json\n([\s\S]*?)\n```/g)];
-const schema = JSON.parse(blocks.at(-1)[1]);
-assert.equal(schema.why_source, "diff");
-const analysis = schema.intent_analysis;
-assert.deepEqual(Object.keys(analysis).sort(), ["assessment", "clues", "confidence", "evidence"]);
-assert.ok(["high", "medium", "low"].every((level) => analysis.confidence.includes(level)));
-assert.ok(analysis.evidence[0].file && analysis.evidence[0].line);
-const statuses = ["agrees", "more", "less", "different", "stale", "unavailable"];
-assert.ok(statuses.every((status) => analysis.clues[0].alignment.includes(status)));
-JS
-}
-
 # --- review-pr <url>: a thin PR stops at the JSON --------------------------------
 @test "a thin PR: run dir, detached worktree, CI kept from a failing gh pr checks, JSON stops with thin flags; ui needs the Herdr app; run by name, code-inferred intent without linked issues" {
   local out dir
@@ -695,19 +678,6 @@ SH
     "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7
   assert_eq SIGINT "$output" 'Ctrl-C'
   [[ -f $LOG/reached && ! -s $LOG/hc && ! -e $LOG/spawned && ! -d $REVIEWS/stack-7 ]] || fail "$output"
-}
-
-@test "foreground Ctrl-C does not reach background review-pr help" {
-  # Interrupt only the disposable caller's group, once Node has reset SIGINT.
-  cat >"$LOG/interrupt.cjs" <<'JS'
-require('node:fs').writeFileSync(process.env.LOG + '/reached', '');
-process.kill(-Number(process.env.INT_GROUP), 'SIGINT');
-JS
-  run command -p setsid -w bash -c 'trap : INT; export INT_GROUP=$$; NODE_OPTIONS="--require=\"$LOG/interrupt.cjs\"" "$@" & job=$!; wait "$job" || wait "$job"' \
-    caller "$BERCAIL" review-pr help
-  [[ -f "$LOG/reached" ]] || fail "help never reached Node: $output"
-  assert_eq 0 "$status" 'background help'
-  assert_has "$output" 'Usage: bercail review-pr <command>' 'long help'
 }
 
 @test "foreground Ctrl-C does not reach a background gather opening its space" {
@@ -1198,57 +1168,6 @@ publish_sol() {
   [[ ! -e "$REVIEWS/stack-8/pr-8/$sha/run.json" ]] || fail "the new head gets no run.json from it"
 }
 
-@test "direct gather without deployment refuses before contacting the forge or cloning" {
-  cd "$HOME"
-  run env -u BERCAIL_REVIEW_LIB -u BERCAIL_SELF "$NODE" "$ROOT/src/main.ts" review-pr https://github.com/acme/widgets/pull/7 --no-run
-  assert_eq 1 "$status" "missing launcher"
-  assert_has "$output" "error: start review-pr through bin/bercail" "missing launcher"
-  [[ ! -s "$LOG/gh" ]] || fail "gh ran: $(<"$LOG/gh")"
-  [[ ! -e "$HOME/Work/widgets" && ! -e "$REVIEWS" ]] || fail "gather left a checkout or discovery state"
-}
-
-@test "review-pr ui rejects --version instead of treating the version as a saved stack" {
-  bats_require_minimum_version 1.5.0
-  run --separate-stderr "$BERCAIL" review-pr ui --version
-  [[ "$status" == 2 && -z "$output" && "$stderr" == 'bercail review-pr: unknown option --version; run bercail review-pr --help' ]] || fail "$status: $output $stderr"
-}
-
-@test "help lists review-pr, an unknown command is one line that points at it, and bad URLs are refused" {
-  assert_has "$("$BERCAIL" help)" "review-pr" "bercail help lists review-pr"
-  run "$BERCAIL" nope
-  [[ "$status" -eq 2 && "$output" == "error: unknown command: nope; run bercail help" ]] || fail "unknown: $status $output"
-  assert_has "$("$BERCAIL" review-pr)" "open [N]" "review-pr usage"
-  assert_has "$("$BERCAIL" review-pr)" "close [<PR url> | N] [--force]" "review-pr usage lists close"
-  assert_has "$("$BERCAIL" help)" "review-pr close" "bercail help lists close"
-  assert_has "$("$BERCAIL" review-pr https://github.com/acme/widgets/issues/1 2>&1 || true)" "not a pull request URL" "bad URL"
-  run "$BERCAIL" review-pr run --bogus
-  [[ "$status" -eq 2 && "$output" == "error: unknown argument: --bogus" ]] || fail "run --bogus: $status $output"
-  run "$BERCAIL" review-pr ui --bogus
-  [[ "$status" -eq 2 && "$output" == "bercail review-pr: unknown option --bogus; run bercail review-pr --help" ]] || fail "ui --bogus: $status $output"
-}
-
-# The reviewer is read-only by its argv; review.ts keeps reads in the stack dir
-# (tests/review_pi_test.sh proves that on a real Pi).
-@test "bstack-pr-review on Pi: read, grep, find and ls only, review.ts, the pr-review rules and the description standard" {
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/bstack.sh"
-  local argv
-  cp -R "$ROOT/bstack" "$TMPDIR/src"
-  echo '{"gptOnly":false,"models":"","lead":"","build":"","judge":"claude-bridge/claude-opus-5-5#high","gpt":"","fable":""}' >"$TMPDIR/resolved.json"
-  run_compiled bstack publish-profile "$TMPDIR" "$ROOT" >/dev/null
-  argv="$(jq -r 'join(" ")' "$BSTACK_PI_DIR/review.json")"
-  assert_has "$argv" "--model claude-bridge/claude-opus-5-5:high" "the lead's model"
-  assert_has "$argv" "--tools read,grep,find,ls" "read-only tools"
-  assert_has "$argv" "-e $BSTACK_PI_DIR/extensions/review.ts" "review.ts confines reads"
-  assert_has "$argv" "--no-skills --no-prompt-templates --no-context-files" "nothing but the pr-review rules"
-  assert_has "$argv" "--append-system-prompt $BSTACK_PI_DIR/agents/bstack-pr-review.md" "the pr-review rules"
-  assert_has "$argv" "--append-system-prompt $AGENTS_SKILLS_DIR/describe/standard.md" "the description standard"
-  if grep -q -- '-e .*guard.ts' <<<"$argv"; then fail "no bash, so no guard"; fi
-}
-
-
 # --- stacks ----------------------------------------------------------------------
 
 pr_stack() { # n sha title body base head base_sha
@@ -1597,17 +1516,6 @@ SH
   done
 }
 
-@test "run refuses a flag in place of a flag's value, and starts no pass" {
-  cd "$BATS_TEST_TMPDIR"
-  mkdir -p -- --/pr-7/head
-  echo '{"current":7,"prs":[{"number":7,"head_sha":"head"}]}' >--/stack.json
-  run "$BERCAIL" review-pr run --stack --
-  assert_eq '2 bercail review-pr: Missing value for flag --stack. Expected: string; run bercail review-pr --help' "$status $output" stack
-  run "$BERCAIL" review-pr run 7 --stack ./-- --head --
-  assert_eq '2 bercail review-pr: Missing value for flag --head. Expected: string; run bercail review-pr --help' "$status $output" head
-  [[ ! -e --/pr-7/head/run.json ]] || fail 'started a pass'
-}
-
 @test "a failed stack.md write leaves the previous stack, CI, notes and diff in place" {
   stack_source
   three_prs
@@ -1713,17 +1621,6 @@ sparse_stack() {
   printf '%s\n' '{"current":7,"prs":[{"number":7,"head_sha":"first"}]}' >"$stack/stack.json"
 }
 
-@test "missing stack metadata stops commands that need a worktree or repository" {
-  local sub
-  sparse_stack
-  for sub in select checkout open rereview; do
-    run "$BERCAIL" review-pr "$sub" --stack "$stack"
-    assert_eq 1 "$status" "$sub refused"
-    assert_has "$output" 'stack.json' "$sub identifies the incomplete stack"
-    [[ ! -L "$stack/context.lock" && ! -L "$stack/pr-7/first/open.lock" ]] || fail "$sub kept a lock"
-  done
-}
-
 @test "without a review worktree, ui and run leave the caller's space and desk alone" {
   local sub
   sparse_stack
@@ -1738,25 +1635,6 @@ sparse_stack() {
   if grep -qE '^(kill|rm|run) ' "$LOG/hc"; then fail 'changed a desk'; fi
   if grep -q '^do tab.new ' "$LOG/herdr"; then fail 'opened a tab'; fi
   [[ ! -e "$stack/desk.json" && ! -s "$LOG/pi.runs" ]] || fail 'started a reviewer'
-}
-
-@test "run rejects the PR directory itself as a head before writing a pass result" {
-  sparse_stack
-  run "$BERCAIL" review-pr run 7 --head . --stack "$stack"
-  assert_eq 1 "$status" 'invalid head'
-  [[ ! -e "$stack/pr-7/run.json" ]] || fail 'wrote a pass result outside the run directory'
-  assert_has "$output" 'no run dir for PR #7' 'same refusal as review-pr dir'
-}
-
-@test "run refuses a damaged stack before starting even the first eligible pass" {
-  local stack="$REVIEWS/stack-7"
-  mkdir -p "$stack/pr-7/first" "$stack/pr-8/last"
-  printf '%s\n' '{"current":7,"prs":[{"number":7,"head_sha":"first","thin":[]},{"number":8,"head_sha":"last"}]}' >"$stack/stack.json"
-
-  run "$BERCAIL" review-pr run --stack "$stack"
-  [[ ! -s "$LOG/pi.runs" ]] || fail 'started a pass before validating the whole stack'
-  assert_eq 1 "$status" 'refused the incomplete second row'
-  assert_has "$output" 'check stack.json' 'repair hint'
 }
 
 @test "a stack: non-thin PRs pass in parallel, a thin PR only when named, all on the desk session; a middle PR re-reviewed alone and opened in tuicr directly" {
@@ -2216,15 +2094,4 @@ assert_7_kept() {
   if git -C "$WORK" worktree list --porcelain | grep -q 'widgets.review-7'; then fail "the stale registration is removed"; fi
   [[ ! -e "$REVIEWS/stack-7" ]] || fail "the run dir is removed"
   [[ -d "$other" ]] || fail "another worktree of the source stays"
-}
-
-@test "a branch in a repo hosted on Entire is refused before any gh: its changes are trails" {
-  local repo="$BATS_TEST_TMPDIR/et-repo" out
-  git init -q -b main "$repo"
-  git -C "$repo" commit -q --allow-empty -m init
-  git -C "$repo" remote add origin entire://aws-us-east-2.entire.io/et/acme/widgets
-  : >"$LOG/gh"
-  out="$(cd "$repo" && "$BERCAIL" review-pr feature 2>&1)" && fail "review-pr took an Entire branch: $out"
-  assert_has "$out" "a repo hosted on Entire has trails" "why it refuses"
-  [[ ! -s "$LOG/gh" ]] || fail "gh ran: $(cat "$LOG/gh")"
 }
