@@ -788,6 +788,131 @@ function stroke(view: any, keystroke: string) {
   under(view.render(cx))[0].on.on_key_down?.({ key, keystroke }, cx);
 }
 
+function homeControl(id: string) {
+  draw(copy("home"));
+  const button = el(`home-${id}`);
+  expect(button?.on.on_click, id).toBeTypeOf("function");
+  const stop = vi.fn();
+  button.on["on_mouse_down:left"]?.({}, { stop_propagation: stop });
+  expect(stop, "pressing a control must not drag the window").toHaveBeenCalledOnce();
+  return button;
+}
+
+it("a zoomed narrow Home scrolls one column of cards, not its controls", () => {
+  windowWidth = 800;
+  herdr.settings = { zoom: 1.5 };
+  const home = copy("home").render(cx);
+  const body = under(home).find((e) => e.styles.overflow_y_scrollbar);
+  expect(body?.kind).toBe("v_flex");
+  expect(
+    under(body)
+      .filter((e) => e.on.on_click)
+      .map((e) => e.id),
+  ).toEqual(["home-shep", "home-spaces", "home-search"]);
+  expect(text(home)).toEqual(expect.arrayContaining(["Routines", "Settings", "Shep", "c"]));
+});
+
+it("resizing an open Home redraws the cards and footer only when crossing the breakpoint", () => {
+  const home = copy("home");
+  const notify = vi.fn();
+  const wide = under(home.render(cx))[0];
+  const resize = (root: El, width: number) => {
+    windowWidth = width;
+    root.on.on_size_change?.({ width, height: 580 }, { notify });
+  };
+  resize(wide, 1100);
+  expect(notify).not.toHaveBeenCalled();
+  resize(wide, 422);
+  expect(notify).toHaveBeenCalledOnce();
+  const narrow = under(home.render(cx))[0];
+  expect(narrow.kids.slice(1).map((child: any) => under(child)[0].kind)).toEqual(["v_flex", "v_flex"]);
+  resize(narrow, 1100);
+  expect(notify).toHaveBeenCalledTimes(2);
+});
+
+it("Settings opens Herdr's settings without leaving Home", () => {
+  setup({ layout: structuredClone(shipped) });
+  const button = homeControl("settings");
+  expect(text(button)).toContain("Settings");
+  button.on.on_click();
+  expect(herdr.calls).toEqual([["app.settings", undefined]]);
+});
+
+it("Home waits for Shep before showing Routines and reads them afresh even when already open", async () => {
+  setup({ layout: structuredClone(shipped), terminals: [shep], exec: routinesExec(ROUTINES_VIEW) });
+  v = nav();
+  v.sync();
+  const lists = () => herdr.execs.filter((e) => said(e) === "routine list --json").length;
+  for (const count of [1, 2]) {
+    const button = homeControl("routines");
+    expect(text(button)).toContain("Routines");
+    button.on.on_click();
+    herdr.send(shepCommand(herdr.calls.at(-1)![0]));
+    await tick();
+    find(herdr.layout, "sidebar").hidden = true;
+    v.sync();
+    await tick();
+    expect(lists()).toBe(count - 1);
+    find(herdr.layout, "sidebar").hidden = false;
+    v.sync();
+    await tick();
+    expect(columns()).toEqual(["shep", "sidebar"]);
+    for (const id of ["shep-side", "shep-routines"]) expect(find(herdr.layout, id).hidden).toBeFalsy();
+    expect(lists()).toBe(count);
+    await v.command("home");
+    v.sync();
+  }
+});
+
+it("bare c opens Shep only on focused Home, not in search, a terminal or a pending switch", async () => {
+  setup({ terminals: [shep] });
+  const { dialog } = await searchHome();
+  stroke(dialog, "c");
+  stroke(v, "c");
+  expect(columns()).toEqual(["home"]);
+  stroke(dialog, "escape");
+  await deliverSearch(dialog);
+  for (const key of ["ctrl-c", "shift-c", "alt-c", "escape"]) stroke(v, key);
+  expect(columns()).toEqual(["home"]);
+  stroke(v, "c");
+  v.sync();
+  expect(calls("pane.focus")).toEqual([["pane.focus", { terminal: "t9" }]]);
+  herdr.focused = f({ terminal: "t9" });
+  herdr.calls = [];
+  stroke(v, "c");
+  expect(herdr.calls).toEqual([]);
+  await v.command("home");
+  v.sync();
+  await v.command("goto");
+  find(herdr.layout, "sidebar").hidden = true;
+  stroke(v, "c");
+  find(herdr.layout, "sidebar").hidden = false;
+  v.sync();
+  expect(calls("mod.open")).toEqual([["mod.open", { name: "picker" }]]);
+  stroke(v, "c");
+  expect(columns()).toEqual(["sidebar", "work"]);
+});
+
+it.each([true, false])("Home reports Shep's state and compose only opens the view (live: %s)", async (live) => {
+  setup({ layout: structuredClone(shipped), terminals: live ? [shep] : [] });
+  v = nav();
+  v.sync();
+  await tick();
+  herdr.execs = [];
+  const button = homeControl("compose");
+  expect(texts()).toContain(live ? "running" : "stopped");
+  if (!live) expect(herdr.els.find((e) => strings(e).includes("stopped")).styles.text_color).toEqual(["ansi3"]);
+  expect(under(button).find((e) => strings(e).includes("c"))?.styles.text_color).toEqual(["ansi6"]);
+  button.on.on_click();
+  herdr.send(shepCommand(herdr.calls.at(-1)![0]));
+  await tick();
+  v.sync();
+  await tick();
+  expect(columns()).toEqual(["shep", "sidebar"]);
+  expect(calls("pane.focus")).toEqual(live ? [["pane.focus", { terminal: "t9" }]] : []);
+  expect(herdr.execs).toEqual([]);
+});
+
 async function searchHome() {
   herdr.layout = withView(herdr.layout, "home");
   v = nav();

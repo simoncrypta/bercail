@@ -174,14 +174,18 @@ lights at 12,16).
     8px gaps, a 30px `bercail-pane` header always shown, also on a lone pane).
   - **Files / Changes**, a 280px `panel` (280–900px, Herdr's limits)
     showing Herdr's `files` or `changes` panel.
-- Terminal text padding is 14×12px. Colors come from the user's theme; the
-  layout sets none.
+- Terminal text padding is 14×12px. The layout defaults to Graphite.
+  Herdr’s theme picker overrides it.
 
 ## How it behaves
 
 - **Views.** The app opens on Home once per app session, whatever view was
   shown when it closed. Clicking a space (or making one with +) selects it.
   Click Home to return. Hidden terminals keep running.
+- **Home.** Routines opens the panel beside Shep. Settings opens Herdr’s
+  settings. Cards stack in a narrow window. Shep’s status and the compose
+  line stay at the bottom. Click the line or press `c` to type in Shep’s
+  terminal. Like `/`, `c` is a Home key, not a global binding.
 - **Shep** is one hc terminal, `bercail-shep` (label `bercail.role=shep`),
   in no space, running `bercail shep run`, which runs Shep on Pi in the
   terminal. It starts on its
@@ -300,7 +304,8 @@ lights at 12,16).
     sends a desk command. `.review-next` shows Spaces before forwarding
     `Ctrl+Shift+J` if the sidebar is hidden.
   - `home`, `button`: the launch cards and the sidebar Home button send
-    `.show`, `.goto`, `.search` or `.home` to the navigator.
+    `.show`, `.goto`, `.search` or `.home` to the navigator. `.routines`
+    opens the panel once the Shep view shows. Settings runs `app.settings`.
   - `search`: the dialog opened by `bercail-shep.search` or `/` on Home.
     Match live desks and their job labels to spaces by machine and space ID.
     Esc closes the dialog. Keep `/` out of `keys.json` so terminals still get it.

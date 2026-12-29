@@ -825,6 +825,13 @@ const routinesShown = (tree) => panelShown(ROUTINES_ID, tree);
 // The person's zoom: Herdr gives sizes in window px, a scroll handle in the px a script writes.
 const zoom = () => Number(settings().zoom) || 1;
 
+// Home always opens the panel, even when Shep last left it open.
+function showRoutines() {
+  if (!find(layout(), ROUTINES_ID)) return;
+  if (!routinesShown()) togglePanel(ROUTINES_ID, false);
+  loadRoutines();
+}
+
 // The routines are where bercail runs: on the backend when there is one.
 function loadRoutines() {
   R.loading ??= readBackend()
@@ -984,6 +991,13 @@ async function startShep() {
   }
 }
 
+function shepStatus(t) {
+  const shep = shepTerminal();
+  const word = shep ? "running" : S.found === false ? "bercail missing" : S.starting ? "starting" : "stopped";
+  const color = shep ? t.ansi2 : S.found === false ? t.blocked : t.dim;
+  return { shep, word, color };
+}
+
 function icon(p, size, color) {
   if (!p?.icon) return null;
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
@@ -1134,6 +1148,9 @@ export default class BercailShep extends View {
       case "show":
         if (view) this.show("shep");
         break;
+      case "routines":
+        if (view) this.show("shep", showRoutines);
+        break;
       case "space":
         if (view) this.show("space");
         break;
@@ -1165,7 +1182,7 @@ export default class BercailShep extends View {
       case "review-next":
         // The Spaces mod only receives commands while the sidebar is visible.
         if (this.pending || view === "home" || find(layout(), "sidebar")?.hidden)
-          this.show("space", ["bercail-spaces.review-next"]);
+          this.show("space", () => run("bercail-spaces.review-next"));
         else run("bercail-spaces.review-next");
         break;
       // The desk's `keys` copy on Home or in Shep sends its commands here.
@@ -1177,11 +1194,11 @@ export default class BercailShep extends View {
 
   // Put the keyboard back first so a command that moves it (an agent, a pick) wins.
   inSpace(view, cmd) {
-    if (this.pending || (view && view !== "space")) this.show("space", cmd);
+    if (this.pending || (view && view !== "space")) this.show("space", () => run(...cmd));
     else run(...cmd);
   }
 
-  // after: [name, args] to run once the view shows.
+  // Defer the action until the requested view shows.
   show(view, after = null) {
     if (view === "home" && !find(layout(), "home")) view = "shep";
     if (this.pending) {
@@ -1268,7 +1285,7 @@ export default class BercailShep extends View {
       !terminals().some((t) => t.address === back.terminal && t.state === "live");
     const to = focusPlan(view, was, f, shep, ready, gone ? null : back, ps, space);
     if (to) run("pane.focus", to);
-    if (after) run(...after);
+    after?.();
     return view;
   }
 
@@ -1306,9 +1323,10 @@ export default class BercailShep extends View {
         return div()
           .track_focus(this.h)
           .on_key_down((e, cx) => {
-            if (e.keystroke !== "/" || !this.h.is_focused() || this.view !== "home" || this.pending) return;
+            if (e.keystroke !== "/" && e.keystroke !== "c") return;
+            if (!this.h.is_focused() || this.pending || this.searchOverlay || viewOf(layout()) !== "home") return;
             cx.stop_propagation();
-            this.command("search");
+            this.command(e.keystroke === "/" ? "search" : "show");
           });
       }
       case "search":
@@ -1350,38 +1368,124 @@ export default class BercailShep extends View {
   }
 
   home(t) {
-    const card = (id, title, key, action) =>
-      v_flex()
+    const oneColumn = (width) => width / zoom() < 720;
+    const narrow = oneColumn(this.homeWidth ?? window.viewport_size().width);
+    const { shep, word, color } = shepStatus(t);
+    // The whole Home block drags the window, except its controls.
+    const control = (el, id, action) =>
+      el
         .id(id)
-        .w(316)
-        .max_w_full()
+        .cursor_pointer()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click(() => run(action));
+    const link = (id, title, action) =>
+      control(div(), id, action)
+        .py(6)
+        .px(8)
+        .rounded(5)
+        .text_color(t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground).underline())
+        .child(title);
+    const card = (id, title, key, action) =>
+      control(v_flex(), id, action)
+        .flex_none()
+        .when(narrow, (el) => el.w_full())
+        .when(!narrow, (el) => el.w(316))
         .p(16)
         .gap(12)
         .rounded(6)
         .border(1)
         .border_color(t.border)
         .bg(t.raised)
-        .hover((s) => s.border_color(t.accent))
-        .cursor_pointer()
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click(() => run(action))
+        .hover((s) => s.border_color(t.ansi6).underline())
         .child(div().font_semibold().child(title))
         .child(div().text_size(12).text_color(t.muted).child(key));
-    return v_flex()
-      .size_full()
-      .bg(t.background)
-      .text_color(t.foreground)
-      .text_size(16)
-      .child(div().px(20).py(14).bg(t.chrome).text_size(14).font_semibold().child("bercail"))
+    const status = h_flex()
+      .items_center()
+      .gap(8)
+      .child(div().size(7).rounded(4).bg(color))
+      .child(div().font_semibold().child("Shep"))
       .child(
-        h_flex()
-          .flex_wrap()
-          .p(32)
-          .gap(16)
-          .child(card("home-shep", "Open Shep", KEY, "bercail-shep.show"))
-          .child(card("home-spaces", "Go to a space", "Ctrl+Space", "bercail-shep.goto"))
-          .child(card("home-search", "Find a desk or job", "/ Search desks, jobs and spaces", "bercail-shep.search")),
+        div()
+          .text_color(shep ? t.muted : t.ansi3)
+          .child(word),
       );
+    const compose = control(h_flex(), "home-compose", "bercail-shep.show")
+      .items_center()
+      .gap(10)
+      .px(12)
+      .py(5)
+      .rounded(3)
+      .border(1)
+      .border_color(t.border)
+      .hover((s) => s.border_color(t.ansi6).bg(t.hover).underline())
+      .child(div().text_color(t.ansi6).child(">"))
+      .child(
+        div()
+          .flex_1()
+          .text_color(t.muted)
+          .child(shep ? "Hand Shep a job…" : "Open Shep"),
+      )
+      .child(div().px(4).rounded(2).bg(t.raised).text_color(t.ansi6).child("c"));
+    const hints = div().text_size(11).text_color(t.muted).child(`/ search  ·  ${KEY} Shep`);
+    return (
+      v_flex()
+        .id("home-root")
+        .size_full()
+        // Resizing lays out the existing elements without calling render again.
+        .on_size_change(({ width }, cx) => {
+          this.homeWidth = width;
+          if (oneColumn(width) !== narrow) cx.notify();
+        })
+        .bg(t.background)
+        .text_color(t.foreground)
+        .text_size(16)
+        .child(
+          h_flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .px(narrow ? 8 : 12)
+            .py(10)
+            .bg(t.chrome)
+            .border_b(1)
+            .border_color(t.border)
+            .text_size(12)
+            .child(div().pl(8).flex_grow(1).text_size(14).font_semibold().child("bercail"))
+            .child(link("home-routines", "Routines", "bercail-shep.routines"))
+            .child(link("home-settings", "Settings", "app.settings")),
+        )
+        .child(
+          (narrow ? v_flex() : h_flex().flex_wrap().items_start().content_start())
+            .id("home-body")
+            .flex_1()
+            .min_h(0)
+            .overflow_y_scrollbar()
+            .px(narrow ? 16 : 64)
+            .py(narrow ? 16 : 32)
+            .gap(16)
+            .child(card("home-shep", "Open Shep", KEY, "bercail-shep.show"))
+            .child(card("home-spaces", "Go to a space", "Ctrl+Space", "bercail-shep.goto"))
+            .child(card("home-search", "Find a desk or job", "/ Search desks, jobs and spaces", "bercail-shep.search")),
+        )
+        .child(
+          (narrow ? v_flex() : h_flex().items_center().justify_between())
+            .flex_none()
+            .gap(narrow ? 6 : 16)
+            .px(narrow ? 16 : 20)
+            .py(7)
+            .bg(t.chrome)
+            .border_t(1)
+            .border_color(t.border)
+            .text_size(12)
+            .when(narrow, (el) =>
+              el
+                .child(h_flex().items_center().justify_between().flex_wrap().gap(6).child(status).child(hints))
+                .child(compose),
+            )
+            .when(!narrow, (el) => el.child(status).child(compose.flex_1().max_w(680)).child(hints)),
+        )
+    );
   }
 
   pick(row) {
@@ -1482,9 +1586,7 @@ export default class BercailShep extends View {
   }
 
   header(t) {
-    const shep = shepTerminal();
-    const word = shep ? "running" : S.found === false ? "bercail missing" : S.starting ? "starting" : "stopped";
-    const color = shep ? t.ansi2 : S.found === false ? t.blocked : t.dim;
+    const { shep, word, color } = shepStatus(t);
     return h_flex()
       .id("shep-head")
       .size_full()
@@ -1532,9 +1634,8 @@ export default class BercailShep extends View {
         // The header drags the window; a press on the toggle doesn't.
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click(() => {
-          if (!find(layout(), ROUTINES_ID)) return;
-          togglePanel(ROUTINES_ID, open);
-          if (!open) loadRoutines();
+          if (open) togglePanel(ROUTINES_ID, true);
+          else showRoutines();
         })
         .child("Routines")
     );

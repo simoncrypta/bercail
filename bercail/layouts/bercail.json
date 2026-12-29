@@ -1,5 +1,6 @@
 {
   "id": "root",
+  "theme": "graphite",
   "cloned_from": {
     "name": "main",
     "version": "0.1.6"
