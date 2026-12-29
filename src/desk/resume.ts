@@ -351,13 +351,98 @@ const NUL_WHY = "a word of its resume line holds a NUL, which no argument can ca
 const BRIDGE = "npm:pi-claude-bridge@";
 const EXTENSION = new Set<unknown>(["-e", "--extension"]);
 
+// A prompt can name a managed file without loading it.
+function* extensionFlags(args: ReadonlyArray<string>) {
+  for (const [arg, value, end] of options(args)) {
+    if (EXTENSION.has(arg)) {
+      yield { path: value, start: end - 1, end };
+    } else if (arg.startsWith("--extension=")) {
+      yield { path: arg.slice("--extension=".length), start: end, end };
+    }
+  }
+}
+
+export const extensionsOf = (args: ReadonlyArray<string>) => Array.from(extensionFlags(args), (flag) => flag.path);
+
+export function* localImports(file: string, source: string) {
+  for (const [, name] of source.matchAll(/from "\.\/([^"\n]+)"/g)) {
+    yield posix.join(posix.dirname(file), name);
+  }
+}
+
+// Keep installed order: web-search before the guard. The wrapper adds the desk last.
+const refreshExtensions = (args: ReadonlyArray<string>, profile: unknown, cwd: string) =>
+  Effect.gen(function* () {
+    const { data, home } = yield* Paths;
+    const lead = `${data}/pi/lead.json`;
+    if (!Schema.is(Schema.Array(Schema.String))(profile)) {
+      return yield* die(`${lead} or a desk record's flags cannot be read`);
+    }
+    const root = `${data}/pi/extensions/`;
+    const desk = `${data}/pi-extensions/bercail-desk.ts`;
+    const paths = extensionsOf(profile);
+    // A GPT-only lead publishes no replacement for a saved Claude model's provider.
+    const repin = paths.some((path) => path.startsWith(BRIDGE));
+    const managed = (path: string) => path.startsWith(root) || (repin && path.startsWith(BRIDGE));
+    if (
+      posix.basename(profile[0] ?? "") !== "pi" ||
+      !paths.includes(`${root}guard.ts`) ||
+      paths.includes(`${root}review.ts`) ||
+      paths.includes("") ||
+      profile.some(nul)
+    ) {
+      return yield* die(`${lead} is not a guarded Pi profile; run bercail update`);
+    }
+    const current = new Set(paths.filter(managed));
+    const required = new Set([desk, ...paths.filter((path) => path.startsWith(root))]);
+    // bercail-desk-agent also checks the quota handler's imports on GPT-only installs.
+    const models = `${data}/pi/models`;
+    if (yield* isFile(models)) {
+      const pins = yield* readText(models).pipe(Effect.catch(() => die(`cannot read ${models}; run bercail update`)));
+      if (pins.split("\n").includes("gpt_only=true")) {
+        required.add(`${root}fallback.ts`).add(`${root}model-pin.ts`).add(`${root}provider-error.ts`);
+      }
+    }
+    // Pi can skip a damaged extension. The receipt covers the profile, not the wrapper's desk file.
+    const receipt = `${data}/pi.sha256`;
+    const hashes = (yield* isFile(receipt)) ? yield* readText(receipt).pipe(Effect.orElseSucceed(() => "")) : "";
+    const entries = new Set(hashes.split("\n"));
+    const fs = yield* FileSystem.FileSystem;
+    for (const file of required) {
+      const source = (yield* isFile(file)) ? yield* fs.readFile(file).pipe(Effect.option) : Option.none<Uint8Array>();
+      if (Option.isNone(source)) {
+        return yield* die(`cannot read ${file}; run bercail update`);
+      }
+      if (file.startsWith(root)) {
+        const hash = createHash("sha256").update(source.value).digest("hex");
+        if (!entries.has(`${hash}  extensions/${file.slice(root.length)}`)) {
+          return yield* die(`cannot verify ${file}; run bercail update`);
+        }
+      }
+      for (const dependency of localImports(file, new TextDecoder().decode(source.value))) {
+        required.add(dependency);
+      }
+    }
+    const drop = new Set<number>();
+    for (const { path: value, start, end } of extensionFlags(args)) {
+      const path = value.startsWith(BRIDGE) ? value : extensionPath(value, home, cwd);
+      if (!value || path === `${root}review.ts`) {
+        return yield* die("cannot refresh this desk's extensions; start it by hand");
+      }
+      if (managed(path) || path === desk) {
+        drop.add(start).add(end);
+      }
+    }
+    return [...Array.from(current).flatMap((path) => ["-e", path]), ...args.filter((_, i) => !drop.has(i))];
+  });
+
 // desk_resume_args: the flags, as a list, a resume of RECORD gives Pi, its
 // session first. A written transcript reopens by its path; a session never
 // written takes --session-id, which creates it. Never an API key: the line
 // goes to hc and Herdr's argv. A lead.json that is no list fails as its jq
 // stopped, and so does a word that is not text in the flags it gives, the
-// lead's too: bash's jq typed one written as JSON. SELECTS: the flags it refuses.
-const resumeArgs = (record: unknown, selects: ReadonlyArray<string> = SELECTORS) =>
+// lead's too: bash's jq typed one written as JSON.
+const resumeArgs = (record: unknown, mode: "restart" | "restore" | "native") =>
   Effect.gen(function* () {
     let args = alt(at(record, "args"), []);
     const lead = `${(yield* Paths).data}/pi/lead.json`;
@@ -374,9 +459,9 @@ const resumeArgs = (record: unknown, selects: ReadonlyArray<string> = SELECTORS)
           Effect.orElseSucceed(() => undefined),
         )
       : undefined;
-    // Old plain-Pi records have no managed profile. Resume them on today's lead,
-    // but keep a guarded lead or read-only reviewer as it was recorded, bar the bridge.
-    if (!holds(() => anyOf(args, (word) => matches(word, GUARDED)))) {
+    // Restore old plain-Pi records on today's lead. Restart takes only its
+    // extensions: adding a --model would override the transcript's model.
+    if (mode !== "restart" && !holds(() => anyOf(args, (word) => matches(word, GUARDED)))) {
       if (!(yield* readable(lead))) {
         return yield* die(`${lead} is missing; run bercail update`);
       }
@@ -396,9 +481,10 @@ const resumeArgs = (record: unknown, selects: ReadonlyArray<string> = SELECTORS)
     // The bridge the desk started on may be an older pin. Desks resumed together on
     // two pins reinstall it over each other in Pi's one npm prefix. Take today's.
     // jq's first(.[] | select(startswith(...))) stops at a word that is not text.
-    const first = isList(leadValue)
-      ? leadValue.find((word) => typeof word !== "string" || word.startsWith(BRIDGE))
-      : undefined;
+    const first =
+      mode !== "restart" && isList(leadValue)
+        ? leadValue.find((word) => typeof word !== "string" || word.startsWith(BRIDGE))
+        : undefined;
     const bridge = typeof first === "string" ? first : "";
     if (bridge !== "") {
       const list = args;
@@ -419,6 +505,8 @@ const resumeArgs = (record: unknown, selects: ReadonlyArray<string> = SELECTORS)
     }
     // The session is the one this line names first: a flag after it that picks or
     // forks another, or none, would open another session than the one checked.
+    // Native resume keeps --session-dir: the flag before it names the session.
+    const selects = mode === "native" ? SELECTORS.filter((flag) => flag !== "--session-dir") : SELECTORS;
     if (list.some((word) => selectsSession(word, selects))) {
       return yield* new Unbuildable({ why: "its flags select another session than its own; start it by hand" });
     }
@@ -427,6 +515,7 @@ const resumeArgs = (record: unknown, selects: ReadonlyArray<string> = SELECTORS)
         why: "its flags hold an API key, which a resume would pass on; start it by hand",
       });
     }
+    const flags = mode === "restart" ? yield* refreshExtensions(list, leadValue, raw(at(record, "cwd"))) : list;
     const session = raw(at(record, "session"));
     // A transcript path with a line break: a shell would read another name, and
     // a missing transcript would start a new session in its place.
@@ -443,30 +532,38 @@ const resumeArgs = (record: unknown, selects: ReadonlyArray<string> = SELECTORS)
           why: "its record names a transcript bercail cannot find, not a session id; start it by hand",
         });
       }
-      return ["--session-id", session, ...list];
+      return ["--session-id", session, ...flags];
     }
     // A reused path must not attach this desk's issue and role to another session.
     if (!(yield* opensSession(file.value, session))) {
       return yield* new Unbuildable({ why: `recorded transcript is not session ${session}: ${file.value}` });
     }
-    return ["--session", file.value, ...list];
+    return ["--session", file.value, ...flags];
   });
 
 // desk_resume_command: the line typed into the bare shell. exec: quitting the
 // agent then finishes the terminal as a quit desk does, instead of leaving a
 // live labelled shell. Same terminal settings as a desk's spawn; no prompt, the
 // session has it. PI: the Pi to run, from piPick.
-export const resumeCommand = (record: unknown, pi: string) =>
+export const resumeCommand = (record: unknown, pi: string, mode: "restart" | "restore" = "restore") =>
   Effect.gen(function* () {
     const installed = `${(yield* Paths).home}/.local/bin/bercail-desk-agent`;
     const agent = (yield* runs(installed)) ? installed : "bercail-desk-agent";
-    const words = yield* resumeArgs(record);
+    // Only restart stops a running Pi. Don't rely on the next shell's PATH.
+    if (mode === "restart" && (agent !== installed || !(yield* isFile(installed)) || !(yield* readable(installed)))) {
+      return yield* new Unbuildable({ why: `cannot run ${installed}; run bercail update` });
+    }
+    const role = mode === "restart" ? (at(record, "role") ?? "") : "";
+    if ((role !== "" && role !== "autopilot") || (mode === "restart" && posix.basename(pi) !== "pi")) {
+      return yield* new Unbuildable({ why: "cannot restart with the recorded Pi and role; start it by hand" });
+    }
+    const words = yield* resumeArgs(record, mode);
     // Unlike bash's, which split a word at a NUL: no word here holds one.
     if (nul(pi)) {
       return yield* new Unbuildable({ why: NUL_WHY });
     }
     return [
-      `cd ${quoted(raw(at(record, "cwd")))} && TERM=xterm-256color COLORTERM=truecolor exec ${quoted(agent)} ${quoted(pi)}`,
+      `cd ${quoted(raw(at(record, "cwd")))} && TERM=xterm-256color COLORTERM=truecolor exec ${quoted(agent)}${role ? " --role autopilot" : ""} ${quoted(pi)}`,
       ...words.map(quoted),
     ].join(" ");
   });
@@ -561,7 +658,7 @@ function* options(args: ReadonlyArray<string>) {
 }
 
 // Compare local -e paths as Pi resolves them, without rewriting what it loads.
-function extensionPath(value: string, home: string) {
+function extensionPath(value: string, home: string, cwd = process.cwd()) {
   const path = value.trim();
   if (path.startsWith("file://")) {
     try {
@@ -570,7 +667,7 @@ function extensionPath(value: string, home: string) {
       return path;
     }
   }
-  return posix.resolve(path.startsWith("~/") ? `${home}/${path.slice(2)}` : path);
+  return posix.resolve(cwd, path.startsWith("~/") ? `${home}/${path.slice(2)}` : path);
 }
 
 const canonical = (path: string) => realPath(path).pipe(Effect.orElseSucceed(() => path));
@@ -791,11 +888,7 @@ export const nativeResume = (address: string) =>
     if (pick.note !== "") {
       yield* Console.error(`bercail-desk-agent: ${pick.note}`);
     }
-    // --session-dir stays, as it always has here: the flag before it names the session.
-    const flags = yield* resumeArgs(
-      record,
-      SELECTORS.filter((flag) => flag !== "--session-dir"),
-    ).pipe(
+    const flags = yield* resumeArgs(record, "native").pipe(
       Effect.catchTag("Unbuildable", ({ why }) => die(why)),
       Effect.mapError(() => new Unbuildable({ why: "its flags could not be rebuilt" })),
     );

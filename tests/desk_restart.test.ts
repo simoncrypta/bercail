@@ -8,8 +8,10 @@
 // process, and its desk extension writes the record for the same session.
 // The /validate case goes through bin/bercail. The desk mod's launcher is in desk_install.test.ts.
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   accessSync,
+  appendFileSync,
   chmodSync,
   constants,
   copyFileSync,
@@ -23,7 +25,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
 import { ConfigProvider, Effect, Exit, Fiber, Layer } from "effect";
@@ -43,6 +45,12 @@ const MIN = deps.find((dep) => dep.name === "pi")?.min ?? "";
 
 let dir: string;
 let work: string;
+let lead: string;
+let guard: string;
+let actor: string;
+let helper: string;
+let deskExtension: string;
+let wrapper: string;
 let deskPid: number;
 let ticks: string;
 const bin = () => join(dir, "bin");
@@ -91,10 +99,11 @@ case "$1" in
     ;;
   send)
     printf '%s\n' "$3" >>"$TERMS/sent"
+    jq -c '.foreground = {name: "pi", pid: 7777} | .status = {app: "pi", state: "idle"}' "$t" >"$t.tmp" && mv "$t.tmp" "$t"
+    [[ ! -f "$TERMS/no-record" ]] || exit 0
     jq -c --arg ticks "${D}{PI_TICKS-55}" --arg file "${D}{PI_FILE:-}" '.pid = 7777 | del(.start_ticks)
       | if $ticks != "" then .start_ticks = $ticks else . end | if $file != "" then .session_file = $file else . end' \
       "$RECORDS/$2.json" >"$RECORDS/$2.tmp" && mv "$RECORDS/$2.tmp" "$RECORDS/$2.json"
-    jq -c '.foreground = {name: "pi", pid: 7777} | .status = {app: "pi", state: "idle"}' "$t" >"$t.tmp" && mv "$t.tmp" "$t"
     ;;
 esac
 `;
@@ -145,16 +154,31 @@ const desk = (state: string, change: (t: Record<string, any>) => void = () => {}
   writeFileSync(join(terms(), "t9.json"), JSON.stringify(t));
 };
 
+const deploy = (name: string, source = "") => {
+  const file = join(dirname(lead), "extensions", name);
+  writeFileSync(file, source);
+  const hash = createHash("sha256").update(source).digest("hex");
+  appendFileSync(join(dirname(lead), "../pi.sha256"), `${hash}  extensions/${name}\n`);
+  return file;
+};
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "desk-restart-"));
-  for (const path of [bin(), terms(), pathbin(), records(), join(dir, "home/.local/share/bercail/pi")]) {
+  const data = join(dir, "home/.local/share/bercail");
+  lead = join(data, "pi/lead.json");
+  deskExtension = join(data, "pi-extensions/bercail-desk.ts");
+  for (const path of [bin(), terms(), pathbin(), records(), join(data, "pi/extensions"), dirname(deskExtension)]) {
     mkdirSync(path, { recursive: true });
   }
   mkdirSync(join(dir, "run"), { mode: 0o700 });
-  writeFileSync(
-    join(dir, "home/.local/share/bercail/pi/lead.json"),
-    JSON.stringify(["pi", "--model", "fake/opus:high"]),
-  );
+  wrapper = join(dir, "home/.local/bin/bercail-desk-agent");
+  mkdirSync(dirname(wrapper), { recursive: true });
+  writeFileSync(wrapper, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  guard = deploy("guard.ts", "export default function guard() {}\n");
+  actor = deploy("actor.ts", 'import actor from "./helper.ts";\nexport default actor;\n');
+  helper = deploy("helper.ts", "export default function actor() {}\n");
+  writeFileSync(deskExtension, "");
+  writeFileSync(lead, JSON.stringify(["pi", "--model", "fake/opus:high", "-e", guard]));
   // The pi the desk's own PATH finds, which the shell's may not.
   fakePi(join(pathbin(), "pi"), "99.0.0");
   writeFileSync(join(bin(), "hc"), HC, { mode: 0o755 });
@@ -313,6 +337,115 @@ const failed = (line: string) => ({ ok: false, stdout: [], stderr: [`error: ${li
 const NAME = "desk t9 (app-1: Fix it)";
 const LATER = "bercail desk restart t9 once it is idle";
 
+linuxOnly("a guarded desk missing actor gets today's extensions before its saved flags and keeps its role", () =>
+  Effect.gen(function* () {
+    writeFileSync(lead, JSON.stringify(["pi", "--model", "fake/new", "-e", guard, "-e", actor]));
+    writeRecord((r) => {
+      r.role = "autopilot";
+      r.args = ["--model", "fake/old", "-e", guard, "-e", "/mine/guard.ts", "--extension", "/mine/extra.ts"];
+    });
+    expect(yield* restart("t9")).toEqual({ ok: true, stdout: [`${NAME} restarted on session s1`], stderr: [] });
+    expect(sent()).toBe(
+      `cd ${work} && TERM=xterm-256color COLORTERM=truecolor exec ${wrapper} --role autopilot ${pathbin()}/pi ` +
+        `--session ${work}/s1.jsonl -e ${guard} -e ${actor} --model fake/old -e /mine/guard.ts --extension /mine/extra.ts\n`,
+    );
+  }),
+);
+
+linuxOnly("a plain desk refreshes only managed extensions and keeps its own model", () =>
+  Effect.gen(function* () {
+    writeFileSync(lead, JSON.stringify(["pi", "--model", "fake/new", "--thinking", "high", "-e", guard, "-e", actor]));
+    writeRecord((r) => (r.args = ["--model", "fake/old", "--extension", actor, "-e", "/mine/extra.ts"]));
+    expect((yield* restart("t9")).ok).toBe(true);
+    expect(sent()).toContain(`--session ${work}/s1.jsonl -e ${guard} -e ${actor} --model fake/old -e /mine/extra.ts\n`);
+  }),
+);
+
+linuxOnly("restart leaves the transcript's model in charge when no model flag was saved", () =>
+  Effect.gen(function* () {
+    const file = join(work, "s1.jsonl");
+    appendFileSync(file, JSON.stringify({ type: "model_change", provider: "openai", modelId: "gpt-5.2" }) + "\n");
+    writeRecord((r) => (r.args = ["-e", "/mine/actor.ts"]));
+    expect((yield* restart("t9")).ok).toBe(true);
+    expect(sent()).toContain(`--session ${file} -e ${guard} -e /mine/actor.ts\n`);
+    expect(sent()).not.toContain("--model");
+  }),
+);
+
+linuxOnly("restart replaces retired extensions and the bridge pin, not option values or words after --", () =>
+  Effect.gen(function* () {
+    const old = join(dirname(guard), "old.ts");
+    const bridge = "npm:pi-claude-bridge@0.13.4";
+    writeFileSync(lead, JSON.stringify(["pi", "--extension", bridge, "-e", guard]));
+    desk("idle", (t) => (t.argv = ["/usr/bin/bash"]));
+    const keep = ["--name", `--extension=${old}`, "--extension", "file:///mine/actor.ts", "--", "-e", old];
+    const aliases = ["-e", `file://${old}`, "-e", old.replace(join(dir, "home"), "~"), "-e", relative(work, old)];
+    writeRecord((r) => {
+      r.args = ["-e", guard, "-e", "npm:pi-claude-bridge@0.1.0", "--extension", old, ...aliases, ...keep];
+    });
+    expect((yield* restart("t9")).ok).toBe(true);
+    expect(sent()).toContain(`--session ${work}/s1.jsonl -e ${bridge} -e ${guard} ${keep.join(" ")}\n`);
+  }),
+);
+
+for (const [problem, change] of Object.entries({
+  "a review gate": () => writeRecord((r) => (r.args = ["-e", join(dirname(guard), "review.ts")])),
+  "a missing guard in the profile": () =>
+    writeFileSync(lead, JSON.stringify(["pi", "--name", `--extension=${guard}`, "--", "-e", guard])),
+  "a missing guard file": () => rmSync(guard),
+  "a missing managed file": () => rmSync(actor),
+  "a missing desk wrapper": () => rmSync(wrapper),
+  "a missing desk extension": () => rmSync(deskExtension),
+  "a guard damaged after deploy": () => writeFileSync(guard, "export default {"),
+  "an actor damaged after deploy": () => writeFileSync(actor, "export default {"),
+  "an import damaged after deploy": () => writeFileSync(helper, "export default {"),
+})) {
+  linuxOnly(`${problem} leaves the desk running`, () =>
+    Effect.gen(function* () {
+      writeFileSync(lead, JSON.stringify(["pi", "-e", guard, "-e", actor]));
+      writeRecord((r) => (r.args = ["-e", guard]));
+      change();
+      expect((yield* restart("t9")).ok).toBe(false);
+      expect(alive()).toBe(true);
+      expect(sent()).toBeUndefined();
+    }),
+  );
+}
+
+linuxOnly("restart refuses a missing local import even on a mixed profile", () =>
+  Effect.gen(function* () {
+    const fallback = deploy("fallback.ts", 'import { classifyProviderError } from "./provider-error.ts";\n');
+    writeFileSync(lead, JSON.stringify(["pi", "-e", "npm:pi-claude-bridge@0.13.4", "-e", fallback, "-e", guard]));
+    writeRecord((r) => (r.args = ["-e", guard]));
+    expect(yield* restart("t9")).toEqual(
+      failed(`cannot read ${join(dirname(guard), "provider-error.ts")}; run bercail update`),
+    );
+    expect(alive()).toBe(true);
+    expect(sent()).toBeUndefined();
+  }),
+);
+
+linuxOnly(
+  "a GPT-only restart checks the wrapper's quota files before ending Pi and keeps the saved Claude provider",
+  () =>
+    Effect.gen(function* () {
+      const fallback = deploy("fallback.ts");
+      writeFileSync(join(dirname(lead), "models"), "gpt_only=true\n");
+      writeFileSync(lead, JSON.stringify(["pi", "-e", fallback, "-e", guard]));
+      const saved = ["--model", "claude-bridge/opus:high", "-e", "npm:pi-claude-bridge@0.13.4"];
+      writeRecord((r) => (r.args = [...saved, "-e", guard]));
+      for (const name of ["model-pin.ts", "provider-error.ts"]) {
+        const file = join(dirname(guard), name);
+        expect(yield* restart("t9")).toEqual(failed(`cannot read ${file}; run bercail update`));
+        expect(alive()).toBe(true);
+        expect(sent()).toBeUndefined();
+        deploy(name);
+      }
+      expect((yield* restart("t9")).ok).toBe(true);
+      expect(sent()).toContain(`-e ${fallback} -e ${guard} ${saved.join(" ")}\n`);
+    }),
+);
+
 linuxOnly("a line in bash's quoting goes only to a shell that reads it; else the Pi is left running", () =>
   Effect.gen(function* () {
     const shell = (program: string) => desk("idle", (t) => (t.argv = [`/usr/bin/${program}`]));
@@ -391,7 +524,7 @@ linuxOnly(
       expect(yield* restart("t9")).toEqual({ ok: true, stdout: [`${NAME} restarted on session s1`], stderr: [] });
       expect(alive(), "the old Pi still runs").toBe(false);
       expect(sent()).toBe(
-        `cd ${work} && TERM=xterm-256color COLORTERM=truecolor exec bercail-desk-agent ${pathbin()}/pi --session ${work}/s1.jsonl --model fake/opus:high\n`,
+        `cd ${work} && TERM=xterm-256color COLORTERM=truecolor exec ${wrapper} ${pathbin()}/pi --session ${work}/s1.jsonl -e ${guard} --model fake/opus:high\n`,
       );
       const { pid, session, session_file } = readRecord();
       expect([pid, session, session_file]).toEqual([7777, "s1", `${work}/s1.jsonl`]);
@@ -402,7 +535,9 @@ linuxOnly("a desk whose transcript file is gone restarts on its session id", () 
   Effect.gen(function* () {
     rmSync(join(work, "s1.jsonl"));
     expect((yield* restart("t9")).ok).toBe(true);
-    expect(sent()).toMatch(/ exec bercail-desk-agent \S+\/pathbin\/pi --session-id s1 --model fake\/opus:high\n$/);
+    expect(sent()).toBe(
+      `cd ${work} && TERM=xterm-256color COLORTERM=truecolor exec ${wrapper} ${pathbin()}/pi --session-id s1 -e ${guard} --model fake/opus:high\n`,
+    );
   }),
 );
 
@@ -412,6 +547,17 @@ linuxOnly("restart refuses a replaced transcript before ending the old Pi", () =
     expect(yield* restart("t9")).toEqual(failed(`recorded transcript is not session s1: ${work}/s1.jsonl`));
     expect(alive(), "the old Pi was ended").toBe(true);
     expect(sent()).toBeUndefined();
+  }),
+);
+
+linuxOnly("a desk extension that writes no replacement record fails the restart after send", () =>
+  Effect.gen(function* () {
+    writeFileSync(join(terms(), "no-record"), "");
+    expect(yield* restart("t9")).toEqual(
+      failed(`${NAME} got its resume line, but no new Pi opened its session; hc read t9 shows why`),
+    );
+    expect(sent()).toContain(`--session ${work}/s1.jsonl`);
+    expect(readRecord().pid).toBe(deskPid);
   }),
 );
 
@@ -780,36 +926,30 @@ linuxOnly("a terminal jq would not read, or a pid not written as digits, is refu
   }),
 );
 
-// An unguarded record resumes on today's lead, which bash's --slurpfile read
-// whole: a lead jq stops on failed it before the kill. Nothing, or two lists,
-// bash read as none or the first; the port refuses them too.
-linuxOnly("an unguarded desk whose lead.json jq would not read as one list is left alone", () =>
+linuxOnly("a lead.json that is not one list leaves even a guarded desk running", () =>
   Effect.gen(function* () {
-    const lead = join(dir, "home/.local/share/bercail/pi/lead.json");
-    for (const body of ['["pi","--model","fake/opus:high","\\ud800"]', '["pi"]\n["pi"]', ""]) {
+    for (const body of ['["pi","--model","fake/opus:high","\\ud800"]', '["pi"]\n["pi"]', "", "{}"]) {
       writeFileSync(lead, body);
       expect(yield* restart("t9"), JSON.stringify(body)).toEqual(
         failed(`${lead} or a desk record's flags cannot be read`),
       );
     }
+    writeRecord((r) => (r.args = ["-e", guard]));
+    expect(yield* restart("t9"), "guarded").toEqual(failed(`${lead} or a desk record's flags cannot be read`));
     expect(alive(), "the desk's Pi was ended").toBe(true);
     expect(sent()).toBeUndefined();
-    // A guarded record keeps its flags, and needs no lead.
-    writeRecord((r) => (r.args = ["-e", "/x/guard.ts"]));
-    expect((yield* restart("t9")).ok, "guarded").toBe(true);
-    expect(sent()).toContain(` --session ${work}/s1.jsonl -e /x/guard.ts\n`);
   }),
 );
 
-linuxOnly("a lead.json that is a FIFO is not waited on: a guarded desk restarts, an unguarded one is left alone", () =>
+linuxOnly("a lead.json that is a FIFO is not waited on, even for a guarded desk", () =>
   Effect.gen(function* () {
-    const lead = join(dir, "home/.local/share/bercail/pi/lead.json");
     rmSync(lead);
     expect(spawnSync("mkfifo", [lead]).status).toBe(0);
     expect(yield* restart("t9"), "unguarded").toEqual(failed(`${lead} or a desk record's flags cannot be read`));
+    writeRecord((r) => (r.args = ["-e", guard]));
+    expect(yield* restart("t9"), "guarded").toEqual(failed(`${lead} or a desk record's flags cannot be read`));
     expect(alive(), "the desk's Pi was ended").toBe(true);
-    writeRecord((r) => (r.args = ["-e", "/x/guard.ts"]));
-    expect((yield* restart("t9")).ok, "guarded").toBe(true);
+    expect(sent()).toBeUndefined();
   }),
 );
 
@@ -982,7 +1122,7 @@ linuxOnly("a desk whose own pi is too old restarts on bercail's pi, and says so"
         `warning: ${NAME}: its pi ${pathbin()}/pi is Pi 0.75.5, older than the ${MIN} bercail needs; starting ${bin()}/pi instead`,
       ],
     });
-    expect(sent()).toContain(` exec bercail-desk-agent ${bin()}/pi --session ${work}/s1.jsonl `);
+    expect(sent()).toContain(` exec ${wrapper} ${bin()}/pi --session ${work}/s1.jsonl `);
   }),
 );
 
@@ -993,7 +1133,7 @@ linuxOnly("a desk whose recorded pi is gone restarts on bercail's pi, not anothe
     expect((yield* restart("t9")).stderr).toEqual([
       `warning: ${NAME}: its pi ${dir}/gone/pi is gone; starting ${bin()}/pi instead`,
     ]);
-    expect(sent()).toContain(` exec bercail-desk-agent ${bin()}/pi --session ${work}/s1.jsonl `);
+    expect(sent()).toContain(` exec ${wrapper} ${bin()}/pi --session ${work}/s1.jsonl `);
   }),
 );
 
@@ -1032,7 +1172,7 @@ linuxOnly("a relative PATH entry of the desk's finds its pi from the desk's fold
     fakePi(join(work, "relbin/pi"), "99.0.0");
     writeFileSync(join(dir, "proc", String(deskPid), "environ"), "PATH=relbin:/usr/bin:/bin\0");
     expect((yield* restart("t9")).ok).toBe(true);
-    expect(sent()).toContain(` exec bercail-desk-agent ${work}/relbin/pi --session ${work}/s1.jsonl `);
+    expect(sent()).toContain(` exec ${wrapper} ${work}/relbin/pi --session ${work}/s1.jsonl `);
   }),
 );
 
@@ -1334,7 +1474,8 @@ linuxOnly("the resume line is bash's desk_resume_command's, quoting, flags and r
         },
       ],
     ];
-    const installed = join(dir, "home/.local/bin/bercail-desk-agent");
+    const installed = wrapper;
+    rmSync(installed);
     const compared: Array<string> = [];
     for (const agent of [false, true]) {
       if (agent) {

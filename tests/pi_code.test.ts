@@ -216,7 +216,7 @@ it("a desk with every lead extension is stale if it lacks the installed wrapper 
   expect(JSON.parse(staleJson())).toMatchObject([{ pid: 201, changed: [join(share, wrapper)] }]);
 });
 
-it("a desk extension named only after -- is missing and update warns that restart can reuse the saved list", (ctx) => {
+it("update recommends restart for a desk extension named only after --", (ctx) => {
   const { share, guard, hc, code, processAt, record, staleJson, report } = piCode(ctx);
   const actor = join(share, "pi/extensions/actor.ts");
   const wrapper = "pi-extensions/bercail-desk.ts";
@@ -231,8 +231,8 @@ it("a desk extension named only after -- is missing and update warns that restar
   const out = report();
   expect.soft(stale).toMatchObject([{ pid: 201, changed: [actor] }]);
   expect.soft(out).toContain("missing: actor.ts");
-  expect.soft(out).toContain("restart can reuse the saved extension list");
-  expect(out).not.toContain("restart each to load it");
+  expect.soft(out).toContain("restart each to load it");
+  expect(out).toContain("bercail desk restart t2");
 });
 
 it("update names a role's Pi by its terminal, and an extension folder by its name", (ctx) => {

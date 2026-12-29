@@ -291,8 +291,8 @@ fi
 
 # An autopilot desk: the guard lets it commit and push its PR branch, and its
 # prompt says to drive that PR to green. After the record, which names the role
-# but not the prompt: Herdr's resume brings the desk back as autopilot, and
-# bercail desk restore and restart as a plain lead, which has neither.
+# but not the prompt: Herdr's resume and desk restart keep the role.
+# A manual desk restore brings it back as a plain lead.
 if [[ -n "$role" ]]; then
   export BERCAIL_ROLE=autopilot
   argv=("${argv[0]}" --append-system-prompt "$(dirname "$PI_LEAD")/agents/bstack-autopilot.md" "${argv[@]:1}")

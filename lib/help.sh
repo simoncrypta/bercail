@@ -39,7 +39,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 config search prints Pi's Exa reference and checked service-account path as JSON, not their secrets.
   desk          Desk agents: restore [--dry-run] (bring back what a reboot took) |
                 agent (a desk's program, for the desk mod: bercail-desk-agent, else plain Pi) |
-                restart DESK (an idle desk's Pi again on its session, to load updated code;
+                restart DESK (refresh bercail's extensions on an idle desk's session;
                   waits up to 6s for another restart or restore to release the lock) |
                 model DESK PROVIDER/MODEL[:thinking] (switch at idle, after tool calls or during a quota pause, including in GPT-only mode.
                   Builders and judges require native Pi on Linux. Bad model format: exit 2.

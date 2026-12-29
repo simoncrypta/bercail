@@ -7,6 +7,7 @@
 // a change and a change back count too. Linux only: the processes come from
 // /proc (BERCAIL_PROC_DIR in tests).
 import { Console, Effect, FileSystem, Option, Schema } from "effect";
+import { extensionsOf, localImports } from "../desk/resume.ts";
 import { readDirectory, readText } from "../files.ts";
 import { at, byBytes, jsonOf } from "../json.ts";
 import { Host, Paths } from "../platform/capabilities.ts";
@@ -40,27 +41,6 @@ const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const isPi = ([program = "", script = ""]: ReadonlyArray<string>) =>
   nameOf(program) === "pi" || (nameOf(program).startsWith("node") && nameOf(script) === "pi");
 
-// As in desk/resume.ts, a flag value or a word after -- is not an option.
-const takesValue = new Set(
-  `--provider --model --api-key --system-prompt --append-system-prompt --mode --session --session-id --fork --export
-   --session-dir --name -n --models --tools -t --exclude-tools -xt --thinking --skill --prompt-template
-   --theme --use-theme --tui-mode --agent-dir`.split(/\s+/),
-);
-const extensionsOf = (argv: ReadonlyArray<string>) => {
-  const paths: Array<string> = [];
-  for (let i = 0; i < argv.length && argv[i] !== "--"; i++) {
-    const arg = argv[i];
-    if (arg === "-e" || arg === "--extension") {
-      paths.push(argv[++i] ?? "");
-    } else if (arg.startsWith("--extension=")) {
-      paths.push(arg.slice("--extension=".length));
-    } else if (takesValue.has(arg)) {
-      i++;
-    }
-  }
-  return paths;
-};
-
 // FILES and what they import from their own folder ("./x.ts") that changed in or
 // after the second STARTED: the times are whole seconds. A file that is gone has
 // changed. The time is that of the file Pi reads: a symlink's target.
@@ -76,8 +56,8 @@ const changedSince = (files: ReadonlyArray<string>, started: number) =>
         changed.push(file);
       }
       if (info?.type === "File") {
-        for (const [, name] of (yield* textOf(file)).matchAll(/from "\.\/([^"\n]+)"/g)) {
-          loaded.add(`${file.slice(0, file.lastIndexOf("/"))}/${name}`);
+        for (const dependency of localImports(file, yield* textOf(file))) {
+          loaded.add(dependency);
         }
       }
     }
@@ -201,10 +181,7 @@ export const staleReport = Effect.gen(function* () {
   if (stale.length === 0) {
     return;
   }
-  const advice = stale.some((pi) => pi.missing)
-    ? "restart can reuse the saved extension list"
-    : "restart each to load it";
-  yield* Console.log(`\nPi that may still run bercail code older than what is installed (${advice}):`);
+  yield* Console.log("\nPi that may still run bercail code older than what is installed (restart each to load it):");
   const hc = (yield* variable("HC_BIN")) ?? "hc";
   let answers = true;
   for (const pi of stale) {

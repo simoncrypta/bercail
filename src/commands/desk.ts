@@ -1002,7 +1002,7 @@ const restart = Command.make("restart", { desk: deskArg }, ({ desk }) =>
     if (pick.note !== "") {
       yield* Console.error(`warning: ${name}: ${pick.note}`);
     }
-    const command = yield* resumeCommand(record, pick.pi).pipe(
+    const command = yield* resumeCommand(record, pick.pi, "restart").pipe(
       Effect.catchTag("Unbuildable", (unbuildable) => die(unbuildable.why)),
     );
     // hc send takes the line as one argument: past Linux's limit for one
