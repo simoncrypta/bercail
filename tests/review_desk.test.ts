@@ -62,7 +62,7 @@ const setup = (ctx: TestContext) => {
     `set -euo pipefail; source "$ROOT/lib/common.sh"; source "$ROOT/lib/review-desk.sh"; R_STACK="$1"
     BERCAIL_SELF=/x/bercail
     session() {
-      exec_compiled() { exec node "$ROOT/tests/review_source_probe.ts" session "$3" "$4" "$R_STACK" "$R_WT"; }
+      exec_compiled() { exec node "$ROOT/tests/review_source_probe.ts" session "$ROOT/lib/pi-log.sh" "$BERCAIL_SHARE_DIR/pi" "$R_STACK" "$R_WT"; }
       _review_take_over session
     }
     ${line}`,
@@ -81,7 +81,7 @@ const setup = (ctx: TestContext) => {
     return child.pid!;
   };
   const signals = () => read(join(dir, "signals"));
-  const pass = `_review_take_over run -- 7 --head ${sha} --stack "$R_STACK"`;
+  const pass = `_review_take_over run 7 --head ${sha} --stack "$R_STACK"`;
   const saved = () => json(join(card, "run.json"));
   const asked = async () => {
     await until(() => readdirSync(inbox).some((name) => name.endsWith(".json")));
@@ -509,7 +509,7 @@ it("run takes the last word on a flag, and a head only beside a PR", (ctx) => {
   const { dir, stub, card, run, bash } = setup(ctx);
   writeFileSync(join(dir, "answer"), answer);
   stub("pi", `cat "${dir}/answer"`);
-  const ask = (words: string) => run(bash(`_review_take_over run -- ${words}`));
+  const ask = (words: string) => run(bash(`_review_take_over run ${words}`));
   const usage = (output: string) => ({ status: 2, output: `${output}\n` });
   expect(ask('7x --stack "$R_STACK"')).toEqual(
     usage(

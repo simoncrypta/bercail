@@ -5,10 +5,6 @@ setup() {
   load test_helper
   isolate
   export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/common.sh"
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/review.sh"
 
   main="$BATS_TEST_TMPDIR/repo"
   git init -qb main "$main"

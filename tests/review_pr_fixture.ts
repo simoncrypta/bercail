@@ -29,7 +29,6 @@ export let dir: string;
 
 export const save = (name: string, value: unknown) => writeFileSync(join(dir, name), JSON.stringify(value));
 export const run = (args: string[], cwd = stack, fromEnv = "", pwd?: string) => {
-  const separator = ["dir", "card", "state", "select", "checkout", "open"].includes(args[0]!) ? [] : ["--"];
   const read = ["close-target", "close-locks", "close-check", "local-stack"].includes(args[0]!);
   const { status, stdout, stderr } = spawnSync(
     process.execPath,
@@ -37,7 +36,7 @@ export const run = (args: string[], cwd = stack, fromEnv = "", pwd?: string) => 
       ? [join(root, "tests/review_close_read.ts"), ...args]
       : ["prepare", "place-worktree", "eligible", "report"].includes(args[0]!)
         ? [join(root, "tests/review_source_probe.ts"), ...args]
-        : [join(root, "src/main.ts"), "review-pr", args[0]!, ...separator, ...args.slice(1)],
+        : [join(root, "src/main.ts"), "review-pr", ...args],
     {
       cwd,
       encoding: "utf8",

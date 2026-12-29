@@ -52,6 +52,18 @@ const presenter: CliOutput.Presenter = {
 
 const parserArgs = (args: ReadonlyArray<string>) => {
   const verb = args[1] ?? "";
+  if (args[0] === "review-pr") {
+    if (["", "help", "-h", "--help"].includes(verb)) {
+      return Effect.succeed(["review-pr"]);
+    }
+    // These three parse their own options. An unrecognized word is a branch or URL.
+    if (verb === "run" || verb === "close") {
+      return Effect.succeed(["review-pr", verb, "--", ...args.slice(2)]);
+    }
+    if (!["dir", "card", "state", "select", "checkout", "open", "ui", "summarize", "rereview"].includes(verb)) {
+      return Effect.succeed(["review-pr", "gather", "--", ...args.slice(1)]);
+    }
+  }
   if (args[0] === "routine" && verb === "--") {
     return load("routine", routine).pipe(Effect.map(({ routineArgs }) => routineArgs(args.slice(2))));
   }

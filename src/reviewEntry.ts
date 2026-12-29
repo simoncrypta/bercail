@@ -87,7 +87,7 @@ const branchPr = (branch: string, seconds: number) =>
     return { backend, url: yield* jq(".[0].url") };
   });
 
-const entryArgs = (args: ReadonlyArray<string>, seconds: number) =>
+export const entryArgs = (args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const invalid = usage("error: usage: bercail review-pr <PR url or branch> [--no-run]");
     let url = "";
@@ -107,6 +107,13 @@ const entryArgs = (args: ReadonlyArray<string>, seconds: number) =>
     if (!url && !branch) {
       return yield* invalid;
     }
+    return { url, branch, run };
+  });
+
+type EntryArgs = Effect.Success<ReturnType<typeof entryArgs>>;
+
+const resolveEntry = ({ url, branch, run }: EntryArgs, seconds: number) =>
+  Effect.gen(function* () {
     const which = yield* Which;
     for (const bin of ["jq", "git"]) {
       if (Option.isNone(yield* which.find(bin))) {
@@ -129,9 +136,9 @@ const entryArgs = (args: ReadonlyArray<string>, seconds: number) =>
 
 const invalidNumber = (n: string) => `PR number ${n} is too large; check the pull request URL`;
 
-export const reviewEntry = (args: ReadonlyArray<string>, seconds: number, transfer: number, dir: string) =>
+export const reviewEntry = (args: EntryArgs, seconds: number, transfer: number, dir: string) =>
   Effect.gen(function* () {
-    const entry = yield* entryArgs(args, seconds);
+    const entry = yield* resolveEntry(args, seconds);
     const { host, owner, repo, n } = entry;
     const slug = `${host}/${owner}/${repo}`;
     const found = yield* findSource(host, owner, repo);

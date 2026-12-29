@@ -184,6 +184,21 @@ reload_config() {
   [[ "$out" == none ]] || fail "the command could open /dev/tty and wait on a prompt there: $out"
 }
 
+# The installer can replace either half first. v0.22.3 still has the Bash reviewer.
+@test "review-pr help works with either half of an update in place" {
+  need_tag v0.22.3
+  need node
+  cp -f "$BATS_TEST_TMPDIR/bin/node" "$TOOLS/node"
+  local old="$BATS_TEST_TMPDIR/old" home="$BATS_TEST_TMPDIR/home" tree lib
+  mkdir -p "$old" "$home/run"
+  git -C "$ROOT" archive v0.22.3 bin/bercail lib skills/handoff/scripts | tar -x -C "$old"
+  for tree in "$old" "$ROOT"; do
+    if [[ "$tree" == "$old" ]]; then lib="$ROOT/lib"; else lib="$old/lib"; fi
+    run in_home "$home" BERCAIL_LIB="$lib" bash "$tree/bin/bercail" review-pr help
+    [[ "$status" == 0 && "$output" == 'Usage: bercail review-pr <command>'* ]] || fail "$tree launcher ($status): $output"
+  done
+}
+
 # v0.15.0 is the oldest release that updates straight to this tree (docs/install.md).
 @test "bercail v0.15.0 updates to this tree with the new libs, binary, and every Pi skill link" {
   need_tag v0.15.0

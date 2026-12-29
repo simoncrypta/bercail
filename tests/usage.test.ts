@@ -113,6 +113,26 @@ it("--help prints help on stdout and succeeds", async () => {
   expect(help.stdout).not.toContain("--wizard");
 });
 
+it("review-pr prints its own usage with no arguments or help, not the parser's command list", async () => {
+  const help = await run("review-pr");
+  expect(help).toEqual({
+    status: 0,
+    stderr: "",
+    stdout: expect.stringMatching(/^Usage: bercail review-pr <command>\n/),
+  });
+  expect(await run("review-pr", "help", "run")).toEqual(help);
+});
+
+it("review-pr gives run, close and branch names their literal options", async () => {
+  expect(await run("review-pr", "run", "--version")).toEqual(usage("error: unknown argument: --version"));
+  expect(await run("review-pr", "close", "--version")).toEqual(
+    usage("error: usage: bercail review-pr close [<PR url> | N] [--stack DIR] [--force]"),
+  );
+  expect(await run("review-pr", "github-stack", "--version")).toEqual(
+    usage("error: usage: bercail review-pr <PR url or branch> [--no-run]"),
+  );
+});
+
 it("an option missing its value, or given with words it does not go with, exits 2", async () => {
   expect(await run("describe", "check", "--out", "x.md")).toEqual(
     usage("bercail describe check: unknown option --out; run bercail describe check --help"),

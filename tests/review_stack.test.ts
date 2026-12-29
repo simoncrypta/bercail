@@ -6,14 +6,14 @@ import { expect, it, type TestContext } from "vite-plus/test";
 import { nativeOrder } from "../src/reviewStack.ts";
 import { isolate } from "./shell.ts";
 
+const probe = `node "$ROOT/tests/review_source_probe.ts"`;
 const member = (branch: unknown, parent: unknown, number: unknown) => ({ branch, parent, number });
 
 // As discovery reads it: stdout only on success.
-const order = (ctx: TestContext, payload: string) => {
-  const { run, dir, needCompiled } = isolate();
-  needCompiled(ctx);
-  const script = `source "$ROOT/lib/common.sh"
-    rc=0; out="$(run_compiled review-pr native-order <<<"$1" 2>err)" || rc=$?
+const order = (payload: string) => {
+  const { run, dir, needNode } = isolate();
+  needNode();
+  const script = `rc=0; out="$(${probe} native-order <<<"$1" 2>err)" || rc=$?
     printf '%s' "$out"; exit "$rc"`;
   const { status, output } = run(["bash", "-c", script, "order", payload]);
   return { status, output, error: readFileSync(join(dir, "err"), "utf8") };
@@ -65,8 +65,8 @@ const cases: ReadonlyArray<[string, unknown, { status: number; output: string; e
   ],
 ];
 for (const [name, payload, want] of cases) {
-  it(`native order: ${name}`, (ctx) => {
-    expect(order(ctx, JSON.stringify(payload))).toEqual(want);
+  it(`native order: ${name}`, () => {
+    expect(order(JSON.stringify(payload))).toEqual(want);
   });
 }
 
@@ -97,13 +97,13 @@ it("native order compares names as Bash kept them", () => {
   });
 });
 
-it("native order takes a PR number only as plain digits, not as JavaScript reads it", (ctx) => {
+it("native order takes a PR number only as plain digits, not as JavaScript reads it", () => {
   const view = (number: string) => `{"trunk":"main","members":[{"branch":"a","parent":"main","number":${number}}]}`;
-  expect(order(ctx, view("100000000000000000001"))).toEqual({ status: 0, output: "100000000000000000001", error: "" });
+  expect(order(view("100000000000000000001"))).toEqual({ status: 0, output: "100000000000000000001", error: "" });
   for (const number of ["5.0", "1E+2"]) {
-    expect(order(ctx, view(number))).toEqual({ status: 1, output: "", error: "stack branch a has no PR\n" });
+    expect(order(view(number))).toEqual({ status: 1, output: "", error: "stack branch a has no PR\n" });
   }
-  expect(order(ctx, "not json").status).toBe(1);
+  expect(order("not json").status).toBe(1);
 });
 
 type Pr = { number: number; baseRefName: string; headRefName: string; isCrossRepository?: boolean };
@@ -116,9 +116,9 @@ const pr = (number: number, baseRefName: string, headRefName: string, isCrossRep
 
 // The GitHub walk against a fake gh that answers pr list and pr view from PRS.
 const walk = (ctx: TestContext, prs: Array<Pr>, entry: Pr, gh = "") => {
-  const { run, dir, stub, need, needCompiled } = isolate();
+  const { run, dir, stub, need, needNode } = isolate();
   need(ctx, "jq");
-  needCompiled(ctx);
+  needNode();
   writeFileSync(join(dir, "prs.json"), JSON.stringify(prs));
   writeFileSync(join(dir, "entry.json"), JSON.stringify(entry));
   stub(
@@ -131,8 +131,7 @@ const walk = (ctx: TestContext, prs: Array<Pr>, entry: Pr, gh = "") => {
       "pr view") jq -c --argjson n "$3" '.[] | select(.number == $n)' "$GH_DIR/prs.json" ;;
     esac`,
   );
-  const script = `source "$ROOT/lib/common.sh"
-    rc=0; out="$(run_compiled review-pr github-stack -- github.com/acme/w "$1" main 30 2>err)" || rc=$?
+  const script = `rc=0; out="$(${probe} github-stack github.com/acme/w "$1" main 30 2>err)" || rc=$?
     printf '%s' "$out"; exit "$rc"`;
   const { status, output } = run(["bash", "-c", script, "walk", join(dir, "entry.json")], { env: { GH_DIR: dir } });
   const calls = existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8").trimEnd().split("\n") : [];
@@ -193,9 +192,9 @@ it("the GitHub walk refuses 50 children, a cycle, and gh output it cannot read",
 // gh stack discovery in a private clone, against a fake gh: a remote with
 // branches one and two, and a source clone of it.
 const ghStackRun = (ctx: TestContext, gh: string, catalog?: string, sync = "sync", before = "") => {
-  const { run, dir, stub, need, needCompiled } = isolate();
+  const { run, dir, stub, need, needNode } = isolate();
   need(ctx, "git");
-  needCompiled(ctx);
+  needNode();
   stub("gh", `printf '%s %s\\n' "$PWD" "$*" >>"$GH_DIR/calls"\n${gh}`);
   const setup = run([
     "bash",
@@ -212,8 +211,7 @@ const ghStackRun = (ctx: TestContext, gh: string, catalog?: string, sync = "sync
   expect(setup.status, setup.output).toBe(0);
   if (catalog) writeFileSync(join(dir, "src/.git/gh-stack"), catalog);
   if (before) expect(run(["bash", "-ec", before]).status).toBe(0);
-  const script = `source "$ROOT/lib/common.sh"
-    rc=0; out="$(run_compiled review-pr gh-stack -- src entry.json "$1" github.com/acme/w 30 30 2>err)" || rc=$?
+  const script = `rc=0; out="$(${probe} gh-stack src entry.json "$1" github.com/acme/w 30 30 2>err)" || rc=$?
     printf '%s' "$out"; exit "$rc"`;
   const { status, output } = run(["bash", "-c", script, "gh-stack", sync], { env: { GH_DIR: dir } });
   const git = (repo: string, ...args: Array<string>) => run(["git", "-C", join(dir, repo), ...args]).output.trim();
@@ -351,9 +349,9 @@ it("gh stack: a blank catalog is a stack with no branches, as jq read it", (ctx)
 const chain = "◯ g3\n◉ g2\n◯ g1\n◯ main\n";
 const infoOf = (name: string, pr: number, parent: string) => `${name}\n\nPR #${pr} x\n\nParent: ${parent}\nChildren:\n`;
 const graphiteRun = (ctx: TestContext, files: Record<string, string>, entry = "g2", sync = "sync") => {
-  const { run, dir, stub, need, needCompiled } = isolate();
+  const { run, dir, stub, need, needNode } = isolate();
   need(ctx, "git");
-  needCompiled(ctx);
+  needNode();
   stub(
     "gt",
     `printf '%s\\n' "$*" >>"$GT_DIR/calls"
@@ -386,8 +384,7 @@ const graphiteRun = (ctx: TestContext, files: Record<string, string>, entry = "g
     ...files,
   };
   for (const [name, body] of Object.entries(all)) writeFileSync(join(dir, name), body);
-  const script = `source "$ROOT/lib/common.sh"
-    rc=0; out="$(run_compiled review-pr graphite-stack -- src "$1" "$2" 2>err)" || rc=$?
+  const script = `rc=0; out="$(${probe} graphite-stack src "$1" "$2" 2>err)" || rc=$?
     printf '%s' "$out"; exit "$rc"`;
   const { status, output } = run(["bash", "-c", script, "graphite", entry, sync], { env: { GT_DIR: dir } });
   const calls = existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8") : "";
@@ -517,20 +514,14 @@ it("graphite: a trunk from the config's trunks list, and an annotated branch", (
   });
 });
 
-it("graphite: no gt on PATH is 1 and says so", (ctx) => {
-  const { run, needCompiled } = isolate();
-  needCompiled(ctx);
-  // Only the tools run_compiled needs, and the test's own node: no gt can be there.
-  const result = run([
-    "bash",
-    "-c",
-    `. "$ROOT/tests/tool_path.sh" && tool_path "$PWD/tools" bash dirname
-    PATH="$PWD/bin:$PWD/tools" exec bash -c 'source "$ROOT/lib/common.sh"; run_compiled review-pr graphite-stack -- src g2 sync'`,
-  ]);
+it("graphite: no gt on PATH is 1 and says so", () => {
+  const { run, needNode } = isolate();
+  needNode();
+  const result = run(["bash", "-c", `PATH="$PWD/bin" exec ${probe} graphite-stack src g2 sync`]);
   expect(result).toEqual({ status: 1, output: "review-pr needs gt on PATH (this repo is Graphite-initialized)\n" });
 });
 
-// The gather's discovery, as lib/review.sh calls it, against fake gh and origin
+// The gather's discovery against fake gh and origin
 // that answer from PRS (gh pr list and view, repo view) or ORIGIN (stack view).
 type Discover = {
   prs: Array<Pr>;

@@ -3,14 +3,13 @@ import { Clock, Console, Effect, FileSystem, Option, Schema, Stdio, Stream } fro
 import { Argument, Command, Flag } from "effect/cli";
 import { makeDirectory, nodeMessage } from "../files.ts";
 import { compact, nullable } from "../json.ts";
+import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { isFile } from "../repo.ts";
 import { reviewCard, saved } from "../reviewCard.ts";
 import { moveWorktree } from "../reviewMove.ts";
 import { publishReview } from "../reviewPublish.ts";
 import { openReview } from "../reviewOpen.ts";
-import type { StackOrder } from "../reviewStack.ts";
-import { ghStack, githubStack, graphiteStack, nativeOrder } from "../reviewStack.ts";
 import { reviewReport, reviewState, runName, savedStack, Stack, StateStack } from "../reviewState.ts";
 import { orSay } from "../reviewDesk.ts";
 import { reviewLayout, reviewPasses } from "../reviewLayout.ts";
@@ -21,7 +20,7 @@ import { showStack } from "../reviewSpace.ts";
 import { spawnSummary, summarize } from "../reviewSummary.ts";
 import { endedBySignal, stoppable } from "../reviewTurn.ts";
 import { localStack } from "../reviewClose.ts";
-import { closeArgs, reviewEntry, reviewInputs } from "../reviewEntry.ts";
+import { closeArgs, entryArgs, reviewEntry, reviewInputs } from "../reviewEntry.ts";
 import { die } from "./config.ts";
 import { ExitWith, Failed, usage } from "./failed.ts";
 
@@ -125,8 +124,23 @@ const findPlaced = (named: Address) =>
     return { stack, dir, number: pr.number, sha, worktree, source, url, origin, owner, repo, alone: prs.length === 1 };
   });
 
-// The same for a command that then works: a signal meanwhile ends git, then the program itself.
-const findFirst = (named: Address) => endedBySignal(findPlaced(named));
+// Use the launcher's physical lib, not the link an update can repoint before the profile check.
+const deployed = Effect.gen(function* () {
+  const lib = yield* variable("BERCAIL_REVIEW_LIB");
+  const self = yield* variable("BERCAIL_SELF");
+  if (!lib || !self) {
+    return yield* die("start review-pr through bin/bercail");
+  }
+  return { helper: `${lib}/pi-log.sh`, profile: `${(yield* Paths).data}/pi`, self };
+});
+
+// A signal during the lookup ends git, then the program itself.
+const findFirst = (named: Address) =>
+  endedBySignal(
+    Effect.gen(function* () {
+      return { ...(yield* findPlaced(named)), ...(yield* deployed) };
+    }),
+  );
 
 const read = (sub: "dir" | "card" | "state") =>
   Command.make(sub, address, (named) =>
@@ -149,78 +163,22 @@ const move = (sub: "select" | "checkout") =>
 
 const tuicr = Command.make("open", address, (named) => Effect.flatMap(findPlaced(named), openReview));
 
-// Root-first PR numbers on stdout, or a fork (2) or failure (1).
-const printOrder = (result: StackOrder) =>
-  Effect.gen(function* () {
-    if (result.code === 0) {
-      return yield* Console.log(result.numbers.join("\n"));
-    }
-    if (result.error) {
-      yield* Console.error(result.error);
-    }
-    return yield* new ExitWith({ code: result.code });
-  });
-
-// The gh or Origin stack view on stdin.
-const order = Command.make("native-order", {}, () =>
-  Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin))).pipe(
-    Effect.map(nativeOrder),
-    Effect.flatMap(printOrder),
-  ),
-);
-
-const walk = Command.make(
-  "github-stack",
-  {
-    slug: Argument.String("slug"),
-    entry: Argument.String("entry"),
-    trunk: Argument.String("trunk"),
-    seconds: Argument.Int("seconds"),
-  },
-  ({ slug, entry, trunk, seconds }) => Effect.flatMap(githubStack(slug, entry, trunk, seconds), printOrder),
-);
-
-const ghStackView = Command.make(
-  "gh-stack",
-  {
-    source: Argument.String("source"),
-    entry: Argument.String("entry"),
-    sync: Argument.String("sync"),
-    slug: Argument.String("slug"),
-    seconds: Argument.Int("seconds"),
-    transfer: Argument.Int("transfer-seconds"),
-  },
-  ({ source, entry, sync, slug, seconds, transfer }) =>
-    Effect.flatMap(ghStack(source, entry, sync, slug, seconds, transfer), (view) => Console.log(view)),
-);
-
-const graphite = Command.make(
-  "graphite-stack",
-  { source: Argument.String("source"), branch: Argument.String("branch"), sync: Argument.String("sync") },
-  ({ source, branch, sync }) => Effect.flatMap(graphiteStack(source, branch, sync), printOrder),
-);
-
 const words = Argument.String("word").pipe(Argument.variadic());
 const close = Command.make("close", { words }, (a) => stoppable(closeArgs(a.words)));
-
-// What lib/review-desk.sh puts before the words it was given.
-const deployed = {
-  helper: Argument.String("helper"),
-  profile: Argument.String("profile"),
-  self: Argument.String("self"),
-};
 
 const READ_SECONDS = 60;
 const TRANSFER_SECONDS = 300;
 
 // The stack gathered under context.lock, then its passes, or the summary when none waits.
-const gather = Command.make("gather", { ...deployed, words }, ({ helper, profile, self, words }) => {
+const gather = Command.make("gather", { words }, ({ words }) => {
   const work = Effect.gen(function* () {
+    const args = yield* entryArgs(words);
+    const { helper, profile, self } = yield* deployed;
     const start = yield* Clock.currentTimeMillis;
     const dir = yield* FileSystem.FileSystem.use((fs) => fs.makeTempDirectoryScoped()).pipe(
       Effect.catch((error) => die(nodeMessage(error))),
     );
-    const entry = yield* reviewEntry(words, READ_SECONDS, TRANSFER_SECONDS, dir);
+    const entry = yield* reviewEntry(args, READ_SECONDS, TRANSFER_SECONDS, dir);
     const { stack, url, sibling: worktree, run } = entry;
     yield* makeDirectory(stack, { recursive: true });
     const busy = (why: string) =>
@@ -263,8 +221,8 @@ const gather = Command.make("gather", { ...deployed, words }, ({ helper, profile
 
 // ui: the Stack tab, then the desk and a summary the stack needs. A desk that is busy or
 // cannot start does not keep the saved cards from showing.
-const ui = Command.make("ui", { ...deployed, ...address }, ({ helper, profile, self, ...named }) =>
-  Effect.flatMap(findFirst(named), ({ stack, worktree }) =>
+const ui = Command.make("ui", address, (named) =>
+  Effect.flatMap(findFirst(named), ({ helper, profile, self, stack, worktree }) =>
     stoppable(
       Effect.gen(function* () {
         const space = yield* showStack(stack, worktree, self);
@@ -302,10 +260,10 @@ const runArgs = (args: ReadonlyArray<string>) =>
   });
 
 // run: the PR named, or the only one, even if thin; else every one that waits.
-const run = Command.make("run", { ...deployed, words }, ({ helper, profile, self, words }) => {
+const run = Command.make("run", { words }, ({ words }) => {
   // Named for the errors of its parser, which send the reader to the group's help.
   const addressed = Command.make("bercail review-pr", address, (named) =>
-    Effect.flatMap(findFirst(named), ({ stack, worktree, number, sha, alone }) =>
+    Effect.flatMap(findFirst(named), ({ helper, profile, self, stack, worktree, number, sha, alone }) =>
       orSay(
         Option.isSome(named.number) || alone
           ? stoppable(runPass(helper, profile, stack, worktree, self, number, sha))
@@ -319,20 +277,53 @@ const run = Command.make("run", { ...deployed, words }, ({ helper, profile, self
   );
 });
 
-const again = Command.make("rereview", { ...deployed, ...address }, ({ helper, profile, self, ...named }) =>
-  Effect.flatMap(findFirst(named), ({ stack, worktree, number, source, url }) =>
+const again = Command.make("rereview", address, (named) =>
+  Effect.flatMap(findFirst(named), ({ helper, profile, self, stack, worktree, number, source, url }) =>
     orSay(stoppable(rereview(helper, profile, stack, worktree, self, number, source, url))),
   ),
 );
 
-const summary = Command.make("summarize", { ...deployed, ...address }, ({ helper, profile, self, ...named }) =>
-  Effect.flatMap(findFirst(named), ({ stack, worktree }) =>
+const summary = Command.make("summarize", address, (named) =>
+  Effect.flatMap(findFirst(named), ({ helper, profile, self, stack, worktree }) =>
     orSay(stoppable(summarize(helper, profile, stack, worktree, self))),
   ),
 );
 
-export const reviewPrCommand = Command.make("review-pr").pipe(
-  Command.withDescription("Read a saved PR review"),
+const help = `Usage: bercail review-pr <command>
+
+  <PR url or branch> [--no-run]
+                        gather the whole stack into the root PR's run dir (named
+                        on stderr first), one detached sibling worktree, and a
+                        Herdr space. Thin PRs wait; the rest start. One line
+                        of JSON lists thin flags and pass per PR. A single
+                        thin PR still waits for: review-pr run. While the
+                        stack gathers or a pass runs, it fails, naming the
+                        stack dir, and prints the JSON of its last gather
+  run [N]               N reviews that PR, even if thin. No N starts every
+                        non-thin waiting pass in parallel (a stack of one runs
+                        even if thin).
+  card [N]              print the PR's card
+  ui                    show the Stack tab (the bercail-review mod) in the
+                        review space; needs the Herdr app
+  state                 the stack, cards, and pass status as JSON (the mod's input)
+  summarize             retry the desk's summary of an entirely ready stack
+  select [N]            git switch --detach to that PR in the review worktree
+  checkout [N]          the review worktree on that PR's branch (made at the head
+                        if missing; never moves a branch of yours)
+  rereview [N]          gather the stack again, then run that PR's pass again
+  open [N]              a Review #N tab with tuicr pr N, seeded with the questions
+  dir [N]               print the PR's run dir
+  close [<PR url> | N] [--force]
+                        remove the stack's worktree, run dir, and Herdr space
+                        (desk and Stack tab). Refuses a worktree with local
+                        changes unless --force. Nothing left to remove is fine.
+
+run, card, ui, state, summarize, select, checkout, rereview, open, dir, and close take --stack DIR, or find the stack
+from the review worktree they run in. N defaults to the stack's current PR;
+close N finds the stack holding PR N for the checkout it runs in.`;
+
+export const reviewPrCommand = Command.make("review-pr", {}, () => Console.log(help)).pipe(
+  Command.withDescription("Review a PR stack"),
   Command.withSubcommands([
     read("dir"),
     read("card"),
@@ -341,10 +332,6 @@ export const reviewPrCommand = Command.make("review-pr").pipe(
     move("checkout"),
     tuicr,
     gather,
-    order,
-    walk,
-    ghStackView,
-    graphite,
     close,
     ui,
     run,

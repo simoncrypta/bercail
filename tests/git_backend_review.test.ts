@@ -140,7 +140,7 @@ it("remote-only gh stacks use native checkout and leave the source catalog alone
 it("remote-only gh stacks: only empty/404 falls back to the GitHub walk", (ctx) => {
   const { run } = setup(ctx);
   for (const [api, code] of Object.entries({ missing: 3, broken: 1 })) {
-    const script = `source "$ROOT/lib/common.sh"; run_compiled review-pr gh-stack -- "$WORK" "$FIX/pr-2.json" "$FIX/${api}-sync" github.com/acme/widgets 60 300`;
+    const script = `${probe} gh-stack "$WORK" "$FIX/pr-2.json" "$FIX/${api}-sync" github.com/acme/widgets 60 300`;
     expect(run(["bash", "-c", script], { env: { FAKE_STACK_API: api } }).status).toBe(code);
   }
 });

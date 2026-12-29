@@ -687,7 +687,7 @@ JS
   mv -f "$FAKE_BIN/node" "$FAKE_BIN/real-node"
   cat >"$FAKE_BIN/node" <<'SH'
 #!/usr/bin/env bash
-if [[ $2 == review-pr && $3 == gather ]]; then : >"$LOG/reached"; kill -INT "$$"; fi
+if [[ $2 == review-pr && $3 == https://github.com/acme/widgets/pull/7 ]]; then : >"$LOG/reached"; kill -INT "$$"; fi
 exec "${0%/*}/real-node" "$@"
 SH
   chmod +x "$FAKE_BIN/node"
@@ -695,6 +695,19 @@ SH
     "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7
   assert_eq SIGINT "$output" 'Ctrl-C'
   [[ -f $LOG/reached && ! -s $LOG/hc && ! -e $LOG/spawned && ! -d $REVIEWS/stack-7 ]] || fail "$output"
+}
+
+@test "foreground Ctrl-C does not reach background review-pr help" {
+  # Interrupt only the disposable caller's group, once Node has reset SIGINT.
+  cat >"$LOG/interrupt.cjs" <<'JS'
+require('node:fs').writeFileSync(process.env.LOG + '/reached', '');
+process.kill(-Number(process.env.INT_GROUP), 'SIGINT');
+JS
+  run command -p setsid -w bash -c 'trap : INT; export INT_GROUP=$$; NODE_OPTIONS="--require=\"$LOG/interrupt.cjs\"" "$@" & job=$!; wait "$job" || wait "$job"' \
+    caller "$BERCAIL" review-pr help
+  [[ -f "$LOG/reached" ]] || fail "help never reached Node: $output"
+  assert_eq 0 "$status" 'background help'
+  assert_has "$output" 'Usage: bercail review-pr <command>' 'long help'
 }
 
 @test "foreground Ctrl-C does not reach a background gather opening its space" {
@@ -1183,6 +1196,15 @@ publish_sol() {
   "$BERCAIL" review-pr run 8 --head "$SHA8" --stack "$REVIEWS/stack-8" >/dev/null && fail "a pass for a head the worktree left"
   assert_has "$(jq -r .reason "$REVIEWS/stack-8/pr-8/$SHA8/run.json")" "not the gathered head" "the old head's pass fails"
   [[ ! -e "$REVIEWS/stack-8/pr-8/$sha/run.json" ]] || fail "the new head gets no run.json from it"
+}
+
+@test "direct gather without deployment refuses before contacting the forge or cloning" {
+  cd "$HOME"
+  run env -u BERCAIL_REVIEW_LIB -u BERCAIL_SELF "$NODE" "$ROOT/src/main.ts" review-pr https://github.com/acme/widgets/pull/7 --no-run
+  assert_eq 1 "$status" "missing launcher"
+  assert_has "$output" "error: start review-pr through bin/bercail" "missing launcher"
+  [[ ! -s "$LOG/gh" ]] || fail "gh ran: $(<"$LOG/gh")"
+  [[ ! -e "$HOME/Work/widgets" && ! -e "$REVIEWS" ]] || fail "gather left a checkout or discovery state"
 }
 
 @test "review-pr ui rejects --version instead of treating the version as a saved stack" {
