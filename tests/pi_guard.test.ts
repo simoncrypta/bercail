@@ -2340,6 +2340,9 @@ const commands: [string, string, string[]][] = [
   ["git push", "", ["ask", "ask", "allow", "ask", "allow"]],
   ["git tag v1.2.0", "feature", ["ask", "ask", "ask", "allow", "allow"]],
   ["git tag -a v1.2.0 -m release", "feature", ["ask", "ask", "ask", "allow", "allow"]],
+  ["git tag -mrelease v1", "feature", ["ask", "ask", "ask", "allow", "allow"]],
+  ["git tag -aFlog v1", "feature", ["ask", "ask", "ask", "allow", "allow"]],
+  ["git tag -fuverified v1", "feature", ["ask", "ask", "ask", "allow", "allow"]],
   ["git push origin v1.2.0", "feature", ["ask", "ask", "ask", "allow", "allow"]],
   ["git push origin refs/tags/v1.2.0", "feature", ["ask", "ask", "ask", "allow", "allow"]],
   ["git push --tags", "feature", ["ask", "ask", "ask", "allow", "allow"]],
@@ -2384,6 +2387,32 @@ for (const [command, branch, answers] of commands) {
       }
     }));
 }
+
+test.each([
+  "echo main | xargs git push origin",
+  "echo main | xargs --process-slot-var SLOT git push origin",
+  "echo main | xargs -rn 1 git push origin",
+  "env -S 'git push origin' feature",
+  "env --split-string='git push origin feature'",
+  "env -S '-i git push origin' feature",
+  "env -S '-- git push origin' feature",
+])("a wrapper can add push arguments: %s", (command) => {
+  for (const name of policyNames) {
+    const fields = policies[name];
+    asked(command, at("desk", fields));
+    asked(command, at("shep", fields));
+    blocked(command, at("judge", fields));
+    blocked(command, at("headless", fields));
+    blocked(command, at("autopilot", fields));
+    blocked(command, { ...at("autopilot", fields), hasUI: true });
+  }
+});
+
+test("env -S keeps the push arguments after the split string", () => {
+  const command = "env -S 'git push origin' --force feature";
+  blocked(command, at("desk", policies.loosest), /^Force-push is blocked/);
+  blocked(command, { ...at("autopilot", policies.loosest), hasUI: true }, /^Force-push is blocked/);
+});
 
 test("a push with a $ or backtick asks without naming the word, and never loosens a refusal", () => {
   const loosest = at("desk", policies.loosest);
@@ -2871,6 +2900,7 @@ test("reading tags is not a release", () => {
   allowed("git tag -l 'v*'", tui);
   allowed("git tag --list", tui);
   allowed("git tag --contains abc123", tui);
+  allowed("git tag -n", tui);
   allowed("git tag -n5", tui);
   asked("git tag -d v1.0.0", tui);
   asked("git push origin --delete v1.0.0", tui);
@@ -4039,6 +4069,7 @@ test("entire trail writes are like gh pr edit; unknown commands ask", () => {
     "entire trail attachment add 3 f",
     // entire 0.14.1: switching auto-merge off is always fine.
     "entire trail auto-merge 3 --off",
+    'xargs sh -c "entire trail auto-merge 3 --off"',
     "entire trail auto-merge --branch feat --off=true",
     "entire trail auto-merge 3 --repo gh/o/r --project=gh/o --off",
     // The switch-off entire prints when it cannot name the change.

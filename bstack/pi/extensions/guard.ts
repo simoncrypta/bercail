@@ -115,9 +115,11 @@ export type GuardInput = {
   /** This command came through a runner from words with a substitution, whose output may
    *  change an argument the guard reads. */
   subbed?: true;
-  /** This command came through a runner or sh -c from words with a substitution or an inexact
-   *  word, so a git push in it asks (bercail-9bfs). Read by nothing else. */
+  /** A runner or sh -c may have received words the guard missed from a substitution
+   *  or inexact word, so a git push in it asks (bercail-9bfs). */
   unreadPush?: true;
+  /** xargs or env -S may add arguments to a push, even through a runner or sh -c. */
+  wrapperArgs?: true;
   /** The agent's own TMPDIR, when it is not /tmp: a write under a literal /tmp then warns. */
   tmpdir?: string;
   /** The whole command is this one plain command: no other part, substitution or quoting. */
@@ -213,11 +215,10 @@ const readOnlyTool =
 const unknownBranch = "Could not read the current branch, so this push is blocked. Push the branch by name.";
 const unknownBranchAsk =
   "Could not read the current branch. Allow this push? Say yes only if it is not main or master.";
-// Neither names the word: it may hold a credential.
-const unreadPush =
-  "This push has a word with $ or a backtick, so the guard cannot read it: the word could name main, add --force, or become more words. Write the remote and branch out.";
-const unreadPushAsk =
-  "This push has a word with $ or a backtick, so the guard cannot read it: the word could name main, add --force, or become more words. Allow it?";
+// Do not repeat an argument: it may hold a credential.
+const unreadPushWhy = "The guard cannot read every argument to this push. One could name main or add --force.";
+const unreadPush = `${unreadPushWhy} Write the remote and branch out.`;
+const unreadPushAsk = `${unreadPushWhy} Allow it?`;
 const scratchPushed = (url: string) =>
   `This push goes to ${url}, a repo in bercail's scratch folder on this machine, so it ran without asking.`;
 const tooManyRepos = "This command touches too many repos to check. Split it into one command per repo.";
@@ -1319,7 +1320,7 @@ function segmentsOf(command: string, tag = "", split = false): Segment[] {
 const assign = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /** What commandWords read past: each wrapper by name, and the last folder one moves to. */
-type Dropped = { names: string[]; dir?: string };
+type Dropped = { names: string[]; dir?: string; splitArgv?: string[] };
 
 // The folder a chdir option at words[i] names, as --chdir=DIR or the next word.
 function chdirValue(words: string[], i: number): string {
@@ -1338,6 +1339,13 @@ function skipEnv(words: string[], i: number, dropped?: Dropped): number {
     if (!word.startsWith("-")) break;
     const name = word.split("=")[0];
     if (dropped && (name === "-C" || name === "--chdir")) dropped.dir = chdirValue(words, i);
+    const split = /^(?:-[iv]*S(.+)?|--split-string(?:=(.*))?)$/s.exec(word);
+    if (dropped && split) {
+      // env inserts these words before the remaining arguments. Keep both readings.
+      let next = i + 1;
+      const value = split[1] ?? split[2] ?? words[next++] ?? "";
+      dropped.splitArgv ??= [...(segmentsOf(value)[0]?.words ?? []), ...words.slice(next)];
+    }
     i++;
     if (!word.includes("=") && ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"].includes(name)) i++;
   }
@@ -1403,6 +1411,7 @@ const wrappers: Record<string, string[]> = {
     "--max-args",
     "-P",
     "--max-procs",
+    "--process-slot-var",
     "-s",
     "--max-chars",
   ],
@@ -1461,7 +1470,9 @@ function commandWords(words: string[], dropped?: Dropped): string[] {
         if (dropped && name === "run0" && /^(-D|--chdir)(=|$)/.test(words[i])) dropped.dir = chdirValue(words, i);
         const option = words[i++];
         if (option === "--") break;
-        if (wrappers[name].includes(option)) i++;
+        // In xargs -rn 1, only the last flag can take the next word.
+        const flag = name === "xargs" ? option.replace(/^-[0oprtx]+(.)$/, "-$1") : option;
+        if (wrappers[name].includes(flag)) i++;
       }
       if (name === "timeout") i++; // The duration precedes the command.
       continue;
@@ -3312,7 +3323,8 @@ function tagWrites(args: string[]): boolean {
     const cluster = shortCluster(arg);
     if (cluster !== undefined) {
       if (/^n\d*$/.test(cluster)) continue;
-      if (cluster.includes("l") || cluster.includes("v")) return false;
+      // After -m, -F or -u the rest is a value, not flags (git tag -mrelease).
+      if (/^[^mFu]*[lv]/.test(cluster)) return false;
       if (/[adsufmFe]/.test(cluster)) return true;
       continue;
     }
@@ -3683,10 +3695,10 @@ function decideGit(git: GitCall, input: GuardInput, unread: boolean): GuardDecis
     const decision = decidePush(args, git.dir, here, undefined, approvable(git, input));
     // A $( ), backtick or $NAME may name main, add --force, or become more words (bercail-9bfs);
     // a $(mktemp -d) is in the words as a tempPrefix path. A refusal keeps its own reason.
-    const hidden = unread || args.some((arg) => /[$`]/.test(arg) || arg.includes(tempPrefix));
-    return hidden && decision.action !== "block"
-      ? worse(decision, askOr(input, unreadPushAsk, unreadPush, "publish"))
-      : decision;
+    const hidden = unread || input.wrapperArgs || args.some((arg) => /[$`]/.test(arg) || arg.includes(tempPrefix));
+    if (!hidden || decision.action === "block") return decision;
+    if (input.wrapperArgs && input.role === "autopilot") return block(unreadPush);
+    return worse(decision, askOr(input, unreadPushAsk, unreadPush, "publish"));
   }
   if (sub === "tag" && tagWrites(args)) return decideRelease(git.dir, input);
   if (sub === "commit") return decideCommit(input);
@@ -4614,6 +4626,7 @@ export function decideBash(
     if (!help && !bareRead && !bareCd) graphiteAliases = undefined;
     const dropped: Dropped = { names: [] };
     const words = program(raw, dropped);
+    if (dropped.names.includes("xargs") || dropped.splitArgv) here.wrapperArgs = true;
     // A redirect on the sandbox's own line is outside the box.
     if (dropped.names.includes("sandbox") && readOnlyRole(input.role) && !input.boxed) {
       decision = worse(decision, decideWrites([], [], redirects, here));
@@ -4643,6 +4656,13 @@ export function decideBash(
     // A git push whose words the guard may misread asks (bercail-9bfs), here or in what a runner
     // or sh -c starts from these words, which show it neither.
     const unread = subbed || segment.inexact || here.unreadPush === true;
+    // env -S can supply the whole push. Check that reading too, without replacing the original one.
+    if (dropped.splitArgv) {
+      const argv = program(["env", ...dropped.splitArgv]);
+      if (argv[0]) argv[0] = basename(argv[0]);
+      const git = parseGit(argv, gitEnv || gitConfigEnv || here.machine !== undefined ? undefined : runDir);
+      if (git?.sub === "push") decision = worse(decision, decideGit(git, runHere, unread));
+    }
     if (["export", "declare", "typeset", "local", "source", ".", "eval"].includes(words[0])) envSet = true;
     if (words[0] === "set" && words.some((word) => /^-[a-z]*a/.test(word) || word === "allexport")) envSet = true;
     // An assignment before the program may change what runs, and a wrapper may add
