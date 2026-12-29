@@ -4,7 +4,17 @@
 // check tells the job undone from done, and whether a failure is the tree's
 // or the machine's. Run it with benchmarks/replay/run.sh.
 import { spawnSync } from "node:child_process";
-import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { SETUP, TASKS, type Task } from "./tasks.ts";
@@ -139,6 +149,20 @@ export const tree = (
     }
     mkdirSync(dirname(join(dir, file)), { recursive: true });
     writeFileSync(join(dir, file), shown.stdout);
+  }
+  // An agent can run the whole old suite. Backport just the land card's hc
+  // stand-in before the first commit, so it can't start a real Herdr core.
+  const fix = "6a5b74ed0f86b5527103eb29c9934391662ac2cc";
+  const file = "tests/shep_decision_default.test.ts";
+  if (
+    files.length === 0 &&
+    existsSync(join(dir, file)) &&
+    git(source, ["merge-base", "--is-ancestor", fix, commit]).status !== 0
+  ) {
+    const patch = git(source, ["diff", "--no-color", "--no-ext-diff", "--default-prefix", `${fix}^`, fix, "--", file]);
+    if (patch.status !== 0) return `land card hc stand-in: ${patch.stderr.toString()}`;
+    const applied = spawnSync("git", ["apply"], { cwd: dir, env: environment(dirname(dir), {}), input: patch.stdout });
+    if (applied.status !== 0) return `land card hc stand-in: ${applied.stderr.toString()}`;
   }
   const date = "2000-01-01T00:00:00Z";
   const init = spawnSync(

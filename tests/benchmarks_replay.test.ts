@@ -4,14 +4,13 @@
 // the trees must not reach.
 // The check is a shell script that writes JUnit XML, so no install runs.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { expect, it, vi } from "vite-plus/test";
-import { junit, runTrial, verdict, type Options } from "../benchmarks/replay/run.ts";
+import { junit, runTrial, tree, verdict, type Options } from "../benchmarks/replay/run.ts";
 import { TASKS, type Task } from "../benchmarks/replay/tasks.ts";
-
-const ROOT = join(import.meta.dirname, "..");
+import { isolate, ROOT } from "./shell.ts";
 
 // Each case of tests/check.sh passes when add.sh adds; the older one has only
 // the case that passes on the start too. One more case is always skipped.
@@ -174,6 +173,29 @@ it("a JUnit file gives each test case's name and whether it failed or was skippe
     { name: "fails", failed: true, skipped: false },
     { name: "errs", failed: true, skipped: false },
   ]);
+});
+
+it("the land card in an old agent start never reaches hc on PATH", () => {
+  const { dir, run, stub } = isolate();
+  const task = TASKS.find((t) => t.slug === "provider-billing-stop")!;
+  const options = { repo: ROOT, out: dir, setup: [], timeout: 60, keep: true };
+  const cwd = join(dir, "tree");
+  execFileSync("git", ["init", "-q", dir]); // --out can sit inside another repo.
+  expect(tree(task, task.start, cwd, options, options.repo, [])).toEqual({});
+  symlinkSync(join(ROOT, "node_modules"), join(cwd, "node_modules"));
+  const bin = join(dir, "bin");
+  execFileSync("sh", ["-c", '. tests/tool_path.sh && tool_path "$1" bash env node flock hc', "_", bin], { cwd: ROOT });
+  const calls = join(dir, "hc-calls");
+  writeFileSync(calls, "");
+  stub("hc", 'echo "$*" >>"$CALLS"');
+
+  const { status, output } = run(
+    ["node_modules/.bin/vp", "test", "run", "tests/shep_decision_default.test.ts", "-t", "^a land card waits"],
+    { cwd, env: { PATH: bin, CALLS: calls } },
+  );
+  expect(status, output).toBe(0);
+  expect(output).toContain("1 passed");
+  expect(readFileSync(calls, "utf8")).toBe("");
 });
 
 it("each pilot task starts at its reference's parent, which this clone has, with its check files there; a regression sits between its before and the start", () => {

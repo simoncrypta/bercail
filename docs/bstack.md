@@ -298,7 +298,7 @@ What it does not show:
 
 `bash benchmarks/replay/agent.sh` has a bercail lead work each task from its start, once per arm of instructions, and checks what it hands in (`agent.ts`). It checks each task's start first: the tests that fail there are the task's target. Then, for each arm, in an order that alternates by task:
 
-- The tree is the start alone, without the check files, as the only commit of a new repo under `--out`. `npm ci` runs before the agent's clock starts.
+- The tree has one commit under `--out`: the start without the reference's check files. For starts that predate `6a5b74ed0`, the replay also gives the land-card test that fix's `hc` stand-in. Otherwise a full Vitest run in the old tree can start a Herdr core that outlives the test. `npm ci` runs before the agent's clock starts.
 - The lead is the deployed `lead.json`, started as a desk starts it: the guard, the fallback, `bercail-desk.ts`, Anthropic's env unset, a scratch TMPDIR, and `--no-approve`. It runs in an hc terminal of its own at the tree. Its first message is the brief, a note that no one will answer a question, and the file to write its final report to. `--model` swaps only the lead's model.
 - The run ends when the report is there and the lead is not at work, when Pi exits, after 10 minutes with neither the lead nor a child at work, or after `--budget` minutes (90). The harness saves the lead's screen and its siblings', then kills them all.
 - The hand-in is the index, not the working tree. It is checked with the reference's check files, as a heavy job, and scored per test: target tests that now pass, and tests that passed on the start and now fail. Anything left unstaged gets a second grade, for a fix that `/validate` had not staged yet when the run was cut off.
