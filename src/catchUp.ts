@@ -851,10 +851,11 @@ const checkAttributes = (raw: ReadonlyArray<string>) =>
     }
   });
 
-// read-tree leaves submodules behind and can overwrite ignored files even inside a
-// directory it replaces or in a parent slot.
+// Refuse known obstructions before touching any files, including ignored
+// contents of a directory trunk replaces or a file in a parent slot.
 const checkInTheWay = (raw: ReadonlyArray<string>) =>
   Effect.gen(function* () {
+    let added = "";
     for (let i = 0; i + 1 < raw.length; i += 2) {
       const [change = "", bytes = ""] = raw.slice(i, i + 2);
       const path = text(bytes);
@@ -868,6 +869,7 @@ const checkInTheWay = (raw: ReadonlyArray<string>) =>
       if (!isUtf8(Buffer.from(bytes, "latin1"))) {
         return yield* refuse(`the name of ${path} is not UTF-8; handle its checkout separately`);
       }
+      added += `${bytes}\0`;
       // The topmost parent that is no folder, else the path itself.
       let slot = path;
       for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {
@@ -884,7 +886,79 @@ const checkInTheWay = (raw: ReadonlyArray<string>) =>
         return yield* refuse(`move untracked files at ${slot} out of the way first`);
       }
     }
+    return Buffer.from(added, "latin1");
   });
+
+// read-tree -u overwrites even an ignored file saved after checkInTheWay.
+// Let it update tracked paths only. checkout-index without force creates the
+// additions exclusively, after any tracked file/directory swaps have made room.
+const checkoutFiles = (gitDir: string, staged: string, merged: string, added: Buffer) =>
+  Effect.gen(function* () {
+    if (!added.length) {
+      return yield* gitOk(["read-tree", "-m", "-u", staged, merged]);
+    }
+    // --index-output renames from beside the real index, so stay on its filesystem.
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* fs.makeTempDirectoryScoped({ directory: gitDir });
+    const full = `${dir}/full`;
+    const partial = `${dir}/tracked`;
+    if (!(yield* gitOk(["read-tree", `--index-output=${full}`, merged]))) {
+      return false;
+    }
+    yield* fs.copyFile(full, partial);
+    const build = { env: { GIT_INDEX_FILE: partial } };
+    if (!(yield* gitOk(["update-index", "--force-remove", "-z", "--stdin"], { ...build, stdin: added }))) {
+      return false;
+    }
+    const tracked = yield* gitOut(["write-tree"], build);
+    // The index-only merge below doesn't set skip-worktree on new paths.
+    let create = added;
+    let skip = "";
+    if (
+      (yield* exists(`${gitDir}/info/sparse-checkout`)) &&
+      (yield* gitOut(["config", "--bool", "core.sparseCheckout"])).out === "true"
+    ) {
+      const included = yield* git(["sparse-checkout", "check-rules", "-z"], { stdin: added });
+      if (included.exitCode !== 0) {
+        return false;
+      }
+      create = Buffer.from(included.stdout);
+      const visible = new Set(included.stdout.split("\0"));
+      for (const path of added.toString().split("\0")) {
+        if (!visible.has(path)) {
+          skip += `${path}\0`;
+        }
+      }
+    }
+    if (!tracked.ok) {
+      return false;
+    }
+    // Hold Git's lock from the snapshot through publication. Start with the
+    // live index (including any concurrent add) and keep read-tree's sparse
+    // flags on tracked paths. Publish the entries and their flags together.
+    const index = `${gitDir}/index`;
+    yield* Effect.acquireRelease(fs.writeFileString(`${index}.lock`, "", { flag: "wx" }), () =>
+      fs.remove(`${index}.lock`).pipe(Effect.ignore),
+    );
+    // A copy's newer mtime can hide a same-stat edit from Git's racy-clean
+    // check. Git replaces this link by rename, never writing through it.
+    const next = `${dir}/index`;
+    yield* fs.link(index, next);
+    const env = { GIT_INDEX_FILE: next };
+    if (
+      !(yield* gitOk(["read-tree", "-m", "-u", staged, tracked.out], { env })) ||
+      !(yield* gitOk(["checkout-index", "-z", "--stdin"], { env: { GIT_INDEX_FILE: full }, stdin: create })) ||
+      !(yield* gitOk(["read-tree", "-m", "-i", tracked.out, merged], { env })) ||
+      (skip && !(yield* gitOk(["update-index", "--skip-worktree", "-z", "--stdin"], { env, stdin: Buffer.from(skip) })))
+    ) {
+      return false;
+    }
+    yield* fs.rename(next, index);
+    return true;
+  }).pipe(
+    Effect.scoped,
+    Effect.orElseSucceed(() => false),
+  );
 
 const recordingDiff = ["diff", ...DIFF, "--binary", "-U3"];
 
@@ -1045,7 +1119,7 @@ export const catchUp = (dir: string) =>
     }
     const entries = (yield* patchEntries(staged, merged)).split("\0");
     yield* checkAttributes(entries);
-    yield* checkInTheWay(entries);
+    const added = yield* checkInTheWay(entries);
     const before = yield* changedLines(head, staged);
     if (
       (yield* gitOut(["symbolic-ref", "-q", "HEAD"])).out !== branch ||
@@ -1059,8 +1133,8 @@ export const catchUp = (dir: string) =>
     // Reserve HEAD before touching the index. Rolling back a checkout after losing
     // the lock can undo trunk files a concurrent commit has already picked up.
     const checkout = Effect.gen(function* () {
-      // Let read-tree finish on interruption: it writes the files before the index.
-      if (!(yield* Effect.uninterruptible(gitOk(["read-tree", "-m", "-u", staged, merged])))) {
+      // Let checkout finish on interruption: it writes the files before the index.
+      if (!(yield* Effect.uninterruptible(checkoutFiles(gitDir, staged, merged, added)))) {
         return yield* refuse(`checkout failed; ${recover}`);
       }
       if ((yield* gitOut(["write-tree"])).out !== merged) {

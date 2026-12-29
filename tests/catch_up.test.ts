@@ -1539,6 +1539,27 @@ it("leaves an edit saved during the checkout, and the index, as they are", (ctx)
   expect(fixture.sh("cd desk; tail -n1 file; git diff --cached --name-only; test ! -e other")).toBe("edit\nmine\n");
 });
 
+it("keeps an edit with the same size and timestamp as the tracked file when trunk also adds a file", (ctx) => {
+  const fixture = desk(ctx);
+  const { sh, stage, catchUp } = fixture;
+  stage("git -C desk config core.trustctime false; touch -t 202001010000 desk/file; echo landed >trunk/file");
+  const state = () => sh("cd desk; git rev-parse HEAD; git write-tree");
+  const before = state();
+  // Force Git's racy-clean case: the index and the cached file have the same mtime.
+  meddle(
+    fixture,
+    "read-tree",
+    `if [ ! -f ../mtime ]; then
+      touch -r file ../mtime; printf 'saved\\nmiddle\\nlast\\n' >file; touch -r ../mtime file
+      touch -r file "$(git rev-parse --git-path index)"
+    fi`,
+  );
+  const { status, output } = catchUp();
+  expect(status, output).toBe(1);
+  expect(sh("cat desk/file")).toBe("saved\nmiddle\nlast\n");
+  expect(state()).toBe(before);
+});
+
 it("does not move the branch over a commit made during the checkout", (ctx) => {
   const fixture = desk(ctx);
   fixture.stage();
@@ -1928,6 +1949,85 @@ it("allows tracked file and directory replacements on trunk", (ctx) => {
     "mine\nnested\nflat\n",
   );
 });
+
+it("keeps the sparse flags when Git removes a restored file outside the cone", (ctx) => {
+  const { sh, stage, catchUp } = desk(
+    ctx,
+    `mkdir trunk/inside trunk/outside; echo base >trunk/outside/keep; echo old >trunk/inside/file
+    git -C trunk add inside outside; git -C trunk commit -qm base`,
+  );
+  stage(`git -C desk sparse-checkout set inside; git -C desk checkout --ignore-skip-worktree-bits -- outside/keep
+    mv desk/mine desk/inside/file`);
+  expect(sh("git -C desk ls-files -t outside")).toBe("H outside/keep\n");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("cd desk; git diff --quiet; git diff --cached --name-only; git ls-files -t outside")).toBe(
+    "inside/file\nS outside/keep\n",
+  );
+});
+
+it("keeps new files outside the sparse checkout in the index only", (ctx) => {
+  const { sh, stage, catchUp } = desk(ctx);
+  stage("mkdir trunk/outside; echo hidden >trunk/outside/new");
+  sh("git -C desk sparse-checkout set inside");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("cd desk; git diff --quiet; git show :outside/new; cat other; test ! -e outside")).toBe("hidden\nlanded\n");
+});
+
+it("does not publish the replay if Git cannot set sparse flags", (ctx) => {
+  const fixture = desk(ctx);
+  const { sh, stage, catchUp } = fixture;
+  stage("mkdir trunk/outside; echo hidden >trunk/outside/new");
+  sh("git -C desk sparse-checkout set inside");
+  const state = () => sh("cd desk; git rev-parse HEAD; git ls-files --stage -t");
+  const before = state();
+  meddle(fixture, "update-index --skip-worktree", 'set -C; : >"$(git rev-parse --git-path index).lock"');
+  const { status, output } = catchUp();
+  expect(status, output).toBe(1);
+  expect(output).toContain("index.lock");
+  expect(state()).toBe(before);
+});
+
+it("checks out additions when sparse checkout has no patterns file", (ctx) => {
+  const { sh, stage, catchUp } = desk(ctx);
+  stage();
+  sh("cd desk; git config extensions.worktreeConfig true; git config --worktree core.sparseCheckout true");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(sh("cd desk; git diff --cached --name-only; cat other")).toBe("mine\nlanded\n");
+});
+
+for (const [when, path, setup, base] of [
+  ["read-tree", "other", ""],
+  ["read-tree", "folder", "mkdir trunk/folder; mv trunk/other trunk/folder/child"],
+  [
+    "read-tree",
+    "folder/keep",
+    "git -C trunk rm -qr folder; mv trunk/other trunk/folder",
+    "mkdir trunk/folder; echo base >trunk/folder/child; git -C trunk add folder; git -C trunk commit -qm folder",
+  ],
+  ["checkout-index", "other", ""],
+] as const) {
+  it(`refuses and keeps an ignored save to ${path} just before ${when}`, (ctx) => {
+    const fixture = desk(ctx, base);
+    const { sh, stage, catchUp } = fixture;
+    stage(`echo ${path} >>desk/.gitignore; echo private >save; ${setup}`);
+    const state = () => sh("cd desk; git rev-parse HEAD; git write-tree");
+    const before = state();
+    const save = `if [ -f ../save ]; then mv ../save ${path}; fi`;
+    if (when === "read-tree") {
+      meddle(fixture, when, save);
+    } else {
+      // Race the writer of the addition, including a read-tree that checks out the full replay.
+      const merged = sh('cd desk; git merge-tree --write-tree --merge-base=HEAD main "$(git write-tree)"').trim();
+      meddle(fixture, "", `case "$*" in *checkout-index*|*"read-tree -m -u "*" ${merged}") ${save} ;; esac`);
+    }
+    const { status, output } = catchUp();
+    const bytes = sh(`test ! -e save; if [ -f desk/${path} ]; then head desk/${path}; fi`);
+    expect({ status, bytes, state: state() }, output).toEqual({ status: 1, bytes: "private\n", state: before });
+  });
+}
 
 it("protects ignored contents when trunk replaces a directory with a file", (ctx) => {
   const { sh, stage, refused } = desk(
