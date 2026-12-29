@@ -32,8 +32,9 @@ export default function (pi: ExtensionAPI) {
       if (process.env.SHEP_PI_REQUESTS)
         appendFileSync(process.env.SHEP_PI_REQUESTS, JSON.stringify(context.messages) + "\n");
       const stream = createAssistantMessageEventStream();
-      const last = context.messages[context.messages.length - 1];
-      const ids = [...textOf(last).matchAll(/\[event ([^\]]+)\]/g)].map((m) => m[1]);
+      const tail = textOf(context.messages.at(-1));
+      const last = tail.startsWith("Current question snapshot (") ? textOf(context.messages.at(-2)) : tail;
+      const ids = [...last.matchAll(/\[event ([^\]]+)\]/g)].map((m) => m[1]);
       queueMicrotask(() => {
         const message: AssistantMessage = {
           role: "assistant",

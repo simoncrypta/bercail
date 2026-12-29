@@ -43,7 +43,8 @@ export default function (pi: ExtensionAPI) {
     streamSimple(model, context) {
       if (model.id !== "model") throw new Error(`Shep used ${model.id} instead of its pin`);
       const stream = createAssistantMessageEventStream();
-      const last = textOf(context.messages[context.messages.length - 1]).trim();
+      const tail = textOf(context.messages.at(-1));
+      const last = (tail.startsWith("Current question snapshot (") ? textOf(context.messages.at(-2)) : tail).trim();
       let text: string;
       if (last.includes("You are compacting the conversation of Shep")) {
         text = "### Decisions\n- LIVE-DECISION: ship live-1 once reviewed\n### Open questions\n- none";
