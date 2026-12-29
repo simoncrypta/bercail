@@ -233,8 +233,18 @@ it("Brain's watcher hints; hosted sync of a public repo warns, of a private one 
   const env = {
     BRAIN_STATUS: JSON.stringify({ hosted: { repo_state: "connected" }, onboarding: { daemon: { installed: true } } }),
   };
+  const warning = "warning  Brain syncs this repo's memories to Entire, and acme/widgets is public";
   const output = doctor("PUBLIC", env);
   expect(output).toContain("hint  Brain's watcher is installed");
-  expect(output).toContain("warning  Brain syncs this repo's memories to Entire, and acme/widgets is public");
+  expect(output).toContain(warning);
   expect(doctor("PRIVATE", env)).not.toContain("Brain syncs");
+  const previous = doctor("PUBLIC", { ...env, BRAIN_FAKE_VERSION: "0.6.0" });
+  expect(previous).toContain("distills sessions daily on your tokens");
+  expect(previous).toContain("entire brain setup --uninstall-daemon");
+  const current = doctor("PUBLIC", { ...env, BRAIN_FAKE_VERSION: "0.7.0" });
+  expect(current).toContain(`${setupHint} --local-only)`);
+  expect(current).toContain(warning);
+  expect(current).not.toMatch(/Brain's watcher.*(distills sessions|daily|tokens)/);
+  expect(current).toContain("hint  Brain's watcher is installed: it updates the local index");
+  expect(current).not.toContain("--uninstall-daemon");
 });

@@ -1425,9 +1425,12 @@ const sections = Effect.gen(function* () {
     }
     const is = (filter: string) => jqOn(jq, ["-e", filter], status.out).pipe(Effect.map((ran) => ran.ok));
     if (yield* is(".onboarding.daemon.installed == true")) {
-      yield* log(
-        "  hint  Brain's watcher is installed: it refreshes in the background and, unless its agent is none, distills sessions daily on your tokens (you run: entire brain setup --uninstall-daemon)",
-      );
+      // The 0.7.0 watcher no longer distills, and uninstalling it can also remove the repo's pre-push hook.
+      const hint =
+        mine.version !== "" && atLeast(mine.version, "0.7.0")
+          ? "it updates the local index in the background"
+          : "it refreshes in the background and, unless its agent is none, distills sessions daily on your tokens (you run: entire brain setup --uninstall-daemon)";
+      yield* log(`  hint  Brain's watcher is installed: ${hint}`);
     }
     if (!(yield* is('(.hosted.repo_state // "disconnected") != "disconnected"'))) {
       return;

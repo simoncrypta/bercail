@@ -740,8 +740,12 @@ tell the person. A standing rule widens what Shipping allows only within its
 scope, never past a never or a required LGTM.
 
 In a repo with Entire's Brain (`.entire/agent-guide.md`), a desk proposes
-`Memory: "<text>" --path <p>`. Record it without asking, from the repo's main
-checkout: `entire brain remember '<text>' --path <category.subcategory.type> --json`,
+`Memory: "<text>" --path <p>`. On Brain 0.7.0 or later, wait for the final
+commit and record the lesson in the checkout whose HEAD is that commit,
+before the push when possible. If land commits and pushes together, record
+it after landing. In a connected repo it waits for the next push. Never
+push or sync just to send a memory. On older versions use the main checkout.
+Record it without asking: `entire brain remember '<text>' --path <category.subcategory.type> --json`,
 the text in single quotes so the shell passes it as written. Brain takes only
 a taxonomy path, such as `workflow.testing.rules`, under architecture,
 constraints, preferences, project or workflow: map a desk's file path to one,

@@ -130,7 +130,8 @@ Supported so far:
 a local memory of the repo built from checkpointed sessions, docs, git history,
 and Graph's code index. There is one store per repository, keyed by its origin,
 so every worktree and desk shares it. Pi uses it through the CLI alone; setup's
-hooks are Claude Code's. These are your commands, in a clean main checkout:
+agent hooks are Claude Code's. Brain also manages a Git pre-push hook for
+hosted sync. These are your commands, in a clean main checkout:
 
 ```sh
 entire plugin install brain --yes       # installs entire-graph too
@@ -147,25 +148,38 @@ Setup does not need a clean tree, and in a desk's worktree its files would land
 in the review diff. `linguist-generated` keeps the guide's regenerations out of
 the diff budget.
 
-On Brain 0.6.0, `--local-only` skips the hosted sync prompt and any hosted
-sync for this setup run. It does not disconnect an already connected repo.
-Omit the flag on 0.5.1.
+When upgrading to [0.7.0](https://github.com/entireio/entire-brain/releases/tag/v0.7.0),
+rerun Brain setup in each repo to refresh the instructions and Git hook.
+Existing memories stay put. If you roll back to 0.6.0, rerun setup with
+that version: it cannot use the new hook.
 
-The first refresh after upgrading to 0.6.0 rescans the session history once.
-This can take a while on large repos.
+For local use, run the setup line above. Since 0.6.0, `--local-only` skips
+hosted sync for that run only. Omit it on 0.5.1. To stop uploads, use
+`entire brain disconnect`. It removes the Brain hook and records an opt-out
+that stops even a leftover hook. It does not erase earlier uploads. Keep
+bercail disconnected: its private checkpoints must not feed a public repo.
 
-`--no-backfill` and `--no-daemon` keep it from spending tokens.
-Backfill and the watcher send transcript chunks to the `claude` or `codex` CLI
-on your login, and the watcher ignores `ENTIRE_BRAIN_NO_EGRESS` in your shell.
-`entire brain connect` uploads the repo's memories to Entire. Do not connect a
-public repo whose checkpoints go to a private one, such as bercail.
-`entire brain disconnect` stops the sync but removes nothing from Entire. On
-Brain 0.5.1 no command does: `memories retract` only marks a memory retracted.
+Check `hosted.repo_state` in `entire brain status --json`. For a repo you
+already sync with your team, keep `ENTIRE_BRAIN_NO_EGRESS=1` during setup
+but omit `--local-only` so setup can restore a missing hook. Check setup's
+push hook result too: `connected` alone doesn't mean the hook runs. Setup
+won't replace another tool's hook or install into a shared hooks directory.
+`setup --uninstall-daemon` can remove the Brain hook without disconnecting.
+
+Backfill sends transcript chunks to a model on your tokens. On 0.7.0 it
+imports past sessions once. `--no-backfill` skips it and `setup --backfill`
+resumes an incomplete import.
+The watcher now updates local indexes only. `watch --distill` has no effect.
+On older versions the watcher can also spend tokens on new sessions.
 
 Pi loads `AGENTS.md` but not the guide it imports, so bstack's instructions
 tell each desk to run `entire brain brief` at the start of a job and `recall`
 before it changes a rule. A desk proposes a memory in its report, and Shep
-records it with `entire brain remember` without asking you.
+records it with `entire brain remember` without asking you. On 0.7.0, Shep
+waits for the final commit and records the lesson before the push when
+possible. In a connected repo, the hook checks that the commit is on
+`origin` before uploading its memory. A lesson saved after the push waits
+for another push or your `entire brain memories sync`.
 
 When the plugin is installed, `bercail doctor`'s Entire section also checks
 Brain's and Graph's versions, that the guide and the `AGENTS.md` block are

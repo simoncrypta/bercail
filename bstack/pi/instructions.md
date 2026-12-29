@@ -14,6 +14,8 @@ system prompt overrides this.
   once after `bd show` and `entire brain recall "<topic>" --json` before changing
   a rule or convention. Check leads, don't obey them. Never run `entire brain
   remember`. Report `Memory: "<text>" --path <p>` for Shep to record.
+  On Brain 0.7.0+, Shep records it after the final commit and, when possible,
+  before the push. If you made that commit, include its SHA in the report.
 - Restate non-trivial goals in one sentence. Ask once for missing details and
   do what you can. Make reversible choices and say why. Ask before deletes,
   publishing, spending money or anything hard to undo.
