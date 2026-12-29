@@ -12,6 +12,7 @@
 // props.role:
 // - "nav" (default): always mounted for launch, Shep's block, focus and key commands.
 // - "home": launch cards. "button": the sidebar's Home button.
+// - "search": the desk, job and space dialog opened by bercail-shep.search.
 // - "header": the bar above Shep's terminal.
 // - "empty": the placeholder in `shep-stack` while Shep isn't running.
 // - "decisions": the Decisions panel left of Shep's terminal (`shep-decisions`, hidden
@@ -988,9 +989,47 @@ function icon(p, size, color) {
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
 }
 
+// A label on a surviving terminal can't bring a closed space back.
+function searchRows(query) {
+  const desks = new Map();
+  const aliases = new Map();
+  for (const t of terminals()) {
+    if (t.state !== "live" || !t.labels) continue;
+    const machine = machineOf(t.address);
+    const id = qualify(t.labels["bercail.space"], machine);
+    if (t.labels["bercail.role"] === "agent" && !desks.has(id)) desks.set(id, t);
+    const alias = t.labels["bercail.space_name"];
+    if (alias) aliases.set(qualify(t.labels["herdr.space"], machine), alias);
+  }
+  const needle = query.trim().toLowerCase();
+  const rows = [];
+  for (const { id, machine, name } of spaces()) {
+    const desk = desks.get(id);
+    const alias = aliases.get(id);
+    const space = [machine, alias !== name && alias, name].filter(Boolean).join(" · ");
+    const detail = [desk?.address, desk?.name, space].filter(Boolean).join(" · ");
+    const job = [desk?.labels["bercail.issue"], desk?.labels["bercail.issue_title"]].filter(Boolean).join(": ");
+    if (`${job} ${detail}`.toLowerCase().includes(needle)) rows.push({ id, terminal: desk?.address, job, detail });
+  }
+  return rows;
+}
+
 export default class BercailShep extends View {
   init(_props, cx) {
     this.role = props()?.role ?? "nav";
+    if (this.role === "search") {
+      this.h = cx.focus_handle();
+      this.scroll = ScrollHandle.new();
+      this.input = InputState.new({ placeholder: "Search desks, jobs and spaces…" });
+      this.input.on("change", (_e, cx) => {
+        this.sel = null;
+        this.reveal = true;
+        cx.notify();
+      });
+      this.input.on("submit", () => this.pick(this.sel));
+      this.input.focus();
+      return;
+    }
     if (["modal", "discuss", "home", "button"].includes(this.role)) return;
     cx.spawn(async (cx) => {
       await checkBercail();
@@ -1101,6 +1140,24 @@ export default class BercailShep extends View {
       case "start":
         await startShep();
         break;
+      case "search":
+        this.searchOverlay ??= openOverlay({
+          mod: NAME,
+          kind: "dialog",
+          width: 580,
+          height: 400,
+          props: { role: "search" },
+        });
+        break;
+      case "search-closed":
+        this.searchOverlay = null;
+        if (!this.pending && view === "home") this.h.focus();
+        break;
+      case "pick":
+        if (!arg) break;
+        this.searchOverlay = null;
+        this.inSpace(view, [`bercail-desk.visit:${arg}`]);
+        break;
       // Ctrl+Space: Herdr's own Go to… search, over the space view so a pick shows.
       case "goto":
         this.inSpace(view, ["mod.open", { name: "picker" }]);
@@ -1132,6 +1189,7 @@ export default class BercailShep extends View {
       this.pending.after = after;
       return;
     }
+    if (this.searchOverlay && view !== "home") closeOverlay(this.searchOverlay);
     this.pending = { view, target: view, at: Date.now(), after };
     setView(view);
   }
@@ -1236,14 +1294,25 @@ export default class BercailShep extends View {
       case "nav": {
         const was = this.view;
         this.sync();
-        // Herdr forbids focus during render. Take it once on entry, not over a picker.
-        if (!this.pending && this.view === "home" && was !== "home") {
+        // On launch Herdr may restore the first pane after Home took the keyboard.
+        // Reclaim it once, outside render, without interrupting a search.
+        const restored = !this.hadSpace && focused()?.space;
+        if (restored) this.hadSpace = true;
+        if (!this.pending && this.view === "home" && (was !== "home" || restored)) {
           cx.timer.after(0, () => {
-            if (viewOf(layout()) === "home") this.h.focus();
+            if (!this.searchOverlay && viewOf(layout()) === "home") this.h.focus();
           });
         }
-        return div().track_focus(this.h);
+        return div()
+          .track_focus(this.h)
+          .on_key_down((e, cx) => {
+            if (e.keystroke !== "/" || !this.h.is_focused() || this.view !== "home" || this.pending) return;
+            cx.stop_propagation();
+            this.command("search");
+          });
       }
+      case "search":
+        return this.search(t);
       case "home":
         return this.home(t);
     }
@@ -1310,8 +1379,89 @@ export default class BercailShep extends View {
           .p(32)
           .gap(16)
           .child(card("home-shep", "Open Shep", KEY, "bercail-shep.show"))
-          .child(card("home-spaces", "Go to a space", "Ctrl+Space", "bercail-shep.goto")),
+          .child(card("home-spaces", "Go to a space", "Ctrl+Space", "bercail-shep.goto"))
+          .child(card("home-search", "Find a desk or job", "/ Search desks, jobs and spaces", "bercail-shep.search")),
       );
+  }
+
+  pick(row) {
+    row ??= searchRows(this.input.value())[0];
+    if (!row) return;
+    this.left = true;
+    closeOverlay(props().overlay);
+    run(`bercail-shep.pick:${row.id}:${row.terminal ?? ""}`);
+  }
+
+  search(t) {
+    const rows = searchRows(this.input.value());
+    const at = Math.max(
+      0,
+      rows.findIndex((r) => r.id === this.sel?.id),
+    );
+    this.sel = rows[at];
+    if (this.reveal && rows.length) this.scroll.scroll_to_item(at);
+    this.reveal = false;
+    const list = v_flex().id("search-list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll);
+    if (!rows.length) list.child(div().p(10).text_color(t.muted).child("No matches"));
+    for (const row of rows) {
+      const { id, job, detail } = row;
+      const selected = this.sel === row;
+      list.child(
+        h_flex()
+          .id(`search-${id}`)
+          .flex_none()
+          .items_center()
+          .p(8)
+          .gap(8)
+          .rounded(6)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .when(selected, (el) => el.bg(t.hover))
+          .on_click(() => this.pick(row))
+          .child(
+            div()
+              .w(12)
+              .text_color(t.accent)
+              .child(selected ? "›" : ""),
+          )
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .when(Boolean(job), (el) => el.child(div().truncate().font_semibold().child(job)))
+              .child(
+                div()
+                  .truncate()
+                  .text_color(job ? t.muted : t.foreground)
+                  .child(detail),
+              ),
+          ),
+      );
+    }
+    return v_flex()
+      .id("search")
+      .size_full()
+      .p(16)
+      .gap(10)
+      .bg(t.popover)
+      .text_color(t.foreground)
+      .text_size(13)
+      .track_focus(this.h)
+      .on_key_down((e, cx) => {
+        const key = e.keystroke;
+        if (key === "escape") {
+          cx.stop_propagation();
+          closeOverlay(props().overlay);
+        } else if (rows.length && (key === "up" || key === "down")) {
+          cx.stop_propagation();
+          this.sel = rows[(at + (key === "down" ? 1 : -1) + rows.length) % rows.length];
+          this.reveal = true;
+          cx.notify();
+        }
+      })
+      .child(div().p(8).rounded(6).border(1).border_color(t.accent).bg(t.background).child(Input.new(this.input)))
+      .child(list)
+      .child(div().text_size(12).text_color(t.muted).child("↑ ↓ Select    Enter Open    Esc Close"));
   }
 
   // A pointer move into Shep's block (below this header, right of a shown panel) gives Shep
@@ -2504,6 +2654,11 @@ export default class BercailShep extends View {
   // The dialog closed (✕, a click beside it, its terminal ended): the keyboard goes
   // back where it was, unless "Show in space" took it elsewhere.
   async close() {
+    if (this.role === "search") {
+      this.input.release();
+      if (!this.left) run("bercail-shep.search-closed");
+      return;
+    }
     if (this.role === "discuss") return this.discussClosed();
     if (this.role !== "modal" || this.left) return;
     this.restoreFocus();

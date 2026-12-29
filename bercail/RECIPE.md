@@ -300,7 +300,10 @@ lights at 12,16).
     sends a desk command. `.review-next` shows Spaces before forwarding
     `Ctrl+Shift+J` if the sidebar is hidden.
   - `home`, `button`: the launch cards and the sidebar Home button send
-    `.show`, `.goto` or `.home` to the navigator.
+    `.show`, `.goto`, `.search` or `.home` to the navigator.
+  - `search`: the dialog opened by `bercail-shep.search` or `/` on Home.
+    Match live desks and their job labels to spaces by machine and space ID.
+    Esc closes the dialog. Keep `/` out of `keys.json` so terminals still get it.
   - `header`, `empty`: the Shep column's bar and placeholder.
   - `decisions`, `discuss`: the Decisions panel and a Discuss dialog's bar.
   - `routines`: the Routines panel. It reads `bercail routine list --json`
@@ -506,7 +509,8 @@ Tell the person, briefly:
   `bercail bstack setup`, which asks before each sign-in. `bercail bstack
   status` shows what is connected and the login command for each plan that
   isn't. `bercail doctor` checks everything else.
-- **Home.** Open Shep or find a space. Click Home to return.
+- **Home.** Open Shep or press `/` to find a desk, job or other space.
+  Esc closes search. Click Home to return from a space.
 - **Keys** in the bercail layout:
   - `Ctrl+Shift+H`: go Home or, from Home, open Shep. `Ctrl+Space`: go to a space.
   - `Ctrl+Shift+A`: the desk agent (starts it if there is none);

@@ -431,6 +431,19 @@ export default class BercailDesk extends View {
   // "<command>" acts on the shown space; "<command>:<terminal>" (from an agent,
   // `herdr-app do bercail-desk.review:$HC_TERMINAL_ID`) on that terminal's space.
   async command(raw) {
+    // A search pick names both the space and the exact desk. Unlike Ctrl+Shift+A,
+    // it must never start a desk or focus a replacement while the view switches.
+    if (raw.startsWith("visit:")) {
+      const [, id, terminal] = raw.split(":");
+      if (!spaces().some((s) => s.id === id)) {
+        notify({ title: "bercail", body: "That space closed. Search again from Home.", level: "warning" });
+        return;
+      }
+      if (terminal) this.hadDesk.add(id);
+      if (terminal && deskFor(id)?.address === terminal) this.focusAgent({ address: terminal, space: id, desk: true });
+      else run("space.select", { id });
+      return;
+    }
     const [c, address] = raw.split(":");
     const space = address ? spaceOfTerminal(address) : this.space();
     if (!space) {

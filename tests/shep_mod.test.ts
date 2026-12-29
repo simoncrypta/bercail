@@ -783,6 +783,205 @@ it.each(["shep", "spaces"])("the sidebar button goes Home and the %s card opens 
   }
 });
 
+function stroke(view: any, keystroke: string) {
+  const key = keystroke.split("-").at(-1);
+  under(view.render(cx))[0].on.on_key_down?.({ key, keystroke }, cx);
+}
+
+async function searchHome() {
+  herdr.layout = withView(herdr.layout, "home");
+  v = nav();
+  v.render(cx);
+  await tick();
+  stroke(v, "/");
+  const overlay = calls("openOverlay").at(-1)?.[1];
+  expect(overlay).toMatchObject({ mod: "bercail-shep", kind: "dialog", props: { role: "search" } });
+  leave();
+  herdr.props = { ...overlay.props, overlay: "o1" };
+  const dialog = nav();
+  const input = under(dialog.render(cx)).find((e) => e.input)?.input;
+  expect(input?.focused).toBe(true);
+  const results = (query?: string) => {
+    if (query !== undefined) {
+      input.set_value(query);
+      input.handlers.change({}, cx);
+    }
+    return under(dialog.render(cx)).filter((e) => e.on.on_click);
+  };
+  return { dialog, results, enter: () => input.handlers.submit({}, cx) };
+}
+
+async function deliverSearch(dialog: any) {
+  expect(calls("closeOverlay")).toEqual([["closeOverlay", "o1"]]);
+  await dialog.close();
+  herdr.send(shepCommand(herdr.calls.at(-1)![0]));
+  await tick();
+}
+
+it("only bare / on focused Home opens search, and Esc returns the keyboard for another /", async () => {
+  const { dialog } = await searchHome();
+  stroke(dialog, "escape");
+  await deliverSearch(dialog);
+  expect(columns()).toEqual(["home"]);
+  expect(herdr.panelFocused).toBe(true);
+  expect(calls("pane.focus")).toEqual([]);
+  stroke(v, "ctrl-/");
+  stroke(v, "shift-/");
+  expect(calls("openOverlay")).toHaveLength(1);
+  stroke(v, "/");
+  expect(calls("openOverlay")).toHaveLength(2);
+  leave();
+  stroke(v, "/");
+  for (const view of ["shep", "space"]) {
+    herdr.layout = withView(herdr.layout, view);
+    stroke(v, "/");
+  }
+  expect(calls("openOverlay")).toHaveLength(2);
+  expect(text(copy("home").render(cx)).join(" ")).toMatch(/\/.*search/i);
+});
+
+it("Home takes / back when Herdr restores the first pane after launch", async () => {
+  firstCopy();
+  setup({ layout: structuredClone(shipped), focused: null });
+  v = nav();
+  v.render(cx);
+  await tick();
+  leave(); // Herdr focuses the pane as the core attaches.
+  herdr.focused = f({ pane: "p1" });
+  herdr.terminals = [shep];
+  v.render(cx);
+  await tick();
+  stroke(v, "/");
+  expect(calls("openOverlay")).toHaveLength(1);
+});
+
+it("restoring the first pane leaves the keyboard in an open search", async () => {
+  herdr.focused = null;
+  await searchHome();
+  herdr.focused = f({ pane: "p1" });
+  v.render(cx);
+  await tick();
+  expect(herdr.panelFocused).toBe(false);
+});
+
+it.each(["toggle", "goto"])("%s leaves search behind before moving away from Home", async (command) => {
+  await searchHome();
+  await v.command(command);
+  expect(calls("closeOverlay")).toEqual([["closeOverlay", "o1"]]);
+  v.sync();
+  expect(columns()).toContain(command === "goto" ? "work" : "shep");
+});
+
+it("search joins live desk jobs and shell names only to their own machine's existing spaces", async () => {
+  const desk = DESK("box/t5", "s1");
+  const shell = { address: "box/t1", state: "live", labels: { "herdr.space": "s1", "bercail.space_name": "Alias" } };
+  herdr.spaces = [
+    { ...SPACES[0], name: "Notes" },
+    { id: "box/s1", machine: "box", name: "Project", tabs: [] },
+  ];
+  herdr.terminals = [
+    {
+      ...desk,
+      name: "Lead",
+      labels: { ...desk.labels, "bercail.issue": "app-58", "bercail.issue_title": "Fix login" },
+    },
+    shell,
+    { ...DESK("t6", "s1"), state: "exited", name: "Ghost" },
+    { ...DESK("t7", "gone"), name: "Ghost" },
+    { ...shell, address: "t1", state: "exited", labels: { "herdr.space": "s1", "bercail.space_name": "Ghost" } },
+    { ...desk, address: "t8", labels: { ...desk.labels, "bercail.role": "builder", "bercail.issue": "Ghost" } },
+  ];
+  const { dialog, results, enter } = await searchHome();
+  expect(results()).toHaveLength(2);
+  for (const query of ["T5", "lEaD", "APP-58", "fix LOGIN", "proJ", "alias"]) {
+    const rows = results(query);
+    expect(rows, query).toHaveLength(1);
+    expect(text(rows[0]).join(" ")).toContain("box/t5");
+  }
+  expect(results("Ghost")).toHaveLength(0);
+  expect(text(dialog.render(cx))).toContain("No matches");
+  enter();
+  expect(calls("closeOverlay")).toEqual([]);
+  herdr.terminals = [];
+  expect(results("app-58")).toHaveLength(0);
+  expect(results("alias")).toHaveLength(0);
+});
+
+async function deliverDesk() {
+  const [action] = herdr.calls.at(-1)!;
+  expect(action).toMatch(/^bercail-desk\./);
+  // @ts-expect-error Herdr loads this mod as plain JavaScript.
+  const { default: Desk } = await import("../bercail/mods/bercail-desk/main.js");
+  const desk = new Desk();
+  herdr.props = { role: "header" };
+  desk.init({}, cx);
+  await desk.command(action.slice("bercail-desk.".length));
+}
+
+it("search arrows and Enter open the selected desk after both columns show, even if spaces reorder", async () => {
+  herdr.spaces = [
+    { ...SPACES[0], name: "Left" },
+    { ...SPACES[1], id: "box/s2", name: "Right", machine: "box" },
+  ];
+  herdr.terminals = [DESK("t4", "s1"), DESK("box/t5", "s2")];
+  const { dialog, results, enter } = await searchHome();
+  stroke(dialog, "down");
+  herdr.spaces.reverse();
+  results();
+  enter();
+  await deliverSearch(dialog);
+  find(herdr.layout, "work").hidden = true;
+  v.sync();
+  expect(herdr.calls.some(([cmd]) => cmd.startsWith("bercail-desk."))).toBe(false);
+  find(herdr.layout, "work").hidden = false;
+  v.sync();
+  await deliverDesk();
+  expect(calls("space.select")).toEqual([["space.select", { id: "box/s2" }]]);
+  expect(calls("pane.focus")).toEqual([
+    ["pane.focus", { pane: "p1" }],
+    ["pane.focus", { terminal: "box/t5" }],
+  ]);
+});
+
+it.each(["replaced", "exited", "removed", "closed"])(
+  "search never opens another job when a desk is %s before delivery",
+  async (change) => {
+    herdr.terminals = [DESK("t5", "s2")];
+    const { dialog, results, enter } = await searchHome();
+    results("t5");
+    enter();
+    await deliverSearch(dialog);
+    v.sync();
+    herdr.terminals = change === "removed" ? [] : [{ ...DESK("t5", "s2"), state: "exited" }];
+    if (change === "replaced") herdr.terminals.push(DESK("t6", "s2"));
+    if (change === "closed") herdr.spaces = [SPACES[0]];
+    await deliverDesk();
+    expect(runs()).toHaveLength(0);
+    expect(calls("pane.focus")).toEqual([["pane.focus", { pane: "p1" }]]);
+    if (change === "closed")
+      expect(herdr.notes.at(-1)).toMatchObject({ body: expect.stringMatching(/space.*closed/i) });
+    else expect(calls("space.select")).toEqual([["space.select", { id: "s2" }]]);
+  },
+);
+
+it("clicking a plain search result goes to its space, not the keyboard selection or the native picker", async () => {
+  herdr.spaces = [
+    { ...SPACES[0], name: "Code" },
+    { ...SPACES[1], name: "Notes" },
+  ];
+  const { dialog, results } = await searchHome();
+  results()
+    .find((e) => text(e).join(" ").includes("Notes"))
+    .on.on_click({}, cx);
+  await deliverSearch(dialog);
+  v.sync();
+  expect(columns()).toEqual(["sidebar", "work"]);
+  await deliverDesk();
+  expect(calls("pane.focus")).toEqual([["pane.focus", { pane: "p1" }]]);
+  expect(calls("space.select")).toEqual([["space.select", { id: "s2" }]]);
+  expect(calls("mod.open")).toEqual([]);
+});
+
 it("every desk and Shep key reaches one shown command reader in each view", async () => {
   // The desk's header is hidden outside a space; a `keys` copy takes its keys there.
   const shown = (n: any, out: any[] = []) => {

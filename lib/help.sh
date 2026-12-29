@@ -297,6 +297,7 @@ Herdr app layout "bercail" (switch with Ctrl+Shift+L):
 
 Keys in the bercail layout:
   Ctrl+Shift+H         Go Home. From Home, open Shep's terminal
+  / on Home            Find a desk, job or other space. Esc closes search
   Esc in a terminal    Goes to the program (interrupt Pi, stay in place)
   Ctrl+Space           Go to a space, tab or agent (Herdr's search)
   Ctrl+Shift+A         Focus the space's agent (start it if there is none)

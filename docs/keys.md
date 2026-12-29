@@ -2,7 +2,11 @@
 
 Keyboard and mouse both work: `Ctrl+Shift` keys like the rest of the Herdr app, a file tree you can click, and `j`/`k` in tuicr.
 
-The window opens on **Home**. Press `Ctrl+Space` to find a space or `Ctrl+Shift+H` to open the **Shep view**: Shep's terminal (Pi) on the left and the navigator on the right.
+The window opens on **Home**. Press `/` to find a desk by name, job ID or title, or to find another space by name. Use `Up` and `Down` to choose a result, then `Enter` to open it. `Esc` closes search and leaves you on Home.
+
+You can also click **Find a desk or job**. If `/` stops working after you close Herdr's command palette, click that card and press `Esc` to give Home the keyboard again.
+
+Press `Ctrl+Shift+H` on Home to open the **Shep view**: Shep's terminal (Pi) on the left and the navigator on the right.
 
 ```
 ┌──────────────────────────────────────────┬─────────────┐
