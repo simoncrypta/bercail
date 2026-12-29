@@ -20,7 +20,7 @@ import { beforeEach, expect, it } from "@effect/vitest";
 import { NodeServices } from "@effect/platform-node";
 import { ConfigProvider, Effect, FileSystem, Layer, Runtime, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
-import { TestConsole } from "effect/testing";
+import { TestClock, TestConsole } from "effect/testing";
 import manifest from "../manifest.json" with { type: "json" };
 import { bercail } from "../src/cli.ts";
 import { Processes } from "../src/platform/capabilities.ts";
@@ -2014,8 +2014,11 @@ it.effect("a checkout gone some other way still refuses, and the refusal names t
     expect(yield* w.refused(w.job("r2"))).toContain(`malformed line in ${retired}`);
     writeFileSync(retired, readFileSync(retired, "utf8").replace(/\{"path":\n$/, ""));
     expect(w.spawns).toEqual([]);
-    // What bercail cleanup --gone records (tests/cleanup.test.ts proves it writes this line).
-    w.retire(w.fix, w.iso(), { gone: true });
+    // Use the actual recovery record. Subsecond precision would sort before Z in the same second.
+    yield* TestClock.setTime(w.now + 987);
+    yield* cli(["cleanup", "gone", "--", w.fix], null);
+    const last = JSON.parse(readFileSync(retired, "utf8").trimEnd().split("\n").at(-1)!);
+    expect(last).toEqual({ v: 1, at: w.iso(), path: w.fix, repo: "", branch: "fix", gone: true });
     expect(yield* w.dispatch(w.job("r2"))).toMatchObject({ status: "started", creation: { desk: "t10" } });
   }),
 );

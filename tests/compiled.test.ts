@@ -123,6 +123,29 @@ it.effect("version prints the release version and the build it runs", () =>
   }).pipe(Effect.provide(host(windows))),
 );
 
+it.effect("native Windows neither advertises nor runs the POSIX cleanup writers", () =>
+  Effect.gen(function* () {
+    // Windows paths would be relative filenames on the Linux test host.
+    const state = yield* FileSystem.FileSystem.use((fs) => fs.makeTempDirectoryScoped());
+    const path = join(state, "gone");
+    writeFileSync(join(state, "handoffs.jsonl"), JSON.stringify({ path }) + "\n");
+    const cleanup = (...args: Array<string>) =>
+      runCli(["cleanup", ...args]).pipe(Effect.updateService(Paths, (paths) => ({ ...paths, state })));
+    yield* cleanup("--help");
+    const help = (yield* TestConsole.logLines).join("\n");
+    const results = [];
+    for (const args of [
+      ["gone", "--", path],
+      ["record-retired", "--", path, "repo", "topic"],
+    ]) {
+      results.push(yield* cleanup(...args).pipe(Effect.match({ onFailure: (error) => error, onSuccess: () => null })));
+    }
+    expect(existsSync(join(state, "retired.jsonl"))).toBe(false);
+    expect(results).toMatchObject([{ code: 2 }, { code: 2 }]);
+    expect(help).not.toMatch(/\bgone\b|record-retired/);
+  }).pipe(Effect.scoped, Effect.provide(host(windows))),
+);
+
 it.effect("detect maps the host to its OS folder and os-arch, and refuses an OS or arch it has none for", () =>
   Effect.gen(function* () {
     expect(yield* detect("darwin", "arm64")).toMatchObject({ os: "macos", target: "darwin-arm64" });

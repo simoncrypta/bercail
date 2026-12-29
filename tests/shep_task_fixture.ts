@@ -442,12 +442,11 @@ export class World {
     return JSON.stringify(line);
   }
 
-  // bercail cleanup's retired.jsonl line for path (lib/cleanup.sh
-  // _cleanup_retired); gone, as cleanup --gone writes it.
-  retire(path: string, at: string, { branch = "fix", repo = this.repo, gone = false } = {}) {
+  // A normal cleanup of the fix checkout.
+  retire(path: string, at: string) {
     appendFileSync(
       join(this.state, "retired.jsonl"),
-      JSON.stringify({ v: 1, at, path, repo, branch, ...(gone ? { gone } : undefined) }) + "\n",
+      JSON.stringify({ v: 1, at, path, repo: this.repo, branch: "fix" }) + "\n",
     );
   }
 

@@ -154,6 +154,8 @@ const HEX4 = /^[0-9a-fA-F]{4}$/;
 const NUMBER_CHAR = /[0-9eE+\-.]/;
 const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
+type ParseMode = "clamp" | "preserve" | "jsonl";
+
 // TEXT, a JSON document, rewritten so JSON.parse reads what jq reads, or none
 // where jq refuses it: a \u high surrogate escape no \u low one follows is no
 // JSON (even in a member a later one of the same name replaces, which
@@ -161,8 +163,9 @@ const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 // past a double's range is the largest one, not infinity. One pass, one
 // character at a time: no regular expression or walk whose stack grows with a
 // string's length or the text's nesting.
-const asJq = (text: string, keepOverflow: boolean): string | undefined => {
+const asJq = (text: string, mode: ParseMode): string | undefined => {
   const out: Array<string> = [];
+  let stack = 0;
   let from = 0;
   let i = 0;
   while (i < text.length) {
@@ -191,7 +194,7 @@ const asJq = (text: string, keepOverflow: boolean): string | undefined => {
         return undefined;
       }
       i++;
-    } else if (!keepOverflow && (c === "-" || (c !== undefined && c >= "0" && c <= "9"))) {
+    } else if (mode !== "preserve" && (c === "-" || (c !== undefined && c >= "0" && c <= "9"))) {
       const start = i;
       while (i < text.length && NUMBER_CHAR.test(text[i] ?? "")) {
         i++;
@@ -204,6 +207,17 @@ const asJq = (text: string, keepOverflow: boolean): string | undefined => {
         from = i;
       }
     } else {
+      // jq checks before opening a container. An object also holds its current key.
+      if (mode === "jsonl") {
+        if (c === "[" || c === "{") {
+          if (stack >= 10_000) {
+            return undefined;
+          }
+          stack += c === "[" ? 1 : 2;
+        } else if (c === "]" || c === "}") {
+          stack -= c === "]" ? 1 : 2;
+        }
+      }
       i++;
     }
   }
@@ -215,11 +229,11 @@ const asJq = (text: string, keepOverflow: boolean): string | undefined => {
 // its key there, and its text as written.
 const parsed = (
   text: string,
-  overflow: "clamp" | "preserve" = "clamp",
+  mode: ParseMode = "clamp",
   see?: (holder: object, key: string, item: unknown, source: string | undefined) => void,
 ): Schema.Json | undefined => {
   try {
-    const rewritten = asJq(text.startsWith("\uFEFF") ? text.slice(1) : text, overflow === "preserve");
+    const rewritten = asJq(mode !== "jsonl" && text.startsWith("\uFEFF") ? text.slice(1) : text, mode);
     const value: unknown =
       rewritten === undefined
         ? undefined
@@ -239,6 +253,9 @@ const parsed = (
 // One value: a stream of several, which jq would take one at a time, is none.
 // jq skips one BOM at the start of its input.
 export const jsonOf = (text: string): Effect.Effect<Schema.Json | undefined> => Effect.sync(() => parsed(text));
+
+// One row of a decoded JSONL file: the decoder already consumed any initial BOM.
+export const jsonLine = (text: string) => Effect.sync(() => parsed(text, "jsonl"));
 
 // For files already serialized by jq that must round-trip through compact.
 // Keep overflow literals only when passing decimals back to jq for comparison.

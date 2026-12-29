@@ -1,18 +1,18 @@
-// What lib/cleanup.sh reads of a worktree, of its archive's folder and of Shep's
-// questions before it changes anything. Each check gives why cleanup refuses, or none.
-import { Buffer } from "node:buffer";
+// Cleanup's checks, branch retirement, dispatch ledger and --gone recovery.
+import { Buffer, isUtf8 } from "node:buffer";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { Console, Effect, FileSystem, Schema } from "effect";
 import { Unread } from "./cleanupLook.ts";
 import { ExitWith } from "./commands/failed.ts";
-import { entryAt, FileError, readText, realPath } from "./files.ts";
+import { entryAt, FileError, makeDirectory, readText, realPath, writeText } from "./files.ts";
 import { git, gitOk, gitOut } from "./git.ts";
-import { jsonOf, nullable } from "./json.ts";
-import { Env } from "./platform/capabilities.ts";
-import { isDirectory, isFile, readTrunk, trunk } from "./repo.ts";
-import { quiet, stateDir } from "./shep/context.ts";
+import { compact, isJsonObject, jsonLine, jsonOf, nullable } from "./json.ts";
+import { isoNow } from "./notify/inbox.ts";
+import { Env, Proc } from "./platform/capabilities.ts";
+import { isDirectory, isFile, physical, readTrunk, trunk } from "./repo.ts";
+import { quiet, state, stateDir } from "./shep/context.ts";
 import { shepQuestion } from "./shepQuestion.ts";
 
 // Something is at PATH, a dangling link too. One that cannot be reached is not, as in bash's -e and -L.
@@ -194,9 +194,10 @@ const worktrees = (main: string) =>
 
 // A moved repo can leave a directory where git finds an enclosing repo instead.
 // Require the handoff's repo itself to appear among the worktrees.
-export const goneStatus = (repo: string, wt: string) =>
+const goneStatus = (repo: string, wt: string) =>
   Effect.gen(function* () {
-    if (isMisread(repo) || isMisread(wt)) {
+    // Bash stripped trailing newlines; that could select a different repo.
+    if (repo.endsWith("\n") || isMisread(repo) || isMisread(wt)) {
       return undefined;
     }
     const root = yield* realPath(repo);
@@ -218,6 +219,138 @@ export const goneStatus = (repo: string, wt: string) =>
     }
     return (yield* entryAt(wt)) ? "present" : "absent";
   }).pipe(Effect.orElseSucceed(() => undefined));
+
+// Dispatch compares the UTC seconds in a retirement with those in each handoff at that path.
+export const recordRetired = (path: string, repo: string, branch: string, gone = false) =>
+  Effect.gen(function* () {
+    const dir = yield* state;
+    if ([dir, path, repo, branch].some(isMisread)) {
+      return yield* new FileError({ message: "cannot record a retirement with ambiguous UTF-8" });
+    }
+    yield* makeDirectory(dir, { recursive: true });
+    const line = compact({ v: 1, at: yield* isoNow, path, repo, branch, ...(gone ? { gone } : null) });
+    yield* writeText(`${dir}/retired.jsonl`, `${line}\n`, { flag: "a" });
+  });
+
+const goneError = (message: string, code = 1) => Effect.fail({ message, code });
+const Handoff = Schema.Struct({ path: Schema.String, repo: nullable(Schema.String), branch: nullable(Schema.String) });
+
+// Read to the end even after a match: a later handoff can name another repo or branch.
+const lastHandoff = (path: string) =>
+  Effect.gen(function* () {
+    const file = `${yield* state}/handoffs.jsonl`;
+    const unread = () => goneError(`could not read ${file}; nothing was removed`, 2);
+    if (isMisread(file)) {
+      return yield* unread();
+    }
+    let last: Schema.JsonObject | undefined;
+    if (yield* isFile(file)) {
+      const bytes = yield* FileSystem.FileSystem.use((fs) => fs.readFile(file)).pipe(Effect.catch(unread));
+      if (!isUtf8(bytes)) {
+        return yield* unread();
+      }
+      // The decoder skips the one BOM jq allows, at the start of the file, not each row.
+      for (const [i, line] of new TextDecoder().decode(bytes).split("\n").entries()) {
+        if (/^[ \t\r]*$/.test(line)) {
+          continue;
+        }
+        const row = yield* jsonLine(line);
+        if (row === undefined) {
+          return yield* goneError(`${file}:${i + 1} is not JSON; nothing was removed`, 5);
+        }
+        if (row !== null && !isJsonObject(row)) {
+          return yield* goneError(`malformed handoff in ${file}:${i + 1}; nothing was removed`, 5);
+        }
+        if (row?.path === path) {
+          last = row;
+        }
+      }
+    }
+    if (!last) {
+      return yield* goneError(`no handoff names ${path}, so no job waits on it; nothing to record`);
+    }
+    if (!Schema.is(Handoff)(last)) {
+      return yield* unread();
+    }
+    const repo = last.repo ?? "";
+    const branch = (last.branch ?? "").replace(/\n+$/, "");
+    if ([repo, branch].some((value) => value.includes("\0") || isMisread(value))) {
+      return yield* unread();
+    }
+    return { repo, branch };
+  });
+
+// Pin the parent as the child's cwd before checking its physical name. The dot keeps $(...)
+// from stripping newlines. A later swap cannot redirect rmdir, and a late file stops it.
+const removeEmpty = (path: string) => {
+  const slash = path.lastIndexOf("/");
+  const parent = path.slice(0, slash);
+  // Bash's $(pwd -P) stripped trailing newlines, so it never matched these parents.
+  if (parent.endsWith("\n")) {
+    return Effect.succeed(false);
+  }
+  const script = 'here=$(pwd -P && printf .) && [ "$here" = "$1\n." ] && exec rmdir -- "$2"';
+  return Effect.flatMap(Proc, (proc) =>
+    proc.run("/bin/sh", ["-c", script, "sh", parent, path.slice(slash + 1)], { cwd: parent, inheritOutput: true }),
+  ).pipe(
+    Effect.map((ran) => ran.exitCode === 0),
+    Effect.orElseSucceed(() => false),
+  );
+};
+
+// A checkout a handoff started, removed without cleanup. The person says nothing was lost.
+export const recoverGone = (path: string) =>
+  Effect.gen(function* () {
+    if (isMisread(path)) {
+      return yield* goneError(`refusing to clean up ${path}: ${MISREAD}`, 2);
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const unread = () => goneError(`could not read ${path}; nothing was removed`, 2);
+    const entry = yield* fs
+      .lstat(path)
+      .pipe(Effect.catch((error) => (error.reason._tag === "NotFound" ? Effect.undefined : unread())));
+    if (entry?.type === "SymbolicLink") {
+      return yield* goneError(`${path} is a link; check it by hand before recording it as gone`);
+    }
+    const empty = entry?.type === "Directory" && !(yield* fs.readDirectory(path).pipe(Effect.catch(unread))).length;
+    if (entry && !empty) {
+      const top = yield* gitOut(["-C", path, "rev-parse", "--show-toplevel"], { quiet: true });
+      if (entry.type !== "Directory" || top.out === (yield* physical(path)).replace(/\n+$/, "")) {
+        return yield* goneError(`${path} is still there; bercail cleanup ${path} retires it`);
+      }
+      return yield* goneError(
+        `${path} is still there, but holds no checkout; if a cleanup removed it partway, once git worktree list in its repo does not name it, stop what still writes there, move the folder aside, close its Herdr space by hand, then run bercail cleanup --gone ${path}`,
+      );
+    }
+    const { repo, branch } = yield* lastHandoff(path);
+    if (repo) {
+      const status = yield* goneStatus(repo, path);
+      if (!status) {
+        return yield* goneError(
+          `could not check ${path} against the full list of worktrees in ${repo}; check the repo and retry`,
+          2,
+        );
+      }
+      if (status === "listed") {
+        return yield* goneError(`git still lists ${path} as a worktree; run git -C ${repo} worktree prune, then retry`);
+      }
+      if (status === "present" && (!empty || (yield* isLink(path)))) {
+        return yield* goneError(`${path} is still there; check it by hand before recording it as gone`);
+      }
+    }
+    if (empty && !(yield* removeEmpty(path))) {
+      return yield* goneError(
+        `could not remove the empty folder ${path}, or it is reached through a link; once it is gone, retry`,
+      );
+    }
+    yield* recordRetired(path, repo, branch, true).pipe(
+      Effect.tapError((error) => Console.error(error.message)),
+      Effect.catch(() => goneError(`could not record ${path} in retired.jsonl`)),
+    );
+    const removed = empty ? `removed the empty folder ${path}; ` : "";
+    const next = branch ? `; a dispatch of its job starts a new desk on ${branch} or a new branch` : "";
+    yield* Console.log(`→ ${removed}recorded ${path} as retired${next}`);
+  });
 
 export const retire = (main: string, branch: string, tip: string, preview?: string) =>
   Effect.gen(function* () {

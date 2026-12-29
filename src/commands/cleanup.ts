@@ -1,13 +1,14 @@
-// lib/cleanup.sh still runs cleanup; these are the checks it asks for.
+// Internal operations for lib/cleanup.sh, which still owns the public grammar.
 import { Console, Effect, Schema, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import {
   archiveRefusal,
   backlog,
-  goneStatus,
   isMisread,
   MISREAD,
   questionRefusal,
+  recordRetired,
+  recoverGone,
   retire,
   worktreeRefusal,
 } from "../cleanup.ts";
@@ -15,7 +16,8 @@ import type { TwoSpaces, Unread } from "../cleanupLook.ts";
 import { firstLook, laterLook, Look, worktreeSpace } from "../cleanupLook.ts";
 import { lookThenStop, wouldStop } from "../cleanupStop.ts";
 import { compact } from "../json.ts";
-import { ExitWith } from "./failed.ts";
+import { Platform } from "../platform/Platform.ts";
+import { ExitWith, failAs, usage } from "./failed.ts";
 
 const stop = (code: number, why: string) =>
   Console.error(`error: ${why}`).pipe(Effect.andThen(Effect.fail(new ExitWith({ code }))));
@@ -33,11 +35,21 @@ const worktree = Command.make(
     }),
 );
 
-const gone = Command.make(
-  "check-gone",
-  { repo: Argument.String("repo"), worktree: Argument.String("worktree") },
-  ({ repo, worktree }) => Effect.flatMap(goneStatus(repo, worktree), (status) => Console.log(status ?? "unknown")),
-);
+// On Windows the compiled CLI is public: there is no lib/cleanup.sh in front of it.
+const requirePosix = (verb: string) =>
+  Effect.flatMap(Platform, ({ os }) =>
+    os === "windows" ? usage(`bercail cleanup: unknown command "${verb}"; run bercail cleanup --help`) : Effect.void,
+  );
+
+const gone = Command.make("gone", { path: Argument.String("path") }, ({ path }) =>
+  recoverGone(path).pipe(Effect.catch(({ code, message }) => stop(code, message))),
+).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("gone")));
+
+const record = Command.make(
+  "record-retired",
+  { path: Argument.String("path"), repo: Argument.String("repo"), branch: Argument.String("branch") },
+  ({ path, repo, branch }) => recordRetired(path, repo, branch).pipe(failAs("error")),
+).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("record-retired")));
 
 const branch = Command.make(
   "branch",
@@ -110,10 +122,11 @@ const again = <A, R>(name: string, look: (wt: string, first: typeof Look.Type) =
   );
 
 export const cleanupCommand = Command.make("cleanup").pipe(
-  Command.withDescription("What cleanup checks and reads before each change it makes"),
+  Command.withDescription("Cleanup's checks, retirement and recovery"),
   Command.withSubcommands([
     worktree,
     gone,
+    record,
     branch,
     branches,
     archive,

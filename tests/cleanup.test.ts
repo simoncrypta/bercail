@@ -107,6 +107,19 @@ it("cleanup records the checkout it retired, once it is gone, for dispatch to st
   );
 });
 
+it("cleanup records a detached checkout without a branch under the literal XDG path", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(String.raw`wt="$WORK/widgets.detached"
+    git -C "$WORK/widgets" worktree add -q --detach "$wt"
+    mkdir -p "$HOME/real/state/inner"
+    ln -s "$HOME/real/state/inner" "$HOME/link"
+    export XDG_STATE_HOME="$HOME/link/.."`);
+  await check('out="$("$BERCAIL" cleanup "$wt" 2>&1)" || fail "$out"');
+  await check(String.raw`jq -se --arg p "$wt" --arg r "$WORK/widgets" \
+    'length == 1 and (.[0] | del(.at) == {v:1,path:$p,repo:$r,branch:""})' \
+    "$HOME/real/state/bercail/retired.jsonl" >/dev/null || fail "no branch or gone flag: $out"`);
+});
+
 it("cleanup --gone records a checkout removed some other way, only one a handoff names and git no longer lists", async (ctx) => {
   const { check, direct, localOut } = await fixture(ctx);
   await localOut("child");
@@ -195,6 +208,24 @@ async function goneHandoff(ctx: TestContext) {
   return { check, direct, refuses };
 }
 
+it("cleanup --gone refuses a recorded repo ending in a newline before rmdir", async (ctx) => {
+  const { check, direct, refuses } = await goneHandoff(ctx);
+  await direct(String.raw`git -C "$repo" worktree prune
+    mkdir "$wt"
+    mv "$repo" "$repo"$'\n'
+    jq -nc --arg p "$wt" --arg r "$repo"$'\n' '{path:$p,repo:$r}' >"$handoffs"`);
+  await refuses(2);
+  await check('[[ -d "$wt" ]] || fail "the empty folder stays"');
+});
+
+it("cleanup --gone recognizes a live checkout ending in a newline", async (ctx) => {
+  const { direct, refuses } = await goneHandoff(ctx);
+  await direct(String.raw`wt="$WORK/live"$'\n'
+    git -C "$repo" worktree add -q --detach "$wt"`);
+  await refuses(1);
+  await direct('[[ "$out" == *"$wt is still there; bercail cleanup $wt retires it"* ]] || fail "$out"');
+});
+
 it("cleanup --gone keeps an empty folder when git cannot list the recorded repo's worktrees", async (ctx) => {
   const { check, direct, refuses } = await goneHandoff(ctx);
   await direct(String.raw`git -C "$repo" worktree prune
@@ -247,6 +278,112 @@ it("cleanup --gone refuses a dangling link at the checkout path and leaves it in
     ln -s missing "$wt"`);
   await refuses(1);
   await direct('assert_eq missing "$(readlink "$wt")" "the dangling link stays"');
+});
+
+it("cleanup --gone appends each time using the last exact handoff, even with an empty XDG setting", async (ctx) => {
+  const { direct, check } = await fixture(ctx);
+  await direct(String.raw`export XDG_STATE_HOME=""
+    dir="$HOME/.local/state/bercail"
+    wt="$WORK/widgets.été #1"
+    mkdir -p "$dir"
+    printf '\xef\xbb\xbf' >"$dir/handoffs.jsonl"
+    jq -nc --arg p "$wt" '{path:$p,repo:"/missing"}, {path:$p,branch:"été\n\n"}, {path:($p+".other")}, {ok:false}' >>"$dir/handoffs.jsonl"`);
+  await direct('for i in 1 2; do "$BERCAIL" cleanup --gone "$wt" >"$STATE/out" || exit 1; done');
+  await check(String.raw`jq -se --arg p "$wt" 'length == 2 and all(.[];
+    (del(.at) == {v:1,path:$p,repo:"",branch:"été",gone:true}) and (.at | fromdateiso8601 > 0))' \
+    "$dir/retired.jsonl" >/dev/null || fail "both records belong to the last matching handoff"`);
+});
+
+it("cleanup --gone never removes the UTF-8 replacement of a misread legacy path", async (ctx) => {
+  const { check, direct, refuses } = await goneHandoff(ctx);
+  await direct(String.raw`other="$WORK/"$'\xef\xbf\xbd'
+    wt="$WORK/"$'\xff'
+    mkdir "$other"
+    jq -nc --arg p "$other" '{path:$p}' >"$handoffs"`);
+  await refuses(2);
+  await check('[[ -d "$other" ]] || fail "the other folder stays"');
+});
+
+// jq holds the object and its key on the stack while it reads each value.
+const deepRow = (n: number) => `{"other":${"[".repeat(n)}"["${"]".repeat(n)},"other":0}`;
+
+it("cleanup --gone accepts a later handoff at jq's depth limit", async (ctx) => {
+  const { check, direct } = await goneHandoff(ctx);
+  await direct(String.raw`git -C "$repo" worktree prune
+    printf '%s\n' '${deepRow(9998)}' >>"$handoffs"`);
+  await check('out="$("$BERCAIL" cleanup --gone "$wt" 2>&1)" || fail "$out"');
+});
+
+for (const [problem, line] of Object.entries({
+  truncated: '{"path":',
+  "past jq's depth limit": deepRow(9999),
+  "prefixed by a BOM": '\uFEFF{"path":"/other"}',
+})) {
+  it(`cleanup --gone stops before rmdir if a later handoff is ${problem}`, async (ctx) => {
+    const { check, direct, refuses } = await goneHandoff(ctx);
+    await direct(String.raw`git -C "$repo" worktree prune
+      mkdir "$wt"
+      printf '%s' '${line}' >>"$handoffs"`);
+    await refuses(5);
+    await check('[[ -d "$wt" ]] || fail "the empty folder stays"');
+  });
+}
+
+it("cleanup --gone fails after rmdir if the retirement cannot be appended", async (ctx) => {
+  const { direct, check } = await goneHandoff(ctx);
+  await direct(String.raw`git -C "$repo" worktree prune
+    mkdir "$wt" "$XDG_STATE_HOME/bercail/retired.jsonl"
+    rc=0
+    "$BERCAIL" cleanup --gone "$wt" >"$STATE/out" 2>"$STATE/err" || rc=$?
+    assert_eq 1 "$rc" "failed append"
+    assert_has "$(<"$STATE/err")" "could not record $wt in retired.jsonl" "error"`);
+  await check('[[ ! -e "$wt" && ! -s "$STATE/out" ]] || fail "rmdir succeeded but retirement did not"');
+});
+
+for (const [spelling, via] of Object.entries({ "a literal path": "$parent", "a link": "$WORK/parent" })) {
+  it(`cleanup --gone refuses a parent ending in a newline through ${spelling}`, async (ctx) => {
+    const { check, direct, refuses } = await goneHandoff(ctx);
+    await direct(String.raw`parent="$WORK/parent"$'\n'
+      mkdir -p "$parent/empty"
+      ln -s "$parent" "$WORK/parent"
+      wt="${via}/empty"
+      jq -nc --arg p "$wt" '{path:$p}' >"$handoffs"`);
+    await refuses(1);
+    await check('[[ -d "$parent/empty" ]] || fail "the empty folder stays"');
+  });
+}
+
+// Intervene at the last possible moment, after the parent check and before the system rmdir.
+async function atRmdir(ctx: TestContext, action: string) {
+  const test = await goneHandoff(ctx);
+  await test.direct(String.raw`git -C "$repo" worktree prune
+    mkdir "$wt"
+    export wt WORK REAL_RMDIR="$(command -v rmdir)"
+    cat >"$FAKE_BIN/rmdir" <<'SH'
+#!/usr/bin/env bash
+set -eu
+${action}
+exec "$REAL_RMDIR" "$@"
+SH
+    chmod +x "$FAKE_BIN/rmdir"`);
+  return test;
+}
+
+it("cleanup --gone leaves a late writer's file and does not retire the folder", async (ctx) => {
+  const { check, refuses } = await atRmdir(ctx, 'echo late >"$wt/.late"');
+  await refuses(1);
+  await check('[[ $(<"$wt/.late") == late ]] || fail "late file was lost"');
+});
+
+it("cleanup --gone removes only the original empty folder when a link replaces its parent", async (ctx) => {
+  const { check } = await atRmdir(
+    ctx,
+    `mv "$WORK" "$WORK.old"
+    mkdir -p "$WORK.new/widgets.alpha"
+    ln -s "$WORK.new" "$WORK"`,
+  );
+  await check('out="$("$BERCAIL" cleanup --gone "$wt" 2>&1)" || fail "$out"');
+  await check('[[ ! -e "$WORK.old/widgets.alpha" && -d "$wt" ]] || fail "rmdir followed the new link"');
 });
 
 it("cleanup removes nothing when the archive cannot be written", async (ctx) => {

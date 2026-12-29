@@ -123,56 +123,9 @@ _cleanup_left() {
   printf '%sthe worktree and its space stay%s' "${*:+it ended $*; }" "${dest:+, and .bercail/ is archived in $dest}"
 }
 
-# Appends that checkout $1 of repo $2 (branch $3) is retired; $4 is true when
-# it was gone already. Dispatch reads it: a handoff there before it names a
-# desk that went on purpose, not an unknown one.
-_cleanup_retired() {
-  local dir="${XDG_STATE_HOME:-$HOME/.local/state}/bercail"
-  mkdir -p "$dir" && jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg p "$1" --arg r "$2" --arg b "$3" --argjson gone "$4" \
-    '{v: 1, at: $at, path: $p, repo: $r, branch: $b} + (if $gone then {gone: true} else {} end)' >>"$dir/retired.jsonl"
-}
-
 # How to finish by hand at folder $1, which a cleanup removed only partway.
 _cleanup_leftover_how() {
   printf 'once git worktree list in its repo does not name it, stop what still writes there, move the folder aside, close its Herdr space by hand, then run bercail cleanup --gone %s' "$1"
-}
-
-# cleanup --gone <path>: a checkout a handoff started, removed without cleanup
-# (by hand, or wt remove). The person says nothing was lost; this records it.
-# An empty folder left at the path holds nothing to lose, so it goes too.
-_cleanup_gone() {
-  local path="$1" handoffs line="" repo branch empty="" contents status
-  handoffs="${XDG_STATE_HOME:-$HOME/.local/state}/bercail/handoffs.jsonl"
-  [[ ! -L "$path" ]] || die "$path is a link; check it by hand before recording it as gone"
-  if [[ -d "$path" ]]; then
-    contents="$(ls -A "$path")" || _cleanup_unread "could not read $path; nothing was removed"
-    [[ -n "$contents" ]] || empty=1
-  fi
-  if [[ -e "$path" && -z "$empty" ]]; then
-    [[ "$(git -C "$path" rev-parse --show-toplevel 2>/dev/null)" != "$(cd "$path" && pwd -P)" ]] \
-      || die "$path is still there; bercail cleanup $path retires it"
-    die "$path is still there, but holds no checkout; if a cleanup removed it partway, $(_cleanup_leftover_how "$path")"
-  fi
-  [[ ! -f "$handoffs" ]] || line="$(jq -c --arg p "$path" 'select(.path == $p)' "$handoffs" | tail -1)"
-  [[ -n "$line" ]] || die "no handoff names $path, so no job waits on it; nothing to record"
-  repo="$(jq -r '.repo // empty' <<<"$line")"
-  branch="$(jq -r '.branch // empty' <<<"$line")"
-  if [[ -n "$repo" ]]; then
-    status="$(run_compiled cleanup check-gone -- "$repo" "$path")" || status=""
-    case "$status" in
-      listed) die "git still lists $path as a worktree; run git -C $repo worktree prune, then retry" ;;
-      present) [[ -n "$empty" && ! -L "$path" ]] || die "$path is still there; check it by hand before recording it as gone" ;;
-      absent) ;;
-      *) _cleanup_unread "could not check $path against the full list of worktrees in $repo; check the repo and retry" ;;
-    esac
-  fi
-  # rmdir removes only an empty folder, so a file written there since still stops it.
-  # It runs in the parent, once that is at its own path, so a link swapped into the
-  # path cannot point it at another folder.
-  [[ -z "$empty" ]] || (cd -P "${path%/*}/" && [[ "$(pwd -P)" == "${path%/*}" ]] && rmdir -- "${path##*/}") \
-    || die "could not remove the empty folder $path, or it is reached through a link; once it is gone, retry"
-  _cleanup_retired "$path" "$repo" "$branch" true || die "could not record $path in retired.jsonl"
-  info "${empty:+removed the empty folder $path; }recorded $path as retired${branch:+; a dispatch of its job starts a new desk on $branch or a new branch}"
 }
 
 cmd_cleanup() {
@@ -182,7 +135,7 @@ cmd_cleanup() {
   [[ "${1:-}" != --check ]] || { check=1; shift; }
   if [[ "${1:-}" == --gone && "$check" -eq 0 ]]; then
     [[ $# -eq 2 && "$2" == /* ]] || die "--gone takes the checkout's absolute path, as its handoff names it; $usage"
-    _cleanup_gone "$2"
+    run_compiled cleanup gone -- "$2"
     return
   fi
   [[ $# -eq 1 && "$1" != -* ]] || die "$usage"
@@ -281,7 +234,7 @@ cmd_cleanup() {
   info "removed worktree $wt"
   [[ -z "$branch" ]] || run_compiled cleanup branch -- "$main" "$branch" "$tip" || warn "branch $branch stays: cannot check it"
   # It is retired either way; unrecorded, its job's next dispatch asks for --gone.
-  _cleanup_retired "$wt" "$main" "$branch" false \
+  run_compiled cleanup record-retired -- "$wt" "$main" "$branch" \
     || warn "could not record $wt in retired.jsonl; a dispatch of its job will ask you to run bercail cleanup --gone $wt"
   if [[ -z "$space" ]]; then
     info "no Herdr space was open on $wt"
