@@ -90,12 +90,25 @@ refuses such a change before it commits; a PR branch keeps the warning.
 The check also weighs the change for you. It warns when the change is over the
 policy's `diff_budget` (400 lines by default, lockfiles and generated files
 left out), so the desk splits it or says why it is one. It marks the change
-high-stakes when a staged path matches the policy's `high_stakes`. A staged
-merge of the trunk (origin's, once fetched) is measured against the trunk's
-side, the change its PR lands, not the trunk's own files the merge brings along, and the
-check says so. Once the change is committed, it measures from the commit the
-stamp saw, so the size and stakes stay the same until Shep merges it. With `review = "by-stakes"`
-(the default) such a change waits for your LGTM, and in
+high-stakes when a changed path matches the policy's `high_stakes`.
+
+A staged patch is measured from HEAD. Once you commit it, `check` and
+`stamp` keep its base, even if you amend a stack layer on the same parent.
+During a merge of the fetched trunk they measure from the trunk side, so
+its own edits don't count. Edits on local main ahead of origin still count.
+
+If you first stamp after committing, they use the merge base with
+`origin/<trunk>` as last fetched. Without that ref they warn and count
+only staged changes. A direct merge of either the local or fetched trunk
+after a stamp replaces the saved base. They still compare with the fetched
+trunk when available, otherwise with the local one. If Git can't read the
+base or find a single merge base, they stop.
+
+Merging a stack parent that synced with trunk doesn't replace the saved
+base. If that merge changes the stamped tree and the layer base is unclear,
+stage just the layer on its parent and rerun `/validate`.
+
+With `review = "by-stakes"` (the default) a high-stakes change waits for your LGTM, and in
 a repo that commits straight to main `bercail describe commit` refuses it
 without `--reviewed-by`. See [review by stakes and size](../config.md#review-by-stakes-and-size).
 

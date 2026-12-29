@@ -6,7 +6,7 @@
 import { Buffer } from "node:buffer";
 import { statSync } from "node:fs";
 import type { Schema } from "effect";
-import { Effect, FileSystem, Option } from "effect";
+import { Console, Effect, FileSystem, Option } from "effect";
 import { bdProblem, readEnv, repeatBdRead } from "./bd.ts";
 import { bin, run } from "./dispatch/host.ts";
 import { childEnv, git, gitOk, gitOut } from "./git.ts";
@@ -15,7 +15,7 @@ import { Host, Paths, Proc, Which } from "./platform/capabilities.ts";
 import { boundMs, variable } from "./platform/env.ts";
 import type { PolicyValue } from "./policy.ts";
 import { POLICY_DEFAULTS, POLICY_FILE, policyJson, trim, WS } from "./policy.ts";
-import { trunk } from "./repo.ts";
+import { readTrunk, trunk } from "./repo.ts";
 
 export const DESC_FILE = ".bercail/description.md";
 export const DESC_EVIDENCE = ".bercail/validate.json";
@@ -189,29 +189,63 @@ export const trunkRefs = (root: string) =>
   });
 
 // _desc_merge_heads: the commits a merge under way brings in, one a line.
-export const mergeHeads = (root: string) =>
+const readMergeHeads = (root: string) =>
   Effect.gen(function* () {
     const where = yield* gitOut(["-C", root, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"]);
     if (!where.ok) {
-      return [];
+      return undefined;
     }
     // grep . reads the file's bytes: a leading BOM is part of its first line.
     const fs = yield* FileSystem.FileSystem;
     const bytes = yield* fs.stat(where.out).pipe(
-      Effect.flatMap((info) => (info.type === "File" ? fs.readFile(where.out) : Effect.succeed(new Uint8Array()))),
-      Effect.orElseSucceed(() => new Uint8Array()),
+      Effect.flatMap((info) => (info.type === "File" ? fs.readFile(where.out) : Effect.succeed(undefined))),
+      Effect.catch(({ reason }) => Effect.succeed(reason._tag === "NotFound" ? null : undefined)),
     );
+    if (bytes === null) {
+      return [];
+    }
+    if (bytes === undefined) {
+      return undefined;
+    }
     const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
-    return text.split("\n").filter((line) => line !== "");
+    return text.replace(/\n$/, "").split("\n");
   });
+
+export const mergeHeads = (root: string) =>
+  readMergeHeads(root).pipe(Effect.map((heads) => heads?.filter(Boolean) ?? []));
 
 // ${ref#refs/*/}
 export const short = (ref: string) => ref.replace(/^refs\/[^/]*\//, "");
 
-// _desc_trunk_side: the trunk side of a merge of the trunk, {commit, name}.
-export const trunkSide = (root: string, base = "") =>
+// Only a missing ref permits a fallback. A ref whose object is missing still exists.
+const comparisonRefs = (root: string) =>
   Effect.gen(function* () {
-    const heads = yield* mergeHeads(root);
+    const { name, readable } = yield* readTrunk(root);
+    // A direct origin/HEAD names a commit, not a branch. In that case
+    // readTrunk's local branch-name fallback is still usable for a diff.
+    if (
+      !readable &&
+      !(yield* gitOk(["-C", root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"]))
+    ) {
+      return refuse("cannot read the trunk ref; check origin's default branch and rerun /validate");
+    }
+    const origin = `refs/remotes/origin/${name}`;
+    const refs: Array<string> = [];
+    for (const ref of [origin, `refs/heads/${name}`]) {
+      const exists = yield* git(["-C", root, "show-ref", "--exists", ref], { quiet: true });
+      if (exists.exitCode !== 0 && exists.exitCode !== 2) {
+        return refuse("cannot read the trunk ref; check origin's default branch and rerun /validate");
+      }
+      if (exists.exitCode === 0) {
+        refs.push(ref);
+      }
+    }
+    return { origin, refs };
+  });
+
+// Only one incoming head, or the second parent recorded by a stamp, can be the trunk side.
+const trunkSide = (root: string, heads: ReadonlyArray<string>, base: string) =>
+  Effect.gen(function* () {
     let side: string;
     if (heads.length > 0) {
       if (heads.length > 1) {
@@ -227,12 +261,23 @@ export const trunkSide = (root: string, base = "") =>
     } else {
       return undefined;
     }
-    const [ref] = yield* trunkRefs(root);
-    if (ref === undefined || !(yield* gitOk(["-C", root, "merge-base", "--is-ancestor", side, ref], { quiet: true }))) {
+    const found = yield* comparisonRefs(root);
+    if ("error" in found) {
+      return found;
+    }
+    const [ref] = found.refs;
+    if (!ref) {
+      return heads.length ? { warning: "no trunk ref here: cannot identify the trunk side of the merge" } : undefined;
+    }
+    const ancestor = yield* git(["-C", root, "merge-base", "--is-ancestor", side, ref], { quiet: true });
+    if (ancestor.exitCode === 1) {
       return undefined;
     }
-    const tip = (yield* gitOut(["-C", root, "rev-parse", `${ref}^{commit}`])).out;
-    return { commit: side, name: tip === side ? short(ref) : `${head(side, 12)} on ${short(ref)}` };
+    const tip = yield* gitOut(["-C", root, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+    if (ancestor.exitCode !== 0 || !tip.ok) {
+      return refuse(`cannot read the merge side of ${short(ref)}; restore its history and rerun /validate`);
+    }
+    return { commit: side, name: tip.out === side ? short(ref) : `${head(side, 12)} on ${short(ref)}` };
   });
 
 // _desc_numstat: the staged files as [added, removed, path], against BASE. A
@@ -254,7 +299,7 @@ const numstat = (root: string, base: string) =>
       }
       rows.push([added, removed, path]);
     }
-    return rows;
+    return { rows, ok: ran.exitCode === 0 };
   });
 
 // sort -u, in bercail's locale as bash's ran; in byte order where sort cannot run.
@@ -293,16 +338,10 @@ export interface Change {
 
 // desc_change: the staged change at ROOT as its reviewer meets it. With BASE,
 // from that commit to the index; a merge of the trunk from the trunk's side.
-export const descChange = (root: string, policy: Readonly<Record<string, PolicyValue>>, givenBase = "") =>
+const measure = (root: string, policy: Readonly<Record<string, PolicyValue>>, base: string, against = "") =>
   Effect.gen(function* () {
-    let base = givenBase;
-    let against = "";
-    const side = yield* trunkSide(root, base);
-    if (side) {
-      base = side.commit;
-      against = side.name;
-    }
-    const rows = yield* numstat(root, base);
+    const { rows, ok } = yield* numstat(root, base);
+    let readable = ok;
     let generated = new Set<string>();
     let high: Array<string> = [];
     if (rows.length > 0) {
@@ -338,6 +377,7 @@ export const descChange = (root: string, policy: Readonly<Record<string, PolicyV
           "--",
           ...globs.map((glob) => `:(glob)${glob}`),
         ]);
+        readable &&= names.exitCode === 0;
         high = names.stdout.split("\n");
       }
     }
@@ -383,7 +423,182 @@ export const descChange = (root: string, policy: Readonly<Record<string, PolicyV
       diff_budget: budget,
       over_budget: (typeof budget === "number" || typeof budget === "bigint") && counted > budget,
     };
-    return change;
+    return { change, readable };
+  });
+
+// Shep's queue and brief ask for the staged patch, even on a committed branch.
+export const descChange = (root: string, policy: Readonly<Record<string, PolicyValue>>, base = "") =>
+  Effect.gen(function* () {
+    const side = yield* trunkSide(root, yield* mergeHeads(root), base);
+    const from = side && "commit" in side ? side : undefined;
+    return (yield* measure(root, policy, from?.commit ?? base, from?.name)).change;
+  });
+
+// A direct merge of either trunk invalidates a saved slice. Parent order
+// cannot tell us what to diff against: only the unique merge base can.
+const mergedTrunk = (root: string, incoming: Array<string>, refs: Array<string>) =>
+  Effect.gen(function* () {
+    for (const ref of refs) {
+      for (const parent of incoming) {
+        const check = yield* git(["-C", root, "merge-base", "--is-ancestor", parent, ref], { quiet: true });
+        if (check.exitCode === 0) {
+          return true;
+        }
+        if (check.exitCode !== 1) {
+          return refuse(`cannot read the merge side of ${short(ref)}; restore its history and rerun /validate`);
+        }
+      }
+    }
+    return false;
+  });
+
+// With more than two arguments Git compares the first commit with a
+// hypothetical merge of the rest, just what a pending merge will commit.
+const comparisonBase = (root: string, ref: string, parents: Array<string>) =>
+  Effect.gen(function* () {
+    const common = yield* gitOut(["-C", root, "merge-base", "--all", ref, ...parents]);
+    if (!common.ok || !common.out || common.out.includes("\n")) {
+      return refuse(`cannot find one merge base with ${short(ref)}; check the fetched history and rerun /validate`);
+    }
+    return { base: common.out };
+  });
+
+// A staged patch starts at HEAD. After commit the saved parent can narrow
+// the range to one stack layer, but not across a new merge of the trunk.
+const descriptionBase = (root: string, tree: string, bytes: string, heads: Array<string>) =>
+  Effect.gen(function* () {
+    const stamped = captured(meta(bytes, "tree"));
+    const saved = stamped ? captured(meta(bytes, "base")) : "";
+    const rev = yield* git(["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"]);
+    if (rev.exitCode === 1 && !saved && !heads.length) {
+      // rev-parse also exits 1 for a broken ref. Only a missing branch is unborn.
+      const branch = yield* gitOut(["-C", root, "symbolic-ref", "--quiet", "--no-recurse", "HEAD"]);
+      if (
+        branch.ok &&
+        branch.out.startsWith("refs/heads/") &&
+        (yield* git(["-C", root, "show-ref", "--exists", branch.out], { quiet: true })).exitCode === 2
+      ) {
+        return { base: "" };
+      }
+    }
+    if (rev.exitCode !== 0) {
+      return refuse("cannot read HEAD; check the checkout and rerun /validate");
+    }
+    const head = rev.stdout.trim();
+    const committed = yield* gitOut(["-C", root, "rev-parse", `${head}^{tree}`]);
+    if (!committed.ok) {
+      return refuse("cannot read HEAD's tree; restore the commit and rerun /validate");
+    }
+    if (!heads.length && committed.out !== tree) {
+      return { base: head };
+    }
+    const found = yield* comparisonRefs(root);
+    if ("error" in found) {
+      return found;
+    }
+    const [ref] = found.refs;
+    if (heads.length) {
+      const pinned = stamped === tree && saved && saved !== head;
+      if (ref && (heads.length === 1 || pinned)) {
+        const pending = yield* mergedTrunk(root, heads, found.refs);
+        if (pending === true) {
+          return yield* comparisonBase(root, ref, [head, ...heads]);
+        }
+        if (pending !== false) {
+          return pending;
+        }
+      }
+      if (!pinned || committed.out !== tree) {
+        return { base: head };
+      }
+    }
+    let direct = false;
+    if (saved && saved !== head) {
+      if (saved.length !== head.length || !/^[0-9a-f]+$/.test(saved)) {
+        return refuse("invalid stamped base; remove the base line and rerun /validate");
+      }
+      const prior = yield* gitOut(["-C", root, "rev-parse", "--verify", "--quiet", `${saved}^{tree}`]);
+      const ancestor = yield* git(["-C", root, "merge-base", "--is-ancestor", saved, head], { quiet: true });
+      if (!prior.ok || (ancestor.exitCode !== 0 && ancestor.exitCode !== 1)) {
+        return refuse("cannot read the stamped base; restore its history and rerun /validate");
+      }
+      if (prior.out !== stamped && ancestor.exitCode === 0) {
+        // Inspect only merges made on this branch. A stacked parent can bring
+        // trunk into the history without the child itself merging the trunk.
+        const range = `${saved}..${head}`;
+        const merges = yield* gitOut(["-C", root, "rev-list", "--first-parent", "--merges", "--parents", range]);
+        if (!merges.ok) {
+          return refuse("cannot read merges since the stamped base; restore the history and rerun /validate");
+        }
+        const incoming = records(merges.out).flatMap((merge) => merge.split(" ").slice(2));
+        if (!incoming.length) {
+          return { base: saved }; // Amending the layer changes its tree, not its parent.
+        }
+        const merged = yield* mergedTrunk(root, incoming, found.refs);
+        if (typeof merged !== "boolean") {
+          return merged;
+        }
+        direct = merged;
+        if (!direct && stamped === tree) {
+          const warning = ref ? undefined : "no trunk ref here: cannot identify the trunk side of the merge";
+          return { base: saved, warning };
+        }
+        if (!direct) {
+          const onTrunk = yield* mergedTrunk(root, [saved], found.refs);
+          if (onTrunk === false) {
+            return refuse(
+              "cannot identify the layer base after a side merge; stage just this layer on its parent and rerun /validate",
+            );
+          }
+          if (onTrunk !== true) {
+            return onTrunk;
+          }
+        }
+      }
+    }
+    if (!ref || (!direct && ref !== found.origin)) {
+      return { base: head, warning: `no ${short(found.origin)} here: measuring only staged changes against HEAD` };
+    }
+    return yield* comparisonBase(root, ref, [head]);
+  });
+
+const descriptionChange = (root: string, policy: Readonly<Record<string, PolicyValue>>, tree: string, bytes: string) =>
+  Effect.gen(function* () {
+    const heads = yield* readMergeHeads(root);
+    if (!heads) {
+      return refuse("cannot read MERGE_HEAD; check the merge and rerun /validate");
+    }
+    // A BOM doesn't change the base already stamped for this tree. Land
+    // still checks the raw merge head against the exact tip before committing.
+    if (heads.length === 1 && heads[0]?.startsWith("\uFEFF") && captured(meta(bytes, "tree")) === tree) {
+      const base = captured(meta(bytes, "base"));
+      if (heads[0] === `\uFEFF${base}`) {
+        heads[0] = base;
+      }
+    }
+    for (const id of heads) {
+      if (
+        !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id) ||
+        !(yield* gitOk(["-C", root, "cat-file", "-e", `${id}^{commit}`], { quiet: true }))
+      ) {
+        return refuse("cannot read a commit in MERGE_HEAD; restore the merge history and rerun /validate");
+      }
+    }
+    const from = yield* descriptionBase(root, tree, bytes, heads);
+    if ("error" in from) {
+      return from;
+    }
+    const side = yield* trunkSide(root, heads, from.base);
+    if (side && "error" in side) {
+      return side;
+    }
+    const { base } = from;
+    const result = yield* measure(root, policy, base, side?.commit === base ? side.name : undefined);
+    if (!result.readable) {
+      const partial = result.change.stakes === "high" ? `; partial diff: ${changeLine(result.change)}` : "";
+      return refuse(`cannot read the change from its base${partial}; check the history and rerun /validate`);
+    }
+    return { change: result.change, base, warning: side?.warning ?? ("warning" in from ? from.warning : undefined) };
   });
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -697,17 +912,16 @@ export const descState = (root: string, skipIds = false) =>
       const read: Read = { state };
       return read;
     }
+    const measured = yield* descriptionChange(root, policy, current.tree, bytes);
+    if ("error" in measured) {
+      return measured;
+    }
+    const { change, warning } = measured;
+    const warns = warning ? [warning] : [];
     const fails: Array<string> = [];
-    const warns: Array<string> = [];
     const titleText = title(bytes);
     const tree = captured(meta(bytes, "tree"));
     const metaTpl = captured(meta(bytes, "template"));
-    // Measured from the commit the stamp saw, only when it is an ancestor of HEAD.
-    let base = captured(meta(bytes, "base"));
-    if (base !== "" && !(yield* gitOk(["-C", root, "merge-base", "--is-ancestor", base, "HEAD"], { quiet: true }))) {
-      base = "";
-    }
-    const change = yield* descChange(root, policy, base);
     const style = styleOf(policy);
     const picked = yield* descTemplate(root, policy);
     if ("error" in picked || picked.status !== 0) {
@@ -1002,9 +1216,14 @@ export const stamp = (root: string) =>
     if (agent === undefined) {
       return refuse("", 5);
     }
-    const change = yield* descChange(root, policy);
-    const side = yield* trunkSide(root);
-    const base = side?.commit ?? (yield* gitOut(["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"])).out;
+    const measured = yield* descriptionChange(root, policy, current.tree, bytes);
+    if ("error" in measured) {
+      return measured;
+    }
+    const { change, base, warning } = measured;
+    if (warning) {
+      yield* Console.error(`warn: ${warning}`);
+    }
     const next =
       `---\ntitle: ${rawTitle.replaceAll("\0", "")}\ntree: ${current.tree}\n` +
       (base === "" ? "" : `base: ${base}\n`) +
