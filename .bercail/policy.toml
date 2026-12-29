@@ -24,18 +24,33 @@ review = "by-stakes"
 # change with each release commit, which Simon cuts himself.
 high_stakes = """
 bstack/pi/extensions/guard.ts
+bstack/pi/guard-ask.ts
+src/bstackProfile.ts
 lib/policy.sh
+src/commands/policy.ts
+src/policy.ts
+src/commands/describe.ts
+src/describe.ts
 src/commands/land.ts
 src/land.ts
 src/landCard.ts
 src/landStack.ts
 src/landWait.ts
+src/shepQuestion.ts
+shep/pi/land-chain.ts
+shep/pi/question-cli.ts
+shep/pi/question-target.ts
+shep/pi/discuss.ts
 shep/pi/questions.ts
 install.sh
 bin/bercail
 lib/common.sh
 lib/config.sh
+src/commands/config.ts
+src/platform/config.ts
+src/platform/configEdit.ts
 lib/deps.sh
+src/commands/tool.ts
 lib/uninstall.sh
 site/worker.ts
 site/github.ts
@@ -44,6 +59,7 @@ site/wrangler.config.ts
 site/package.json
 .github/workflows/
 .github/actions/
+.github/scripts/
 manifest.json
 packaging/
 """
