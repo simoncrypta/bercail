@@ -1816,7 +1816,7 @@ PI
   }
   assert_eq "entire global project settings" "$(loads "$project" pi)" "a plain pi loads them all"
   # The web tools are for the lead and the builder (webRoles in guard.ts).
-  web="web_fetch=$(PI_DIR)/extensions/web-fetch.ts web_search=$(PI_DIR)/extensions/web-search.ts"
+  web="web_ask=$(PI_DIR)/extensions/web-search.ts web_fetch=$(PI_DIR)/extensions/web-fetch.ts web_search=$(PI_DIR)/extensions/web-search.ts"
   assert_eq "entire $web" \
     "$(loads "$project" "$ROOT/bin/bercail-desk-agent")" "the desk's lead"
   assert_eq "entire" "$(loads "$project" "$ROOT/bin/bercail-desk-agent" pi)" "a desk's own Pi command"

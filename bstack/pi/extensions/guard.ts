@@ -166,7 +166,7 @@ export type GuardDecision =
   | { action: "need-entire-help"; command: string }
   | { action: "need-terminal"; target: string };
 
-export type TerminalKind = "own" | "other" | "picker";
+export type TerminalKind = "own" | "other" | "picker" | "web";
 
 const force = "Force-push is blocked. Push without --force, or ask the person.";
 const autopilotForce =
@@ -232,7 +232,7 @@ const answerCommand =
 const hcParentRefused =
   "Only Shep may name another terminal as the parent of hc run. Omit --parent, use --no-parent or give your own local terminal ID literally, without substitutions.";
 const hcInputUnread =
-  "The guard cannot read which terminal this hc command types into. Name it as a plain address or name, with no $( ) or backtick in the command: hc send <terminal> <text>.";
+  "The guard cannot read which terminal this hc command targets. Name it as a plain address or name, with no $( ) or backtick in the command: hc send <terminal> <text>.";
 const hcInputRefused = (target: string) =>
   `hc send, keys and interrupt type only into your own terminals: those you started, and, for a bstack sibling, its lead. ${target} is not one of them, or hc does not know it. Work reaches another desk only through Shep's dispatch: put what it needs in your report.`;
 const hcInputPicker = (target: string) =>
@@ -401,6 +401,8 @@ const knowsTool = (tool: string) => tool === "bash" || tool === "edit" || tool =
 // untrusted text. The lead, the builder and Shep, foreground or background, read it;
 // Discuss, the judge, and autopilot, which pushes unattended, do not.
 const webTools = new Set(["web_fetch", "web_search"]);
+const webHolderOnly =
+  "Only the person controls the web holder: restarting it can raise a 1Password prompt. Use bercail web status to check it.";
 export const webRoles: ReadonlySet<string> = new Set(["", "lead", "builder", "shep", "shep-bg"]);
 // All the web reader may call: pages in, one answer out (docs/plans/web-reader.md). It is no
 // webRole, so searchKey never reads the Exa key for it.
@@ -1569,6 +1571,8 @@ function cliHelp(words: string[], strict: boolean, graphiteAliases: readonly str
   // refuses one, and gh skips one in its config). Under pr, a name gh lacks may be a shell alias.
   if (words[0] === "gh")
     return strict && words.length === 4 && ghHelpCommands.has(`${words[1]} ${words[2]}`) && words[3] === "--help";
+  if (strict && words[0] === "bercail" && words.length === 4 && words[1] === "web" && words[2] === "restart")
+    return ["--help", "-h"].includes(words[3]);
   if (!strict || words.length !== 3) return false;
   // A git builtin prints its usage for a sole -h too (gitcli(7)); Graphite documents only --help.
   if (name === "git") return ["--help", "-h"].includes(words[2]) && gitHelpBuiltins.has(words[1]);
@@ -2822,14 +2826,15 @@ function hcChild(words: string[]): Started | undefined {
   };
 }
 
-// hc's verbs that type into a terminal, each with its options that take a value.
+// hc's verbs that stop or type into a terminal, with their options that take a value.
 const hcInputVerbs = new Map([
+  ["kill", []],
   ["send", ["--if", "--timeout"]],
   ["keys", []],
   ["interrupt", ["--timeout"]],
 ]);
 
-// The terminal an hc send, keys or interrupt types into: "" when it names none, undefined
+// The terminal an hc command targets: "" when it names none, undefined
 // for any other command. A --help before -- only prints help.
 function hcInputTarget(words: string[]): string | undefined {
   const verb = words[1] === "--json" ? 2 : 1;
@@ -2864,11 +2869,29 @@ function decideHcInput(words: string[], input: GuardInput, subs: boolean): Guard
   const named = hcInputTarget(words);
   if (named === undefined) return allow;
   const target = named && input.machine ? `${input.machine}/${named}` : named;
+  if (basename(target) === "bercail-web") return block(webHolderOnly);
   if (subs || !/^\w[\w./-]*$/.test(target)) return block(hcInputUnread);
   if (!input.terminals || !Object.hasOwn(input.terminals, target)) return { action: "need-terminal", target };
   const kind = input.terminals[target];
+  if (kind === "web") return block(webHolderOnly);
+  if (words[words[1] === "--json" ? 2 : 1] === "kill")
+    return kind === "picker"
+      ? block(`The guard cannot rule out a protected terminal at ${target}. Check hc get ${target}.`)
+      : allow;
   if (kind === "picker") return block(hcInputPicker(target));
   return kind === "own" || input.role === "shep" ? allow : block(hcInputRefused(target));
+}
+
+// The CLI, its compiled entry points (lib/common.sh), or the script run directly.
+function startsWebHolder(words: string[]): boolean {
+  if (basename(words[0]) === "web-holder.ts") return true;
+  const plain = plainWords(words);
+  return plain.some(
+    (word, i) =>
+      ["bercail", "bercail.mjs", "main.ts"].includes(basename(word)) &&
+      plain[i + 1] === "web" &&
+      plain[i + 2] === "restart",
+  );
 }
 
 // Only the guard launches the worker, and only bercail land sweep runs its land-sweep.
@@ -3066,6 +3089,7 @@ const refusalTriggers = new RegExp(
   [
     String.raw`\b(git|gh|gt|origin|entire(-brain|-graph)?|push|op|basecamp|fizzy|wtype|ydotool|dotoolc?|xdotool|evemu-\w+|hyprctl|uinput|sudo(edit)?|doas|pkexec|run0|wrangler)\b|--remote\b|(?:^|[\s;&|(/])(?:cf|cloudflare)(?:@\S*)?(?=[\s;&|)]|$)`,
     String.raw`question\s+(answer|pick)|shep\s+pick|policy\s+trust|bercail\s+(todo|config\s+(set|unset)|routine\s+(enable|disable))`,
+    String.raw`web\s+restart|web-holder\.ts|key-stopped|\bhc\b`,
     String.raw`config\.toml|policy-trust\.json|questions\.(json|lock)|todo\.json|(handoffs|retired)\.jsonl|bercail/shep`,
   ].join("|"),
 );
@@ -4855,6 +4879,7 @@ export function decideBash(
     decision = worse(decision, decideJob(words, here));
     if (questionOp(words, "answer")) decision = worse(decision, block(answerCommand));
     if (runsPicker(words)) decision = worse(decision, block(pickCommand));
+    if (!help && startsWebHolder(words)) return block(webHolderOnly);
     decision = worse(decision, decideHcInput(words, here, subbed));
     if (questionOp(words, "push-approval")) decision = worse(decision, block(pushApprovalCommand));
     if (isRoutineAsk(words)) decision = worse(decision, block(routineAsk));
@@ -4946,7 +4971,8 @@ export function decideTool(
   if (tool === "codemode") return block(codemodeOff);
   if (knowsTool(tool)) return allow;
   if (sendsToken(input.toolArgs)) return block(tokenOut);
-  if (webTools.has(tool)) return webRoles.has(input.role) ? allow : block(webRefused(tool));
+  // The holder logs web_ask with the outcome. It isn't one of the reader's own webTools.
+  if (tool === "web_ask" || webTools.has(tool)) return webRoles.has(input.role) ? allow : block(webRefused(tool));
   // A tool the guard cannot read (Pi's powershell, an MCP or extension tool) could run a
   // command it never sees, so the person says yes first.
   if (input.role === "discuss") return block(discussOnly);
@@ -5048,7 +5074,7 @@ async function scratchPushAt(
 // autopilot desk too, has its space's shell as parent and never types there.
 async function terminalKind(pi: ExtensionAPI, target: string, signal: AbortSignal | undefined): Promise<TerminalKind> {
   if (target.includes("/")) return "picker";
-  type Got = { address?: unknown; parent?: unknown; argv?: unknown; foreground?: { argv?: unknown } | null };
+  type Got = { address?: unknown; name?: unknown; parent?: unknown; argv?: unknown; foreground?: Got | null };
   const get = async (terminal: string) => {
     const out = await pi.exec("hc", ["get", terminal, "--json"], { timeout: 5000, signal });
     return out.code === 0 ? (JSON.parse(out.stdout) as Got) : undefined;
@@ -5057,6 +5083,10 @@ async function terminalKind(pi: ExtensionAPI, target: string, signal: AbortSigna
   try {
     // A self hc cannot read makes the target another's, never a picker.
     const [it, me] = await Promise.all([get(target), self ? get(self).catch(() => undefined) : undefined]);
+    // hc starts the holder through sh, with the script path in its argv even after a rename.
+    const holder = (argv: unknown) =>
+      Array.isArray(argv) && argv.some((w) => typeof w === "string" && basename(w) === "web-holder.ts");
+    if (it?.name === "bercail-web" || holder(it?.argv) || holder(it?.foreground?.argv)) return "web";
     if (typeof it?.address !== "string" || argvRunsPicker(it.argv)) return "picker";
     if (it.foreground != null && argvRunsPicker(it.foreground.argv)) return "picker";
     if (typeof me?.address !== "string") return "other";
@@ -7932,6 +7962,7 @@ export default function (pi: ExtensionAPI) {
     // The one bercail config set writes, wherever BERCAIL_CONFIG or XDG_CONFIG_HOME point.
     join(home ?? "", ".config/bercail/config.toml"),
     join(stateDir(), "policy-trust.json"),
+    join(stateDir(), "web/key-stopped"),
     // The handoff records and the retired checkouts: a desk pushes the branch its own
     // names without asking, and a lease push card pins on both.
     join(stateDir(), "handoffs.jsonl"),

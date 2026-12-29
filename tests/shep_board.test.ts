@@ -5,6 +5,14 @@ import { cli, read } from "./shep.ts";
 import { ROOT } from "./shell.ts";
 import { json, shepContext, writeJson } from "./shep_context.ts";
 
+it("shep board reports the web holder's refusal and how to try again", (ctx) => {
+  const { state, ok } = shepContext(ctx);
+  const web = join(state, "../web");
+  mkdirSync(web);
+  writeFileSync(join(web, "key-stopped"), "Exa refused the key\n");
+  expect(ok("board")).toContain("Web search: no holder running: Exa refused the key; run bercail web restart");
+});
+
 it("shep board: a line per job in each known repo, other repos, stray desks, and what waits on the person", (ctx) => {
   const { repo, repos, issues, record, desk, hc, ok, env, dir } = shepContext(ctx);
   env.FREE_KIB = join(dir, "free-kib");

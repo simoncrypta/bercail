@@ -22,6 +22,7 @@ import { boardText, reposText, startText } from "../shep/views.ts";
 import { targetList, todoTargets } from "../todo.ts";
 import { todoBoard } from "../todoList.ts";
 import { ExitWith, Failed, failAs } from "./failed.ts";
+import { webNotice } from "./web.ts";
 
 const showRepos = (arg: string) =>
   Effect.gen(function* () {
@@ -92,7 +93,7 @@ const boardSnapshot = (seconds: number) =>
         Effect.gen(function* () {
           const { home } = yield* Paths;
           // The todos beside the desks and repos: neither waits on the other's time.
-          const [{ live, all, rec }, todos, explore] = yield* Effect.all(
+          const [{ live, all, rec }, todos, explore, web] = yield* Effect.all(
             [
               Effect.gen(function* () {
                 const live = yield* desks();
@@ -101,12 +102,16 @@ const boardSnapshot = (seconds: number) =>
               }),
               todoBoard(Math.max(1, Math.min(TODO_WAIT, seconds - TODO_SPARE))),
               explorers,
+              webNotice,
             ],
             { concurrency: "unbounded" },
           );
           const room = yield* deskRoom(live.filter((desk) => desk.issue !== null).length);
           // Compaction keeps the part that arrived before a timeout.
           yield* Console.log(`Desk room: ${yield* roomAndCards(room)}`);
+          if (web) {
+            yield* Console.log(web);
+          }
           if (explore.length > 0) {
             const each = explore.map((t) => `${t.address} (${short(t.cwd, home)})`);
             yield* Console.log(`Explore sessions on main checkouts, not desks: ${each.join(", ")}`);

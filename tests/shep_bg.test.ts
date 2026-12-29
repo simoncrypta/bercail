@@ -108,7 +108,7 @@ it("shep bg runs bash and shep_wait on the lead's guard as shep-bg, with no lead
     "--no-context-files",
     "--no-approve",
     "--tools",
-    "read,grep,find,ls,bash,shep_wait,web_search",
+    "read,grep,find,ls,bash,shep_wait,web_search,web_ask",
     "--system-prompt",
     `${share}/BACKGROUND.md`,
   ]);

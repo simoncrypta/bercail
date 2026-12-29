@@ -5,6 +5,7 @@ export const DEFAULT_RESULTS = 8;
 export const MAX_RESULTS = 20;
 export const DEFAULT_SECONDS = 25;
 export const MAX_SECONDS = 60;
+export const SHARED_LIMIT = "Exa's shared quota is rate-limited (HTTP 429).";
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 // An error whose message is ours alone, safe to hand the model.
@@ -87,11 +88,7 @@ async function searchExa(query: string, numResults: number, key: string, signal:
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
     if (response.status !== 429) throw failure(`Exa search failed (HTTP ${response.status}).`, key, response.status);
-    throw new SearchError(
-      key
-        ? "Exa rate-limited this key (HTTP 429): wait a minute and search again."
-        : "Exa's shared quota is rate-limited (HTTP 429). Wait or restart Pi with EXA_API_KEY or a 1Password reference in [bstack] exa_key_ref.",
-    );
+    throw new SearchError(key ? "Exa rate-limited this key (HTTP 429): wait a minute and search again." : SHARED_LIMIT);
   }
   const reply = parseReply(await readCapped(response));
   if (reply.error || reply.result?.isError || !Array.isArray(reply.result?.content)) {

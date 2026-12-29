@@ -1,7 +1,9 @@
 # One confined web reader for every desk
 
-Written 2026-12-23 against `2a799e0b` for bercail-6wm5o. Built so far: slice 1.
-Only `bercail web restart` starts the holder. No desk uses it yet.
+Written 2026-12-23 against `2a799e0b` for bercail-6wm5o. Built so far: slices 1 and 2.
+During the trial only the person starts the holder with `bercail web restart`.
+With no holder, a pending or refused approval, or a failed reader, `web_ask`
+points the caller to its existing tools. Automatic start below is not part of the trial.
 Simon picked a fresh reader per question (Q2416) and does not want
 setup to need a 1Password service account.
 
@@ -28,7 +30,7 @@ What it buys and what it does not:
 - `curl`, `gh` and `npm` in bash still reach the web. See
   [What this does not cover](#what-this-does-not-cover).
 
-## Today
+## When this plan was written
 
 - `webRoles` lets a lead, a builder, Shep and background Shep use the web tools
   (`bstack/pi/extensions/guard.ts:393`). Background Shep loads only `web_search`.
@@ -167,8 +169,8 @@ What the key's part must hold, and against whom:
   as a desk's account. `bercail web restart` starts Node with `--disable-sigusr1`,
   both core limits at zero, no `NODE_OPTIONS` and no desk `op` shim on `PATH`.
 - **Not held:** a program running as Simon can attach to the holder, change its file,
-  remove the marker or run `op read` itself. Until slice 2 the guard does not stop an
-  agent from running `bercail web restart`.
+  remove the marker or run `op read` itself. The guard blocks `bercail web restart`
+  in commands it recognizes.
 - **Not known:** whether Exa's hosted server refuses every wrong key. One report says it
   ignores a wrong `x-api-key` and answers anyway. The holder would then say it uses
   your quota when it does not.

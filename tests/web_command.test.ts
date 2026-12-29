@@ -41,7 +41,8 @@ if (ref && !existsSync(dir + '/key-stopped')) execFileSync('op', ['read', ref]);
 createServer(s => s.once('data', data => {
   if (JSON.parse(data).op !== 'status' || existsSync('deaf')) return;
   if (url()) console.error('debugger open');
-  const why = !ref ? 'no reference' : existsSync('waiting') ? "waiting for 1Password's approval" : '';
+  const why = !ref ? 'no reference' : existsSync('waiting') ? "waiting for 1Password's approval" :
+    existsSync('refused') ? '1Password was not approved; run bercail web restart' : '';
   const quota = why ? "Exa's shared quota" : 'your own Exa quota';
   s.end(JSON.stringify({quota, why, reading: 0, waiting: 1, stale: existsSync('stale')}) + '\\n');
 })).listen(dir + '/holder.sock');`;
@@ -103,6 +104,21 @@ it("restart uses the home folder, Node itself, no debugger, core dump, preload o
     output: "Searches use your own Exa quota.\nQuestions: 0 being read, 1 waiting.\n",
   });
   expect(read("screen")).toBe("");
+});
+
+it("doctor reports the live holder's quota and reason, not the provisional marker during approval", (ctx) => {
+  const { home, cli, web, marker, stub } = setup(ctx);
+  stub("pi", "exit 1");
+  stub("bd", "exit 1");
+  writeFileSync(join(home, "waiting"), "");
+  expect(web("restart").status).toBe(0);
+  writeFileSync(marker, "the holder ended before 1Password answered\n");
+  expect(cli("doctor").output).toContain("Web search: Exa's shared quota: waiting for 1Password's approval");
+  rmSync(join(home, "waiting"));
+  writeFileSync(join(home, "refused"), "");
+  expect(cli("doctor").output).toContain(
+    "Web search: Exa's shared quota: 1Password was not approved; run bercail web restart",
+  );
 });
 
 it("restart ends the old holder and removes the marker before the new one asks", (ctx) => {

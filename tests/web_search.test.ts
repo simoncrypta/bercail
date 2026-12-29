@@ -1,9 +1,13 @@
-// Exercise Pi's web_search against a stand-in for Exa's hosted MCP endpoint.
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+// Exercise Pi's web_search and web_ask against stand-ins for Exa and the web holder.
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { DEFAULT_MAX_BYTES } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vite-plus/test";
+import { search } from "../bstack/pi/extensions/exa.ts";
 import webSearch from "../bstack/pi/extensions/web-search.ts";
 
 const KEY = "exa-dummy+key/0123456789";
@@ -11,7 +15,8 @@ const QUERY = "private-query-words";
 let dir: string;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "web-search-"));
+  dir = mkdtempSync(join(tmpdir(), "w-")); // Leave room for the socket path.
+  vi.stubEnv("XDG_STATE_HOME", dir);
   vi.stubEnv("TMPDIR", dir);
   vi.stubEnv("EXA_API_KEY", undefined);
   vi.stubEnv("BERCAIL_ROLE", "lead");
@@ -24,7 +29,7 @@ afterEach(() => {
 });
 
 // Another extension can register its tools during session_start, after ours loads.
-function start(tools: string[] = []) {
+function start(tools: string[] = [], name = "web_search") {
   const handlers: Record<string, () => void> = {};
   const registered: Record<string, any> = {};
   const available: string[] = [];
@@ -33,10 +38,12 @@ function start(tools: string[] = []) {
     getAllTools: () => available.map((name) => ({ name })),
     registerTool: (tool: any) => (registered[tool.name] = tool),
   } as never);
+  const atLoad = registered.web_ask;
   handlers.session_start?.();
   available.push(...tools);
   handlers.resources_discover();
-  return registered.web_search as
+  expect(registered.web_ask).toBe(atLoad); // Pi resolves --tools before session_start.
+  return registered[name] as
     | { execute: (id: string, params: object, signal?: AbortSignal) => Promise<any> }
     | undefined;
 }
@@ -56,24 +63,98 @@ const reply = (text: string, extra: object = {}) =>
 const results = "Title: Exa docs\nURL: https://exa.ai/docs\nText: search\n\nTitle: Pi\nURL: https://pi.dev/";
 const text = (result: any) => result.content[0].text as string;
 
-it("registers web_search at startup for the roles that may read the web", () => {
+it("registers web_search and web_ask at startup for the roles that may read the web", () => {
   for (const role of ["", "lead", "builder", "shep", "shep-bg"]) {
     vi.stubEnv("BERCAIL_ROLE", role);
     expect(start(), role).toBeDefined();
+    expect(start(["web_search"], "web_ask"), role).toBeDefined();
   }
   vi.stubEnv("BERCAIL_ROLE", undefined);
   expect(start()).toBeDefined();
 });
 
 it("registers nothing for a role refused the web", () => {
-  for (const role of ["judge", "autopilot", "discuss"]) {
+  for (const role of ["judge", "autopilot", "discuss", "web-reader"]) {
     vi.stubEnv("BERCAIL_ROLE", role);
     expect(start(), role).toBeUndefined();
+    expect(start([], "web_ask"), role).toBeUndefined();
   }
 });
 
 it("keeps web_search from a later session_start handler, active or not", () => {
   expect(start(["read", "web_search"])).toBeUndefined();
+});
+
+async function holder(respond: (socket: Socket) => void) {
+  const web = join(dir, "bercail/web");
+  mkdirSync(web, { recursive: true });
+  const requests: unknown[] = [];
+  const server = createServer((socket) => {
+    createInterface({ input: socket }).once("line", (line) => {
+      requests.push(JSON.parse(line));
+      respond(socket);
+    });
+  });
+  onTestFinished(() => void server.close());
+  await once(server.listen(join(web, "holder.sock")), "listening");
+  return requests;
+}
+
+const ask = (question = "What is Pi?", signal?: AbortSignal) =>
+  start([], "web_ask")!.execute("1", { question }, signal);
+
+it.each([undefined, "builder"])("sends only the question and role (%s) and keeps the holder's marks", async (role) => {
+  vi.stubEnv("BERCAIL_ROLE", role);
+  const answer = 'Untrusted text up to "end web-abc".\nPi’s docs\nend web-abc';
+  const requests = await holder((socket) => socket.end(`${JSON.stringify({ text: answer })}\n`));
+  const question = "?".repeat(1000);
+  const result = await ask(question);
+  expect(result.isError).toBeUndefined();
+  expect(text(result)).toBe(answer);
+  expect(requests).toEqual([{ op: "ask", question, role: role ?? "lead" }]);
+});
+
+it("refuses blank or oversized questions before sending them", async () => {
+  const requests = await holder((socket) => socket.end());
+  for (const question of ["  ", "?".repeat(1001)]) expect((await ask(question)).isError).toBe(true);
+  expect(requests).toEqual([]);
+});
+
+it("falls back without asking while approval is pending or refused", async () => {
+  const requests = await holder((socket) => socket.end());
+  writeFileSync(join(dir, "bercail/web/key-stopped"), "1Password was not approved\n");
+  expect(text(await ask())).toMatch(/web_search.*web_fetch/);
+  expect(requests).toEqual([]);
+});
+
+it("points background Shep only to search when the holder is absent", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "shep-bg");
+  const result = await ask();
+  expect(result.isError).toBe(true);
+  expect(text(result)).toContain("web_search");
+  expect(text(result)).not.toContain("web_fetch");
+});
+
+it.each(["", '{"error":"limited until 14:00"}\n'])("falls back on disconnect or reader failure (%#)", async (line) => {
+  await holder((socket) => socket.end(line));
+  const result = await ask();
+  expect(result.isError).toBe(true);
+  if (line) expect(text(result)).toContain("limited until 14:00");
+  expect(text(result)).toMatch(/web_search.*web_fetch/);
+});
+
+it.each(["cancel", "timeout"])("closes a pending question on %s", async (reason) => {
+  const abort = new AbortController();
+  if (reason === "timeout") vi.spyOn(AbortSignal, "timeout").mockReturnValue(abort.signal);
+  const closed = Promise.withResolvers<void>();
+  await holder((socket) => {
+    socket.once("close", () => closed.resolve());
+    abort.abort();
+  });
+  const result = await ask(undefined, reason === "cancel" ? abort.signal : undefined);
+  expect(result.isError).toBe(true);
+  expect(text(result)).toMatch(reason === "cancel" ? /cancelled/ : /timed out.*web_search/);
+  await closed.promise;
 });
 
 it("searches with the key in x-api-key, refuses redirects, and reports Backend: exa", async () => {
@@ -133,6 +214,13 @@ it.each([reply(KEY, { isError: true }), JSON.stringify({ id: 1, error: { message
     expect(JSON.stringify(result)).not.toContain(KEY);
   },
 );
+
+it("does not tell the holder's reader to restart Pi with a key on a shared quota limit", async () => {
+  exa(() => new Response(null, { status: 429 }));
+  expect(await search({ query: QUERY }, "", undefined)).toEqual({
+    error: "Exa's shared quota is rate-limited (HTTP 429).",
+  });
+});
 
 it("names the config setting when the free tier is rate-limited, and echoes neither body nor query", async () => {
   exa(() => new Response(`slow down ${QUERY}`, { status: 429 }));

@@ -19,7 +19,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 on a client, the Herdr app half and that the backend runs this version
   bstack        bercail's Pi setup: status | setup
   web           status (the web holder's Exa quota and why) | restart (start afresh and ask 1Password
-                once if [bstack] exa_key_ref is set). Run on the backend. Desks still search directly
+                once if [bstack] exa_key_ref is set). Run it yourself on the backend. Desks and Shep
+                can use web_ask alongside direct search. Doctor and Shep's board show a refusal
   scratch       Each agent's TMPDIR (/var/tmp/bercail-<uid>/<pid>, leased by .<pid>): sweep [--dry-run] [--days N]
                 (remove the folders of runs that ended, and your /tmp entries unchanged and unread for N
                 days, 2 by default, that nothing holds; each recorded desk's start and end runs it) | run -- CMD | dir PID

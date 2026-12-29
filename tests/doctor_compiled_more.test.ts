@@ -133,6 +133,19 @@ exit "$FAKE_OP_EXIT"`,
   check(missing);
 });
 
+it("doctor shows the holder's refusal without asking the app again, even after the holder exits", (ctx) => {
+  const { config, home, state, env, script, report } = doctorHost(ctx);
+  delete env.PI_SESSION_ID;
+  script("op", 'touch "$HOME/asked"');
+  writeFileSync(config, '[bstack]\nexa_key_ref = "op://Personal/Exa/credential"\n');
+  mkdirSync(join(state, "web"), { recursive: true });
+  writeFileSync(join(state, "web/key-stopped"), "1Password was not approved\n");
+  expect(report().output).toContain(
+    "Web search: no holder running: 1Password was not approved; run bercail web restart",
+  );
+  expect(existsSync(join(home, "asked"))).toBe(false);
+});
+
 it("a configured Exa key is checked without Omarchy, and a warning never prints the key", (ctx) => {
   const { config, env, bin, tool, script, setup, report } = doctorHost(ctx);
   const key = `exa-canary-${setup('echo "$RANDOM$RANDOM"')}`;
@@ -172,6 +185,10 @@ exit "$FAKE_OP_EXIT"`,
   check("warning  [bstack] exa_key_ref must be an op:// reference, not an API key");
   expect(existsSync(argv)).toBe(false);
   configure(ref);
+  env.PI_SESSION_ID = "desk";
+  check("unchecked  run bercail doctor outside Pi to check the Exa key");
+  expect(existsSync(argv)).toBe(false);
+  delete env.PI_SESSION_ID;
   check("ok  Exa key in 1Password");
   // One read, with no key in argv.
   expect(read(argv)).toBe(`read\n${ref}\n`);
@@ -214,6 +231,7 @@ exit "\${FAKE_EXIT:-0}"`,
     expect(output).not.toMatch(/dummy-token|private-key/);
     expect(existsSync(join(home, "app"))).toBe(false);
   };
+  env.PI_SESSION_ID = "desk";
   check("ok  Exa key in 1Password (service account)");
   env.FAKE_EXIT = "1";
   check("no Exa key (check [bstack] op_service_account and exa_key_ref)");

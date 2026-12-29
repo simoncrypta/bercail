@@ -205,7 +205,7 @@ export const startBackground = (args: ReadonlyArray<string>) =>
       "--no-context-files",
       "--no-approve",
       "--tools",
-      "read,grep,find,ls,bash,shep_wait,web_search",
+      "read,grep,find,ls,bash,shep_wait,web_search,web_ask",
       "--system-prompt",
       brief,
     ]);

@@ -76,6 +76,19 @@ const until = <A extends typeof Status.Type | undefined>(
 
 const line = ({ quota, why }: typeof Status.Type) => `Searches use ${quota}${why && `: ${why}`}.`;
 
+// The marker also stands during approval. Prefer the live reason: the marker assumes a crash.
+export const webNotice = Effect.gen(function* () {
+  const dir = yield* folder;
+  const stopped = yield* readText(`${dir}/key-stopped`).pipe(Effect.orElseSucceed(() => ""));
+  const now = (yield* exists(`${dir}/holder.sock`)) ? yield* holder : undefined;
+  if (now) {
+    return now.why && (stopped || now.why.endsWith("; run bercail web restart"))
+      ? `Web search: ${now.quota}: ${now.why}`
+      : undefined;
+  }
+  return stopped ? `Web search: no holder running: ${stopped.trim()}; run bercail web restart` : undefined;
+}).pipe(Effect.orElseSucceed(() => "Web search: check the holder with bercail web status"));
+
 // The holder runs where the desks and the 1Password prompt are.
 const here = Effect.gen(function* () {
   const user = yield* UserConfig;

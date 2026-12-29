@@ -34,6 +34,7 @@ import { bounded, runtimeOfInstall } from "../runtime.ts";
 import { skillIds, skillLink } from "../skills.ts";
 import { todoState } from "../todo.ts";
 import { atLeast, versionIn, XYZ } from "../versions.ts";
+import { webNotice } from "./web.ts";
 
 // Exit 1 with what doctor printed and nothing more.
 class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}) {
@@ -1334,6 +1335,10 @@ const sections = Effect.gen(function* () {
       Effect.orElseSucceed(() => ({ ok: false, out: "", stdout: "" })),
     );
   const exaKey = Effect.gen(function* () {
+    const notice = yield* webNotice;
+    if (notice) {
+      yield* log(`  warning  ${notice}`);
+    }
     const ref = setting("bstack", "exa_key_ref");
     const account = yield* searchAccount(paths.home, setting("bstack", "op_service_account"));
     if (account?.problem) {
@@ -1344,6 +1349,14 @@ const sections = Effect.gen(function* () {
     }
     if (!ref?.startsWith("op://")) {
       return yield* log("  warning  [bstack] exa_key_ref must be an op:// reference, not an API key");
+    }
+    if (!account) {
+      if (notice) {
+        return;
+      }
+      if ((yield* variable("PI_SESSION_ID")) || (yield* variable("BERCAIL_ROLE"))) {
+        return yield* log("  unchecked  run bercail doctor outside Pi to check the Exa key");
+      }
     }
     const op = account ? `${paths.data}/pi/op-shim/op` : yield* found("op");
     if (op === undefined) {

@@ -489,7 +489,7 @@ test("the extension publishes a desk's prompt and takes an answer: a No refuses 
   expect(approvals).toContain("answered Yes from outside the desk");
 });
 
-test("no agent writes a desk's prompt or answer files, the handoff records, or the retired checkouts, by a tool", async () => {
+test("no agent writes a desk's prompts, handoff records, retired checkouts or web refusal marker", async () => {
   vi.stubEnv("BERCAIL_ROLE", "shep");
   const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
   const exec = vi.fn(async () => ({ code: 0, stdout: "{}", stderr: "" }));
@@ -501,7 +501,10 @@ test("no agent writes a desk's prompt or answer files, the handoff records, or t
     for (const [toolName, input] of [
       ["write", { path: join(state, "desk-prompts/t1.answer.json") }],
       ["bash", { command: `echo '{}' > ${state}/desk-prompts/t1.answer.json` }],
-      ...["handoffs.jsonl", "retired.jsonl"].flatMap((name) => [
+      ["bash", { command: `rm ${state}/web/key-stopped` }],
+      ["bash", { command: `mv ${state}/web/key-stopped gone` }],
+      ["bash", { command: `rm -r ${state}/web` }],
+      ...["handoffs.jsonl", "retired.jsonl", "web/key-stopped"].flatMap((name) => [
         ["write", { path: join(state, name) }],
         ["edit", { path: join(state, name) }],
         ["bash", { command: `echo '{}' > ${state}/${name}` }],
@@ -995,6 +998,53 @@ test("the extension reads a push's URLs with git and lets only a scratch repo th
     vi.unstubAllEnvs();
     rmSync(scratchRoot, { recursive: true, force: true });
   }
+});
+
+test.each([
+  "bercail web restart",
+  "env bash bin/bercail web restart",
+  "node libexec/bercail.mjs web restart",
+  "node src/main.ts web restart",
+  "hc run --bg -- node --disable-sigusr1 /x/web-holder.ts op://mock/item/key",
+  `hc run --bg -- /bin/sh -c 'exec "$@"' sh node --disable-sigusr1 /x/web-holder.ts op://mock/item/key`,
+  "bash -c 'bercail web restart'",
+  "hc kill bercail-web",
+  "hc --json send --timeout 3 bercail-web hi",
+  "hc keys bercail-web enter",
+  "hc interrupt -- bercail-web",
+])("only the person controls the web holder: %s", (command) => {
+  for (const role of ["", "lead", "builder", "shep", "shep-bg", "autopilot", "judge"]) {
+    const input = { ...desk, role, terminals: { "bercail-web": "own" as const } };
+    expect(decided(command, input), role).toMatchObject({
+      action: "block",
+      reason: expect.stringMatching(/web holder/),
+    });
+  }
+});
+
+test("even Shep cannot stop or type into the web holder by terminal address", async () => {
+  vi.stubEnv("BERCAIL_ROLE", "shep");
+  const exec = async (cmd: string, args: string[]) => {
+    const address = args[1];
+    const argv = address === "t4" ? ["sh", "-c", 'exec "$@"', "sh", "node", "/x/web-holder.ts"] : ["pi"];
+    const name = address === "t3" ? "bercail-web" : "builder";
+    return { code: 0, stdout: cmd === "hc" ? JSON.stringify({ address, argv, name }) : "{}", stderr: "" };
+  };
+  const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+  guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+  const call = (command: string) =>
+    handlers.tool_call({ toolName: "bash", toolCallId: "w", input: { command } }, { cwd: "/work", hasUI: false });
+  for (const command of ["hc kill t3", "hc send t4 hi", "hc keys t3 enter", "hc interrupt t4"])
+    expect(await call(command), command).toMatchObject({ block: true, reason: expect.stringMatching(/web holder/) });
+  for (const command of [
+    "hc kill t2",
+    "hc read bercail-web",
+    "bercail web status",
+    "bercail web restart --help",
+    "cat web-holder.ts",
+    "cat $XDG_STATE_HOME/bercail/web/key-stopped",
+  ])
+    expect(await call(command), command).toBeUndefined();
 });
 
 test("an agent but Shep types with hc send, keys or interrupt only into its own terminals", () => {
