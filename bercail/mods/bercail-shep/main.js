@@ -525,7 +525,7 @@ function soonest(cards = D.view?.cards ?? []) {
   let next = null;
   for (const card of cards) {
     if (card.defaulted || card.reversed || card.landing) continue;
-    if (!card.guard && (!card.deadline || card.status !== "fresh")) continue;
+    if (card.guard ? !card.guard.expires : !card.deadline || card.status !== "fresh") continue;
     const { ms, words } = lapse(card, now);
     if (ms > 0 && (!next || ms < next.ms)) next = { card, ms, words };
   }
@@ -538,15 +538,14 @@ function soonest(cards = D.view?.cards ?? []) {
 // (defaulted, reversed, landing). `word`: the card's state in a word.
 function countdown(card, word) {
   if (card.defaulted || card.reversed || card.landing) return null;
-  if (card.guard) return guardClock(card);
+  if (card.guard?.expires) return guardClock(card);
   if (!card.deadline) return "no deadline";
   const { what: pick, at: due, ms, words } = lapse(card);
   if (card.status !== "fresh") return `due ${due} · waits while ${word}`;
   return ms > 0 ? `${words} if unchanged · ${timeLeft(ms)}` : `${pick} at Shep's next check (due ${due})`;
 }
 
-// A guard card's own deadline (bercail-mdfb): nobody answering by then counts as an Allow
-// when it runs something private or local, else as a Deny.
+// Cards already on the panel before deadline-free waits keep their Deny clock.
 function guardClock(card) {
   const { what, at, ms, words } = lapse(card);
   const unless = card.guard.defaults ? " if still private or local" : "";

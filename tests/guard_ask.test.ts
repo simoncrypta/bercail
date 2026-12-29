@@ -272,10 +272,13 @@ before() {
 }
 
 # Start a worker and let it see the card pending $2 seconds before expiry.
-# A second get after the clock move means the worker processed the first poll.
 pending_poll() {
-  local token get start
   logged_worker "$1"
+  poll_after "$1" "$2"
+}
+# A second get after the clock move means the worker processed the first poll.
+poll_after() {
+  local token get start
   token="$(card "$1")"
   get="bercail shep question get $token"
   before "$1" "$2"
@@ -289,6 +292,15 @@ pending_poll() {
     sleep 0.1
   done
   fail "no pending poll for $token: $(cat "$LOG")"
+}
+
+# After the ticket's hour the same card still waits, without a default or a deadline.
+waiting() {
+  poll_after "$1" "$2"
+  ledger "$1" | jq -e --arg why "$3" '(.guard | has("expires") and .expires == null and (has("defaults") | not))
+    and (.brief | contains("It waits for you because ") and contains($why) and (contains("It defaults") | not))' \
+    >/dev/null || fail "card: $(ledger "$1")"
+  [[ "$(pushes)" -eq 0 ]] || fail "pushed"
 }
 
 # hc as Shep's sweep reads it, about this test's workers only: live while the worker under
@@ -609,7 +621,7 @@ it("a CI-ref delete whose ls-remote fails is tried again, and still failing is r
   );
 });
 
-it("a Deny, an expiry, a withdrawal or a Discuss pick runs nothing", async (ctx) => {
+it("a Deny, a withdrawal or a Discuss pick runs nothing", async (ctx) => {
   await askCase(
     ctx,
     String.raw`
@@ -627,43 +639,37 @@ it("a Deny, an expiry, a withdrawal or a Discuss pick runs nothing", async (ctx)
   token="$(card "$id")"
   jq -nc --arg t "$token" '{requestId: "w1", token: $t, reason: "moot"}' | bercail shep question withdraw >/dev/null
   jq -e '.outcome == "withdrawn" and .why == "moot"' <<<"$(event "$id")" >/dev/null || fail "withdrawn"
-
-  # One that expired before anyone answered is withdrawn and counts as a Deny.
-  id="$(ticket "git -C $REPO push origin feature")"
-  jq '.expires = "2000-01-01T00:00:00.000Z"' "$ASKS/$id.json" >"$ASKS/$id.tmp" && mv "$ASKS/$id.tmp" "$ASKS/$id.json"
-  worker "$id"
-  jq -e '.outcome == "expired"' <<<"$(event "$id")" >/dev/null || fail "expired"
-  bercail shep question json | jq -e --arg t "$id" '.questions[] | select(.guard.ticket == $t) | .status == "withdrawn"' \
-    >/dev/null || fail "expired card stays"
   [[ "$(pushes)" -eq 0 ]] || fail "pushed"`,
   );
 });
 
-it("a pick after the card expired is refused and runs nothing", async (ctx) => {
+it("a waiting card survives the sweep after 31 days and a panel Allow runs it once", async (ctx) => {
   await askCase(
     ctx,
     String.raw`
-  local clock="$BATS_TEST_TMPDIR/clock.mjs"
+  fake_clock
+  fake_hc
+  log_pushes
   id="$(ticket "git -C $REPO push origin feature")"
-  worker "$id"
+  hc_worker "$id"
   token="$(card "$id")"
-  # The person picks two hours on, past the card's hour; the worker's clock stays now.
-  printf 'const now = Date.now;\nDate.now = () => now() + 7200000;\n' >"$clock"
-  NODE_OPTIONS="--import=$clock" pick "$token" Allow | jq -e '.accepted == false and (.reason | test("expired"))' >/dev/null \
-    || fail "late Allow taken"
-  bercail shep question json | jq -e --arg t "$id" '.questions[] | select(.guard.ticket == $t) | .status == "pending"' \
-    >/dev/null || fail "the late Allow answered the card"
-  [[ "$(pushes)" -eq 0 ]] || fail "pushed"`,
+  before "$id" -$((31 * 86400))
+  sweep || fail "swept a waiting card"
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "late Allow refused: $(ledger "$id")"
+  jq -e '.outcome == "ran" and .exit == 0 and (has("defaulted") | not)' <<<"$(event "$id")" >/dev/null || fail "late Allow"
+  [[ "$(wc -l <"$BATS_TEST_TMPDIR/pushed")" -eq 1 ]] || fail "expected exactly one push"`,
   );
 });
 
-it("a change before the pick withdraws the card, and a change after the Allow runs nothing", async (ctx) => {
+it("a change after an hour withdraws the waiting card, and a change after the Allow runs nothing", async (ctx) => {
   await askCase(
     ctx,
     String.raw`
+  fake_clock
   id="$(ticket "git -C $REPO push origin feature")"
   worker "$id"
   token="$(card "$id")"
+  before "$id" -60
   git -C "$REPO" commit -q --allow-empty -m moved
   git -C "$REPO" branch -f feature HEAD
   jq -e '.outcome == "changed" and (.why | test("refspecs changed"))' <<<"$(event "$id")" >/dev/null || fail "stale"
@@ -1392,7 +1398,7 @@ SH
       | contains("runs bercail policy trust-pinned \($h) \($r) \($r) in \($r)")
       and contains("It trusts this policy file:\nsha256: \($h)\nrepo:   \($r)\nfile:   \($r)/.bercail/policy.toml\n")
       and contains("\n-push = \"branch\"\n+push = \"main\"\n")
-      and test("It waits for you: nobody answering by [0-9:]+ counts as a Deny, because trusting a repo.s policy file is the person.s call"))' \
+      and test("It waits for you because trusting a repo.s policy file is the person.s call"))' \
     >/dev/null || fail "brief: $(bercail shep question json | jq -c '.questions[-1] | {brief, guard}')"
   [[ "$(bercail policy show --json "$REPO" | jq -r .trusted)" == false ]] || fail "trusted before the Allow"
   pick "$token" Allow >/dev/null
@@ -1430,7 +1436,7 @@ it("Shep's annotated release tag goes on a card with its commit, waits for the p
     '.questions[] | select("\(.id)@\(.revision)" == $t) | (.guard | has("defaults") | not) and (.brief
       | contains("runs git --no-replace-objects tag -a v1.2.0 -m '\''Release v1.2.0'\'' \($h) in \($r)")
       and contains("It makes the annotated tag refs/tags/v1.2.0 of commit \($h) in the repo whose git dir is \($r)/.git, and pushes nothing.")
-      and test("It waits for you: nobody answering by [0-9:]+ counts as a Deny, because a release tag is the person.s call"))' \
+      and test("It waits for you because a release tag is the person.s call"))' \
     >/dev/null || fail "brief: $(bercail shep question json | jq -c '.questions[-1] | {brief, guard}')"
   [[ -z "$(git -C "$REPO" tag -l)" ]] || fail "tagged before the Allow"
   pick "$token" Allow >/dev/null
@@ -1579,7 +1585,7 @@ it("a landed CI ref delete nobody answers runs at its deadline in a repo with no
   );
 });
 
-it("a card that waits for you counts as a Deny at its deadline, even once it would read private", async (ctx) => {
+it("a card that waits for you never gains a default, even once it would read private", async (ctx) => {
   await askCase(
     ctx,
     String.raw`
@@ -1587,31 +1593,27 @@ it("a card that waits for you counts as a Deny at its deadline, even once it wou
   id="$(ticket "git -C $REPO push origin feature")"
   pending_poll "$id" 60
   notice "It waits for you."
-  ledger "$id" | jq -e '(.guard | has("defaults") | not)
-    and (.brief | test("It waits for you: nobody answering by [0-9]{2}:[0-9]{2} counts as a Deny, because the repo.s trusted policy does not say merge_reversible = true"))' \
-    >/dev/null || fail "card: $(ledger "$id")"
   reversible
-  before "$id" -60
-  jq -e '.outcome == "expired" and (has("defaulted") | not)' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
-  [[ "$(pushes)" -eq 0 ]] || fail "pushed"`,
+  waiting "$id" -60 "the repo's trusted policy does not say merge_reversible = true."`,
   );
 });
 
-it("a card that said it defaults counts as a Deny when, at its deadline, it no longer reads as it did", async (ctx) => {
+it("a failed deadline check leaves the card waiting for a person and never retries the default", async (ctx) => {
   await askCase(
     ctx,
     String.raw`
   reversible
   fake_clock
   id="$(ticket "git -C $REPO push origin feature")"
-  worker "$id"
-  card "$id" >/dev/null
+  pending_poll "$id" 60
+  token="$(card "$id")"
   reversible false
-  before "$id" 5
-  jq -e '.outcome == "expired" and (.why | test("at the deadline the repo.s trusted policy does not say merge_reversible"))' \
-    <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
-  ledger "$id" | jq -e '.status == "withdrawn"' >/dev/null || fail "ledger: $(ledger "$id")"
-  [[ "$(pushes)" -eq 0 ]] || fail "pushed"`,
+  waiting "$id" -30 "does not say merge_reversible"
+  reversible
+  waiting "$id" -60 "does not say merge_reversible"
+  if grep -Fq "guard-default $token" "$LOG"; then fail "retried the default: $(cat "$LOG")"; fi
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "Allow refused"
+  jq -e '.outcome == "ran" and .exit == 0 and (has("defaulted") | not)' <<<"$(event "$id")" >/dev/null || fail "manual Allow"`,
   );
 });
 
@@ -1923,7 +1925,7 @@ it("the sweep leaves an Allow nobody claimed whose guard event Shep has, and one
   );
 });
 
-it("a card that went up late, or whose machine slept through its deadline, counts as a Deny though it reads private", async (ctx) => {
+it("a card that went up late, or whose machine slept through its deadline, waits though it reads private", async (ctx) => {
   await askCase(
     ctx,
     String.raw`
@@ -1931,36 +1933,27 @@ it("a card that went up late, or whose machine slept through its deadline, count
   fake_clock
   id="$(ticket "git -C $REPO push origin feature")"
   before "$id" -60
-  worker "$id"
-  jq -e '.outcome == "expired"' <<<"$(event "$id")" >/dev/null || fail "late: $(cat "$INBOX/guard-$id.json")"
+  logged_worker "$id"
+  waiting "$id" -60 "less than most of its hour left"
 
   # The worker wakes on time, but its last poll was ten minutes before expiry.
   printf 0 >"$CLOCK"
   id="$(ticket "git -C $REPO push origin feature")"
   pending_poll "$id" 600
-  before "$id" -60
-  jq -e '.outcome == "expired" and (.why | test("not watched through its deadline"))' <<<"$(event "$id")" >/dev/null \
-    || fail "slept: $(cat "$INBOX/guard-$id.json")"
+  waiting "$id" -60 "not watched through its deadline"
 
   # A recent poll, but the worker wakes only after sleeping overnight.
   printf 0 >"$CLOCK"
   id="$(ticket "git -C $REPO push origin feature")"
   pending_poll "$id" 60
-  before "$id" -36000
-  jq -e '.outcome == "expired" and (.why | test("not watched through its deadline"))' <<<"$(event "$id")" >/dev/null \
-    || fail "overnight: $(cat "$INBOX/guard-$id.json")"
+  waiting "$id" -36000 "not watched through its deadline"
 
-  # A card that goes up with 40 minutes left says it waits, and expires as a Deny.
+  # A card that goes up with 40 minutes left waits too.
   printf 0 >"$CLOCK"
   id="$(ticket "git -C $REPO push origin feature")"
   before "$id" 2400
-  worker "$id"
-  card "$id" >/dev/null
-  ledger "$id" | jq -e '(.guard | has("defaults") | not) and (.brief | test("less than most of its hour left"))' >/dev/null \
-    || fail "late card: $(ledger "$id")"
-  before "$id" 3
-  jq -e '.outcome == "expired"' <<<"$(event "$id")" >/dev/null || fail "late card: $(cat "$INBOX/guard-$id.json")"
-  [[ "$(pushes)" -eq 0 ]] || fail "pushed"
+  logged_worker "$id"
+  waiting "$id" -60 "less than most of its hour left"
 
   # The same recent poll counts when the worker wakes on time.
   printf 0 >"$CLOCK"

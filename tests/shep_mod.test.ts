@@ -2595,6 +2595,7 @@ it("a guard card's timer says whether nobody answering counts as an Allow or a D
       cardWords({ ...card("Q2@1"), ...guard, guard: { expires: soon, defaults: false } }, []).timer,
       cardWords({ ...card("Q3@1"), ...guard, guard: { expires: past, defaults: true } }, []).timer,
       cardWords({ ...card("Q4@1"), ...guard, guard: { expires: past, defaults: false } }, []).timer,
+      cardWords({ ...card("Q5@1"), ...guard, guard: { expires: null, defaults: false } }, []).timer,
     ],
     "guard timers",
   ).toEqual([
@@ -2602,6 +2603,7 @@ it("a guard card's timer says whether nobody answering counts as an Allow or a D
     `a Deny after ${hhmm(soon)} · 42 min`,
     `expired ${hhmm(past)}: an Allow if still private or local`,
     `expired ${hhmm(past)}: a Deny`,
+    "no deadline",
   ]);
   // Its Deny is taken whatever the live check says; its Allow only on a fresh card.
   const stale = {

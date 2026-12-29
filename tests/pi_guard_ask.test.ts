@@ -2598,7 +2598,7 @@ test("an ask handed off writes its ticket and starts its worker, which Shep is t
   const id = name.slice(0, -5);
   expect(got).toStrictEqual({
     block: true,
-    reason: `Handed off, not run: the person answers this push of ${origin} refs/heads/feature on a Decisions card, and the worker guard-ask-${id} runs it only on their Allow within the hour, or, if nobody answers and the card says it defaults to Allow, at its deadline. Tell the person in one line that the card is up. Do not retry it, wait for it or run it another way; your turn goes on. Its outcome comes back as a guard event; report it then. No answer approved this push: it is not written the one way an answer can approve, git -C <absolute folder> push <remote> '<full hash>^{commit}:<full ref>' (a tag object: ^{tag}), with no flags and no special characters in the folder or ref.`,
+    reason: `Handed off, not run: the person answers this push of ${origin} refs/heads/feature on a Decisions card, and the worker guard-ask-${id} runs it only on their Allow, or, if nobody answers and the card says it defaults to Allow, at its deadline. Tell the person in one line that the card is up. Do not retry it, wait for it or run it another way; your turn goes on. Its outcome comes back as a guard event; report it then. No answer approved this push: it is not written the one way an answer can approve, git -C <absolute folder> push <remote> '<full hash>^{commit}:<full ref>' (a tag object: ^{tag}), with no flags and no special characters in the folder or ref.`,
   });
   expect(argv).toStrictEqual([
     "run",
@@ -2641,6 +2641,7 @@ test("an ask handed off writes its ticket and starts its worker, which Shep is t
   for (const command of [
     `bercail guard ask ${id}`,
     "bercail shep question guard-claim Q1@1 x",
+    "bercail shep question guard-wait Q1@1 x",
     "bercail shep question guard-default Q1@1 x",
   ])
     expect(await shep.bash(command), command).toMatchObject({

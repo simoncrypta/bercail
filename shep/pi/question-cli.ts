@@ -186,11 +186,13 @@ async function main() {
           : { trusted: null, reason: `${token} ${claim.reason}` };
       }
     }
-  } else if (op === "guard-claim") {
-    // The guard's worker: the person's Allow on its card, claimed once.
+  } else if (op === "guard-claim" || op === "guard-wait") {
     if (args.length !== 2 || !/^Q[1-9]\d*@[1-9]\d*$/.test(args[0]!))
-      throw new Error("guard-claim requires a Qn@revision token and the ticket");
-    result = store.claimGuard(args[0]!, args[1]!);
+      throw new Error(`${op} requires a Qn@revision token and the ticket`);
+    result =
+      op === "guard-claim"
+        ? store.claimGuard(args[0]!, args[1]!)
+        : store.waitGuard(args[0]!, args[1]!, JSON.parse(readFileSync(0, "utf8")).brief);
   } else if (op === "guard-default") {
     // The guard's worker, at its deadline: nobody answered, and what it runs still reads
     // as the card said (its why, on stdin). The ledger records the default once.
@@ -342,7 +344,7 @@ async function main() {
     }
   } else
     throw new Error(
-      "usage: question-cli.ts list | json | pending | get Qn@revision | waiting | panel | expire | create | revise | advise | reply | answer | withdraw | guard-create | land-create | land-result | thread TOPIC | check Qn@revision | discuss Qn@revision | closed Qn@revision OPENING | push-approval DIR REMOTE REFSPEC... | policy-trust Qn@revision | guard-default Qn@revision TICKET | guard-claim Qn@revision TICKET | land-claim Qn@revision | land-step Qn@revision STEP [DETAIL] | land-check Qn@revision [COMMIT [--landed]] | land-tell Qn@revision",
+      "usage: question-cli.ts list | json | pending | get Qn@revision | waiting | panel | expire | create | revise | advise | reply | answer | withdraw | guard-create | land-create | land-result | thread TOPIC | check Qn@revision | discuss Qn@revision | closed Qn@revision OPENING | push-approval DIR REMOTE REFSPEC... | policy-trust Qn@revision | guard-default Qn@revision TICKET | guard-wait Qn@revision TICKET | guard-claim Qn@revision TICKET | land-claim Qn@revision | land-step Qn@revision STEP [DETAIL] | land-check Qn@revision [COMMIT [--landed]] | land-tell Qn@revision",
     );
   console.log(JSON.stringify(result));
 }
@@ -626,7 +628,6 @@ async function panel(store: QuestionStore, state: string) {
       options: q.options,
       recommendation: q.recommendation ?? null,
       push: q.push ?? null,
-      // A guard card's own deadline: it defaults to Allow then, or counts as a Deny.
       guard: q.guard ? { expires: q.guard.expires, defaults: q.guard.defaults !== undefined } : null,
       discussed: discussionOf(state, q) !== null,
       createdAt: q.createdAt,

@@ -4903,7 +4903,10 @@ export function decideBash(
     decision = worse(decision, decideHcInput(words, here, subbed));
     if (questionOp(words, "push-approval")) decision = worse(decision, block(pushApprovalCommand));
     if (isRoutineAsk(words)) decision = worse(decision, block(routineAsk));
-    if (["guard-create", "guard-default", "guard-claim"].some((op) => questionOp(words, op)) || runsGuardAsk(words))
+    if (
+      ["guard-create", "guard-default", "guard-wait", "guard-claim"].some((op) => questionOp(words, op)) ||
+      runsGuardAsk(words)
+    )
       decision = worse(decision, block(guardAskCommand));
     if (writesTodo(words) && input.role !== "shep") decision = worse(decision, block(basecampWrite));
     if (setsTodoTarget(words) && input.role !== "shep") decision = worse(decision, block(todoTargets));
@@ -6968,7 +6971,7 @@ export type GuardTicket = {
   v: 1;
   id: string;
   at: string;
-  /** One hour on: a pick after it is refused, and the card counts as a Deny. */
+  /** The candidate deadline for an automatic Allow, not a limit on a manual wait. */
   expires: string;
   command: string;
   cwd: string;
@@ -6999,7 +7002,7 @@ export function markStart(id: string, value: "started" | "void"): string {
   }
 }
 
-// A new ticket, mode 0600, never over another; it expires an hour from now.
+// A new ticket, mode 0600, never over another.
 export function writeTicket(fields: Omit<GuardTicket, "v" | "id" | "at" | "expires">): GuardTicket {
   const id = randomBytes(6).toString("hex");
   const at = new Date();
@@ -7110,7 +7113,7 @@ async function handOff(
   if (state !== "started") return refused(why);
   return {
     handed: true,
-    reason: `Handed off, not run: the person answers this ${opWhat(facts)} on a Decisions card, and the worker ${worker} runs it only on their Allow within the hour, or, if nobody answers and the card says it defaults to Allow, at its deadline. Tell the person in one line that the card is up. Do not retry it, wait for it or run it another way; your turn goes on. Its outcome comes back as a guard event; report it then.${note}`,
+    reason: `Handed off, not run: the person answers this ${opWhat(facts)} on a Decisions card, and the worker ${worker} runs it only on their Allow, or, if nobody answers and the card says it defaults to Allow, at its deadline. Tell the person in one line that the card is up. Do not retry it, wait for it or run it another way; your turn goes on. Its outcome comes back as a guard event; report it then.${note}`,
   };
 }
 
@@ -7230,7 +7233,7 @@ export const opWhat = (facts: GuardFacts) =>
 
 // An unanswered guard card counts as an Allow at its deadline only when what it runs
 // stays private or local (bercail-mdfb, docs/plans/guard-default-allow.md); anything
-// else waits for the person and counts as a Deny. Read from the remote, never the words.
+// else waits for the person. Read from the remote, never the words.
 
 /** Whether a card nobody answered counts as an Allow at its deadline, and why. */
 export type GuardDefault = { defaults: boolean; why: string };

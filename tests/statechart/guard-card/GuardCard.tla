@@ -1,23 +1,20 @@
 ---------------------------- MODULE GuardCard ----------------------------
 (* One guard ask in Shep's session, as guard.ts, bstack/pi/guard-ask.ts and
-   the ledger (shep/pi/questions.ts) have them with bercail-mdfb. Where the
+   the ledger (shep/pi/questions.ts) have them for new cards (bercail-6a1un,
+   from ee4f9bbca; legacy cards keep their old rules outside this model). Where the
    repo's trusted policy lists the operation in shep_may_run and it reads
    private, the guard runs it at once, with no card: the argv a card's worker
    would run, put in place of Shep's words, so what it checked is what runs.
-   Otherwise one guard card and its worker: a card nobody answers by its
-   deadline counts as an Allow when what it runs is private or local, and as
-   a Deny otherwise. Written before the code, from the plan in
-   docs/plans/guard-default-allow.md. See tests/guard_ask.test.ts for the
+   Otherwise one guard card and its worker. See tests/guard_ask.test.ts for the
    worker and tests/pi_guard_ask.test.ts for the guard.
 
    The worker reads the operation's class (guardDefault in guard.ts: the
    remote's visibility and the repo's policy) and puts the card up saying
    "defaults to Allow at HH:MM" or "waits for you". Then it polls the
-   ledger. Before the deadline the person may Allow, Deny or Close it, and
-   a fact that moves withdraws it. At the deadline, a card that said it
-   defaults reads the class and the facts again: still private or local and
-   unchanged, the ledger records the default (only on a pending card, only
-   past the deadline); else the card is withdrawn as expired, a Deny. An
+   ledger. A wait has no deadline. A fact that moves withdraws the card.
+   At a timed card's deadline the worker checks the class and facts again:
+   still private or local and unchanged, it records the default; if late or
+   unable to verify the default, the same pending card becomes a wait. An
    Allow or a default is claimed once, then the worker checks the facts,
    and on a default the class, a last time, and runs the command once.
 
@@ -119,12 +116,10 @@ Lag == past /\ watched /\ pc \in {"waiting", "deadline"} /\ watched' = FALSE
        /\ UNCHANGED <<optIn, world, flips, moved, past, card, pc, seen, seenMoved, atDeadline, atLast, atGuard, raced, claimed, runs, event>>
 Move == ~moved /\ moved' = TRUE /\ UNCHANGED <<optIn, world, flips, past, card, work>>
 
-(* The person, on the panel. An Allow only on a pending card that checks
-   fresh, before its deadline (QuestionStore.answer refuses a guard card's
-   Allow past it). A Deny grants nothing, so it takes no live check and
-   stands on any pending card, past the deadline too. Close takes any
-   pending card off the panel. *)
-Pick(c) == /\ status = "pending" /\ (c = "deny" \/ (~past /\ ~moved))
+(* A fresh Allow at any age on a wait, before the hour on a timed card.
+   Deny and Close take any pending card off the panel. *)
+Open == ~past \/ said = "waits"
+Pick(c) == /\ status = "pending" /\ (c = "deny" \/ (Open /\ ~moved))
            /\ status' = "answered" /\ answer' = c /\ yours' = c
            /\ UNCHANGED <<env, said, lost, work>>
 YouAllow == Pick("allow")
@@ -155,20 +150,20 @@ SeesWithdrawn == pc = "waiting" /\ status = "withdrawn" /\ Stop("withdrawn") /\ 
 SeesDeny == pc = "waiting" /\ status = "answered" /\ answer = "deny" /\ Stop("denied") /\ Keep /\ UNCHANGED <<env, card>>
 SeesAllow == pc = "waiting" /\ status = "answered" /\ answer \in {"allow", "default"} /\ pc' = "claim"
              /\ Keep /\ UNCHANGED <<env, card, event>>
-SeesMoved == pc = "waiting" /\ status = "pending" /\ ~past /\ moved
+SeesMoved == pc = "waiting" /\ status = "pending" /\ Open /\ moved
              /\ status' = "withdrawn" /\ Stop("changed") /\ Keep /\ UNCHANGED <<env, said, lost, answer, yours>>
 \* At the deadline it reads the class and the facts again. Its read of the
 \* ledger may be one the person's pick made stale just before the deadline.
-SeesDeadline == pc = "waiting" /\ (past \/ BugEarlyDefault)
+SeesDeadline == pc = "waiting" /\ (past \/ BugEarlyDefault) /\ (said = "defaults" \/ BugUpgrade)
                 /\ (status = "pending" \/ (status = "answered" /\ ~raced))
                 /\ raced' = (raced \/ status # "pending")
                 /\ pc' = "deadline"
-                /\ seen' = (IF BugNoDeadlineCheck THEN said ELSE world)
-                /\ atDeadline' = world
+                /\ atDeadline' \in {world, "waits"} \* an unchecked fact also rules out a default
+                /\ seen' = (IF BugNoDeadlineCheck THEN said ELSE atDeadline')
                 /\ seenMoved' = moved
                 /\ UNCHANGED <<env, card, atLast, atGuard, watched, claimed, runs, event>>
 
-\* The default, or the expiry. The ledger refuses either on a card that is no
+\* The default, or the fallback. The ledger refuses either on a card that is no
 \* longer pending (the person's pick or Close won the race), and the worker
 \* polls again.
 Defaults == (said = "defaults" \/ BugUpgrade) /\ seen = "defaults" /\ ~seenMoved /\ (watched \/ BugUnwatched)
@@ -177,11 +172,12 @@ Default == /\ pc = "deadline" /\ Defaults
                 THEN status' = "answered" /\ answer' = "default" /\ pc' = "claim"
                 ELSE pc' = "waiting" /\ UNCHANGED <<status, answer>>
            /\ UNCHANGED <<env, said, lost, yours, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs, event>>
-Expire == /\ pc = "deadline" /\ ~Defaults
-          /\ IF status = "pending"
-               THEN status' = "withdrawn" /\ Stop("expired")
-               ELSE pc' = "waiting" /\ UNCHANGED <<status, event>>
-          /\ UNCHANGED <<env, said, lost, answer, yours, seen, seenMoved, atDeadline, atLast, atGuard, raced, watched, claimed, runs>>
+Fallback == /\ pc = "deadline" /\ ~Defaults
+            /\ IF status = "pending" /\ seenMoved
+                 THEN status' = "withdrawn" /\ Stop("changed") /\ UNCHANGED said
+                 ELSE pc' = "waiting" /\ UNCHANGED <<status, event>>
+                      /\ said' = (IF status = "pending" THEN "waits" ELSE said)
+            /\ Keep /\ UNCHANGED <<env, lost, answer, yours>>
 
 \* QuestionStore.claimGuard: the person's Allow, or a default on a card that
 \* said it defaults, past its deadline; once, and never on a card the sweep
@@ -234,7 +230,7 @@ ChartLimit == optIn => pc \in {"guard", "done"}
 Ended == pc \in {"done", "dead"} /\ UNCHANGED vars
 
 Worker == GuardDecides \/ Classify \/ CardUp \/ Watch \/ SeesWithdrawn \/ SeesDeny \/ SeesAllow \/ SeesMoved \/ SeesDeadline
-          \/ Default \/ Expire \/ Claim \/ LastCheck \/ Run
+          \/ Default \/ Fallback \/ Claim \/ LastCheck \/ Run
 
 Next == Tick \/ Doze \/ Lag \/ Flip \/ Move \/ YouAllow \/ YouDeny \/ YouClose \/ Worker \/ Crash \/ Sweep \/ Tell
         \/ Lose \/ TellLost \/ Ended
@@ -269,15 +265,16 @@ DefaultOnlyWatched == answer = "default" => watched
 \* The event says whether it was your Allow or a default, and nothing ran on
 \* a denied, expired, withdrawn or changed card.
 EventSaysWhoAllowed ==
+  /\ event = "expired" => answer = "default"
   /\ event = "ran" => yours = "allow"
   /\ event = "ran-default" => answer = "default" /\ yours = "none"
   /\ event \in {"expired", "denied", "withdrawn", "changed"} => runs = 0
 
-\* The worker ends, with its event, unless it died.
-EveryWorkerEnds == <>(pc \in {"done", "dead"})
-\* No card waits forever: its worker or the sweep takes it off, if the person
-\* did not first.
-NoCardLeftPending == status = "pending" ~> status # "pending"
+\* Only a live worker with an unchanged manual wait can stay pending.
+\* Progress is due again after a pick, Close, move or crash.
+MayWait == pc = "waiting" /\ status = "pending" /\ said = "waits" /\ ~moved
+EveryWorkerEnds == ~MayWait ~> (pc \in {"done", "dead"} \/ MayWait)
+NoCardLeftPending == status = "pending" ~> (status # "pending" \/ MayWait)
 \* Shep hears of a sweep only once it took the card off, and nothing ran on it.
 OrphanedOnlySwept == event = "orphaned" => status = "swept" /\ runs = 0
 \* And it does hear of it.

@@ -621,6 +621,16 @@ describe("a guard card", () => {
   };
   const advise = { requestId: "a", token: "Q1@1", ...detail };
 
+  test("losing the default keeps the same card, never restores a timer and respects a pick", () => {
+    defaulting(60);
+    const wait = () => later("guard-wait", { brief: "It waits for you." }, ["Q1@1", ticket]);
+    expect(wait().accepted).toBe(true);
+    expect(ok("panel").cards[0]).toMatchObject({ token: "Q1@1", guard: { defaults: false, expires: null } });
+    expect(fallback("Q1@1").accepted).toBe(false);
+    expect(pick("p1", "Deny").accepted).toBe(true);
+    expect(wait()).toMatchObject({ accepted: false, question: { answer: { choice: "Deny" } } });
+  });
+
   test("Deny advice neither selects nor overrides the worker's Allow at expiry", () => {
     const card = JSON.parse(defaulting(60).stdout);
     const receipt = ok("advise", advise);
@@ -682,7 +692,7 @@ describe("a guard card", () => {
         expires: expires(60),
       },
     });
-    expect(fallback("Q2@1").reason).toBe("it waits for the person: nobody answering counts as a Deny");
+    expect(fallback("Q2@1").reason).toBe("it waits for the person");
     // A card that went up with less than most of its hour left never defaults.
     defaulting(-1);
     expect(fallback("Q3@1").reason).toBe("it went up too late to give the person most of its hour");

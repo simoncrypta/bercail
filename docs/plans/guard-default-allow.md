@@ -6,8 +6,7 @@ Written 2026-11-23 for bercail-mdfb, on top of the guard cards of
 
 Goal: a guard card nobody answers within its hour runs, as if allowed, when
 what it runs stays private or local. Anything that publishes, spends, can't be
-undone, or that the guard cannot class still waits for Simon and counts as a
-Deny at the deadline, as today.
+undone, or that the guard cannot class waits for Simon without a deadline.
 
 ## No card where the repo opts in
 
@@ -107,7 +106,7 @@ review):
   hour left (50 minutes; a later card says it waits), its worker saw it pending
   in the 5 minutes before the deadline, and acts within 5 minutes after (the
   ledger: 10). A card that went up late, or a machine that slept through the
-  deadline, gave the person no hour or a stale reading, so it counts as a Deny.
+  deadline, waits for the person instead.
 - **The project's audience.** Entire shows a repo's visibility, not its
   project's. For an Entire-native trail the repo's stands for the project's:
   that is Simon's to confirm.
@@ -120,12 +119,9 @@ also have done. It covers the operation and its checkpoints, once per card.
 
 - The worker writes the class into the card: `guard.defaults` is `{why}`, or
   absent, and the brief ends "It defaults to Allow at 15:42: … because
-  <why>" or "It waits for you: nobody answering by 15:42 counts as a Deny"...
-  The panel's timer says "defaults to Allow in 42 min" or "waits for you; a
-  Deny in 42 min".
-- A card that said "waits for you" never defaults, even if the class reads
-  private by the deadline.
-- The person's Allow works as today, before the deadline only. Their Deny needs
+  <why>" or "It waits for you because …". A waiting card has `expires: null`,
+  no countdown and no default, even if the repo later reads private.
+- The person can Allow a fresh waiting card at any age. Their Deny needs
   no live check and stands whenever the card is pending, even past the
   deadline: it grants nothing, and a slow check must not let the default win.
 
@@ -136,8 +132,9 @@ also have done. It covers the operation and its checkpoints, once per card.
    Still private or local and unchanged: `bercail shep question guard-default`
    records the default under the ledger's lock. The ledger refuses it on a card
    that is not pending (the person's pick won the race), or not past its
-   deadline, or that did not say it defaults. Any other read: the card is
-   withdrawn as expired, a Deny.
+   deadline, or that did not say it defaults. A moved fact withdraws the card.
+   If the checks cannot confirm the default, `guard-wait` removes it and its
+   deadline under the same lock. Only the person can Allow that card now.
 3. A recorded default is claimed once (`guard-claim` accepts it), and the
    worker's checks before the run are today's plus the class once more. A class
    that no longer defaults then reports `expired`, and nothing runs.
@@ -161,9 +158,7 @@ stateDiagram-v2
   s4: you denied it
   s5: you closed it
   s7: deadline, class read again
-  s9: deadline, it waited
   s11: defaulted to Allow
-  s12: expired, a Deny
   s13: ran on your Allow
   s14: ran by default
   s15: nothing ran
@@ -177,12 +172,11 @@ stateDiagram-v2
   s2 --> s4: you Deny
   s2 --> s5: you Close
   s1 --> s7: deadline passes
-  s2 --> s9: deadline passes
   s1 --> s15: a fact moves
   s2 --> s15: a fact moves
   s7 --> s11: records default
-  s7 --> s12: not private now
-  s9 --> s12: withdraws
+  s7 --> s2: cannot default
+  s7 --> s15: a fact moves
   s3 --> s13: runs it once
   s11 --> s14: runs it once
   s3 --> s15: last check fails
@@ -208,7 +202,7 @@ here; the model has it).
 - A card that said "waits for you" never defaults.
 - Nothing defaults before the deadline, nor on a card you had no hour to see.
 - The event says whether it was your Allow or a default.
-- The worker ends, with its event, unless it died.
+- An unchanged card can wait indefinitely. A moved fact still withdraws it.
 
 Each planted bug breaks its rule: a default that trusts the class read when
 the card went up, a "waits" card that defaults, a default over the person's
@@ -218,8 +212,8 @@ card that went up late or slept through its deadline.
 Left out: what the class is made of (tests/pi_guard_ask.test.ts has a case for
 each row), the gap of a few seconds between the last check and the run (the
 same one an Allow has today), and a run killed mid-way (`unknown`). A worker
-that dies before its claim leaves a card that never defaults and counts as a
-Deny; one that dies while it runs leaves `unknown`.
+that dies before its claim leaves the sweep to withdraw a pending card or
+mark an unclaimed Allow lost. A death during the run can leave `unknown`.
 
 tests/guard_ask.test.ts exercises the real worker and ledger: a default that
 runs, a card that waits, one that no longer reads private at its deadline or

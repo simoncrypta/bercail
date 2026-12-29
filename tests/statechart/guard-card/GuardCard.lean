@@ -86,7 +86,7 @@ inductive Step : State → State → Prop where
   | lag (s) : s.past = true → s.watched = true → (s.pc = .waiting ∨ s.pc = .deadline) →
       Step s { s with watched := false }
   | move (s) : s.moved = false → Step s { s with moved := true }
-  | youAllow (s) : s.status = .pending → s.past = false → s.moved = false →
+  | youAllow (s) : s.status = .pending → (s.past = false ∨ s.said = .waits) → s.moved = false →
       Step s { s with status := .answered, answer := .allow, yours := .allow }
   | youDeny (s) : s.status = .pending →
       Step s { s with status := .answered, answer := .deny, yours := .deny }
@@ -104,19 +104,21 @@ inductive Step : State → State → Prop where
       Step s (s.stop .denied)
   | seesAllow (s) : s.pc = .waiting → s.status = .answered →
       (s.answer = .allow ∨ s.answer = .dflt) → Step s { s with pc := .claim }
-  | seesMoved (s) : s.pc = .waiting → s.status = .pending → s.past = false → s.moved = true →
+  | seesMoved (s) : s.pc = .waiting → s.status = .pending → (s.past = false ∨ s.said = .waits) → s.moved = true →
       Step s ({ s with status := .withdrawn }.stop .changed)
-  | seesDeadline (s) : s.pc = .waiting → s.past = true →
-      (s.status = .pending ∨ (s.status = .answered ∧ s.raced = false)) →
+  | seesDeadline (s) (read : Cls) : s.pc = .waiting → s.past = true → s.said = .defaults →
+      (s.status = .pending ∨ (s.status = .answered ∧ s.raced = false)) → (read = s.world ∨ read = .waits) →
       Step s { s with raced := s.raced || decide (s.status ≠ .pending), pc := .deadline,
-                      seen := s.world, atDeadline := s.world, seenMoved := s.moved }
+                      seen := read, atDeadline := read, seenMoved := s.moved }
   | dflt (s) : s.pc = .deadline → Defaults s → s.status = .pending → s.past = true →
       Step s { s with status := .answered, answer := .dflt, pc := .claim }
   | dfltLost (s) : s.pc = .deadline → Defaults s → ¬(s.status = .pending ∧ s.past = true) →
       Step s { s with pc := .waiting }
-  | expire (s) : s.pc = .deadline → ¬Defaults s → s.status = .pending →
-      Step s ({ s with status := .withdrawn }.stop .expired)
-  | expireLost (s) : s.pc = .deadline → ¬Defaults s → s.status ≠ .pending →
+  | fallbackMoved (s) : s.pc = .deadline → s.seenMoved = true → s.status = .pending →
+      Step s ({ s with status := .withdrawn }.stop .changed)
+  | fallback (s) : s.pc = .deadline → ¬Defaults s → s.status = .pending → s.seenMoved = false →
+      Step s { s with pc := .waiting, said := .waits }
+  | fallbackLost (s) : s.pc = .deadline → ¬Defaults s → s.status ≠ .pending →
       Step s { s with pc := .waiting }
   | claim (s) : s.pc = .claim → s.claimed = false → s.lost = false → Claimable s →
       Step s { s with claimed := true, pc := .check }
@@ -175,6 +177,7 @@ def DefaultOnlyWatched (s : State) : Prop := s.answer = .dflt → s.watched = tr
 /-- The event says whether it was your Allow or a default, and nothing ran on a
 denied, expired, withdrawn or changed card. -/
 def EventSaysWhoAllowed (s : State) : Prop :=
+  (s.event = .expired → s.answer = .dflt) ∧
   (s.event = .ran → s.yours = .allow) ∧
   (s.event = .ranDefault → s.answer = .dflt ∧ s.yours = .none) ∧
   ((s.event = .expired ∨ s.event = .denied ∨ s.event = .withdrawn ∨ s.event = .changed) →
@@ -217,6 +220,7 @@ def Inv (s : State) : Prop :=
   (s.pc = .check ∨ s.pc = .run → s.answer = .allow ∨ s.answer = .dflt) ∧
   (s.pc = .run → s.seenMoved = false ∧ (s.answer = .dflt → s.atLast = .defaults)) ∧
   -- What ran, and how its event says it.
+  (s.event = .expired → s.answer = .dflt) ∧
   (s.runs > 0 → s.status ≠ .pending) ∧
   (s.event = .ranOptin → s.optIn = true ∧ s.atGuard = .defaults ∧ s.status = .none) ∧
   (s.event = .ran → s.answer = .allow ∧ s.seenMoved = false ∧ s.runs = 1) ∧

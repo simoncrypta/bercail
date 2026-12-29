@@ -106,7 +106,7 @@ function clock(iso: string): string {
 const atDeadline = (ticket: GuardTicket, cls: GuardDefault) =>
   cls.defaults
     ? `It defaults to Allow at ${clock(ticket.expires)}: nobody answering by then counts as an Allow, because ${cls.why}, if that still holds then.`
-    : `It waits for you: nobody answering by ${clock(ticket.expires)} counts as a Deny, because ${cls.why}.`;
+    : `It waits for you because ${cls.why}.`;
 
 // Where a trail's change merges, and with what: Entire takes the trails beneath it in its stack too.
 const into = (f: Extract<GuardFacts, { kind: "trail merge" }>) =>
@@ -301,7 +301,7 @@ async function handle(ticket: GuardTicket) {
       worker,
       op: ticket.op,
       facts: ticket.facts,
-      expires: ticket.expires,
+      expires: cls.defaults ? ticket.expires : null,
       ...(cls.defaults ? { defaults: { why: cls.why } } : {}),
     },
   });
@@ -344,38 +344,29 @@ async function handle(ticket: GuardTicket) {
       break;
     }
     if (q.status !== "pending") return report(ticket, "failed", { why: `its card is ${q.status}` });
-    if (Date.parse(ticket.expires) <= now) {
-      // A card that said it defaults reads the class and the facts again: the same reading,
-      // nothing moved, and the ledger records the default unless the person's pick came first.
-      let why = "nobody answered within the hour";
-      const unwatched = "its card was not watched through its deadline (the machine slept, or the worker was late)";
-      if (said && !watched(now)) why = unwatched;
-      else if (said) {
-        const reading = await guardDefault(ticket.facts);
-        const { moved } = await changed(ticket.op, ticket.facts);
-        if (reading.defaults && reading.why === said && !moved.length) {
-          if (!watched(Date.now())) why = unwatched;
-          else {
-            const took = question(["guard-default", token, id], { why: reading.why });
-            if (took.accepted) break;
-            // The person's pick or Close came first: read the card again. A refusal of a
-            // card still pending never changes, so it expires as a Deny.
-            if (took.question?.status !== "pending") continue;
-            why = `nobody answered, and the ledger refused its default: ${took.reason}`;
-          }
-        } else why = `nobody answered, and at the deadline ${moved.length ? moved.join(", ") : reading.why}`;
-      }
-      if (withdraw(`expired: ${why}`)) return report(ticket, "expired", said ? { why } : {});
-      continue;
-    }
-    seenAt = now;
-    // A card it could not check stays up: the next poll checks again, and so does the run.
-    const { moved, shown } = await changed(ticket.op, ticket.facts);
+    const due = q.guard.defaults && Date.parse(ticket.expires) <= now;
+    const reading = due && watched(now) ? await guardDefault(ticket.facts) : undefined;
+    const { moved, shown, unchecked } = await changed(ticket.op, ticket.facts);
     if (moved.length) {
       if (withdraw(`changed since it was asked: ${moved.join(", ")}`))
         return report(ticket, "changed", { why: moved.join(", "), ...keep(shown) });
       continue;
     }
+    if (due) {
+      // Only the ledger can retire the default: a pick or Close may have won during the reads.
+      let why = "its card was not watched through its deadline (the machine slept, or the worker was late)";
+      if (reading && watched(Date.now())) {
+        if (!unchecked && reading.defaults && reading.why === said) {
+          const took = question(["guard-default", token, id], { why: reading.why });
+          if (took.accepted) break;
+          if (took.question.status !== "pending") continue;
+          why = took.reason;
+        } else why = unchecked ?? `the default could not be confirmed: ${reading.why}`;
+      }
+      question(["guard-wait", token, id], { brief: brief(ticket, { defaults: false, why }) });
+      continue;
+    }
+    seenAt = now;
     await sleep(poll());
   }
   // Once claimed, never run again: a second worker, or a restart, stops here.

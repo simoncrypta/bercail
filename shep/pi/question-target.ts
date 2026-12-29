@@ -817,7 +817,7 @@ function checkGuard(question: Question) {
   if (question.status === "superseded" || question.status === "withdrawn")
     reasons.push(`question is ${question.status}`);
   else if (question.status === "pending") {
-    if (Date.parse(guard.expires) <= Date.now()) reasons.push(`expired at ${guard.expires}`);
+    if (guard.expires && Date.parse(guard.expires) <= Date.now()) reasons.push(`expired at ${guard.expires}`);
     else
       try {
         const shown = JSON.parse(

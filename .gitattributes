@@ -2,6 +2,10 @@
 tests/statechart/shep-inbox/graph.json linguist-generated=true
 tests/statechart/shep-inbox/sha256sums linguist-generated=true
 tests/statechart/shep-inbox/chart/** linguist-generated=true
+# Written by tests/statechart/guard-card/check.sh, including the Lean proof report.
+tests/statechart/guard-card/sha256sums linguist-generated=true
+tests/statechart/guard-card/chart/** linguist-generated=true
+tests/statechart/guard-card/proof/** linguist-generated=true
 # Written by tests/statechart/heavy-queue/check.sh, including the Lean proof report.
 tests/statechart/heavy-queue/graph.json linguist-generated=true
 tests/statechart/heavy-queue/graph-two.json linguist-generated=true

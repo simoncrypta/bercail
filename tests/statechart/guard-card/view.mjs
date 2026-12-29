@@ -6,7 +6,7 @@ const ended = {
   "ran-default": "ran by default",
   "ran-optin": "ran with no card",
   denied: "denied: nothing ran",
-  expired: "expired: a Deny, nothing ran",
+  expired: "default failed: nothing ran",
   withdrawn: "closed: nothing ran",
   changed: "changed: nothing ran",
   none: "not run",
@@ -17,7 +17,7 @@ export const state = (v) => {
   if (v.pc === "done") return ended[v.event];
   if (v.pc === "guard") return v.optIn ? "asked, repo opts in" : "asked";
   if (v.pc === "classify" || v.pc === "create") return "card going up";
-  if (v.pc === "deadline") return v.said === "defaults" ? "deadline: class read again" : "deadline: it waited";
+  if (v.pc === "deadline") return "deadline: checks again";
   if (v.answer === "default") return "defaulted to Allow";
   if (v.answer === "allow") return "you allowed it";
   if (v.answer === "deny") return "you denied it";
@@ -51,7 +51,8 @@ export const step = (action, from, to) =>
           SeesMoved: "sees it moved",
           SeesDeadline: "deadline passes",
           Default: to.answer === "default" ? "records default" : "you picked first",
-          Expire: to.pc === "done" ? "withdraws: a Deny" : "you picked first",
+          Fallback:
+            to.pc === "done" ? "sees it moved" : to.status === "pending" ? "no safe default" : "you picked first",
           Claim: to.pc === "check" ? "claims it once" : "already claimed",
           LastCheck: to.pc === "run" ? "last check holds" : "last check fails",
           Run: "runs it once",

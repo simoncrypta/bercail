@@ -182,8 +182,8 @@ export interface QuestionGuard {
   /** What Shep's command asked, and what it acts on, as the guard pinned them. */
   op: Record<string, unknown>;
   facts: Record<string, unknown>;
-  /** Past it, a pick is refused: the card counts as a Deny, or as an Allow when it defaults. */
-  expires: string;
+  /** Null waits for the person. Older cards without a default keep their original expiry. */
+  expires: string | null;
   /** The worker found what it runs private or local (guard.ts guardDefault), and the card says
    * so: nobody answering by `expires` counts as an Allow, if it still reads `why` then. Absent
    * on a card that waits for the person, and on cards asked before it was kept. */
@@ -558,8 +558,7 @@ function landTrail(tr: LandTrail, issue: string | null) {
   if (!tr.gates.some((g) => g.type === "plugin" || g.type === "checks"))
     fail("a trail card's change has a blocking CI gate, a plugin or checks gate");
 }
-// A guard card: Allow or Deny, nothing Shep recommends, on one ticket. Its own deadline
-// is `expires`, where it counts as a Deny, or as an Allow when it says it defaults.
+// One ticket, no recommendation. Only a timed card can default.
 function guard(value: QuestionSpec) {
   const g = value.guard;
   shape(g, [
@@ -576,12 +575,11 @@ function guard(value: QuestionSpec) {
   }
   if (typeof g.ticket !== "string" || !/^[0-9a-f]{12}$/.test(g.ticket) || g.worker !== `guard-ask-${g.ticket}`)
     fail("a guard card names its ticket and its worker, guard-ask-<ticket>");
-  text(g.expires, "expires");
   if (
     !object(g.op) ||
     !["cleanup", "trail merge", "push", "command"].includes((g.op as { kind?: string }).kind as string) ||
     !object(g.facts) ||
-    !Number.isFinite(Date.parse(g.expires as string))
+    (g.expires === null ? g.defaults !== undefined : !when(g.expires))
   )
     fail("a guard card holds its operation, its pinned facts and when it expires");
   if (value.options.join() !== GUARD_CHOICES.join() || value.recommendation || value.reversible || value.push)
@@ -702,7 +700,12 @@ function question(value: unknown): asserts value is Question {
         fail("a default is the recommendation, taken at or after the deadline");
     } else if (answer.source === GUARD_DEFAULT_SOURCE) {
       const g = fields.guard;
-      if (!g?.defaults || answer.choice !== "Allow" || !(Date.parse(answer.at as string) >= Date.parse(g.expires)))
+      if (
+        !g?.defaults ||
+        !g.expires ||
+        answer.choice !== "Allow" ||
+        !(Date.parse(answer.at as string) >= Date.parse(g.expires))
+      )
         fail("a guard default is an Allow on a card that said it defaults, taken at or after its deadline");
     } else if (!ANSWER_SOURCES.includes(answer.source as (typeof ANSWER_SOURCES)[number]))
       fail("unknown answer source");
@@ -1385,7 +1388,7 @@ export class QuestionStore {
               ? `a ${q.kind} card is answered on the panel card only`
               : veto
                 ? undefined
-                : q.guard && Date.parse(q.guard.expires) <= Date.now()
+                : q.guard?.expires && Date.parse(q.guard.expires) <= Date.now()
                   ? `it expired at ${q.guard.expires}, which counts as ${q.guard.defaults ? "an Allow if it still reads private or local" : "a Deny"}`
                   : check.status !== "fresh" || !check.current
                     ? `changed since Shep asked: ${check.reasons.join(", ") || "not checked"}`
@@ -1521,6 +1524,20 @@ export class QuestionStore {
     }, true);
   }
 
+  // Retire a default permanently, without replacing the card or racing a pick or Close.
+  waitGuard(token: string, ticket: string, brief: string): AnswerResult {
+    text(brief, "brief");
+    return this.locked((state) => {
+      const q = this.find(state, token);
+      if (q.guard?.ticket !== ticket || q.status !== "pending" || !q.guard.defaults)
+        return { question: q, accepted: false, reason: "not this ticket's pending default" };
+      delete q.guard.defaults;
+      q.guard.expires = null;
+      q.brief = brief;
+      return { question: q, accepted: true };
+    }, true);
+  }
+
   // A guard card's worker, at its deadline: nobody answered, the card said it defaults, and
   // the worker read the class again just before and found it unchanged (`why`, the reason
   // the card gave). The ledger records the default, on a pending card only, so the
@@ -1534,8 +1551,8 @@ export class QuestionStore {
           ? "not this ticket's guard card"
           : q.status !== "pending"
             ? `question is ${q.status}`
-            : !q.guard.defaults
-              ? "it waits for the person: nobody answering counts as a Deny"
+            : !q.guard.defaults || !q.guard.expires
+              ? "it waits for the person"
               : q.guard.defaults.why !== why
                 ? `it no longer reads as it did when asked: ${why}`
                 : Date.now() < Date.parse(q.guard.expires)
@@ -1577,10 +1594,10 @@ export class QuestionStore {
               : q.status !== "answered" || a?.choice !== "Allow" || (a.source !== PUSH_SOURCE && !defaulted)
                 ? "not the person's Allow on the panel"
                 : defaulted
-                  ? !q.guard.defaults || Date.parse(a.at) < Date.parse(q.guard.expires)
+                  ? !q.guard.defaults || !q.guard.expires || Date.parse(a.at) < Date.parse(q.guard.expires)
                     ? "a default on a card that did not say it defaults, or before its deadline"
                     : undefined
-                  : Date.parse(a.at) >= Date.parse(q.guard.expires)
+                  : q.guard.expires && Date.parse(a.at) >= Date.parse(q.guard.expires)
                     ? `picked after it expired at ${q.guard.expires}`
                     : undefined;
       if (reason) return { question: q, accepted: false, reason };

@@ -78,7 +78,8 @@ to you while desks work.
   you about goes on a [guard card](shep.md#guard-asks) with Allow and Deny,
   so Shep's session goes on meanwhile. A guard card nobody answers within the
   hour counts as an Allow only when what it runs stays local or private, such as
-  a cleanup; anything else counts as a Deny. Guard and land cards carry no
+  a cleanup. Other cards wait for you without a deadline. If the worker cannot
+  verify a default, the unchanged card waits for you too. Guard and land cards carry no
   recommendation, take your pick on the panel only, and a guard card's default
   cannot be reversed.
 - **Background Sheps.** A wait for CI, a deploy or a desk goes to a
