@@ -98,7 +98,20 @@ export const copier = (dryRun: boolean) =>
       yield* fs.rename(`${tmp}/f`, dest);
     }, Effect.scoped);
 
-    return { run, paths, mkdir, copy };
+    const treeFiles = Effect.fn(function* (src: string) {
+      const root = findRoot(src);
+      const files: Array<string> = [];
+      for (const file of yield* paths("find", root, "-type", "f", "-print0")) {
+        const rel = file.slice(root.length + 1);
+        if (!file.startsWith(`${root}/`) || rel.split("/").some((part) => !part || part === "." || part === "..")) {
+          return yield* fail(`unexpected path from find: ${file}`);
+        }
+        files.push(rel);
+      }
+      return files;
+    });
+
+    return { run, paths, mkdir, copy, treeFiles };
   });
 
 export const skillCopy = (source: string, dir: string, ids: ReadonlyArray<string>, dryRun: boolean) =>
@@ -107,7 +120,7 @@ export const skillCopy = (source: string, dir: string, ids: ReadonlyArray<string
     if (source.includes("\uFFFD") || dir.includes("\uFFFD")) {
       return yield* fail("ambiguous skill directory name; use the Bash installer");
     }
-    const { run, paths, mkdir, copy } = yield* copier(dryRun);
+    const { run, mkdir, treeFiles, copy } = yield* copier(dryRun);
     const selected: Array<string> = [];
     for (const id of ids) {
       const dest = `${dir}/${id}`;
@@ -140,12 +153,7 @@ export const skillCopy = (source: string, dir: string, ids: ReadonlyArray<string
       if (dryRun) {
         yield* mkdir(dest);
       }
-      const root = findRoot(src);
-      for (const file of yield* paths("find", root, "-type", "f", "-print0")) {
-        const rel = file.slice(root.length + 1);
-        if (!file.startsWith(`${root}/`) || rel.split("/").some((part) => !part || part === "." || part === "..")) {
-          return yield* fail(`unexpected path from find: ${file}`);
-        }
+      for (const rel of yield* treeFiles(src)) {
         yield* copy(`${src}/${rel}`, `${dest}/${rel}`);
       }
       const manifest = `${dest}/MANIFEST`;

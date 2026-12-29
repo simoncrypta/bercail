@@ -145,8 +145,9 @@ ensure_dir() {
 }
 
 copy_file() {
-  local src="$1" dest="$2"
-  ensure_dir "$(dirname "$dest")"
+  local src="$1" dest="$2" dir=.
+  [[ "$dest" != */* ]] || dir="${dest%/*}"
+  ensure_dir "${dir:-/}"
   if [[ -f "$dest" ]] && cmp -s "$src" "$dest" 2>/dev/null; then
     info "unchanged: $dest"
     return 0
@@ -170,8 +171,9 @@ copy_file() {
   # node already reading DEST (a guard-ask worker during an update) keeps the
   # whole old file, not the new one read on from its old offset. cp -p first
   # keeps DEST's mode, as cp over it did; a new file gets cp's.
+  # Some mktemp versions reject non-UTF-8 bytes in the destination name.
   local tmp
-  tmp="$(mktemp -d "$dest.XXXXXX")" || return 1
+  tmp="$(mktemp -d "$dir/.bc-XXXXXX")" || return 1
   { [[ ! -f "$dest" ]] || cp -p "$dest" "$tmp/f"; } && cp "$src" "$tmp/f" && mv -f "$tmp/f" "$dest" \
     || { rm -rf "$tmp"; return 1; }
   rm -rf "$tmp"

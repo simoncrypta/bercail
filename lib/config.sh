@@ -345,8 +345,26 @@ deploy_herdr_app() {
   info "Herdr app: switch to the bercail layout with Ctrl+Shift+L"
 }
 
-# No install-time picker. The desk runs bstack's Pi lead.
+# Probe each step: deploy_lib can change the available CLI between them.
+# Only bootstrap on a missing or incompatible CLI, never after a failed write.
+_compiled_config() {
+  local probe
+  [[ "$OSTYPE" == linux* ]] && ! shopt -q nocasematch || return 1
+  probe="$(run_compiled install config probe -- "$BERCAIL_CONFIG_DIR" "$@" </dev/null 2>/dev/null)" &&
+    [[ "$probe" == install-config-v1 ]]
+}
+
 prompt_user_config() {
+  local template
+  local -a args=()
+  # The compiled writer creates exclusively. Bash can also fill a dangling dotfile link.
+  if [[ "$BERCAIL_USER_CONFIG" == "$BERCAIL_CONFIG_DIR/config.toml" &&
+        ( ! -L "$BERCAIL_USER_CONFIG" || -e "$BERCAIL_USER_CONFIG" ) ]] && _compiled_config; then
+    [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
+    template="$(default_user_config)" || return
+    run_compiled install config default "${args[@]}" -- "$BERCAIL_CONFIG_DIR" <<<"$template"
+    return
+  fi
   if [[ -f "$BERCAIL_USER_CONFIG" ]]; then
     info "using existing config: $BERCAIL_USER_CONFIG (review: $(read_layout_review))"
     return 0
@@ -361,12 +379,13 @@ prompt_user_config() {
 }
 
 deploy_tree() {
-  local src="$1"
-  local dest="$2"
+  local src="$1" dest="$2" skip="${3:-}" file sub
   [[ -d "$src" ]] || return 0
-  ensure_dir "$dest"
+  # Only a whole tree includes the root directory, even when empty.
+  [[ -n "$skip" ]] || ensure_dir "$dest"
   while IFS= read -r -d '' file; do
-    local sub="${file#"$src"/}"
+    sub="${file#"$src"/}"
+    [[ "$sub" == "$skip" ]] && continue
     copy_file "$file" "$dest/$sub"
   done < <(find "$src" -type f -print0)
 }
@@ -376,13 +395,16 @@ deploy_install_file() {
 }
 
 deploy_bercail_config() {
-  local src file sub
-  src="$(install_src_dir)"
-  while IFS= read -r -d '' file; do
-    sub="${file#"$src/config/bercail"/}"
-    [[ "$sub" == "config.toml" ]] && continue
-    copy_file "$file" "$BERCAIL_CONFIG_DIR/$sub"
-  done < <(find "$src/config/bercail" -type f -print0 2>/dev/null)
+  local src
+  local -a args=()
+  src="$(install_src_dir)/config/bercail"
+  if _compiled_config "$src"; then
+    [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
+    run_compiled install config shipped "${args[@]}" -- "$BERCAIL_CONFIG_DIR" "$src" </dev/null
+    return
+  fi
+  # An || here would disable errexit inside copy_file, including its mkdir.
+  deploy_tree "$src" "$BERCAIL_CONFIG_DIR" config.toml
   # The webhook sink example went with the sinks; a user's notify.d stays.
   run rm -f "$BERCAIL_CONFIG_DIR/notify.sink.example"
 }

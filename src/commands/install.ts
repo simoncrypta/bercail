@@ -5,20 +5,21 @@
 // (bgrep); a tool missing on an OS or CPU it leaves out is reported. Each
 // missing tool is asked about first. Bash passes the selected skills to
 // skill-copy, then to skill-links only after all the copies succeed.
-import { Console, Effect, FileSystem, Option, Schema, Terminal } from "effect";
+import { Console, Effect, FileSystem, Option, Schema, Stdio, Stream, Terminal } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
+import { FileError } from "../files.ts";
 import { bindings, defaultAgent, postUpdateHook } from "../omarchy.ts";
 import { Env, Host, Hyprland, Proc, Which } from "../platform/capabilities.ts";
 import type { Os } from "../platform/Platform.ts";
 import { Platform } from "../platform/Platform.ts";
-import { configValue, UserConfig } from "../platform/config.ts";
+import { configValue, readUserConfig, UserConfig } from "../platform/config.ts";
 import { shellRc } from "../shellRc.ts";
-import { skillCopy } from "../skillCopy.ts";
+import { copier, kind, skillCopy } from "../skillCopy.ts";
 import { skillPlan } from "../skillOwnership.ts";
 import { skillRetire } from "../skillRetire.ts";
 import { skillIds, skillLink } from "../skills.ts";
-import { Failed, failAs } from "./failed.ts";
+import { ExitWith, Failed, failAs } from "./failed.ts";
 
 const Run = Schema.Union([Schema.String, Schema.NonEmptyArray(Schema.String)]);
 const PerCpu = Schema.Struct({ x64: Schema.optional(Schema.String), arm64: Schema.optional(Schema.String) });
@@ -67,6 +68,97 @@ const names = Argument.String("skill").pipe(
 );
 
 const sourceRoot = Argument.String("source").pipe(Argument.withSchema(Schema.NonEmptyString));
+
+// Before migrations. Bash supplies default_user_config on stdin, the same template
+// it uses when a source install has no compiled bercail yet.
+const defaultConfig = Effect.fn(function* (dir: string, dry: boolean) {
+  const file = `${dir}/config.toml`;
+  const type = yield* kind(file);
+  if (type === "File") {
+    const { records } = yield* readUserConfig(file);
+    const review = (Option.isSome(records) ? configValue(records.value, ["layout"], "review") : undefined) ?? "tuicr";
+    return yield* Console.log(`→ using existing config: ${file} (review: ${review === "hunk" ? "hunk diff" : review})`);
+  }
+  if (dry) {
+    return yield* Console.log(`→ [dry-run] would write default ${file}`);
+  }
+  if (type !== undefined) {
+    return yield* new FileError({ message: `${file} is not a regular file` });
+  }
+  const template = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
+  if (!template.trim()) {
+    return yield* new FileError({ message: "missing default config on stdin" });
+  }
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(dir, { recursive: true });
+  // A config created while we read stdin belongs to the user.
+  yield* fs.writeFileString(file, template, { flag: "wx" });
+  yield* Console.log(`→ saved default config to ${file}`);
+});
+
+// Probe the whole tree before choosing a writer. Bash handles raw filename bytes
+// and lets cp decide whether to create the target of a dangling dotfile link.
+const shippedConfig = Effect.fn(function* (src: string, dir: string, dry: boolean, step: "probe" | "shipped") {
+  if ((yield* kind(src, false)) !== "Directory") {
+    return;
+  }
+  const { treeFiles, copy } = yield* copier(dry);
+  for (const rel of yield* treeFiles(src)) {
+    if (rel === "config.toml") {
+      continue;
+    }
+    const dest = `${dir}/${rel}`;
+    if (step === "shipped") {
+      yield* copy(`${src}/${rel}`, dest);
+    } else if ((yield* kind(dest, false)) === "SymbolicLink" && (yield* kind(dest)) === undefined) {
+      return yield* new Failed();
+    }
+  }
+});
+
+const config = Command.make(
+  "config",
+  {
+    step: Argument.Literals("step", ["probe", "default", "shipped"]),
+    dry: preview,
+    dir: Argument.String("directory").pipe(Argument.withSchema(Schema.NonEmptyString)),
+    source: sourceRoot.pipe(Argument.optional),
+  },
+  ({ step, dry, dir, source }) =>
+    Effect.gen(function* () {
+      const src = Option.getOrUndefined(source);
+      // Only Bash can distinguish a literal U+FFFD from a lossy path argument.
+      if (dir.includes("\uFFFD") || src?.includes("\uFFFD")) {
+        yield* Console.error("error: ambiguous config directory name; use the Bash installer");
+        return yield* new Failed();
+      }
+      if (step === "default") {
+        return yield* defaultConfig(dir, dry).pipe(failAs("error"));
+      }
+      if (src) {
+        yield* shippedConfig(src, dir, dry, step).pipe(failAs("error"));
+      }
+      if (step === "probe") {
+        return yield* Console.log("install-config-v1");
+      }
+      if (!src) {
+        yield* Console.error("error: install config shipped needs a source directory");
+        return yield* new Failed();
+      }
+      // After lib deployment. A tree without config/bercail still retires the
+      // webhook example, never the person's notify.d.
+      const example = `${dir}/notify.sink.example`;
+      if (dry) {
+        return yield* Console.log(`→ [dry-run] rm -f ${example}`);
+      }
+      const proc = yield* Proc;
+      const { exitCode } = yield* proc.run("rm", ["-f", "--", example], { inheritOutput: true }).pipe(failAs("error"));
+      if (exitCode !== 0) {
+        return yield* new ExitWith({ code: exitCode });
+      }
+    }),
+).pipe(Command.withDescription("Write a missing user config or copy the shipped config files"));
+
 const copy = Command.make(
   "skill-copy",
   {
@@ -371,5 +463,5 @@ export const install = Command.make(
     }),
 ).pipe(
   Command.withDescription("Install the tools bercail needs, asking first (the part ported so far)"),
-  Command.withSubcommands([system, selected, copy, links, retire, remove, omarchy, rc]),
+  Command.withSubcommands([system, config, selected, copy, links, retire, remove, omarchy, rc]),
 );
