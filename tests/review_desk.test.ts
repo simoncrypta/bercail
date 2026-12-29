@@ -389,13 +389,15 @@ for (const background of [false, true]) {
     resumes();
     space();
     const pid = await desk();
-    const asks = `session >"${dir}/after" 2>&1`;
-    const caller = start(bash(`R_WT="${wt}"; ${background ? `{ ${asks}; } & trap : INT; wait || wait` : asks}`));
+    const asks = bash(`R_WT="${wt}"; session >"${dir}/after" 2>&1`);
+    // Like bin/bercail, run in a fresh Bash. In a background subshell wait -f can spin after its child exits.
+    const caller = start(background ? ["bash", "-c", 'trap : INT; "$@" & wait || wait', "caller", ...asks] : asks);
     await until(() => did().length);
     const ended = once(caller, "exit");
     process.kill(-caller.pid!, "SIGINT");
     if (background) {
-      await sleep(300);
+      // hc logs the call before checking for a stale record. It writes env after that check.
+      await until(() => existsSync(join(dir, "env")));
       publish(JSON.stringify({ pid, session, model: sol, pin: null }));
     }
     expect(await ended).toEqual([background ? 0 : 130, null]);
