@@ -390,8 +390,8 @@ const noMergeDrivers = (cwd: string) =>
   }).status === 1;
 
 // A card whose pick may follow the trunk where the repo's policy says rebase_keeps_pick
-// (docs/config.md): a commit, merge or land card pinned to it when asked, with no push,
-// on its own branch, whose base names the trunk, with no merge under way. Its
+// (docs/config.md): a commit, merge or land card pinned to it when asked, with at most
+// a policy push, on its own branch with a trunk base and no merge under way. Its
 // worktree, and the asked and live base, HEAD and tree; null when it may not.
 function followsTrunk(question: Question, now: QuestionTarget, keepsPick: boolean) {
   const asked = question.target;
@@ -404,8 +404,8 @@ function followsTrunk(question: Question, now: QuestionTarget, keepsPick: boolea
     (question.answer?.source === DEFAULT_SOURCE && question.settled?.outcome !== "ok") ||
     (question.kind !== "review" && question.kind !== "action") ||
     !["commit", "merge", "land"].includes(action!) ||
-    question.push ||
     !cwd ||
+    (question.push && question.push.refs[0] !== `refs/heads/${trunkOf(cwd)}`) ||
     typeof branch !== "string" ||
     !branch.startsWith("refs/heads/") ||
     branch !== now.branch ||
@@ -518,6 +518,14 @@ function rebasedClean(question: Question, now: QuestionTarget, keepsPick: boolea
     const index = tree(git(["write-tree"]));
     const t1 = commit?.tree ?? index;
     if (!t1 || index !== now.stagedTree || (action !== "merge" && index !== t1)) return null;
+    if (question.push) {
+      // A revert hides a policy edit from the final tree. Check the whole replay range,
+      // then hash the blob by id: a staged tree may exist only in this scratch session.
+      const file = ".bercail/policy.toml";
+      if (git(["rev-list", "--full-history", "-1", `${from}..${onto}`, "--", file]) !== "") return null;
+      const blob = git(["rev-parse", "--verify", `${t1}:${file}`])?.trim();
+      if (!blob || blobHash(cwd, blob) !== question.push.policyTrust) return null;
+    }
     if (
       git(["cat-file", "-e", `${t0}^{tree}`]) === null &&
       tree(git(["merge-tree", "--write-tree", `--merge-base=${onto}`, from, t1])) !== t0
@@ -584,13 +592,21 @@ export const repoOf = (dir: string): string => identity(realpathSync(dir));
 // send: it sends push.commit.
 const CHECKOUT = new Set<keyof QuestionTarget>(["branch", "head", "stagedTree"]);
 
-// The commits an answer approves a push of: a release card's push.commit; otherwise the
-// answered HEAD, and the live HEAD a fresh check saw when it is the one commit of the
-// reviewed tree on it.
-export function approvedCommits(question: Question, head: string | null): string[] {
+// A carried policy push sends only the replay commit, never the answered HEAD or
+// the bare trunk commit under a staged replay. A behind card still owes a replay.
+export function approvedCommits(
+  question: Question,
+  { current, rebased, behind }: { current: QuestionTarget | null; rebased?: Rebased; behind?: Behind },
+): string[] {
   const { answer, target } = question;
+  const head = current?.head;
   if (question.push?.commit) return answer ? [question.push.commit] : [];
-  if (!answer?.head || !target.worktree) return [];
+  if (!answer?.head || !target.worktree || behind) return [];
+  if (question.rebaseKeepsPick) {
+    const base = rebased?.onto ?? target.base;
+    const tree = rebased?.tree ?? target.stagedTree;
+    return head && base && committedOnce(target.worktree, base, head, tree) ? [head] : [];
+  }
   const committed =
     head && head !== answer.head && committedOnce(target.worktree, answer.head, head, answer.stagedTree, target);
   return committed ? [answer.head, head] : [answer.head];
@@ -658,6 +674,9 @@ export function withTarget(
       : null;
   return {
     target,
+    ...(policyTrust && push.refs.length === 1 && pinsRebase(target, policyTrust)
+      ? { rebaseKeepsPick: true as const }
+      : {}),
     push: {
       approves: push.approves,
       remote: push.remote,
@@ -849,16 +868,31 @@ function policyOf(worktree: string, repo: string, bin = bercail()) {
   return value;
 }
 
-// [policy] rebase_keeps_pick as policy show reads it: unset, untrusted or unreadable is false.
-const keepsPick = (policy: { policy?: { rebase_keeps_pick?: unknown } } | undefined) =>
-  policy?.policy?.rebase_keeps_pick === true;
+// A desk editing the policy cannot give itself permission to carry the pick.
+function pickPolicy(target: QuestionTarget, pin?: string) {
+  const cwd = target.worktree!;
+  const root = pin ? realpathSync(git(cwd, "worktree", "list", "--porcelain").split("\n")[0]!.slice(9)) : cwd;
+  const policy = policyOf(root, target.repo);
+  const follows =
+    policy.policy.rebase_keeps_pick === true && (!pin || (policy.trusted === true && policy.sha256 !== pin));
+  return { policy, follows };
+}
 
-// A commit, merge or land card, asked with no push where the repo's policy says rebase_keeps_pick,
-// is pinned to it: a card asked before the repo opted in never keeps a pick through a rebase.
-function pinsRebase(target: QuestionTarget): boolean {
-  if (target.head === null || !target.worktree || !["commit", "merge", "land"].includes(target.action!)) return false;
+// A card asked before the repo opted in never gains permission later. For a push,
+// the entire patch must be the policy edit, even if the desk started behind trunk.
+function pinsRebase(target: QuestionTarget, pin?: string): boolean {
+  const { head, worktree, branch, base, stagedTree } = target;
+  if (!head || !worktree || !["commit", "merge", "land"].includes(target.action!)) return false;
   try {
-    return keepsPick(policyOf(target.worktree, target.repo));
+    if (pin) {
+      if (!base || !branch || !stagedTree || target.mergeHead || !trunkBase(worktree, branch, target.baseRef, base))
+        return false;
+      const from = head !== base && isAncestor(worktree, head, base) ? head : base;
+      if (from !== head && !committedOnce(worktree, base, head, stagedTree)) return false;
+      const paths = history(worktree, ["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, stagedTree]);
+      if (paths.status !== 0 || paths.stdout !== ".bercail/policy.toml\0") return false;
+    }
+    return pickPolicy(target, pin).follows;
   } catch {
     return false;
   }
@@ -1267,9 +1301,13 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
   if (question.status === "superseded" || question.status === "withdrawn")
     reasons.push(`question is ${question.status}`);
   let policy: { status: "checked"; current: unknown } | { status: "unavailable"; reason: string };
+  const policyPush = question.rebaseKeepsPick && question.push?.policyTrust;
+  let follows = false;
   try {
     text(target.worktree, "worktree");
-    policy = { status: "checked", current: policyOf(target.worktree, target.repo) };
+    const read = pickPolicy(target, policyPush);
+    policy = { status: "checked", current: read.policy };
+    follows = read.follows;
   } catch (error) {
     policy = { status: "unavailable", reason: (error as Error).message };
   }
@@ -1277,7 +1315,6 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
   let rebased: Rebased | null = null;
   // The trunk's commits the desk has yet to rebase onto, when that is what keeps it fresh.
   let behind: Behind | null = null;
-  const follows = policy.status === "checked" && keepsPick(policy.current as Parameters<typeof keepsPick>[0]);
   // A release card's push holds to its base alone: the checkout is not what it sends.
   const pinned = !!question.push?.commit;
   try {
@@ -1321,6 +1358,7 @@ export async function checkQuestion(question: Question, { beads = true } = {}) {
     // A merge of that HEAD into a base that only moved ahead, with no conflict, merges what
     // was approved; the merge itself checks again.
     const ahead =
+      !policyPush &&
       holds &&
       current.base !== target.base &&
       mergesCleanAhead(target.worktree, target.base!, current.base!, current.head!);

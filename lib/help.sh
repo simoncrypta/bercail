@@ -100,7 +100,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                   still landing; --all: the whole ledger) |
                 question create|revise|reply|answer|withdraw (JSON on stdin; answer's may be its one argument) | get TOKEN (one revision) |
                 advise (JSON on stdin: add advice to a pending guard or land card without picking) |
-                check TOKEN (freshness only; rebased means the same patch, moved along the trunk) | thread TOPIC |
+                check TOKEN (freshness only; rebased means the same patch, moved along the trunk.
+                  Only a policy-only push to origin's trunk can follow a replay) | thread TOPIC |
                 panel (Decisions JSON; Ask again requests a refresh without answering) | expire (record due defaults and sweep land
                   chains; Shep's runtime runs it) |
                 waiting (the board's Decisions block: the cards and defaults waiting on you) |

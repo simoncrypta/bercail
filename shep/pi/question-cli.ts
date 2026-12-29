@@ -148,8 +148,9 @@ async function main() {
     result = review;
     // Check the winning card, never fall back to an older fresh answer. A stack
     // also needs the patch as answered, and distinguishes a local commit from a land.
-    if (op === "stack-approval" && review.approved) {
-      const q = questions.find((item) => tokenOf(item) === review.approved)!;
+    // A policy edit and revert can leave the exact answered tree on a stale card.
+    const q = review.approved && questions.find((item) => tokenOf(item) === review.approved);
+    if (q && (op === "stack-approval" || (q.push && q.rebaseKeepsPick))) {
       const word = q.settled ?? q.answer!;
       const check = await checkQuestion(q);
       const ships =
@@ -158,7 +159,9 @@ async function main() {
       result =
         !check.fresh || check.current?.worktree !== worktree || check.current.stagedTree !== tree
           ? { approved: null, reason: `${review.approved}: ${check.reasons.join(", ") || "another desk or tree"}` }
-          : { ...review, ships, head: word.head, tree: word.stagedTree };
+          : op === "stack-approval"
+            ? { ...review, ships, head: word.head, tree: word.stagedTree }
+            : review;
     }
   } else if (op === "policy-trust") {
     // After a push the person's answer approved: the policy file it pinned, trusted once the

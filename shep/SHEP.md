@@ -711,6 +711,11 @@ its desk warnings. Act once, only while fresh and under every other rule.
   A pick on it follows the desk's rebase as above; a land straight to the
   trunk still waits for the desk to catch up. It never defaults while
   behind or rebased.
+  Leave `push` off when the guard already allows the push and no policy
+  trust is needed. Only a change to `.bercail/policy.toml` alone can carry
+  a `push` through a replay. Ask for just origin's trunk. The trusted main
+  checkout must opt in at ask and check, and no intervening commit may
+  touch that file. Push only the exact replay commit once caught up.
   A release card with `push` approves the one commit its `base` names
   (`push.commit`), whatever its checkout's HEAD or index: ask it with the
   commit to tag as `base` (`origin/<trunk>` once the release commit is

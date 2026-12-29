@@ -29,14 +29,16 @@ function setup(ctx: TestContext) {
   const git = (args: string) => sh(`git -C "$WT" ${args}`);
   const tree = () => git("write-tree");
   const short = () => tree().slice(0, 12);
-  const ask = (kind: "review" | "planning" | "land" = "review") => {
+  const ask = (kind: "review" | "planning" | "land" = "review", push?: "merge" | "release") => {
     const token =
       kind === "land"
         ? sh("ask")
-        : sh(String.raw`jq -nc --arg wt "$WT" --arg k ${kind} '{
+        : sh(String.raw`jq -nc --arg wt "$WT" --arg k ${kind} --arg push "${push ?? ""}" '{
       requestId: "r-\($k)-\(now)", kind: $k, prompt: "Merge it?", options: ["LGTM, merge to master", "Not yet"],
       origin: {event: "chat", session: "shep", entry: null}, repo: $wt, issue: "app-1", topic: "app-1-\($k)-\(now)",
-      desk: "t9", base: "origin/master", action: (if $k == "planning" then null else "merge" end)}' |
+      desk: "t9", base: "origin/master", action: (if $k == "planning" then null else "merge" end)}
+      | if $push == "" then . else .action = $push
+        | .push = {approves: .options[0], remote: "origin", refs: ["refs/heads/master"]} end' |
       question create | jq -r '"\(.id)@\(.revision)"'`);
     expect(token).toMatch(/^Q\d+@\d+$/);
     return token;
@@ -130,6 +132,77 @@ it("carries an LGTM only for the same patch under a still trusted policy", (ctx)
   expect(tree()).toBe(staged);
   commit();
 });
+
+function policyDesk(ctx: TestContext) {
+  const desk = setup(ctx);
+  desk.keepsPick();
+  desk.git("restore --staged --worktree file.txt");
+  const hash = desk.sh('policy_change "Keep picks"');
+  const answer = (action: "merge" | "release" = "merge") => desk.pick(desk.ask("review", action));
+  return { ...desk, hash, answer };
+}
+
+it("carries a policy push through land and trusts only the replayed commit on origin, once", (ctx) => {
+  const { sh, git, tree, answer, hash, advance, check, commit } = policyDesk(ctx);
+  expect(JSON.parse(sh('"$BERCAIL" policy show --json "$WT"')).trusted).toBe(false);
+  const token = answer();
+  const original = git("rev-parse HEAD");
+  const spec = (sha: string) => `${sha}^{commit}:refs/heads/master`;
+  const approve = (sha: string) => JSON.parse(sh(`question push-approval "$WT" origin '${spec(sha)}'`)).approved;
+  const trust = () => JSON.parse(sh(`question policy-trust ${token}`)).trusted;
+  expect(approve(original)).toBeNull();
+  advance("other.txt");
+  expect(check(token)).toMatchObject({ status: "fresh", behind: { commits: 1 } });
+  git("merge -q --ff-only master");
+  sh('described "$WT" "policy: Keep picks"');
+  expect(check(token)).toMatchObject({ status: "fresh", rebased: { tree: tree() } });
+  expect(approve(git("rev-parse HEAD"))).toBeNull();
+  commit();
+  const sha = git("rev-parse HEAD");
+  expect(approve(original)).toBeNull();
+  expect(approve(sha)).toBe(token);
+  expect(approve(sha)).toBeNull();
+  expect(trust()).toBeNull();
+  expect(sh("trusted_hash")).not.toBe(hash);
+  git(`push -q origin '${spec(sha)}'`);
+  expect(trust()).toBe(hash);
+  expect(sh("trusted_hash")).toBe(hash);
+  expect(trust()).toBeNull();
+});
+
+it("drops a policy push behind a trunk edit and revert, even after an exact replay", (ctx) => {
+  const { sh, git, tree, answer, check } = policyDesk(ctx);
+  const token = answer();
+  sh(`echo '# temporary' >>"$MAIN/.bercail/policy.toml"
+    git -C "$MAIN" commit -qam temporary; git -C "$MAIN" revert --no-edit HEAD
+    git -C "$MAIN" push -q origin master`);
+  expect(check(token).status).toBe("stale");
+  // Identical trees alone must not credit this LGTM after a policy edit and revert.
+  expect(JSON.parse(sh(`question review-approval "$WT" ${tree()}`)).approved).toBeNull();
+  git("commit -qm 'policy: Keep picks'");
+  expect(check(token).status).toBe("stale");
+  git("rebase master");
+  expect(check(token).status).toBe("stale");
+});
+
+it.for(["release", "mixed patch", "untrusted at ask", "untrusted at check", "changed hunk"])(
+  "drops a policy push: %s",
+  (why, ctx) => {
+    const { sh, git, answer, replay, check } = policyDesk(ctx);
+    const untrust = '"$BERCAIL" policy untrust "$MAIN"';
+    if (why === "mixed patch") sh(more);
+    if (why === "untrusted at ask") sh(untrust);
+    const token = answer(why === "release" ? "release" : "merge");
+    if (why === "untrusted at ask") sh('"$BERCAIL" policy trust "$MAIN"');
+    if (why === "untrusted at check") sh(untrust);
+    replay();
+    if (why === "changed hunk") {
+      git("restore --staged --worktree .bercail/policy.toml");
+      sh('policy_change "Keep  picks"'); // Same stable patch-id, different bytes.
+    }
+    expect(check(token).status).toBe("stale");
+  },
+);
 
 it("accepts a rebased LGTM behind trunk but waits for the desk to catch up", (ctx) => {
   const { keepsPick, pick, replay, advance, check, tree, refused, commit } = setup(ctx);

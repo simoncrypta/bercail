@@ -64,7 +64,7 @@ export interface QuestionSpec {
   guard?: QuestionGuard;
   /** A land card's facts beyond its target, pinned when it was asked. */
   land?: QuestionLand;
-  /** A commit, merge or land card's, with no push, asked where the repo's policy said
+  /** A commit, merge or land card's, asked where the repo's policy said
    * rebase_keeps_pick: an exact replay onto the trunk tip may keep its pick,
    * even if the desk was behind that tip when asked. */
   rebaseKeepsPick?: true;
@@ -402,10 +402,9 @@ function spec(value: unknown): asserts value is QuestionSpec {
     (value.rebaseKeepsPick !== true ||
       (value.kind !== "review" && value.kind !== "action") ||
       !object(value.target) ||
-      !["commit", "merge", "land"].includes((value.target as QuestionTarget).action as string) ||
-      value.push !== undefined)
+      !["commit", "merge", "land"].includes((value.target as QuestionTarget).action as string))
   )
-    fail("rebaseKeepsPick is true, on a commit, merge or land card with no push, or absent", "rebaseKeepsPick");
+    fail("rebaseKeepsPick is true on a commit, merge or land card, or absent", "rebaseKeepsPick");
   shape(value.origin, ["event", "session", "entry"], "origin");
   text(value.origin.event, "origin.event");
   text(value.origin.session, "origin.session");
@@ -608,6 +607,8 @@ function push(value: QuestionSpec) {
   text(p.url, "push.url");
   if (!Array.isArray(p.refs) || !p.refs.length || new Set(p.refs).size !== p.refs.length)
     fail("push.refs must list each ref once");
+  if (value.rebaseKeepsPick && (!p.policyTrust || p.remote !== "origin" || p.refs.length !== 1))
+    fail("only a pinned policy push to one branch on origin can keep a pick", "rebaseKeepsPick");
   for (const ref of p.refs as unknown[])
     if (typeof ref !== "string" || !refName.test(ref))
       fail("push.refs are full refs: refs/heads/<branch> or refs/tags/<tag>");

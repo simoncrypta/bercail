@@ -415,8 +415,11 @@ export async function approvePush(state: string, push: PushRequest): Promise<Pus
       reasons.push(`${t} changed since it was answered: ${check.reasons.join(", ")}`);
       continue;
     }
-    // One commit for every ref: the answered HEAD, or the reviewed tree's commit on it.
-    const commits = approvedCommits(q, check.current?.head ?? null);
+    const commits = approvedCommits(q, check);
+    if (!commits.length) {
+      reasons.push(`${t} needs the reviewed policy patch committed on the trunk tip`);
+      continue;
+    }
     const sends = new Set(sent.map((m) => peeled(push.dir, m![1]!, m![2] as "commit" | "tag")));
     if (sends.size !== 1 || !commits.includes([...sends][0] ?? "")) {
       reasons.push(`${t} approves only ${commits.join(" or ")}`);
