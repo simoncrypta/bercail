@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { describe, expect, it, onTestFinished, vi } from "@effect/vitest";
-import { ConfigProvider, Console, Effect, Fiber, FileSystem, Layer, Option } from "effect";
+import { ConfigProvider, Console, Effect, Fiber, FileSystem, Layer, Option, Stdio, Stream } from "effect";
 import * as PlatformError from "effect/PlatformError";
 import { ChildProcessSpawner } from "effect/process";
 import { TestClock, TestConsole } from "effect/testing";
@@ -130,7 +130,10 @@ it.effect("native Windows neither advertises nor runs the POSIX cleanup handoffs
     const path = join(state, "gone");
     writeFileSync(join(state, "handoffs.jsonl"), JSON.stringify({ path }) + "\n");
     const cleanup = (...args: Array<string>) =>
-      runCli(["cleanup", ...args]).pipe(Effect.updateService(Paths, (paths) => ({ ...paths, state })));
+      runCli(["cleanup", ...args]).pipe(
+        Effect.updateService(Paths, (paths) => ({ ...paths, state })),
+        Effect.updateService(Stdio.Stdio, (stdio) => ({ ...stdio, stdin: Stream.empty })),
+      );
     yield* cleanup("--help");
     const help = (yield* TestConsole.logLines).join("\n");
     const results = [];
@@ -139,12 +142,14 @@ it.effect("native Windows neither advertises nor runs the POSIX cleanup handoffs
       ["record-retired", "--", path, "repo", "topic"],
       ["target", "--", path],
       ["prepare", "--", path, "check", "repo", "topic", "tip", "self"],
+      ["archive", "--", path],
     ]) {
       results.push(yield* cleanup(...args).pipe(Effect.match({ onFailure: (error) => error, onSuccess: () => null })));
     }
     expect(existsSync(join(state, "retired.jsonl"))).toBe(false);
-    expect(results).toMatchObject([{ code: 2 }, { code: 2 }, { code: 2 }, { code: 2 }]);
-    expect(help).not.toMatch(/\bgone\b|record-retired|target|prepare/);
+    expect(results).toMatchObject([{ code: 2 }, { code: 2 }, { code: 2 }, { code: 2 }, { code: 2 }]);
+    expect(help).not.toMatch(/\bgone\b|record-retired|target|prepare|archive/);
+    expect((yield* TestConsole.errorLines).join("\n")).toContain('unknown command "archive"');
   }).pipe(Effect.scoped, Effect.provide(host(windows))),
 );
 

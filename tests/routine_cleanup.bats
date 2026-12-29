@@ -463,6 +463,22 @@ ledger() {
   [[ "$out" == *"error: could not read the session of desk d-1"* ]] || fail "the run names the desk: $out"
 }
 
+@test "the cleanup routine fails its source on an interrupted preview; ordinary cleanup keeps exit 130" {
+  local out rc=0
+  worktree alpha w-1
+  job w-1 closed
+  printf '#!/bin/sh\ncase " $* " in *" status --porcelain "*) exit 130 ;; esac\nexec %q "$@"\n' "$(command -v git)" >"$BATS_TEST_TMPDIR/bin/git"
+  chmod +x "$BATS_TEST_TMPDIR/bin/git"
+
+  out="$(query 2>&1)" || rc=$?
+  assert_eq 1 "$rc" "the interrupted query must not silently skip alpha: $out"
+  [[ "$out" == *"error: cleanup --check $WORK/widgets.alpha could not read what it needs:"* ]] || fail "wrong source: $out"
+  rc=0
+  "$ROOT/bin/bercail" cleanup "$WORK/widgets.alpha" || rc=$?
+  assert_eq 130 "$rc" "ordinary cleanup"
+  [[ -d "$WORK/widgets.alpha" && ! -e "$SEEN" ]] || fail "interruption changed the worktree or the routine's record"
+}
+
 @test "the cleanup routine waits out a slow bd, and fails a run whose bd lookup is killed, so the next good run sends nothing again" {
   local out rc
   worktree alpha w-1

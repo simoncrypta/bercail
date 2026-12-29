@@ -87,33 +87,36 @@ _cleanup_ask() {
   ((${#parts[@]} >= 6)) && [[ -z "${parts[-1]}" ]] || _cleanup_unread "$failed"
 }
 
-# The archive's folder for repo $1, ~/Work/worktree-archives/<repo>.
-_cleanup_archive_root() { printf '%s/Work/worktree-archives/%s' "$HOME" "$1"; }
-
 # Dies with status 2: what cleanup needs to read did not answer.
 _cleanup_unread() {
   printf 'error: %s\n' "$*" >&2
   exit 2
 }
 
-# Copies $1/.bercail to a new dir under ~/Work/worktree-archives/<repo>/, links
-# as links. Prints the dir.
+# Keep the layout's HOME, even when not exported or not UTF-8. Pass the
+# destination as bytes and require an exact receipt before the first kill.
 _cleanup_archive() {
-  local wt="$1" repo="$2" name dest
-  name="$(basename "$wt")"
-  name="${name#"$repo".}"
-  dest="$(_cleanup_archive_root "$repo")/$(date -u +%Y%m%dT%H%M%SZ)-$name"
-  (umask 077 && mkdir -p "$(dirname "$dest")") \
-    || die "could not make the archive dir $(dirname "$dest"); nothing was removed"
-  # A link can put the archive inside the worktree, which takes the copy with it.
-  [[ "$(cd "$(dirname "$dest")" && pwd -P)/" != "$wt/"* ]] \
-    || die "the archive dir $(dirname "$dest") is inside $wt; nothing was removed"
-  (umask 077 && mkdir "$dest") || die "could not make the archive dir $dest; nothing was removed"
-  cp -a "$wt/.bercail" "$dest/" || {
-    rm -rf "$dest"
-    die "could not copy $wt/.bercail to $dest; nothing was removed"
-  }
-  printf '%s' "$dest"
+  local -n saved="$3"
+  local wt="$1" repo="$2" dir name stamp failed="cleanup's archive did not finish; nothing was removed"
+  name="$(basename "$wt")" || _cleanup_unread "$failed"
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)" || _cleanup_unread "$failed"
+  dir="$HOME/Work/worktree-archives/$repo"
+  saved="$dir/$stamp-${name#"$repo".}"
+  (
+    set -o pipefail
+    umask 077
+    mkdir -p "$dir" || die "could not make the archive dir $dir; nothing was removed"
+    # Keep the layout's match rules (including nocasematch) and $(...)'s newline stripping.
+    [[ "$(cd "$dir" && pwd -P)/" != "$wt/"* ]] || die "the archive dir $dir is inside $wt; nothing was removed"
+    printf '%s\0' "$saved" | run_compiled cleanup archive -- "$wt" | cmp -s - /dev/fd/3 3<<<archived || {
+      case "${PIPESTATUS[1]}" in
+        3) exit 1 ;;
+        130) exit 130 ;;
+        *) _cleanup_unread "$failed" ;;
+      esac
+    }
+  ) || exit $?
+  [[ -d "$saved/.bercail" && ! -L "$saved/.bercail" ]] || _cleanup_unread "$failed"
 }
 
 # What changed on $1 since the first look $2, or why the read failed (status 1).
@@ -199,7 +202,7 @@ cmd_cleanup() {
   look="${fields[1]}" snap="${fields[2]}" space="${fields[3]}" window="${fields[4]}"
   ends=("${fields[@]:5:${#fields[@]}-6}")
   if [[ -d "$wt/.bercail" ]]; then
-    dest="$(_cleanup_archive "$wt" "$repo")"
+    _cleanup_archive "$wt" "$repo" dest
     info "archived .bercail/ to $dest/.bercail"
   else
     info "no .bercail/ in $wt to archive"

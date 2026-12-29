@@ -5,6 +5,7 @@ import { basename } from "node:path";
 import { Console, Effect, Schema, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import {
+  archiveEvidence,
   archiveRefusal,
   backlog,
   isMisread,
@@ -210,6 +211,22 @@ const prepare = Command.make(
     }),
 ).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("prepare")));
 
+const archive = Command.make("archive", onWorktree, ({ worktree: wt }) =>
+  Effect.gen(function* () {
+    const input = Buffer.concat(yield* Stdio.Stdio.use((stdio) => Stream.runCollect(stdio.stdin)));
+    const dest = input.subarray(0, -1);
+    if (input.at(-1) !== 0 || dest.includes(0) || dest.lastIndexOf("/") < 1) {
+      return yield* new ExitWith({ code: 2 });
+    }
+    const error = yield* archiveEvidence(wt, dest);
+    if (error) {
+      yield* Stdio.Stdio.use((stdio) => Stream.run(Stream.make(error), stdio.stderr({ endOnDone: false })));
+      return yield* new ExitWith({ code: 3 });
+    }
+    yield* Console.log("archived");
+  }),
+).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("archive")));
+
 // The first look's answer, on stdin.
 const firstAnswer = Effect.gen(function* () {
   const stdin = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
@@ -233,6 +250,7 @@ export const cleanupCommand = Command.make("cleanup").pipe(
   Command.withSubcommands([
     target,
     prepare,
+    archive,
     gone,
     record,
     branch,

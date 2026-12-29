@@ -83,7 +83,159 @@ it("cleanup copies .bercail/ to the archive as it was, links included, before it
   await direct('assert_eq "# alpha" "$(<"$dest/.bercail/description.md")" "the description is copied"');
   await direct('assert_eq "verify/run-1/unit.txt" "$(readlink "$dest/.bercail/latest")" "a link is copied as a link"');
   await direct('assert_eq 700 "$(stat -c %a "$ARCHIVE")" "the archive is private"');
+  await direct('assert_eq 700 "$(stat -c %a "$dest")" "the new folder is private"');
   await direct('assert_has "$out" "archived .bercail/ to $dest/.bercail" "the report names the copy"');
+});
+
+it("cleanup checks the child's archive but copies under the layout's unexported HOME", async (ctx) => {
+  const { direct } = await fixture(ctx);
+  await direct(String.raw`desk_space alpha
+    wt="$WORK/widgets.alpha"
+    shell_home="$STATE/shell home"$'\351'
+    printf 'source %q\nHOME=%q\nexport -n HOME\numask 277\n' "$BERCAIL_HERDR_LAYOUT" "$shell_home" >"$STATE/layout"
+    export BERCAIL_HERDR_LAYOUT="$STATE/layout"
+    # Stand in for the account home when the child has no HOME. Stop at the next look.
+    mkdir -p "$STATE/child/Work"
+    mv "$FAKE_BIN/node" "$FAKE_BIN/real-node"
+    cat >"$FAKE_BIN/node" <<'SH'
+#!/bin/sh
+if [ -z "$HOME" ]; then export HOME="$STATE/child"; fi
+case "$*" in *"cleanup look-again "*) exit 1 ;; esac
+exec real-node "$@"
+SH
+    chmod +x "$FAKE_BIN/node"
+    : >"$STATE/child/Work/worktree-archives"
+    rc=0
+    out="$("$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
+    assert_eq 1 "$rc" "$out"
+    assert_has "$out" "could not make the archive dir $STATE/child/Work/worktree-archives/widgets" preflight
+    [[ ! -e "$shell_home" ]] || fail "copied before refusal"
+    rm "$STATE/child/Work/worktree-archives"
+    rc=0
+    out="$("$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
+    assert_eq 2 "$rc" "$out"
+    [[ ! -e "$STATE/shell home"$'\357\277\275' ]] || fail "used a replacement character"
+    dest="$(find "$shell_home/Work/worktree-archives/widgets" -name '*-alpha')"
+    assert_has "$out" "archived .bercail/ to $dest/.bercail" "shell HOME"
+    assert_eq '# alpha' "$(<"$dest/.bercail/description.md")" evidence
+    [[ ! -e "$STATE/child/Work/worktree-archives" ]] || fail "copied under the child's HOME"
+    assert_kept alpha "stopped after archive"`);
+});
+
+it("cleanup needs an exact archive receipt, success and the copy even without errexit or pipefail", async (ctx) => {
+  const { direct } = await fixture(ctx);
+  await direct(String.raw`desk_space alpha
+    printf 'source %q\nset +e +o pipefail\nshopt -s nocasematch\n' "$BERCAIL_HERDR_LAYOUT" >"$STATE/layout"
+    export BERCAIL_HERDR_LAYOUT="$STATE/layout"
+    mv "$FAKE_BIN/node" "$FAKE_BIN/real-node"
+    cat >"$FAKE_BIN/node" <<'SH'
+#!/bin/sh
+case "$*" in
+  *"cleanup archive "*)
+    if [ "$FAULT" = absent ]; then echo archived; exit 0; fi
+    real-node "$@" >"$STATE/receipt" || exit $?
+    case "$FAULT" in
+      empty) exit 0 ;;
+      truncated) head -c -1 "$STATE/receipt" ;;
+      upper) tr a-z A-Z <"$STATE/receipt" ;;
+      nul) cat "$STATE/receipt"; printf '\000' ;;
+      extra) cat "$STATE/receipt"; echo ;;
+      *) cat "$STATE/receipt"; exit "$FAULT" ;;
+    esac
+    exit ;;
+  *"cleanup look-again "*|*"cleanup stop "*) touch "$STATE/again"; exit 1 ;;
+esac
+exec real-node "$@"
+SH
+    chmod +x "$FAKE_BIN/node"
+    for fault in 1 137 130 empty truncated upper nul extra absent; do
+      rc=0 want=2
+      [[ "$fault" != 130 ]] || want=130
+      FAULT="$fault" "$BERCAIL" cleanup "$WORK/widgets.alpha" >"$STATE/out" 2>"$STATE/err" || rc=$?
+      assert_eq "$want" "$rc" "$fault: $(<"$STATE/err")"
+      [[ ! -s "$STATE/out" && ! -e "$STATE/again" ]] || fail "$fault: continued after an unproved copy"
+      if [[ "$fault" == absent ]]; then
+        rmdir "$ARCHIVE" || fail "expected only the empty parent"
+      else
+        [[ -f "$(find "$ARCHIVE" -name description.md)" ]] || fail "$fault: lost the copy"
+        mv "$ARCHIVE" "$STATE/saved-$fault"
+      fi
+      assert_kept alpha "$fault"
+    done`);
+});
+
+it("cleanup keeps the checkout when Bash matches the physical archive parent after layout", async (ctx) => {
+  const { direct } = await fixture(ctx);
+  await direct(String.raw`desk_space alpha
+    wt="$WORK/widgets.alpha"
+    refused() {
+      local sibling="$1" rc=0
+      mkdir -p "$sibling" "$WORK/worktree-archives"
+      ln -s "$sibling" "$ARCHIVE"
+      "$BERCAIL" cleanup --check "$wt"
+      out="$("$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
+      assert_eq 1 "$rc" "$out"
+      assert_has "$out" "the archive dir $ARCHIVE is inside $wt; nothing was removed" "archive refusal"
+      rmdir "$sibling"
+      unlink "$ARCHIVE"
+      assert_kept alpha "ambiguous parent"
+    }
+    refused "$wt"$'\n\n'
+    printf 'source %q\nshopt -s nocasematch\n' "$BERCAIL_HERDR_LAYOUT" >"$STATE/layout"
+    export BERCAIL_HERDR_LAYOUT="$STATE/layout"
+    refused "$WORK/WIDGETS.ALPHA"`);
+});
+
+it("cleanup archive rechecks the physical parent and removes only its own failed copy", async (ctx) => {
+  const { direct } = await fixture(ctx);
+  await direct(String.raw`desk_space alpha
+    wt="$WORK/widgets.alpha"
+    dest="$ARCHIVE/20261229T000000Z-alpha"
+    rc=0
+    out="$("$BERCAIL" cleanup archive -- "$wt" 2>&1)" || rc=$?
+    assert_eq 1 "$rc" "$out"
+    assert_has "$out" 'usage: bercail cleanup' "private operation"
+    source "$ROOT/lib/common.sh"
+    for suffix in '' '\0extra'; do
+      rc=0
+      printf '%s%b' "$dest" "$suffix" | run_compiled cleanup archive -- "$wt" || rc=$?
+      assert_eq 2 "$rc" "bad destination"
+      [[ ! -e "$ARCHIVE" ]] || fail "used an incomplete destination"
+    done
+    refused() {
+      local rc=0
+      out="$(printf '%s\0' "$dest" | run_compiled cleanup archive -- "$wt" 2>&1)" || rc=$?
+      assert_eq 3 "$rc" "$out"
+      assert_has "$out" "$1; nothing was removed" refusal
+    }
+    mkdir -p "$wt/.bercail/inside/widgets"
+    ln -s "$wt/.bercail/inside" "$WORK/worktree-archives"
+    refused "the archive dir $ARCHIVE is inside $wt"
+    [[ ! -e "$dest" ]] || fail "copied inside the checkout"
+    unlink "$WORK/worktree-archives"
+    mkdir -p "$dest"
+    echo keep >"$dest/earlier"
+    refused "could not make the archive dir $dest"
+    assert_eq keep "$(<"$dest/earlier")" collision
+    dest="$ARCHIVE/20261229T000001Z-alpha"
+    cat >"$FAKE_BIN/cp" <<'SH'
+#!/bin/sh
+mkdir "$3/.bercail"
+echo 'partial copy' >&2
+exit 1
+SH
+    chmod +x "$FAKE_BIN/cp"
+    refused "could not copy $wt/.bercail to $dest"
+    assert_has "$out" 'partial copy' diagnostic
+    [[ ! -e "$dest" ]] || fail "partial copy left"
+    assert_eq keep "$(<"$ARCHIVE/20261229T000000Z-alpha/earlier")" "other copies stay"
+    dest="$ARCHIVE/"$'\351'/failed
+    other="$ARCHIVE/"$'\357\277\275'/failed
+    mkdir -p "$other" "$(dirname "$dest")"
+    echo keep >"$other/earlier"
+    refused "could not copy $wt/.bercail to $dest"
+    [[ ! -e "$dest" ]] || fail "raw partial copy left"
+    assert_eq keep "$(<"$other/earlier")" "replacement-character sibling stays"`);
 });
 
 it("cleanup records the checkout it retired, once it is gone, for dispatch to start the job a new desk", async (ctx) => {
