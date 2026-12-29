@@ -4,13 +4,13 @@ import { expect, it } from "vite-plus/test";
 import { isolate } from "./shell.ts";
 
 function oldInstall() {
-  const { home, dir, run } = isolate();
+  const { home, dir, run, stub } = isolate();
   const folder = join(home, ".config/bercail");
   const config = join(folder, "config.toml");
   const dotfiles = join(dir, "dotfiles.toml");
   mkdirSync(folder, { recursive: true });
-  function libs(script: string, ...args: string[]) {
-    const result = run([
+  function update(script: string, ...args: string[]) {
+    return run([
       "bash",
       "-c",
       `source "$ROOT/lib/common.sh"
@@ -20,6 +20,9 @@ function oldInstall() {
       "update",
       ...args,
     ]);
+  }
+  function libs(script: string, ...args: string[]) {
+    const result = update(script, ...args);
     expect(result.status, result.output).toBe(0);
     return result.output;
   }
@@ -29,7 +32,7 @@ function oldInstall() {
     return path;
   }
   const backend = (path: string) => libs('git_backend "$1"', path);
-  return { dir, folder, config, dotfiles, libs, repo, backend };
+  return { dir, folder, config, dotfiles, libs, repo, backend, update, stub };
 }
 
 it("an update removes the sink example an older release installed and keeps the person's notify.d", () => {
@@ -181,6 +184,118 @@ it("a dry run leaves bstack's switch", () => {
   writeFileSync(config, before);
   libs("DRY_RUN=1 migrate_bstack_switch");
   expect(readFileSync(config, "utf8")).toBe(before);
+});
+
+const linux = it.skipIf(process.platform !== "linux");
+
+function compiledInstall() {
+  const install = oldInstall();
+  const calls = join(install.dir, "calls");
+  writeFileSync(calls, "");
+  install.stub("node", `echo "$2 $3 $4" >>"$HOME/../calls"\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$@"`);
+  return { ...install, calls: () => readFileSync(calls, "utf8") };
+}
+
+linux("compiled migrations keep existing git choices, linked dotfiles and backups across both edits", () => {
+  const { config, dotfiles, libs, calls } = compiledInstall();
+  const before = Buffer.from(
+    `[git]\n"keep" = "origin"\n \t\n[graphite]\n'keep' = false\n  "new"=true # \xff\n"unknown" = typo\n[bstack]\nenabled = true`,
+    "latin1",
+  );
+  const backup = `${config}.bak`;
+  writeFileSync(backup, "older");
+  writeFileSync(dotfiles, before, { mode: 0o600 });
+  symlinkSync(dotfiles, config);
+  const inode = statSync(dotfiles).ino;
+  const migrate = "export LC_ALL=C; migrate_graphite_config; migrate_bstack_switch";
+  expect(libs(`DRY_RUN=1; ${migrate}`)).toBe(
+    `→ [dry-run] would move the [graphite] entries of ${config} under [git]\n→ [dry-run] would remove enabled from [bstack] in ${config}\n`,
+  );
+  expect(readFileSync(dotfiles)).toEqual(before);
+  expect(libs(migrate)).toBe(
+    `→ moved the [graphite] entries of ${config} under [git]\n→ removed enabled from [bstack] in ${config}: nothing reads it\n`,
+  );
+  expect(libs(migrate)).toBe("");
+  expect(readFileSync(dotfiles)).toEqual(
+    Buffer.from(
+      `[git]\n"keep" = "origin"\n"new"= "gt" # \xff\n \t\n[graphite]\n"unknown" = typo\n[bstack]\n`,
+      "latin1",
+    ),
+  );
+  expect(readlinkSync(config)).toBe(dotfiles);
+  expect(statSync(dotfiles).ino).toBe(inode);
+  expect(statSync(dotfiles).mode & 0o777).toBe(0o600);
+  expect(readFileSync(backup, "utf8")).toBe("older");
+  expect(calls().match(/install config-migrate graphite/g) ?? []).toHaveLength(3);
+  expect(calls().match(/install config-migrate bstack/g) ?? []).toHaveLength(3);
+});
+
+linux("the compiled switch warning respects the installer's profile path and an explicit opt-out", () => {
+  const { dir, config, libs, calls } = compiledInstall();
+  const lead = join(dir, "lead.json");
+  const migrate = 'BSTACK_PI_DIR="$1" migrate_bstack_switch 2>"$1/warning"';
+  const warning = () => readFileSync(join(dir, "warning"), "utf8");
+  writeFileSync(config, "[layout]");
+  expect(libs(migrate, dir)).toBe("");
+  const off = warning();
+  expect(off).toContain("not plain pi");
+  writeFileSync(lead, "{}");
+  expect(libs(migrate, dir)).toBe("");
+  expect(warning()).toBe("");
+  expect(readFileSync(config, "utf8")).toBe("[layout]");
+  writeFileSync(config, "[ bstack ] # old\nenabled = false # no\n# `bercail bstack off` turns bstack off.\n");
+  expect(libs(migrate, dir)).toContain("removed enabled");
+  expect(warning()).toBe(off);
+  expect(readFileSync(config, "utf8")).toBe("[ bstack ] # old\n");
+  expect(calls()).toContain("install config-migrate bstack");
+});
+
+linux("an incompatible CLI leaves both migrations to Bash but a failed migration never retries", () => {
+  const { config, update, stub } = oldInstall();
+  const before = '[graphite]\n"a" = false\n[bstack]\nenabled = true\n';
+  writeFileSync(config, before);
+  stub("node", "echo install-config-v1");
+  expect(update("migrate_graphite_config; migrate_bstack_switch").status).toBe(0);
+  expect(readFileSync(config, "utf8")).toBe('[git]\n"a" = "gh"\n[bstack]\n');
+  writeFileSync(config, before);
+  stub("node", 'if [ "$4" = probe ]; then echo install-config-migrate-v1; else exit 23; fi');
+  for (const step of ["migrate_graphite_config", "migrate_bstack_switch"]) {
+    expect(update(step)).toEqual({ status: 23, output: "" });
+    expect(readFileSync(config, "utf8")).toBe(before);
+  }
+});
+
+linux("UTF-8 migration keeps the host awk's handling of invalid comments and wide spaces", () => {
+  const { config, libs, calls, stub } = compiledInstall();
+  function migrate() {
+    return [
+      Buffer.from('[graphite]\n"test" = true  # \xff\n[bstack]\nenabled = true  # \xff\n', "latin1"),
+      Buffer.from('\u2003[graphite]\n"test" = true\n[bstack]\nenabled\u2003= false\n'),
+    ].map((before) => {
+      writeFileSync(config, before);
+      const output = libs("export LC_ALL=C.UTF-8; migrate_graphite_config; migrate_bstack_switch");
+      return { output, after: readFileSync(config) };
+    });
+  }
+  const installed = migrate();
+  stub("node", "exit 127");
+  expect(installed).toEqual(migrate());
+  expect(calls()).toContain("install config-migrate probe");
+  expect(calls()).not.toMatch(/install config-migrate (graphite|bstack)/);
+});
+
+linux("a lossy config path stays with Bash instead of overwriting a different file", () => {
+  const { dir, libs, calls } = compiledInstall();
+  const target = Buffer.concat([Buffer.from(`${dir}/`), Buffer.from([0xff])]);
+  const other = join(dir, "\uFFFD");
+  const old = '[graphite]\n"/src" = true\n[bstack]\nenabled = true\n';
+  writeFileSync(target, old);
+  writeFileSync(other, old);
+  libs(`BERCAIL_USER_CONFIG="$1/"$'\\xff'; migrate_graphite_config; migrate_bstack_switch`, dir);
+  expect(readFileSync(target, "utf8")).toBe('[git]\n"/src" = "gt"\n[bstack]\n');
+  expect(readFileSync(other, "utf8")).toBe(old);
+  expect(calls()).toContain("install config-migrate probe");
+  expect(calls()).not.toMatch(/install config-migrate (graphite|bstack)/);
 });
 
 it("an update leaves config without a bstack switch byte-for-byte unchanged", () => {

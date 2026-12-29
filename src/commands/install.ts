@@ -8,6 +8,7 @@
 import { Console, Effect, FileSystem, Option, Schema, Stdio, Stream, Terminal } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
+import { configMigrate } from "../configMigrations.ts";
 import { FileError } from "../files.ts";
 import { bindings, defaultAgent, postUpdateHook } from "../omarchy.ts";
 import { Env, Host, Hyprland, Proc, Which } from "../platform/capabilities.ts";
@@ -158,6 +159,17 @@ const config = Command.make(
       }
     }),
 ).pipe(Command.withDescription("Write a missing user config or copy the shipped config files"));
+
+const migrate = Command.make(
+  "config-migrate",
+  {
+    step: Argument.Literals("step", ["probe", "graphite", "bstack"]),
+    dry: preview,
+    file: Argument.String("config").pipe(Argument.withSchema(Schema.NonEmptyString)),
+    lead: Argument.String("lead").pipe(Argument.withSchema(Schema.NonEmptyString)),
+  },
+  ({ step, dry, file, lead }) => configMigrate(step, dry, file, lead).pipe(failAs("error")),
+).pipe(Command.withDescription("Move Graphite settings to [git] or remove the old bstack switch"));
 
 const copy = Command.make(
   "skill-copy",
@@ -463,5 +475,5 @@ export const install = Command.make(
     }),
 ).pipe(
   Command.withDescription("Install the tools bercail needs, asking first (the part ported so far)"),
-  Command.withSubcommands([system, config, selected, copy, links, retire, remove, omarchy, rc]),
+  Command.withSubcommands([system, config, migrate, selected, copy, links, retire, remove, omarchy, rc]),
 );

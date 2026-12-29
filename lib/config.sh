@@ -654,12 +654,46 @@ record_install_source() {
   info "recorded install source: $src"
 }
 
-# Remove the old switch. An off install (including --no-bstack, which wrote no
-# [bstack]) needs to know its next desk will run the guarded lead, not plain Pi.
-migrate_bstack_switch() {
-  local dest="$BERCAIL_USER_CONFIG" tmp was
+migrate_graphite_config() { _migrate_user_config graphite; }
+migrate_bstack_switch() { _migrate_user_config bstack; }
+
+# An older CLI may already know install config, but not the migrations.
+_migrate_user_config() {
+  local dest="$BERCAIL_USER_CONFIG" lead="${BSTACK_PI_DIR:-$BERCAIL_SHARE_DIR/pi}/lead.json" probe
+  local -a args=()
   [[ -f "$dest" ]] || return 0
-  tmp="$(mktemp)"
+  # Keep grep's unreadable-file skip, awk's read error and Bash's write error.
+  if [[ "$OSTYPE" == linux* && -r "$dest" && -w "$dest" ]] && ! shopt -q nocasematch &&
+    probe="$(run_compiled install config-migrate probe -- "$dest" "$lead" </dev/null 2>/dev/null)" &&
+    [[ "$probe" == install-config-migrate-v1 ]]; then
+    [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
+    run_compiled install config-migrate "$1" "${args[@]}" -- "$dest" "$lead" </dev/null
+    return
+  fi
+  if [[ "$1" == graphite ]]; then
+    _bootstrap_graphite "$dest"
+  else
+    _bootstrap_bstack_switch "$dest" "$lead"
+  fi
+}
+
+# Write through a link into the person's dotfiles, never rename over it.
+_bootstrap_config_edit() {
+  local dest="$1" tmp="$2" preview="$3" message="$4"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    message="[dry-run] $preview"
+  else
+    cat "$tmp" >"$dest" || return
+  fi
+  rm -f "$tmp"
+  info "$message"
+}
+
+# An off install (including --no-bstack, which wrote no [bstack]) needs to
+# know its next desk will run the guarded lead, not plain Pi.
+_bootstrap_bstack_switch() {
+  local dest="$1" lead="$2" tmp was
+  tmp="$(mktemp)" || return
   was="$(awk -v out="$tmp" '
     /^[[:space:]]*\[/ {
       sec = $0; sub(/#.*/, "", sec); gsub(/[[:space:]]/, "", sec)
@@ -672,24 +706,16 @@ migrate_bstack_switch() {
     }
     sec == "[bstack]" && $0 == "# `bercail bstack off` turns bstack off." { next }
     sec == "[bstack]" && /^# Pi with your own logins\. `bercail bstack setup` shows what\047s missing;$/ { sub(/;$/, ".") }
-    { print > out }' "$dest")"
-  if grep -qx off <<<"$was" \
-    || { [[ -z "$was" && ! -e "${BSTACK_PI_DIR:-$BERCAIL_SHARE_DIR/pi}/lead.json" ]]; }; then
+    { print > out }' "$dest")" || return
+  if grep -qx off <<<"$was" || [[ -z "$was" && ! -e "$lead" ]]; then
     warn "bstack has no switch from this release on. This update sets up its Pi profile, and the desk runs bstack's lead with bercail's guard, not plain pi (bercail bstack status)"
   fi
   if ! grep -qx -e on -e off <<<"$was"; then
     rm -f "$tmp"
     return 0
   fi
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    rm -f "$tmp"
-    info "[dry-run] would remove enabled from [bstack] in $dest"
-    return 0
-  fi
-  # Written through, not moved over: the file may be a link into someone's dotfiles.
-  cat "$tmp" >"$dest"
-  rm -f "$tmp"
-  info "removed enabled from [bstack] in $dest: nothing reads it"
+  _bootstrap_config_edit "$dest" "$tmp" "would remove enabled from [bstack] in $dest" \
+    "removed enabled from [bstack] in $dest: nothing reads it"
 }
 
 # In kept worktrunk config $1, each line that is exactly $2 becomes $3; $4 says what changed.
@@ -800,11 +826,10 @@ migrate_worktrunk_detached_remove() {
 # [graphite] "<repo>" = true|false chose Graphite until v1; [git] names the
 # backend now. Move each entry there once. A repo [git] already names keeps
 # that entry: [git] won when a repo was in both.
-migrate_graphite_config() {
-  local dest="$BERCAIL_USER_CONFIG" tmp
-  [[ -f "$dest" ]] || return 0
+_bootstrap_graphite() {
+  local dest="$1" tmp
   grep -Eq '^[[:space:]]*\[[[:space:]]*["\047]?graphite["\047]?[[:space:]]*\]' "$dest" || return 0
-  tmp="$(mktemp)"
+  tmp="$(mktemp)" || return
   awk '
     function section(line) {
       sub(/#.*/, "", line)
@@ -869,20 +894,13 @@ migrate_graphite_config() {
     }
     { print }
     END { if (sec == "[git]" && has_git) flush_git() }
-  ' "$dest" "$dest" >"$tmp"
+  ' "$dest" "$dest" >"$tmp" || return
   if cmp -s "$tmp" "$dest"; then
     rm -f "$tmp"
     return 0
   fi
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    rm -f "$tmp"
-    info "[dry-run] would move the [graphite] entries of $dest under [git]"
-    return 0
-  fi
-  # Written through, not moved over: the file may be a link into someone's dotfiles.
-  cat "$tmp" >"$dest"
-  rm -f "$tmp"
-  info "moved the [graphite] entries of $dest under [git]"
+  _bootstrap_config_edit "$dest" "$tmp" "would move the [graphite] entries of $dest under [git]" \
+    "moved the [graphite] entries of $dest under [git]"
 }
 
 # A checksum of the installed CLI when it is the one running, else nothing: a
