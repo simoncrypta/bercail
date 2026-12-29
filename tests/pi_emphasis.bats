@@ -19,12 +19,13 @@ in_home() {
     PATH="$TOOLS" TERM=dumb REAL_PI_VERSION="$PI_VERSION" "$@" </dev/null
 }
 
-# What a release of this tree ships, into DIR: tracked and new files that exist on disk.
+# The source copy has no node_modules, so ship the runner's bundle as a release does.
 this_tree() {
-  mkdir -p "$1"
+  mkdir -p "$1/libexec"
   (cd "$ROOT" && git ls-files -co --exclude-standard \
     | while IFS= read -r f; do [[ -e "$f" ]] && printf '%s\0' "$f"; done \
     | tar --null -T - -cf -) | tar -x -C "$1"
+  cp "${TESTS_BUNDLE:?run bash tests/run.sh --live tests/pi_emphasis.bats}" "$1/libexec/bercail.mjs"
 }
 
 # bats test_tags=live
@@ -45,7 +46,7 @@ this_tree() {
   TOOLS="$BATS_TEST_TMPDIR/tools"
   tool_path "$TOOLS" bash sh env cat cp mv rm rmdir ln mkdir chmod cmp diff dirname basename realpath readlink \
     find grep sed awk tr sort uniq head tail wc mktemp date git jq tar touch sha256sum id uname \
-    sleep stat cut tee xargs ls cksum gzip timeout || return
+    sleep stat cut tee xargs ls cksum gzip timeout node || return
   printf '#!/bin/sh\nexit 1\n' >"$TOOLS/curl"
   printf '#!/bin/sh\nexit 0\n' >"$TOOLS/tuicr"
   cat >"$TOOLS/pi" <<'SH'
