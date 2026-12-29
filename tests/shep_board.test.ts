@@ -473,22 +473,29 @@ it("shep board shows an unassigned orphan, not a previous process's folder or a 
   expect(board).not.toMatch(/desk t[67]/);
 });
 
-it("shep brief and board distinguish orphaned sessions from desks whose own Pi needs a restart", (ctx) => {
+it("update, board and brief distinguish stale review desks from ordinary desks and orphaned sessions", (ctx) => {
   const { repo, repos, issues, desk, hc, home, state, env, checked, ok } = shepContext(ctx);
   const app = repo("app");
   writeFileSync(repos, `${app}\n`);
-  issues(app, ["app-1", "Fix the login", "in_progress"], ["app-3", "Plain", "in_progress"]);
-  writeJson(join(app, ".beads/fake/app-1.json"), {
-    id: "app-1",
-    title: "Fix the login",
-    status: "in_progress",
-    labels: [],
+  issues(
+    app,
+    ["app-1", "Fix the login", "in_progress"],
+    ["app-2", "Review the stack", "in_progress"],
+    ["app-3", "Plain", "in_progress"],
+  );
+  for (const issue of json(join(app, ".beads/fake/list.json")).slice(0, 2))
+    writeJson(join(app, `.beads/fake/${issue.id}.json`), issue);
+  desk("t9", app, "working", { "bercail.issue": "app-1", "bercail.issue_title": "Fix the login" });
+  desk("t8", app, "working", {
+    "bercail.issue": "app-2",
+    "bercail.issue_title": "Review the stack",
+    "bercail.review.session": "stack-2",
   });
-  desk("t9", app, "working", { "bercail.issue": "app-1" });
   desk("t4", app, "working", { "bercail.issue": "app-3" });
   desk("t6", `${app}.gone`, "idle");
   for (const [name, pid] of [
     ["t9", 4242],
+    ["t8", 4848],
     ["t4", 4343],
     ["t6", 4646],
   ] as const) {
@@ -513,6 +520,7 @@ it("shep brief and board distinguish orphaned sessions from desks whose own Pi n
   }
   pi(4646, 1, 2000, "t6");
   pi(4242, 1, 2000, "t9");
+  pi(4848, 1, 2000, "t8");
   pi(4343, 1, 4000, "t4");
   pi(4444, 77, 2000, "t4"); // An old Pi in t4's shell, not the desk's own.
   const sessions = join(state, "../desk-sessions");
@@ -522,10 +530,21 @@ it("shep brief and board distinguish orphaned sessions from desks whose own Pi n
   writeJson(record, { address: "t9", pid: 1234, cwd: `${app}.old` });
   const restart =
     "desk t9 may run bercail code older than what is installed; restart it: bercail desk restart t9 once it is idle";
+  const reopen = "let it finish, /quit Pi there and reopen the stack";
+  const report = ok("stale-code", "--report");
+  const board = ok("board");
   const brief = ok("brief", "app-1").split("\n");
+  const review = ok("brief", "app-2");
+  expect(report).toContain(
+    "desk t9 (app-1: Fix the login) is working; bercail desk restart t9 restarts it once it is idle",
+  );
+  expect.soft(report).toContain(`desk t8 (app-2: Review the stack) is working; ${reopen}`);
+  for (const view of [board, review]) {
+    expect.soft(view).toContain(`desk t8 may run bercail code older than what is installed; ${reopen}`);
+  }
+  for (const view of [report, board, review]) expect.soft(view).not.toContain("bercail desk restart t8");
   expect(brief).toContain("desk t9 working, may run stale code · worktree ~/Work/app");
   expect(brief).toContain(restart);
-  const board = ok("board");
   const lines = board.split("\n");
   expect(lines).toContain("- app-1: Fix the login [in_progress] · desk t9 working, may run stale code · -");
   expect(lines).toContain("- app-3: Plain [in_progress] · desk t4 working · -");

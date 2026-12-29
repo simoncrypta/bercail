@@ -25,6 +25,7 @@ export interface Desk {
   space: string | null;
   model: string | null;
   bg: boolean;
+  review_session?: string;
   stale_code: boolean;
   missing_folder?: string;
 }
@@ -90,6 +91,14 @@ export const deskStatus = (d: Desk) => {
   const note = d.missing_folder ? ", orphaned session" : d.stale_code ? ", may run stale code" : "";
   return `${who(d)} ${d.state}${note}`;
 };
+// A review desk starts with --session-dir, which desk restart refuses.
+export const staleDeskAdvice = (address: string, reviewSession: string | undefined, view: "report" | "notice") => {
+  if (reviewSession) {
+    return "let it finish, /quit Pi there and reopen the stack";
+  }
+  const command = `bercail desk restart ${address}`;
+  return view === "report" ? `${command} restarts it once it is idle` : `restart it: ${command} once it is idle`;
+};
 export const deskNotice = (d: Desk, home: string) => {
   if (d.missing_folder) {
     return `${who(d)} has an orphaned session: folder ${short(d.missing_folder, home)} is missing`;
@@ -97,10 +106,10 @@ export const deskNotice = (d: Desk, home: string) => {
   if (!d.stale_code) {
     return undefined;
   }
-  const restart = d.bg
-    ? "let it report, then start a new one with bercail shep bg"
-    : `bercail desk restart ${d.address} once it is idle`;
-  return `${who(d)} may run bercail code older than what is installed; restart it: ${restart}`;
+  const advice = d.bg
+    ? "restart it: let it report, then start a new one with bercail shep bg"
+    : staleDeskAdvice(d.address, d.review_session, "notice");
+  return `${who(d)} may run bercail code older than what is installed; ${advice}`;
 };
 export const state = Effect.map(Paths, (p) => p.bstackState ?? p.state);
 export const stateDir = Effect.map(state, (dir) => `${dir}/shep`);

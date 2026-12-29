@@ -12,7 +12,7 @@ import { readDirectory, readText } from "../files.ts";
 import { at, byBytes, jsonOf } from "../json.ts";
 import { Host, Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
-import { run, state } from "./context.ts";
+import { run, staleDeskAdvice, state } from "./context.ts";
 
 interface StalePi {
   readonly pid: number;
@@ -164,7 +164,7 @@ const restart = ({ pid, ppid, terminal }: StalePi, detail: unknown) => {
   if (label("role") === "agent") {
     const job = issue === undefined ? "" : ` (${issue}: ${label("issue_title") ?? ""})`;
     const state = field(at(detail, "status"), "state") ?? "in an unknown state";
-    return `desk ${terminal}${job} is ${state}; bercail desk restart ${terminal} restarts it once it is idle`;
+    return `desk ${terminal}${job} is ${state}; ${staleDeskAdvice(terminal, label("review.session"), "report")}`;
   }
   return `${label("role") ?? "terminal"} ${name} (${terminal}): let it finish, then start it again`;
 };
@@ -181,7 +181,7 @@ export const staleReport = Effect.gen(function* () {
   if (stale.length === 0) {
     return;
   }
-  yield* Console.log("\nPi that may still run bercail code older than what is installed (restart each to load it):");
+  yield* Console.log("\nPi that may still run bercail code older than what is installed:");
   const hc = (yield* variable("HC_BIN")) ?? "hc";
   let answers = true;
   for (const pi of stale) {

@@ -130,6 +130,7 @@ export const desks = (seconds = 2) =>
             space: label("space"),
             model: label("model"),
             bg: label("shep") === "bg",
+            review_session: label("review.session") ?? undefined,
             stale_code: changed.some(
               (p) => p.terminal === address && typeof d.pid === "number" && (p.pid === d.pid || p.ppid === d.pid),
             ),

@@ -138,7 +138,7 @@ it("update names each live Pi whose loaded code or its imports changed after it 
     labels: { "bercail.role": "agent", "bercail.shep": "bg", "bercail.issue": "app-2" },
   });
   expect(report()).toBe(`
-Pi that may still run bercail code older than what is installed (restart each to load it):
+Pi that may still run bercail code older than what is installed:
   - Shep (t1): quit the Shep terminal, then Start Shep; it continues its session · changed: questions.ts
   - desk t2 (app-1: Fix it) is working; bercail desk restart t2 restarts it once it is idle · changed: guard.ts
   - background Shep bg-app-2 (t4): let it report, then start a new one if app-2 still needs it: bercail shep bg --issue app-2 --cwd /w/app · changed: provider-error.ts
@@ -231,7 +231,7 @@ it("update recommends restart for a desk extension named only after --", (ctx) =
   const out = report();
   expect.soft(stale).toMatchObject([{ pid: 201, changed: [actor] }]);
   expect.soft(out).toContain("missing: actor.ts");
-  expect.soft(out).toContain("restart each to load it");
+  expect.soft(out).not.toContain("restart each to load it");
   expect(out).toContain("bercail desk restart t2");
 });
 
