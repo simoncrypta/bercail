@@ -412,6 +412,7 @@ Config:
   ~/.local/state/bercail/guard-asks/          Shep's asks it handed to a Decisions card: tickets, start states, run logs
   ~/.config/bercail/todo.json                 todo targets, routes and the default (bercail todo target, route)
   ~/.local/state/bercail/todos.jsonl          the todos bercail added, and the ones Shep marked done or superseded
+  ~/.local/state/bercail/todo-adds/           unfinished adds: the same add stops and says how to check Fizzy
   ~/.config/herdr-app/layouts/bercail.json    the layout
   ~/.config/herdr-app/mods/bercail-desk/      the desk mod
   ~/.config/herdr-app/mods/bercail-shep/      Home and the Shep view (bercail shep run)

@@ -72,6 +72,7 @@ export const todoAdd = ({ title, notes, quote, due, issue, main, target }: Add, 
         ),
       ),
     );
+    yield* card.release;
     yield* Console.log(`added to ${name}: ${todoLine(card)}`);
     if (issue) {
       const label = said(card.title).replace(/\n+$/, "");

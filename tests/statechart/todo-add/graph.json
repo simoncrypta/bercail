@@ -1,0 +1,32 @@
+{"spec": "TodoAdd.tla", "spec_sha256": "27179b7780607cf25c4982cad27331f129f6e200ac621d398da76325330bddf3",
+ "config": "full.cfg", "config_sha256": "6e09342b8718965e62c0128cae7d6cf83f45b116dded4c780c2c19c5d2412244",
+ "states": [
+  {"start":true,"vars":{"warned":false,"recorded":false,"cards":0,"phase":"Ready","marker":false}},
+  {"start":false,"vars":{"warned":false,"recorded":false,"cards":0,"phase":"Reserved","marker":true}},
+  {"start":false,"vars":{"warned":false,"recorded":false,"cards":1,"phase":"Created","marker":true}},
+  {"start":false,"vars":{"warned":false,"recorded":false,"cards":0,"phase":"Unclear","marker":true}},
+  {"start":false,"vars":{"warned":false,"recorded":false,"cards":1,"phase":"Unclear","marker":true}},
+  {"start":false,"vars":{"warned":false,"recorded":true,"cards":1,"phase":"Recorded","marker":true}},
+  {"start":false,"vars":{"warned":true,"recorded":false,"cards":0,"phase":"Stopped","marker":true}},
+  {"start":false,"vars":{"warned":true,"recorded":false,"cards":1,"phase":"Stopped","marker":true}},
+  {"start":false,"vars":{"warned":false,"recorded":true,"cards":1,"phase":"Done","marker":false}},
+  {"start":false,"vars":{"warned":true,"recorded":true,"cards":1,"phase":"Found","marker":true}}
+ ],
+ "steps": [
+  [0,"Claim",1],
+  [1,"Refuse",0],
+  [1,"Create",2],
+  [1,"Stop",3],
+  [1,"Busy",1],
+  [2,"Stop",4],
+  [2,"Record",5],
+  [2,"Busy",2],
+  [3,"Retry",6],
+  [4,"Retry",7],
+  [5,"Finish",8],
+  [5,"Recover",9],
+  [6,"End",6],
+  [7,"End",7],
+  [8,"End",8],
+  [9,"End",9]
+ ]}

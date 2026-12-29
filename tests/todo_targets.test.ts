@@ -74,7 +74,9 @@ it("config.toml's [todo] is the target \"config\", its numbers as text and a key
     `{"default":"home","targets":{"home":${JSON.stringify(fizzy(0)).replace(":0", ":12345678901234567891")}}}`,
   );
   expect(asked("add", "x").accounts).toEqual(["12345678901234567891"]);
-  expect(asked("add", "x", "--target", "config").accounts).toEqual(["5"]);
+  // The first call to account 5 got no reply. Naming config explicitly is still the same add.
+  expect(asked("add", "x", "--target", "config").accounts).toEqual([]);
+  expect(asked("add", "y", "--target", "config").accounts).toEqual(["5"]);
 });
 
 it("a todo.json bercail did not write stops every reader with one line, and reaches no list", (ctx) => {

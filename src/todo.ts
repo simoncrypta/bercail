@@ -2,9 +2,10 @@
 // config.toml, an old [todo] in config.toml, and the ledger of what bercail
 // added, marked done or superseded.
 import { Buffer, isUtf8 } from "node:buffer";
+import { createHash, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { dirname, posix } from "node:path";
-import { Clock, Effect, FileSystem, Option, Schema } from "effect";
+import { Clock, Console, Effect, FileSystem, Option, Schema } from "effect";
 import { jqText } from "./desk/resume.ts";
 import { entryAt, exists, makeDirectory, nodeMessage, readText, writeText } from "./files.ts";
 import { byBytes, compact, isJsonObject, jqCompare, jqEqual, jsonOf, pretty, savedJson } from "./json.ts";
@@ -15,7 +16,10 @@ import { variable } from "./platform/env.ts";
 import { isFile, mainCheckout } from "./repo.ts";
 import { short } from "./shep/context.ts";
 
-export class TodoError extends Schema.TaggedError<TodoError>()("TodoError", { message: Schema.String }) {}
+export class TodoError extends Schema.TaggedError<TodoError>()("TodoError", {
+  message: Schema.String,
+  noWrite: Schema.optional(Schema.Boolean),
+}) {}
 
 // jq's //: null and false are no value.
 export const given = (value: Schema.Json | undefined) => (value === null || value === false ? undefined : value);
@@ -174,7 +178,7 @@ export const recordTodo = (
   backend: string,
   id: string,
   result:
-    | { url: Schema.Json; title: Schema.Json; issue?: string; repo?: string }
+    | { url: Schema.Json; title: Schema.Json; issue?: string; repo?: string; attempt?: string }
     | { done: true }
     | { title: string; superseded: true; by?: string; reason?: string },
 ) =>
@@ -198,6 +202,59 @@ const ledgerLines = (file: string) =>
     Effect.map((lines) => lines.filter(isJsonObject)),
     Effect.mapError(() => new TodoError({ message: `could not read ${file}` })),
   );
+
+// The request identifies competing adds, not the card: only this attempt's
+// ledger row can explain a crash between append and cleanup.
+export const reserveAdd = (name: string, account: string, board: string, title: string, description: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = `${(yield* Paths).bstackState}/todo-adds`;
+    const key = createHash("sha256")
+      .update(JSON.stringify([account, board, title, description]))
+      .digest("hex");
+    const path = `${dir}/${key}`;
+    const attempt = randomUUID();
+    const claimed = yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
+      Effect.andThen(
+        fs.writeFileString(path, attempt, { flag: "wx", mode: 0o600 }).pipe(
+          Effect.as(true),
+          Effect.catchIf(
+            (error) => error.reason._tag === "AlreadyExists",
+            () => Effect.succeed(false),
+          ),
+        ),
+      ),
+      Effect.mapError((error) => new TodoError({ message: `cannot reserve ${path}: ${nodeMessage(error)}` })),
+    );
+    if (!claimed) {
+      const held = yield* readText(path).pipe(
+        Effect.mapError(() => new TodoError({ message: `could not read ${path}; check Fizzy before trying again` })),
+      );
+      const file = yield* ledgerFile;
+      const lines = held && (yield* isFile(file)) ? yield* ledgerLines(file) : [];
+      const id = lines.find((line) => line.attempt === held)?.id;
+      const wait = "wait for the other add to finish";
+      if (typeof id === "string") {
+        return yield* new TodoError({
+          message: `card ${id} is already recorded; ${wait}, then move ${path} aside only if you want a new card`,
+        });
+      }
+      return yield* new TodoError({
+        message:
+          `the card may exist; ${wait}, then check https://app.fizzy.do/${account}/boards/${board}. ` +
+          `If found, run bercail todo show ID --target NAME (NAME is ${JSON.stringify(name)}) and link its URL by hand. ` +
+          `Even if the caller exited and the board is empty, Fizzy can still finish the request. ` +
+          `Keep the marker if unsure. Only if no card was made and the request is over, move ${path} aside and try again`,
+      });
+    }
+    const release = Effect.gen(function* () {
+      if ((yield* fs.readFileString(path)) === attempt) {
+        yield* fs.remove(path);
+      }
+    }).pipe(Effect.catch((error) => Console.error(`bercail todo: could not clear ${path}: ${nodeMessage(error)}`)));
+    return { attempt, release };
+  });
+
 // One line an id, the first, by id: jq's unique_by(.id).
 const perId = (lines: ReadonlyArray<Schema.JsonObject>) =>
   Array.from(new Map(lines.toReversed().map((line) => [line.id, line])).values()).sort((a, b) =>

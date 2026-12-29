@@ -133,17 +133,60 @@ function lostReply(ctx: TestContext, command: string, reply = `printf '%.12s' "$
   return { ...t, cards, added };
 }
 
-it.for([0, 6, 7])("add warns that a lost Fizzy reply (exit %s) may hide a created card", (status, ctx) => {
+it.for([0, 6, 7])("a lost Fizzy reply (exit %s) stops a second add of the same card", (status, ctx) => {
   const { cards, added, calls, entries, fail } = lostReply(
     ctx,
     "card create",
     status === 0 ? undefined : `echo '{"ok":false,"error":"EOF"}'; exit ${status}`,
   );
   const message = fail("add", "New step");
+  const retry = fail("add", "New step");
   expect(json(cards).map(({ title }: { title: string }) => title)).toEqual(["Old step", "New step"]);
   expect(calls().filter((call) => call.startsWith("fizzy card create "))).toHaveLength(1);
   expect(entries()).toEqual([added]);
   expect(message).toMatch(/card may exist.*check/i);
+  expect(retry).toContain(fizzyBoard);
+  expect(retry).toContain('bercail todo show ID --target NAME (NAME is "bercail")');
+  expect(retry).toMatch(/wait.*only if.*move .*\/todo-adds\/[a-f0-9]+ aside/i);
+});
+
+it("a pending Fizzy write can finish after the caller dies and a retry sees an empty board", async (ctx) => {
+  const { dir, targets, fizzy, stub, start, fail, calls } = todo(ctx);
+  const { cards } = fizzy();
+  writeJson(targets, { targets: { "two words": { backend: "fizzy", account: "6102600", board: "03fboard1" } } });
+  const args = ["add", "New step", "--target", "two words"];
+  stub(
+    "fizzy",
+    `if mkdir "${dir}/started" 2>/dev/null; then
+      while [ -d "${dir}" ] && [ ! -f "${dir}/release" ]; do sleep 0.02; done
+    fi
+    exec bash "$ROOT/tests/fixtures/fizzy.sh" "$@" > /dev/null`,
+  );
+  const child = start([...cli, ...args]);
+  const exited = once(child, "exit");
+  await expect.poll(() => existsSync(join(dir, "started")), { timeout: 20000 }).toBe(true);
+  child.kill("SIGKILL");
+  expect(await exited).toEqual([null, "SIGKILL"]);
+  const retry = fail(...args);
+  expect(json(cards)).toEqual([]);
+  writeFileSync(join(dir, "release"), "");
+  await expect.poll(() => json(cards), { timeout: 20000 }).toHaveLength(1);
+  expect(fail(...args)).toContain(fizzyBoard);
+  expect(calls().filter((line) => line.startsWith("fizzy card create"))).toHaveLength(1);
+  expect(retry).toMatch(/can still finish.*keep the marker/i);
+  expect(retry).toContain('bercail todo show ID --target NAME (NAME is "two words")');
+});
+
+it("an unclear add follows the board and final description, not the target name or title alone", (ctx) => {
+  const { fail, ok, targets, cards, stub } = lostReply(ctx, "card create");
+  const board = json(targets).targets.bercail;
+  writeJson(targets, { targets: { one: board, alias: board, other: { ...board, board: "03fboard2" } } });
+  fail("add", "New step", "--target", "one", "--due", "2027-01-01");
+  stub("fizzy", 'exec bash "$ROOT/tests/fixtures/fizzy.sh" "$@"');
+  expect(fail("add", "New step", "--notes", "Due 2027-01-01", "--target", "alias")).toContain(fizzyBoard);
+  ok("add", "New step", "--target", "other", "--due", "2027-01-01");
+  ok("add", "New step", "--target", "one");
+  expect(json(cards)).toHaveLength(4);
 });
 
 it("add records a successful card reply even when Fizzy omits ok", (ctx) => {
@@ -154,14 +197,12 @@ it("add records a successful card reply even when Fizzy omits ok", (ctx) => {
   expect(entries()).toMatchObject([{ id: "41", title: "New step" }]);
 });
 
-it("add never records a missing or unusable card number", (ctx) => {
+it.for([null, "", "unknown", {}, 1.5])("add never records a missing or unusable card number (%j)", (number, ctx) => {
   const { bercailBoard, stub, ledger, fail } = todo(ctx);
   bercailBoard();
-  for (const number of [null, "", "unknown", {}, 1.5]) {
-    stub("fizzy", `echo '{"ok":true,"data":{"number":${JSON.stringify(number)}}}'`);
-    expect(fail("add", "New step")).toContain("card may exist");
-    expect(existsSync(ledger)).toBe(false);
-  }
+  stub("fizzy", `echo '{"ok":true,"data":{"number":${JSON.stringify(number)}}}'`);
+  expect(fail("add", "New step")).toContain("card may exist");
+  expect(existsSync(ledger)).toBe(false);
 });
 
 it("add keeps the digits of numeric card fields in the ledger, output and issue link", (ctx) => {

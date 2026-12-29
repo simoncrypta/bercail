@@ -12,7 +12,7 @@ import { Env, Paths, Proc, Which } from "./platform/capabilities.ts";
 import { UserConfig } from "./platform/config.ts";
 import { killOnSignal } from "./platform/signals.ts";
 import type { State } from "./todo.ts";
-import { given, targetNames, TodoError } from "./todo.ts";
+import { given, reserveAdd, targetNames, TodoError } from "./todo.ts";
 
 // A target as todoState has it, and where its fields are kept, for an error to name.
 export interface Target {
@@ -23,6 +23,7 @@ export interface Target {
 }
 
 const fail = (message: string) => Effect.fail(new TodoError({ message }));
+const noWrite = (message: string) => Effect.fail(new TodoError({ message, noWrite: true }));
 export const head = (text: string, bytes: number) => Buffer.from(text).subarray(0, bytes).toString();
 const chomp = (text: string) => text.replace(/\n+$/, "");
 // jq's tostring: a number as it was written, past 2^53 too.
@@ -51,15 +52,15 @@ const ask = (account: string, command: Command, args: ReadonlyArray<string>, unc
     if (env.PATH !== undefined || basename(bin) !== bin) {
       const found = yield* (yield* Which).find(bin);
       if (Option.isNone(found)) {
-        return yield* fail(cannotRun);
+        return yield* noWrite(cannotRun);
       }
       exe = isAbsolute(found.value) ? found.value : join(process.cwd(), found.value);
     }
     const argv = [...command.split(" "), ...args, "--profile", account, "--json"];
     const errors = yield* FileSystem.FileSystem.use((fs) => fs.makeTempFileScoped()).pipe(
-      Effect.catch((error) => fail(`cannot make a temporary file: ${nodeMessage(error)}`)),
+      Effect.catch((error) => noWrite(`cannot make a temporary file: ${nodeMessage(error)}`)),
     );
-    const stderrFd = openSync(errors, "w");
+    const stderrFd = yield* Effect.try(() => openSync(errors, "w")).pipe(Effect.catch(() => noWrite(cannotRun)));
     let group: number | undefined;
     const started = (pid: number) => void (group = pid);
     yield* killOnSignal(() => group);
@@ -67,7 +68,9 @@ const ask = (account: string, command: Command, args: ReadonlyArray<string>, unc
     const create = command === "card create";
     const proc = yield* Proc;
     const ran = yield* proc.run(exe, argv, { ...options, cwd, stdoutEncoding: create ? "latin1" : "utf8" }).pipe(
-      Effect.catch(() => fail(uncertain && group !== undefined ? `fizzy ${command}: ${uncertain}` : cannotRun)),
+      Effect.catch(() =>
+        uncertain && group !== undefined ? fail(`fizzy ${command}: ${uncertain}`) : noWrite(cannotRun),
+      ),
       Effect.ensuring(
         Effect.sync(() => {
           group = undefined;
@@ -99,7 +102,8 @@ const ask = (account: string, command: Command, args: ReadonlyArray<string>, unc
       .join(". ");
     const stderr = yield* readText(errors).pipe(Effect.orElseSucceed(() => ""));
     const text = chomp(said) || chomp(stderr) || `exit ${ran.exitCode}`;
-    return yield* fail(`fizzy ${command} failed: ${head(text, 300).replaceAll("\n", " ")}`);
+    const message = `fizzy ${command} failed: ${head(text, 300).replaceAll("\n", " ")}`;
+    return yield* refused ? noWrite(message) : fail(message);
   }).pipe(Effect.scoped);
 
 // One operation gets SECONDS in all, including both the comment and the close.
@@ -219,7 +223,10 @@ const fizzy = (target: Target) =>
         if (description) {
           args.push(`--description=${description}`);
         }
-        const data = yield* ask(account, "card create", args, unknownCreate);
+        const { attempt, release } = yield* reserveAdd(target.name, account, board, title, description);
+        const data = yield* ask(account, "card create", args, unknownCreate).pipe(
+          Effect.tapError((error) => (error.noWrite ? release : Effect.void)),
+        );
         const card = fizzyTodo(data);
         if (!isJsonObject(data) || !card || !/^\d+$/.test(card.id)) {
           return yield* fail(`fizzy card create: ${unknownCreate}`);
@@ -228,7 +235,8 @@ const fizzy = (target: Target) =>
         return {
           id: card.id,
           due: card.due,
-          ledger: { url: card.url, title: card.title, ...numbersOf(data, "url", "title") },
+          release,
+          ledger: { url: card.url, title: card.title, attempt, ...numbersOf(data, "url", "title") },
           url: literalAt(data, "url") ?? card.url,
           title: literalAt(data, "title") ?? card.title,
         };
