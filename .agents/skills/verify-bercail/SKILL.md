@@ -45,12 +45,14 @@ every `GIT_*` variable it inherits, but what you run beside it does not.
 ## The whole suite on GitHub
 
 Use this when the job requires a full result or `tests.out` calls for one.
+If `tests.out` says `affected, but too heavy to run here`, don't report ready at any stakes
+until `github.sh wait` passes for the staged tree. Cite the run URL (the original for a pure replay).
 A rebase or catch-up that only replays an already verified patch needs just
 `--affected` locally. Land CI still gates the exact commit.
 
-After staging, check the diff and confirm the job authorizes a temporary
-push and cleanup. If not, ask first. `github.sh` snapshots the index without
-moving the branch. It refuses unstaged or untracked files.
+Q2573@1 lets every bercail desk run only the `bercail-verify/` push and delete that `github.sh` prints
+without asking per job. Check the staged diff first. The guard still decides each command.
+`github.sh` snapshots the index without moving the branch. It refuses unstaged or untracked files.
 
 ```bash
 .agents/skills/verify-bercail/github.sh          # prints the push, then the wait

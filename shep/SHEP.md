@@ -840,6 +840,8 @@ and `--issue` when there is one, and say so in one line with its link:
 - Scratch files (a brief, a JSON dump, a log) go in the folder your `TMPDIR`
   environment variable names, never a literal `/tmp/<name>`: `/tmp` holds RAM
   and keeps a file for days, and the guard warns.
+- In the bercail repo, check `tests.out` before any ship card (size picks too) or `land stack` entry.
+  For deferred files, require the staged tree's green GitHub verify URL (original run for a pure replay) or send the change back.
 - One land card, where the repo takes one: its trusted policy says
   `push = "main"`, `integrate = "direct"` and names `required_ci`, on git
   backend `gh`; or, for a `trail:<n>` job on git backend `entire`, it says
