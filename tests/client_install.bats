@@ -80,7 +80,7 @@ clone_install() {
   git -C "$CLONE" switch -q --detach "v$VERSION"
   # npm ci, as in a clone that builds the compiled bercail: links to this checkout's packages.
   mkdir "$CLONE/node_modules"
-  ln -s "$ROOT"/node_modules/* "$ROOT/node_modules/.bin" "$CLONE/node_modules/"
+  ln -s "$ROOT"/node_modules/* "$ROOT/node_modules/.bin" "$ROOT/node_modules/.package-lock.json" "$CLONE/node_modules/"
   printf 'v%s\n' "$VERSION" >"$BATS_TEST_TMPDIR/latest"
   # github.com's /releases/latest redirect, to the tag in $BATS_TEST_TMPDIR/latest.
   cat >"$B/curl" <<EOF

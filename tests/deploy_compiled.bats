@@ -38,8 +38,11 @@ old_binary() {
 clone() {
   mkdir -p "$INSTALL_SRC/src" "$INSTALL_SRC/node_modules/.bin"
   : >"$INSTALL_SRC/src/main.ts"
+  echo '{"packages":{"node_modules/effect":{"version":"4.2.2"}}}' >"$INSTALL_SRC/package-lock.json"
+  cp "$INSTALL_SRC/package-lock.json" "$INSTALL_SRC/node_modules/.package-lock.json"
   cat >"$INSTALL_SRC/node_modules/.bin/vp" <<'EOF'
 #!/bin/sh
+[ "$1" = pack ] && touch "$INSTALL_SRC/packed"
 [ -z "$VP_FAILS" ] || { echo "vp: src/main.ts: syntax error" >&2; exit 1; }
 while [ $# -gt 0 ]; do [ "$1" = -d ] && out=$2; shift; done
 [ -z "$VP_EXTERNAL" ] || echo 'import "@bercail-test/missing";' >"$out/main.mjs"
@@ -61,6 +64,37 @@ EOF
   clone
   deploy_lib >/dev/null
   [[ "$(installed)" == "bundle of the clone version" ]] || fail "$(installed)"
+}
+
+@test "a clone with stale node_modules skips vp pack, leaves no compiled bercail and says npm ci" {
+  old_binary
+  echo 'console.log("old bundle")' >"$DEST/bercail.mjs"
+  clone
+  echo '{"packages":{"node_modules/effect":{"version":"4.2.0"}}}' >"$INSTALL_SRC/node_modules/.package-lock.json"
+  out="$(deploy_lib 2>&1 >/dev/null)" || fail "$out"
+  [[ ! -e "$INSTALL_SRC/packed" ]] || fail "vp pack ran with stale node_modules"
+  [[ ! -e "$DEST/bercail" && ! -e "$DEST/bercail.mjs" ]] || fail "a compiled bercail was left behind"
+  [[ "$out" == *"warning:"*"$INSTALL_SRC"*"run npm ci"* ]] || fail "$out"
+  [[ "$out" == *"effect"*"4.2.0"*"4.2.2"* ]] || fail "$out"
+}
+
+@test "without jq the clone cannot be checked and asks for jq, not npm ci" {
+  clone
+  tool_path "$BATS_TEST_TMPDIR/tools" bash dirname node rm touch mktemp find mkdir cp chmod mv
+  out="$(PATH="$BATS_TEST_TMPDIR/tools" deploy_compiled 2>&1)" || fail "$out"
+  [[ "$out" == *"install jq"* && "$out" != *"npm ci"* && ! -e "$INSTALL_SRC/packed" ]] || fail "$out"
+}
+
+@test "a missing npm lock stops a clone bundle but not its dry run" {
+  old_binary
+  clone
+  rm -f "$INSTALL_SRC/node_modules/.package-lock.json"
+  out="$(DRY_RUN=1 deploy_compiled 2>&1)" || fail "$out"
+  [[ "$out" == *"would bundle"* && "$out" != *"npm ci"* ]] || fail "$out"
+  [[ -x "$DEST/bercail" && ! -e "$INSTALL_SRC/packed" ]] || fail "$out"
+  out="$(deploy_compiled 2>&1)" || fail "$out"
+  [[ "$out" == *"node_modules/.package-lock.json"*"npm ci"* ]] || fail "$out"
+  [[ ! -e "$DEST/bercail" && ! -e "$INSTALL_SRC/packed" ]] || fail "$out"
 }
 
 @test "a tree with no compiled bercail and no npm ci leaves none, and says how to get one" {

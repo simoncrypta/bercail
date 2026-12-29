@@ -47,7 +47,7 @@ if ! shellcheck_bin=$(type -P shellcheck) ||
 fi
 
 # Another vp than the lockfile's formats differently from CI's.
-tests/node_modules_fresh.sh
+lib/node_modules_fresh.sh
 node tests/skill_hashes.mjs
 
 # Shell files by name, or by a bash or sh shebang.

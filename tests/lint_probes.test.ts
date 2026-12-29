@@ -15,7 +15,7 @@ function lintFixture() {
   writeFileSync(join(dir, "lib/slots.sh"), "slot_enter() { :; }\n");
   writeFileSync(join(dir, ".github/workflows/ci.yml"), "      SHELLCHECK_VERSION: 1.2.3\n");
   for (const path of [
-    "tests/node_modules_fresh.sh",
+    "lib/node_modules_fresh.sh",
     "tests/lint_grep_q.sh",
     "node_modules/.bin/vp",
     "node_modules/.bin/effect-tsgo",
