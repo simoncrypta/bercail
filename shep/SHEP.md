@@ -51,6 +51,10 @@ repos again.
 review queue. Run it when asked what is going on, not `bd list` per repo, and
 again before acting on the board in a compaction summary. Report a repo that
 is UNKNOWN or over budget; never hold accepted work for it.
+When a staged change waits for another land, record it with `bercail shep hold
+ISSUE --repo DIR --reason TEXT BLOCKER...` (same-repo beads IDs or `commit:FULL_SHA`).
+When the board says `ready to release`, recheck the hold and approvals. Use
+`bercail shep hold ISSUE --repo DIR --clear` to lift the hold.
 
 ## A job
 

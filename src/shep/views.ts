@@ -120,7 +120,7 @@ export const boardText = (
       const desk = live.get(key);
       const record = records.get(key);
       const blockers = issue.waiting?.join(", ");
-      if (!desk && issue.status !== "in_progress" && issue.status !== "blocked") {
+      if (!desk && !issue.hold && issue.status !== "in_progress" && issue.status !== "blocked") {
         if (typeof record?.desk === "string") {
           gone++;
         }
@@ -137,7 +137,8 @@ export const boardText = (
       const title = `- ${head(issue)}${phase === null ? "" : ` [${phase}]`}`;
       const waits = blockers ? ` · blocked by ${blockers}` : "";
       const using = typeof model === "string" ? ` · model ${model}` : "";
-      jobs.push(`${title}${waits} · ${state} · ${record?.branch ?? "-"}${using}`);
+      const hold = issue.hold ? ` · ${issue.hold}` : "";
+      jobs.push(`${title}${waits} · ${state} · ${record?.branch ?? "-"}${using}${hold}`);
       const action = desk && deskAction(repo.path, issue, desk);
       if (action) {
         actions.push(action);

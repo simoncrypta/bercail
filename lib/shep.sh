@@ -17,7 +17,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/scratch.sh"
 # shellcheck source=lib/pi-log.sh
 source "$(dirname "${BASH_SOURCE[0]}")/pi-log.sh"
 
-SHEP_USAGE="usage: bercail shep run | status | runtime | outcomes [--repo DIR] [--limit N] [--json] | task dispatch (JSON stdin) | bg --issue ID [--cwd DIR] | discuss Qn@rev | repos [--json] | brief ISSUE [--repo DIR] [--budget CHARS] | board | queue [--repo DIR] [--json] | remember \"RULE\" [--scope SCOPE] [--replaces \"NUMBERED LINE FROM LIST\"] | forget N | list | mistake KEY \"WHAT\" [--group ID] [--repo DIR] [--issue ID] | mistake group ID \"NAME\" --against process|tool|conduct [KEY...] | mistake list | diagram [FILE] | questions [--json [--all]] | question create|revise|advise|reply|answer|withdraw|get|check|thread|panel|expire|waiting|discuss|closed|push-approval|policy-trust"
+SHEP_USAGE="usage: bercail shep run | status | runtime | outcomes [--repo DIR] [--limit N] [--json] | task dispatch (JSON stdin) | bg --issue ID [--cwd DIR] | discuss Qn@rev | repos [--json] | brief ISSUE [--repo DIR] [--budget CHARS] | hold ISSUE --repo DIR (--reason TEXT BLOCKER... | --clear) | board | queue [--repo DIR] [--json] | remember \"RULE\" [--scope SCOPE] [--replaces \"NUMBERED LINE FROM LIST\"] | forget N | list | mistake KEY \"WHAT\" [--group ID] [--repo DIR] [--issue ID] | mistake group ID \"NAME\" --against process|tool|conduct [KEY...] | mistake list | diagram [FILE] | questions [--json [--all]] | question create|revise|advise|reply|answer|withdraw|get|check|thread|panel|expire|waiting|discuss|closed|push-approval|policy-trust"
 
 shep_state_dir() {
   printf '%s/bercail/shep' "${XDG_STATE_HOME:-$HOME/.local/state}"
@@ -245,7 +245,7 @@ cmd_shep() {
     outcomes) shift; run_compiled shep outcomes "$@" ;;
     # Keep Pi a direct child of the terminal's process.
     discuss) exec_compiled shep context -- "$@" ;;
-    bg | repos | brief | board | board-snapshot | queue | queue-snapshot | remember | forget | list | mistake)
+    bg | repos | brief | hold | board | board-snapshot | queue | queue-snapshot | remember | forget | list | mistake)
       _shep_context "$@" ;;
     lead) _shep_lead ;;
     # Read-only inputs to the compiled board, which runs each with a time limit.

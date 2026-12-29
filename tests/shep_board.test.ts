@@ -75,6 +75,123 @@ Decisions:
 - nothing`);
 });
 
+function held(id: string, ...blockers: string[]) {
+  return { id, title: "Slice", status: "open", metadata: { bercail_hold: { reason: "shared file", blockers } } };
+}
+
+it("shep hold: board shows deskless jobs and waits for every issue without writing", (ctx) => {
+  const { repo, repos, log, ok } = shepContext(ctx);
+  const app = repo("app");
+  writeFileSync(repos, `${app}\n`);
+  writeJson(join(app, ".beads/fake/list.json"), [
+    held("app-1", "app-5", "app-6.1"),
+    held("app-2", "app-5", "app-7"),
+    held("app-3", "app-5", "app-8"),
+    held("app-4"),
+    { id: "app-5", title: "First", status: "closed" },
+    { id: "app-6.1", title: "Second", status: "open" },
+    { id: "app-7", title: "Third", status: "closed" },
+  ]);
+  const board = ok("board");
+  expect(board).toMatch(/^- app-1: Slice.*held.*app-5.*app-6\.1.*shared file/m);
+  expect(board).not.toMatch(/^- app-1:.*(?:ready to release|UNKNOWN)/m);
+  expect(board).toMatch(/^- app-2:.*held.*app-5.*app-7.*ready to release/m);
+  expect(board).toMatch(/^- app-3:.*held.*app-8.*UNKNOWN/m);
+  expect(board).toMatch(/^- app-4:.*held.*UNKNOWN/m);
+  expect(board.match(/ready to release/g)).toHaveLength(1);
+  expect(read(log).match(/^bd .*/gm)).toEqual([expect.stringMatching(/^bd list .*--all/)]);
+});
+
+it("shep hold: only commits on the remote trunk count as landed", (ctx) => {
+  const { repo, repos, git, ok } = shepContext(ctx);
+  const app = repo("app");
+  writeFileSync(repos, `${app}\n`);
+  const base = git(app, "rev-parse", "HEAD");
+  git(app, "commit", "-q", "--allow-empty", "-m", "trunk");
+  git(app, "update-ref", "refs/remotes/origin/stable", "HEAD");
+  git(app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/stable");
+  git(app, "commit", "-q", "--allow-empty", "-m", "local only");
+  const local = git(app, "rev-parse", "HEAD");
+  writeJson(join(app, ".beads/fake/list.json"), [
+    held("app-1", `commit:${base}`),
+    held("app-2", `commit:${local}`),
+    held("app-3", `commit:${"f".repeat(base.length)}`),
+  ]);
+  const board = ok("board");
+  expect(board).toMatch(new RegExp(`^- app-1:.*held.*commit:${base}.*ready to release`, "m"));
+  expect(board).toMatch(new RegExp(`^- app-2:.*held.*commit:${local}`, "m"));
+  expect(board).not.toMatch(/^- app-2:.*UNKNOWN/m);
+  expect(board).toMatch(/^- app-3:.*held.*UNKNOWN/m);
+  expect(board.match(/ready to release/g)).toHaveLength(1);
+});
+
+it("shep hold: a local default branch does not prove the remote trunk", (ctx) => {
+  const { repo, repos, git, ok } = shepContext(ctx);
+  const app = repo("app");
+  writeFileSync(repos, `${app}\n`);
+  git(app, "update-ref", "refs/remotes/origin/main", "HEAD");
+  const sha = git(app, "rev-parse", "HEAD");
+  writeJson(join(app, ".beads/fake/list.json"), [held("app-1", `commit:${sha}`)]);
+  const board = ok("board");
+  expect(board).toMatch(/^- app-1:.*held.*UNKNOWN/m);
+  expect(board).not.toContain("ready to release");
+});
+
+it("shep hold: a shallow boundary can hide an ancestor but not the tip", (ctx) => {
+  const { repo, repos, git, ok } = shepContext(ctx);
+  const app = repo("app");
+  writeFileSync(repos, `${app}\n`);
+  const base = git(app, "rev-parse", "HEAD");
+  git(app, "commit", "-q", "--allow-empty", "-m", "tip");
+  const tip = git(app, "rev-parse", "HEAD");
+  git(app, "update-ref", "refs/remotes/origin/main", tip);
+  git(app, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  writeFileSync(join(app, ".git/shallow"), `${tip}\n`);
+  writeJson(join(app, ".beads/fake/list.json"), [held("app-1", `commit:${base}`), held("app-2", `commit:${tip}`)]);
+  const board = ok("board");
+  expect(board).toMatch(/^- app-1:.*held.*UNKNOWN/m);
+  expect(board).toMatch(/^- app-2:.*held.*ready to release/m);
+});
+
+it("shep hold: missing reason or blockers, self and abbreviated commits cannot write", (ctx) => {
+  const { repo, usage, log } = shepContext(ctx);
+  const app = repo("app");
+  writeJson(join(app, ".beads/fake/app-1.json"), { id: "app-1", title: "Slice", status: "open" });
+  const args = ["hold", "app-1", "--repo", app, "--reason"];
+  expect(usage(...args, " ", "app-2")).toMatch(/hold|reason/);
+  usage(...args, "shared file");
+  usage(...args, "shared file", "app-1");
+  usage(...args, "shared file", "commit:abc1234");
+  expect(read(log)).not.toMatch(/^bd update /m);
+});
+
+it("shep hold: brief names the hold and clearing it keeps other job metadata", (ctx) => {
+  const { repo, beforeRead, ok } = shepContext(ctx);
+  const app = repo("app");
+  const file = join(app, ".beads/fake/app-1.json");
+  const other = { owner: { branch: "login" } };
+  writeJson(file, { id: "app-1", title: "Slice", status: "open", metadata: other });
+  beforeRead(
+    "bd",
+    `if [ "$1" = update ]; then
+      file="$PWD/.beads/fake/$2.json"
+      [ "$#" = 4 ] || exit 2
+      case "$3" in
+        --metadata) jq --argjson patch "$4" '.metadata += $patch' "$file" ;;
+        --unset-metadata) jq --arg key "$4" 'del(.metadata[$key])' "$file" ;;
+        *) exit 2 ;;
+      esac >"$file.new" && mv "$file.new" "$file"
+      exit
+    fi`,
+  );
+  const args = ["app-1", "--repo", app];
+  ok("hold", ...args, "--reason", "shared file", "app-2", "app-3");
+  expect(json(file).metadata).toEqual({ ...other, ...held("app-1", "app-2", "app-3").metadata });
+  expect(ok("brief", ...args)).toMatch(/held.*app-2.*app-3.*shared file/);
+  ok("hold", ...args, "--clear");
+  expect(json(file).metadata).toEqual(other);
+});
+
 it("shep board, brief and queue read a handoff record set larger than one argument may be", (ctx) => {
   const { repo, worktree, git, issues, record, github, desk, ok } = shepContext(ctx);
   const app = repo("app");

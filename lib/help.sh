@@ -90,6 +90,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 discuss TOKEN (a read-only Pi on the question's branch: what Discuss runs) |
                 repos [--json] (your known repos) | board (open jobs, orphaned sessions, what waits on you) |
                 brief ISSUE [--repo DIR] [--budget CHARS] (desk state, staged change or report check, latest report) |
+                hold ISSUE --repo DIR (--reason TEXT BLOCKER... | --clear) (beads IDs or commit:FULL_SHA) |
                 queue [--repo DIR] [--json] (bounded status; UNKNOWN is not an empty queue or a dispatch gate) |
                 remember "RULE" [--scope SCOPE] [--replaces "NUMBERED LINE FROM LIST"] | list | forget N (Shep's standing rules) |
                 mistake KEY "WHAT" [--group ID] [--repo DIR] [--issue ID] | mistake group ID "NAME" --against process|tool|conduct [KEY...] |

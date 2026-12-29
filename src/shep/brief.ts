@@ -29,6 +29,7 @@ import {
   validId,
   who,
 } from "./context.ts";
+import { holdOf, holdText } from "./hold.ts";
 import { desks, handoffs, hc, records, repoList } from "./sources.ts";
 
 const usage = "usage: bercail shep brief ISSUE [--repo DIR] [--budget CHARS]";
@@ -186,6 +187,7 @@ const readJob = ({ id, main, found, desk }: Located) =>
       waiting: waiting.map(text),
       closed: list(issue.blocked_by).map(text),
       labels: list(issue.labels).map(text),
+      hold: holdOf(issue.metadata),
       blocked: desk && finished(desk) ? yield* inherited(main, id) : "",
     };
   });
@@ -325,7 +327,7 @@ export const brief = (args: ReadonlyArray<string>) =>
     const { id, repo, budget } = yield* options(args);
     const context = yield* locate(id, repo);
     const { main, rec, desk, all } = context;
-    const { issue, comments, more, labels, waiting, blocked, closed } = yield* readJob(context);
+    const { issue, comments, more, labels, waiting, blocked, closed, hold } = yield* readJob(context);
     const rows = yield* readComments(comments).pipe(Effect.catch(() => problem(`could not read a comment on ${id}`)));
     const notes = rows.map(comment);
     const report = latest(notes, desk?.address ?? rec?.desk ?? "");
@@ -350,6 +352,9 @@ export const brief = (args: ReadonlyArray<string>) =>
       lines.push(`blocked: ${blocked}`);
     } else if (closed.length) {
       lines.push(`ready: ${closed.join(", ")} closed or merged`);
+    }
+    if (hold) {
+      lines.push(holdText(hold));
     }
     lines.push(deskLine(home, desk, rec));
     const root = rec?.path ?? desk?.cwd;

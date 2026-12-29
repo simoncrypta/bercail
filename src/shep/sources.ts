@@ -10,6 +10,8 @@ import { policyJson } from "../policy.ts";
 import { configFile, gitBackend, mainCheckout, tilde } from "../repo.ts";
 import { bd, directory, mainOf, quiet, run, self, state, stateDir } from "./context.ts";
 import type { Desk, Handoff, Issue, Repo } from "./context.ts";
+import type { Hold } from "./hold.ts";
+import { holdOf, holdStatus } from "./hold.ts";
 
 const string = (v: unknown) => (typeof v === "string" ? v : null);
 const optional = (file: string) => readText(file).pipe(Effect.orElseSucceed(() => ""));
@@ -214,20 +216,32 @@ export const repoList = (live?: ReadonlyArray<Desk>, history?: ReadonlyArray<Han
       .map((path) => ({ path, from: [...(sources.get(path) ?? [])].sort(byBytes) }));
   });
 
-const openIssues = (path: string) =>
+const openIssues = (path: string, board: boolean) =>
   Effect.gen(function* () {
     const raw = yield* parseJson(yield* bd(["list", "--all", "--json", "--limit", "0"], path));
     if (!Array.isArray(raw)) {
       return null;
     }
     const out: Array<Issue> = [];
+    const holds: Array<[Issue, Hold]> = [];
+    const statuses = new Map<string, string>();
     for (const row of raw) {
       if (!isJsonObject(row) || typeof row.id !== "string" || typeof row.status !== "string") {
         return null;
       }
+      statuses.set(row.id, row.status);
       if (row.status !== "closed") {
-        out.push({ id: row.id, title: string(row.title), status: row.status });
+        const issue = { id: row.id, title: string(row.title), status: row.status };
+        out.push(issue);
+        const hold = board && holdOf(row.metadata);
+        if (hold) {
+          holds.push([issue, hold]);
+        }
       }
+    }
+    // A blocker can follow the held job, and closed rows never reach the view.
+    for (const [issue, hold] of holds) {
+      issue.hold = yield* holdStatus(path, hold, statuses);
     }
     return out;
   }).pipe(Effect.orElseSucceed(() => null));
@@ -262,9 +276,9 @@ export const backendOf = (path: string) =>
     quiet,
     Effect.map((b) => (b === 130 ? null : b)),
   );
-export const repos = (live?: ReadonlyArray<Desk>, history?: ReadonlyArray<Handoff>) =>
+export const repos = (board?: { live: ReadonlyArray<Desk>; rows: ReadonlyArray<Handoff> }) =>
   Effect.gen(function* () {
-    const paths = yield* repoList(live, history);
+    const paths = yield* repoList(board?.live, board?.rows);
     return yield* Effect.forEach(
       paths,
       ({ path, from }) =>
@@ -275,7 +289,7 @@ export const repos = (live?: ReadonlyArray<Desk>, history?: ReadonlyArray<Handof
           const beads = yield* directory(`${path}/.beads`);
           const entire = backend === "entire";
           const [local, trails] = yield* Effect.all(
-            [beads ? openIssues(path) : Effect.succeed([]), entire ? openTrails(path) : Effect.succeed(null)],
+            [beads ? openIssues(path, !!board) : Effect.succeed([]), entire ? openTrails(path) : Effect.succeed(null)],
             { concurrency: "unbounded" },
           );
           // A missed source is UNKNOWN, never a shorter list of open jobs.

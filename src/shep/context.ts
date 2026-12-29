@@ -48,6 +48,7 @@ export interface Issue {
   status: string;
   phase?: string | null;
   waiting?: ReadonlyArray<string>;
+  hold?: string;
 }
 export interface Repo {
   path: string;

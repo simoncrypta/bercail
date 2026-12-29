@@ -11,8 +11,23 @@ import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { startBackground } from "../shep/background.ts";
 import { brief } from "../shep/brief.ts";
-import { atomic, badUsage, bdIssue, mainOf, problem, queueWait, run, self, short, stateDir } from "../shep/context.ts";
+import {
+  atomic,
+  badUsage,
+  bd,
+  bdIssue,
+  directory,
+  flat,
+  mainOf,
+  problem,
+  queueWait,
+  run,
+  self,
+  short,
+  stateDir,
+} from "../shep/context.ts";
 import { discuss } from "../shep/discuss.ts";
+import { issueId, validBlocker } from "../shep/hold.ts";
 import { prepareRun } from "../shep/launch.ts";
 import { queue, queueText } from "../shep/queue.ts";
 import { settings } from "../shep/settings.ts";
@@ -36,6 +51,38 @@ const showRepos = (arg: string) =>
     } else {
       yield* Console.log(reposText(all, (yield* Paths).home, yield* stateDir));
     }
+  });
+
+const hold = ([id, flag, repo, action, raw, ...blockers]: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const clear = action === "--clear";
+    const reason = flat(raw ?? "");
+    const valid = clear
+      ? raw === undefined
+      : action === "--reason" && reason && blockers.length && blockers.every((b) => b !== id && validBlocker(b));
+    if (!id || !issueId.test(id) || flag !== "--repo" || !repo || !valid) {
+      return yield* badUsage("usage: bercail shep hold ISSUE --repo DIR (--reason TEXT BLOCKER... | --clear)");
+    }
+    const main = yield* mainOf(repo);
+    if (!main || !(yield* directory(`${main}/.beads`))) {
+      return yield* problem(`${repo} is not a checkout with beads; pass its checkout with --repo`);
+    }
+    const issue = yield* bdIssue(main, id);
+    if (issue?.id !== id) {
+      return yield* problem(`use the full beads issue id in ${main} (bd list --all)`);
+    }
+    if (!clear && issue.status === "closed") {
+      return yield* problem(`${id} is closed; name an open job`);
+    }
+    const patch = clear
+      ? ["--unset-metadata", "bercail_hold"]
+      : ["--metadata", compact({ bercail_hold: { reason, blockers } })];
+    yield* bd(["update", id, ...patch], main).pipe(
+      Effect.catch((error) =>
+        problem(`bd update ${id} failed: ${error.stderr?.trim() || error.message}; check bd show ${id}`),
+      ),
+    );
+    yield* Console.log(`${id}: ${clear ? "hold cleared" : `held for ${blockers.join(", ")}`}`);
   });
 
 const warn = (path: string, fallback: string) => () =>
@@ -98,7 +145,7 @@ const boardSnapshot = (seconds: number) =>
               Effect.gen(function* () {
                 const live = yield* desks();
                 const rows = yield* handoffs;
-                return { live, all: yield* repos(live, rows), rec: yield* recordsOf(rows) };
+                return { live, all: yield* repos({ live, rows }), rec: yield* recordsOf(rows) };
               }),
               todoBoard(Math.max(1, Math.min(TODO_WAIT, seconds - TODO_SPARE))),
               explorers,
@@ -199,6 +246,8 @@ const context = (verb: string, args: ReadonlyArray<string>) =>
         return yield* startBackground(args);
       case "brief":
         return yield* brief(args);
+      case "hold":
+        return yield* hold(args);
       case "discuss":
         return yield* discuss(args[0] ?? "");
       case "repos":
