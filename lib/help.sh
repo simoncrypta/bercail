@@ -238,7 +238,8 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 --check <worktree> makes the same refusals and changes nothing.
                 --gone <path>: a checkout removed some other way; records it retired, as
                 cleanup does, so dispatch starts its job a new desk. An empty folder
-                left at the path is removed.
+                left at the path is removed. A link is refused (exit 1). If the handoff
+                names a repo, an unreadable or incomplete worktree list stops it (exit 2).
 EOF
 }
 

@@ -141,9 +141,13 @@ _cleanup_leftover_how() {
 # (by hand, or wt remove). The person says nothing was lost; this records it.
 # An empty folder left at the path holds nothing to lose, so it goes too.
 _cleanup_gone() {
-  local path="$1" handoffs line="" repo branch empty=""
+  local path="$1" handoffs line="" repo branch empty="" contents status
   handoffs="${XDG_STATE_HOME:-$HOME/.local/state}/bercail/handoffs.jsonl"
-  [[ ! -d "$path" || -L "$path" || -n "$(ls -A "$path" 2>/dev/null)" ]] || empty=1
+  [[ ! -L "$path" ]] || die "$path is a link; check it by hand before recording it as gone"
+  if [[ -d "$path" ]]; then
+    contents="$(ls -A "$path")" || _cleanup_unread "could not read $path; nothing was removed"
+    [[ -n "$contents" ]] || empty=1
+  fi
   if [[ -e "$path" && -z "$empty" ]]; then
     [[ "$(git -C "$path" rev-parse --show-toplevel 2>/dev/null)" != "$(cd "$path" && pwd -P)" ]] \
       || die "$path is still there; bercail cleanup $path retires it"
@@ -153,8 +157,14 @@ _cleanup_gone() {
   [[ -n "$line" ]] || die "no handoff names $path, so no job waits on it; nothing to record"
   repo="$(jq -r '.repo // empty' <<<"$line")"
   branch="$(jq -r '.branch // empty' <<<"$line")"
-  if [[ -n "$repo" ]] && git -C "$repo" worktree list --porcelain | grep -qxF "worktree $path"; then
-    die "git still lists $path as a worktree; run git -C $repo worktree prune, then retry"
+  if [[ -n "$repo" ]]; then
+    status="$(run_compiled cleanup check-gone -- "$repo" "$path")" || status=""
+    case "$status" in
+      listed) die "git still lists $path as a worktree; run git -C $repo worktree prune, then retry" ;;
+      present) [[ -n "$empty" && ! -L "$path" ]] || die "$path is still there; check it by hand before recording it as gone" ;;
+      absent) ;;
+      *) _cleanup_unread "could not check $path against the full list of worktrees in $repo; check the repo and retry" ;;
+    esac
   fi
   # rmdir removes only an empty folder, so a file written there since still stops it.
   # It runs in the parent, once that is at its own path, so a link swapped into the

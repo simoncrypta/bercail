@@ -176,6 +176,79 @@ it("cleanup --gone retires a checkout whose path is an empty leftover folder, an
       "$XDG_STATE_HOME/bercail/retired.jsonl" >/dev/null || fail "$(cat "$XDG_STATE_HOME/bercail/retired.jsonl")"`);
 });
 
+async function goneHandoff(ctx: TestContext) {
+  const { check, direct, localOut } = await fixture(ctx);
+  await localOut("child");
+  await direct(String.raw`declare wt="$WORK/widgets.alpha" repo="$WORK/widgets" handoffs="$XDG_STATE_HOME/bercail/handoffs.jsonl"
+    git -C "$repo" worktree add -q -b alpha "$wt"
+    mkdir -p "$(dirname "$handoffs")"
+    jq -nc --arg p "$wt" --arg r "$repo" '{at:"2026-11-20T10:00:00Z",path:$p,branch:"alpha",issue:"w-1",desk:"d-alpha",repo:$r}' >"$handoffs"
+    mv "$wt" "$WORK/aside"`);
+  async function refuses(status: number) {
+    await direct(String.raw`declare rc=0
+      out="$("$BERCAIL" cleanup --gone "$wt" 2>&1)" || rc=$?`);
+    await check(
+      '[[ ! -e "$XDG_STATE_HOME/bercail/retired.jsonl" ]] || fail "--gone recorded a retirement (exit $rc): $out"',
+    );
+    await direct(`assert_eq ${status} "$rc" "cleanup --gone: $out"`);
+  }
+  return { check, direct, refuses };
+}
+
+it("cleanup --gone keeps an empty folder when git cannot list the recorded repo's worktrees", async (ctx) => {
+  const { check, direct, refuses } = await goneHandoff(ctx);
+  await direct(String.raw`git -C "$repo" worktree prune
+    mv "$repo" "$WORK/moved"
+    mkdir "$wt"`);
+  await refuses(2);
+  await check('[[ -d "$wt" ]] || fail "the empty folder stays"');
+});
+
+it("cleanup --gone does not accept an enclosing repo's list in place of the recorded repo's", async (ctx) => {
+  const { direct, refuses } = await goneHandoff(ctx);
+  await direct(String.raw`mv "$repo" "$WORK/moved"
+    mkdir "$repo"
+    git init -q "$WORK"`);
+  await refuses(2);
+});
+
+it("cleanup --gone stops when git silently omits a worktree with a missing backlink", async (ctx) => {
+  const { check, direct, refuses } = await goneHandoff(ctx);
+  await direct(String.raw`mv "$repo/.git/worktrees/widgets.alpha/gitdir" "$WORK/gitdir"
+    mkdir "$wt"
+    listing="$(git -C "$repo" worktree list --porcelain)"`);
+  await check('[[ "$listing" != *"worktree $wt"* ]] || fail "git still lists $wt: $listing"');
+  await refuses(2);
+  await check('[[ -d "$wt" ]] || fail "the empty folder stays"');
+});
+
+for (const [damage, value] of Object.entries({ empty: "", truncated: "$wt/.gi" })) {
+  it(`cleanup --gone stops when a gitdir backlink is ${damage}`, async (ctx) => {
+    const { check, direct, refuses } = await goneHandoff(ctx);
+    await direct(String.raw`printf '%s\n' "${value}" >"$repo/.git/worktrees/widgets.alpha/gitdir"
+      mkdir "$wt"`);
+    await refuses(2);
+    await check('[[ -d "$wt" ]] || fail "the empty folder stays"');
+  });
+}
+
+it("cleanup --gone stops when the worktree metadata directory is a dangling link", async (ctx) => {
+  const { check, direct, refuses } = await goneHandoff(ctx);
+  await direct(String.raw`mv "$repo/.git/worktrees" "$WORK/saved"
+    ln -s missing "$repo/.git/worktrees"
+    mkdir "$wt"`);
+  await refuses(2);
+  await check('[[ -d "$wt" ]] || fail "the empty folder stays"');
+});
+
+it("cleanup --gone refuses a dangling link at the checkout path and leaves it in place", async (ctx) => {
+  const { direct, refuses } = await goneHandoff(ctx);
+  await direct(String.raw`git -C "$repo" worktree prune
+    ln -s missing "$wt"`);
+  await refuses(1);
+  await direct('assert_eq missing "$(readlink "$wt")" "the dangling link stays"');
+});
+
 it("cleanup removes nothing when the archive cannot be written", async (ctx) => {
   const { check, direct, localOut } = await fixture(ctx);
   await localOut("child");

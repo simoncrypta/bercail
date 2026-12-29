@@ -3,11 +3,11 @@
 import { Buffer } from "node:buffer";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { Console, Effect, FileSystem, Schema } from "effect";
 import { Unread } from "./cleanupLook.ts";
 import { ExitWith } from "./commands/failed.ts";
-import { FileError, realPath } from "./files.ts";
+import { entryAt, FileError, readText, realPath } from "./files.ts";
 import { git, gitOk, gitOut } from "./git.ts";
 import { jsonOf, nullable } from "./json.ts";
 import { Env } from "./platform/capabilities.ts";
@@ -186,10 +186,38 @@ const worktrees = (main: string) =>
     const fs = yield* FileSystem.FileSystem;
     const dir = yield* answered(["-C", main, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
     const linked = join(dir, "worktrees");
-    const names = (yield* fs.exists(linked)) ? yield* fs.readDirectory(linked) : [];
+    // A broken link here hides every linked checkout from Git.
+    const names = (yield* entryAt(linked)) ? yield* fs.readDirectory(linked) : [];
     const dirs = [dir, ...names.map((name) => join(linked, name))];
     return trees.length === dirs.length ? { dir, trees, dirs } : undefined;
   });
+
+// A moved repo can leave a directory where git finds an enclosing repo instead.
+// Require the handoff's repo itself to appear among the worktrees.
+export const goneStatus = (repo: string, wt: string) =>
+  Effect.gen(function* () {
+    if (isMisread(repo) || isMisread(wt)) {
+      return undefined;
+    }
+    const root = yield* realPath(repo);
+    const info = yield* worktrees(root);
+    if (!info?.trees.some((tree) => tree.path === root)) {
+      return undefined;
+    }
+    // A damaged gitdir can give Git a placeholder path without changing the count.
+    // Match each backlink to one listed checkout after the main one, even if prunable.
+    const linked = new Set(info.trees.slice(1).map((tree) => join(tree.path, ".git")));
+    for (const dir of info.dirs.slice(1)) {
+      const backlink = (yield* readText(join(dir, "gitdir"))).replace(/\r?\n$/, "");
+      if (!backlink.endsWith("/.git") || !linked.delete(resolve(dir, backlink))) {
+        return undefined;
+      }
+    }
+    if (info.trees.some((tree) => tree.path === wt)) {
+      return "listed";
+    }
+    return (yield* entryAt(wt)) ? "present" : "absent";
+  }).pipe(Effect.orElseSucceed(() => undefined));
 
 export const retire = (main: string, branch: string, tip: string, preview?: string) =>
   Effect.gen(function* () {
