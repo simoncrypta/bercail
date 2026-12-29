@@ -265,7 +265,7 @@ export const Look = Schema.Struct({
 });
 
 // At work, waiting on the person, or not saying: cleanup never ends or closes one.
-const isBusy = (status: string) => ["working", "blocked", "unknown"].includes(status);
+export const isBusy = (status: string) => ["working", "blocked", "unknown"].includes(status);
 
 // Why terminal T, still live, is not as cleanup found it, WAS: another process, another
 // parent or label, not in the same PLACE of the tree of SPACE, at work, or gone silent.

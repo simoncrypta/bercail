@@ -24,18 +24,67 @@ _cleanup_herdr_helpers() {
   source "$helper"
 }
 
-# Runs check $1 of src/commands/cleanup.ts on the arguments after it, and exits
-# when it refuses, having said why. One that did not run, crashed or was killed is no
-# refusal.
+# Both parts of preparation answer on fd 3, leaving stdout for human notices.
+# Reject NUL before command substitution drops it, and protect trailing newlines.
 _cleanup_ask() {
-  local rc=0
-  run_compiled cleanup "$1" -- "${@:2}" || rc=$?
+  local -n parts="$1"
+  local mode=real step="$3" failed="cleanup's $3 did not finish; nothing was removed"
+  local got out checked here rc=0
+  [[ "$2" == 0 ]] || mode=check
+  shift 3
+  [[ "$step" != prepare ]] || set -- "$1" "$mode" "${@:2}"
+  {
+    got="$(
+      set -o pipefail
+      run_compiled cleanup "$step" -- "$@" 3>&1 >&4 | (
+        cd / || exit 1
+        LC_ALL=C IFS= read -r -d '' out && exit 1
+        printf '%s.' "$out"
+      )
+    )" || rc=$?
+  } 4>&1
   case "$rc" in
     0) ;;
     3) exit 1 ;;
-    1 | 127 | 129 | 13[1-9]) _cleanup_unread "cleanup's $1 did not finish; nothing was removed" ;;
+    1 | 127 | 129 | 13[1-9]) _cleanup_unread "$failed" ;;
+    130) [[ "$mode" == check ]] && _cleanup_unread "$failed"; exit 130 ;;
     *) exit "$rc" ;;
   esac
+  got="${got%.}"
+  out="${got%$'\n'*}"
+  # A damaged branch or terminal can still be a string. jq also repairs bad
+  # UTF-8 and drops duplicate keys. Compare both renderings to the original.
+  here="$(cd -- "$1" && pwd -P && printf .)" || _cleanup_unread "$failed"
+  checked="$(jq -esj --arg here "$here" --arg mode "$mode" --arg step "$step" '
+    def text: type == "string" and index("\u0000") == null;
+    def path: text and startswith("/") and length > 1;
+    def id: text and length > 0 and (test("[[:space:][:cntrl:]]") | not);
+    def ids: type == "array" and all(.[]; id);
+    def terminal: (.address | id) and (.live | type == "boolean") and (.dies | type == "boolean")
+      and (.status | text) and ([.parent,.role,.bs,.hs] | all(. == null or text))
+      and (has("parent") and has("role") and has("bs") and has("hs") and has("pid") and has("start"))
+      and ([.pid,.start] | all(. == null or type == "number"))
+      and (if .live then (.pid | type == "number" and . >= 1 and floor == .) else true end);
+    select(length == 1) | .[0] | select(
+      (.wt | path and . + "\n." == $here) and
+      if $step == "target" then
+        length == 5 and (.main | path) and (.common | path)
+        and (.branch | text and (test("[\u0000-\u0020\u007f]") | not))
+        and (.tip | text and test("^([a-f0-9]{40}([a-f0-9]{24})?)?\\z"))
+      else
+        length == 3 and (.preview | text and ((length > 0) == ($mode == "check")))
+        and (.look | (.space | . == "" or id) and (.window | type == "boolean")
+          and (.terminals | type == "array" and all(.[]; terminal))
+          and (.tree | (.end | ids) and (.close | ids) and .problems == []))
+      end)
+    | tojson | ., "\n", @base64' <<<"$out")" && [[ -n "$checked" ]] && test "$checked" = "$got" || _cleanup_unread "$failed"
+  # NUL-delimited paths retain even a final newline. Require jq to finish.
+  mapfile -d '' -t parts < <(jq -j --arg step "$step" '
+    (if $step == "target" then .wt, .main, .common, .branch, .tip
+     else .preview, (.look | tojson), (.look.terminals | tojson), .look.space,
+       (if .look.window then "open" else "" end), .look.tree.end[] end)
+    | ., "\u0000"' <<<"$out" && printf '\0') || _cleanup_unread "$failed"
+  ((${#parts[@]} >= 6)) && [[ -z "${parts[-1]}" ]] || _cleanup_unread "$failed"
 }
 
 # The archive's folder for repo $1, ~/Work/worktree-archives/<repo>.
@@ -72,8 +121,6 @@ _cleanup_archive() {
 # (src/json.ts): jq repairs invalid UTF-8 and keeps only the last duplicate key.
 _cleanup_recheck() {
   local out reply step="${3:-look-again}" what="its look at what Herdr shows"
-  # would-stop reads Herdr again only if the first look found no space.
-  [[ -z "${4:-}" ]] || what="cleanup's would-stop"
   [[ "$step" != stop ]] || what="its last look, and its stop of what runs in $1,"
   # Keep the reader outside the worktree. Reject NUL before Bash drops it
   # in command substitution. bin/bercail sets pipefail for the helper's status.
@@ -85,11 +132,9 @@ _cleanup_recheck() {
     reply="$(jq -ces --arg step "$step" '
       def line: type == "string" and (test("[[:cntrl:]]") | not);
       select(length == 1) | .[0] | select(
-        if $step == "would-stop" then (.found | line)
-        else (.ended | type == "array" and all(.[]; line and length > 0))
-          and (.problems | type == "array" and all(.[]; type == "string" and test("[^[:cntrl:][:space:]]")))
-          and ($step != "stop" or ((.stopped | line) and (.left | line)))
-        end)' <<<"$out" 2>/dev/null)" && [[ -n "$reply" && "$reply" == "$out" ]] && printf '%s' "$reply" && return
+        (.ended | type == "array" and all(.[]; line and length > 0))
+        and (.problems | type == "array" and all(.[]; type == "string" and test("[^[:cntrl:][:space:]]")))
+        and ($step != "stop" or ((.stopped | line) and (.left | line))))' <<<"$out" 2>/dev/null)" && [[ -n "$reply" && "$reply" == "$out" ]] && printf '%s' "$reply" && return
     out=""
   fi
   printf '%s' "${out:-$what did not finish}"
@@ -130,8 +175,8 @@ _cleanup_leftover_how() {
 
 cmd_cleanup() {
   local usage="usage: bercail cleanup [--check] <worktree> | bercail cleanup --gone <path>" wt main common repo branch dest="" space t out keep check=0
-  local look snap tree window got procs tip step
-  local -a ends=() ended=() killed=()
+  local look snap window got procs tip step
+  local -a ends=() ended=() killed=() fields=()
   [[ "${1:-}" != --check ]] || { check=1; shift; }
   if [[ "${1:-}" == --gone && "$check" -eq 0 ]]; then
     [[ $# -eq 2 && "$2" == /* ]] || die "--gone takes the checkout's absolute path, as its handoff names it; $usage"
@@ -140,47 +185,19 @@ cmd_cleanup() {
   fi
   [[ $# -eq 1 && "$1" != -* ]] || die "$usage"
   [[ -d "$1" ]] || die "$1 is not a directory; $usage"
-  wt="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" \
-    || die "refusing to clean up $1: not a git worktree; if a cleanup removed it partway, $(_cleanup_leftover_how "$(cd "$1" && pwd -P)")"
-  wt="$(cd "$wt" && pwd -P)"
-  [[ "$(cd "$1" && pwd -P)" == "$wt" ]] || die "refusing to clean up $1: it is inside $wt; name the worktree itself"
-  main="$(git_backend_main "$wt")"
-  repo="$(basename "$main")"
-  common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)"
-  branch="$(git -C "$wt" branch --show-current)" || { branch=""; warn "branch stays: cannot read its name"; }
-  tip="$(git -C "$wt" rev-parse --verify HEAD)" || tip=""
-  _cleanup_ask check-worktree "$wt" "$main" "$common"
+  _cleanup_ask fields "$check" target "$1"
+  wt="${fields[0]}" main="${fields[1]}" common="${fields[2]}" branch="${fields[3]}" tip="${fields[4]}"
+  repo="${main##*/}"
 
-  # Every terminal it will end or close is known, and none is this one, before
-  # anything changes. What it cannot see, it does not guess at.
   _cleanup_herdr_helpers || _cleanup_unread "no Herdr helpers (herdr-layout.sh); run bercail update; nothing was removed"
-  look="$(_cleanup_ask look "$wt")" || exit
-  space="$(jq -r .space <<<"$look")"
-  window="$(jq -r 'select(.window) | "open"' <<<"$look")"
-  snap="$(jq -c .terminals <<<"$look")"
-  tree="$(jq -c .tree <<<"$look")"
-  if [[ -n "$space" ]]; then
-    mapfile -t ends < <(jq -r '.end[]' <<<"$tree")
-    while IFS= read -r t; do
-      [[ "$t" != "${HC_TERMINAL_ID:-}" ]] \
-        || die "refusing to clean up $wt from its own space ($t); run it from Shep or another shell"
-    done < <(jq -r '.end[], .close[]' <<<"$tree")
-    # A terminal still at work, waiting on the person, or not saying, is not
-    # done; one another space owns is not cleanup's to end.
-    out="$(jq -r --argjson tree "$tree" '[.[] | select((.address | IN($tree.end[], $tree.close[]))
-      and (.status | IN("working", "blocked", "unknown"))) | "terminal \(.address) is \(.status)"] + $tree.problems | join("; ")' <<<"$snap")"
-    [[ -z "$out" ]] || die "refusing to clean up $wt: $out; nothing was removed"
-  fi
-  _cleanup_ask check-questions "$wt" <<<"$look"
-
-  [[ ! -d "$wt/.bercail" ]] || _cleanup_ask check-archive "$wt" "$(_cleanup_archive_root "$repo")"
+  # A layout can set HC_TERMINAL_ID without exporting it.
+  _cleanup_ask fields "$check" prepare "$wt" "$main" "$branch" "$tip" "${HC_TERMINAL_ID:-}"
   if ((check)); then
-    got="$(_cleanup_recheck "$wt" "$look" would-stop "$space")" || _cleanup_unread "$got; nothing was removed"
-    procs="$(jq -er .found <<<"$got")" || _cleanup_unread "cleanup's would-stop did not finish; nothing was removed"
-    info "cleanup would retire $wt: $([[ -d "$wt/.bercail" ]] && printf 'archive its .bercail/, ')${ends[*]:+end ${ends[*]}, }${procs:+stop $procs, }remove the worktree${space:+, close Herdr space $space}"
-    [[ -z "$branch" ]] || run_compiled cleanup branch --preview "$wt" -- "$main" "$branch" "$tip" || warn "branch $branch stays: cannot check it"
+    printf '%s\n' "${fields[0]}"
     return 0
   fi
+  look="${fields[1]}" snap="${fields[2]}" space="${fields[3]}" window="${fields[4]}"
+  ends=("${fields[@]:5:${#fields[@]}-6}")
   if [[ -d "$wt/.bercail" ]]; then
     dest="$(_cleanup_archive "$wt" "$repo")"
     info "archived .bercail/ to $dest/.bercail"

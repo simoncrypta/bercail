@@ -123,7 +123,7 @@ it.effect("version prints the release version and the build it runs", () =>
   }).pipe(Effect.provide(host(windows))),
 );
 
-it.effect("native Windows neither advertises nor runs the POSIX cleanup writers", () =>
+it.effect("native Windows neither advertises nor runs the POSIX cleanup handoffs", () =>
   Effect.gen(function* () {
     // Windows paths would be relative filenames on the Linux test host.
     const state = yield* FileSystem.FileSystem.use((fs) => fs.makeTempDirectoryScoped());
@@ -137,12 +137,14 @@ it.effect("native Windows neither advertises nor runs the POSIX cleanup writers"
     for (const args of [
       ["gone", "--", path],
       ["record-retired", "--", path, "repo", "topic"],
+      ["target", "--", path],
+      ["prepare", "--", path, "check", "repo", "topic", "tip", "self"],
     ]) {
       results.push(yield* cleanup(...args).pipe(Effect.match({ onFailure: (error) => error, onSuccess: () => null })));
     }
     expect(existsSync(join(state, "retired.jsonl"))).toBe(false);
-    expect(results).toMatchObject([{ code: 2 }, { code: 2 }]);
-    expect(help).not.toMatch(/\bgone\b|record-retired/);
+    expect(results).toMatchObject([{ code: 2 }, { code: 2 }, { code: 2 }, { code: 2 }]);
+    expect(help).not.toMatch(/\bgone\b|record-retired|target|prepare/);
   }).pipe(Effect.scoped, Effect.provide(host(windows))),
 );
 

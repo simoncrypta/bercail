@@ -168,20 +168,37 @@ const checkedOut = (main: string, ref: string, preview?: string) =>
     return false;
   }).pipe(Effect.orElseSucceed(() => undefined));
 
+// Only preflight accepts a bare repo as the first entry. Branch deletion and
+// --gone need a checkout there too.
+export const parseWorktrees = (stdout: string, preflight = false) => {
+  if (!stdout.endsWith("\0\0")) {
+    return undefined;
+  }
+  const trees = [];
+  for (const row of stdout.slice(0, -2).split("\0\0")) {
+    const [path, ...fields] = row.split("\0");
+    if (!path?.startsWith(preflight ? "worktree /" : "worktree ")) {
+      return undefined;
+    }
+    const bare = preflight && trees.length === 0 && fields[0] === "bare";
+    if (!bare && !fields.some((f) => f === "detached" || f.startsWith("branch "))) {
+      return undefined;
+    }
+    if (preflight && !bare && !/^HEAD [a-f0-9]{40}([a-f0-9]{24})?$/.test(fields[0] ?? "")) {
+      return undefined;
+    }
+    trees.push({ path: path.slice("worktree ".length), fields });
+  }
+  return trees;
+};
+
 // Git silently omits a linked checkout with a missing gitdir backlink. Count its directory too.
 const worktrees = (main: string) =>
   Effect.gen(function* () {
     const list = yield* git(["-C", main, "worktree", "list", "--porcelain", "-z"], { quiet: true });
-    if (list.exitCode !== 0 || list.stderr || isMisread(list.stdout) || !list.stdout.endsWith("\0\0")) {
+    const trees = parseWorktrees(list.stdout);
+    if (list.exitCode !== 0 || list.stderr || isMisread(list.stdout) || !trees) {
       return undefined;
-    }
-    const trees = [];
-    for (const row of list.stdout.slice(0, -2).split("\0\0")) {
-      const [path, ...fields] = row.split("\0");
-      if (!path?.startsWith("worktree ") || !fields.some((f) => f === "detached" || f.startsWith("branch "))) {
-        return undefined;
-      }
-      trees.push({ path: path.slice("worktree ".length), fields });
     }
     const fs = yield* FileSystem.FileSystem;
     const dir = yield* answered(["-C", main, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
@@ -442,19 +459,8 @@ export const backlog = (main: string, backup?: string) =>
 // Why linked worktree WT has something a removal would lose, or that git worktree remove
 // refuses: uncommitted work, a commit that trunk or a remote branch does not hold, a
 // lock, a submodule, or evidence the archive cannot copy.
-export const worktreeRefusal = (wt: string, main: string, common: string) =>
+export const worktreeRefusal = (wt: string, main: string, gitDir: string) =>
   Effect.gen(function* () {
-    if (isMisread(wt)) {
-      return MISREAD;
-    }
-    const gitDir = yield* answered(["-C", wt, "rev-parse", "--absolute-git-dir"]);
-    // It holds the repo's path, and the name the worktree had before a git worktree move.
-    if (isMisread(gitDir)) {
-      return MISREAD;
-    }
-    if (gitDir === common) {
-      return "it is the repo's main checkout";
-    }
     if (yield* isFile(`${gitDir}/locked`)) {
       return `it is locked (git worktree unlock ${wt} first)`;
     }
