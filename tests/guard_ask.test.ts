@@ -307,15 +307,25 @@ waiting() {
 # that name runs, else not found, on stderr with exit 3 as hc writes it; no answer at all while
 # $HCDIR/down exists.
 fake_hc() {
-  export HCDIR="$BATS_TEST_TMPDIR/hc"
+  export ROOT HCDIR="$BATS_TEST_TMPDIR/hc"
   mkdir -p "$HCDIR"
   printf '%s\n' '#!/bin/bash' 'printf "hc %s\n" "$*" >>"$LOG"' \
     '[[ -e "$HCDIR/down" ]] && { echo "hc: cannot reach the server" >&2; exit 1; }' \
+    'if [[ "$1" == run ]]; then' \
+    '  [[ ! -e "$HCDIR/fail" ]] || exit 2' \
+    '  name=$4; while [[ "$1" != -- ]]; do shift; done; shift' \
+    '  if [[ -n "$REPLAY" ]]; then printf "%q " "$@" >"$HCDIR/resume"; exit; fi' \
+    '  BERCAIL_BIN="$HCDIR/bin" "$@" >"$HCDIR/$name.log" 2>&1 & echo $! >"$HCDIR/$name"; exit 0' \
+    'fi' \
     '[[ "$1" == get ]] || exit 2' \
     '[[ -s "$HCDIR/$2" ]] && kill -0 "$(cat "$HCDIR/$2")" 2>/dev/null && { echo "{\"state\":\"live\"}"; exit 0; }' \
     'echo "{\"error\":{\"kind\":\"not_found\"}}" >&2; exit 3' >"$BATS_TEST_TMPDIR/bin/hc"
   chmod +x "$BATS_TEST_TMPDIR/bin/hc"
+  # Wait for the replacement to read the pending card before answering.
+  printf '#!/bin/sh\n"$ROOT/bin/bercail" "$@" || exit $?\nprintf "resumed %%s\\n" "$*" >>"$LOG"\n' >"$HCDIR/bin"
+  chmod +x "$HCDIR/bin"
 }
+resumed() { notice "resumed shep question get $1"; }
 # Ticket $1's worker, started as the guard starts it: hc knows it by its name.
 hc_worker() {
   worker "$1"
@@ -1676,7 +1686,7 @@ it("an origin whose visibility cannot be read waits, and the person's Deny on a 
 
 // bercail-wwgh: a Herdr core restart ended every worker, and their cards stayed up past
 // their deadline with no event.
-it("a worker killed while its card waits leaves nothing to default, and Shep's sweep withdraws the card and tells Shep once", async (ctx) => {
+it("a card from before tickets were fingerprinted keeps its original terms and worker-loss rule", async (ctx) => {
   await askCase(
     ctx,
     String.raw`
@@ -1689,6 +1699,8 @@ it("a worker killed while its card waits leaves nothing to default, and Shep's s
   sweep || fail "the sweep took a card from a live worker"
   kill -9 "$!"
   wait "$!" || true
+  file="$XDG_STATE_HOME/bercail/shep/questions.json"
+  jq 'del(.questions[0].guard.sha256)' "$file" >"$file.tmp" && mv "$file.tmp" "$file"
   # Nine hours on, as on 2026-12-04: nothing defaulted, and the card still waits.
   before "$id" -32400
   ledger "$id" | jq -e '.status == "pending"' >/dev/null || fail "ledger: $(ledger "$id")"
@@ -1714,6 +1726,44 @@ it("a worker killed while its card waits leaves nothing to default, and Shep's s
   );
 });
 
+it("losing a worker retires the default before a failed start, then racing sweeps resume the same wait", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  reversible
+  fake_clock
+  fake_hc
+  id="$(ticket "git -C $REPO push origin feature")"
+  hc_worker "$id"
+  token="$(card "$id")"
+  notice "notify-send Bercail Decisions:"
+  kill -9 "$!"
+  wait "$!" || true
+  jq -nc --arg token "$token" '{requestId:"advice", $token, title:"Push?", effects:["Push", "Wait"],
+    advice:{choice:"Deny", why:"Review first."}}' | bercail shep question advise >/dev/null
+  before "$id" 90
+  touch "$HCDIR/down"
+  sweep || fail "swept with no answer from hc"
+  ledger "$id" | jq -e '.guard.defaults' >/dev/null || fail "unknown worker disarmed"
+  mv "$HCDIR/down" "$HCDIR/fail"
+  run bercail shep question expire
+  [[ $status -ne 0 ]] || fail "start did not fail: $output"
+  ledger "$id" | jq -e '.status == "pending" and .guard.expires == null and (.guard | has("defaults") | not)
+    and .advice.choice == "Deny" and (.brief | contains("It defaults") | not)' >/dev/null || fail "ledger: $(ledger "$id")"
+  rm "$HCDIR/fail"
+  log_pushes
+  bercail shep question expire & other=$!
+  bercail shep question expire
+  wait "$other"
+  resumed "$token"
+  [[ "$(grep -c '^hc run ' "$LOG")" -eq 2 ]] || fail "expected one failure and one retry: $(cat "$LOG")"
+  before "$id" -32400
+  pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "late Allow refused"
+  jq -e '.outcome == "ran" and .exit == 0 and (has("defaulted") | not)' <<<"$(event "$id")" >/dev/null || fail "late Allow"
+  [[ "$(wc -l <"$BATS_TEST_TMPDIR/pushed")" -eq 1 && "$(grep -c '^notify-send ' "$LOG")" -eq 1 ]] || fail "ran or asked twice"`,
+  );
+});
+
 it("a sweep tells Shep only of a withdrawal the ledger holds, and one whose event it could not write on the next sweep", async (ctx) => {
   await askCase(
     ctx,
@@ -1723,6 +1773,7 @@ it("a sweep tells Shep only of a withdrawal the ledger holds, and one whose even
   hc_worker "$id"
   token="$(card "$id")"
   kill -9 "$!"
+  rm "$ASKS/$id.json"
   # The ledger cannot be written, though the inbox can: nothing is withdrawn, so nothing is told.
   mkdir -p "$INBOX"
   chmod 500 "$XDG_STATE_HOME/bercail/shep"
@@ -1747,13 +1798,17 @@ it("a sweep tells Shep only of a withdrawal the ledger holds, and one whose even
   hc_worker "$id"
   token="$(card "$id")"
   kill -9 "$!"
+  jq '.cwd = "/somewhere/else"' "$ASKS/$id.json" >"$ASKS/$id.tmp"
+  mv "$ASKS/$id.tmp" "$ASKS/$id.json"
+  timeout 15 "$ROOT/bin/bercail" guard ask "$id" || fail "did not stop on a changed ticket"
+  ledger "$id" | jq -e '.status == "pending"' >/dev/null || fail "a ticket replay withdrew the original"
   printf '{"written":"before"}\n' >"$INBOX/guard-$id.json"
   sweep "$token orphaned" "$token told" || fail "not swept"
   [[ "$(cat "$INBOX/guard-$id.json")" == '{"written":"before"}' ]] || fail "a second event: $(cat "$INBOX/guard-$id.json")"`,
   );
 });
 
-it("a worker hc lost track of leaves the telling to the sweep that withdrew its card", async (ctx) => {
+it("a worker hc lost track of cannot repeat the replacement's Deny even after delivery pruning", async (ctx) => {
   await askCase(
     ctx,
     String.raw`
@@ -1764,14 +1819,13 @@ it("a worker hc lost track of leaves the telling to the sweep that withdrew its 
   pid=$!
   kill -STOP "$pid"
   rm "$HCDIR/guard-ask-$id"
-  sweep "$token orphaned" "$token told" || fail "not swept"
-  jq -e '.outcome == "failed"' <<<"$(event "$id")" >/dev/null || fail "event"
-  mkdir -p "$INBOX/../delivered"
-  mv "$INBOX/guard-$id.json" "$INBOX/../delivered/"
+  sweep "$token resumed" || fail "not resumed"
+  resumed "$token"
+  pick "$token" Deny >/dev/null
+  jq -e '.outcome == "denied"' <<<"$(event "$id")" >/dev/null || fail "event"
+  rm "$INBOX/guard-$id.json"
   kill -CONT "$pid"
   wait "$pid"
-  grep -qF "not run: Shep's sweep withdrew its card" "$BATS_TEST_TMPDIR/worker-$id.1" \
-    || fail "worker: $(cat "$BATS_TEST_TMPDIR/worker-$id.1")"
   [[ ! -e "$INBOX/guard-$id.json" && "$(pushes)" -eq 0 ]] || fail "a second event: $(cat "$INBOX/guard-$id.json")"`,
   );
 });
@@ -1794,6 +1848,8 @@ it("a worker killed after the person's Allow leaves it unrun, and Shep's sweep m
   touch "$HCDIR/down"
   sweep || fail "swept with no answer from hc"
   rm "$HCDIR/down"
+  # A replacement scheduled before the Allow, but only starting now, cannot act on it.
+  bercail guard ask "$id" "$token"
   sweep "$token lost" "$token told" || fail "not swept: $(cat "$LOG")"
   jq -e --arg id "$id" --arg t "$token" --arg o "$ORIGIN" '.kind == "guard" and .event_id == "guard:\($id)"
     and .terminal == "guard-ask-\($id)" and .operation == "push" and .target == "\($o) refs/heads/feature"
@@ -1965,11 +2021,23 @@ it("a card that went up late, or whose machine slept through its deadline, waits
   );
 });
 
-it("the guard card's statechart was last checked on the spec, configs and view as they are", async (ctx) => {
+it("replays the guard card's checked statechart through worker loss, failed starts and moved facts", async (ctx) => {
   await askCase(
     ctx,
     String.raw`
   cd "$ROOT/tests/statechart/guard-card"
-  sha256sum --quiet -c sha256sums || fail "stale: run tests/statechart/guard-card/check.sh"`,
+  sha256sum --quiet -c sha256sums || fail "stale: run tests/statechart/guard-card/check.sh"
+  reversible
+  fake_clock
+  fake_hc
+  id="$(ticket "git -C $REPO push origin feature")"
+  hc_worker "$id"
+  card "$id" >/dev/null
+  kill -9 "$!"
+  wait "$!" || true
+  log_pushes
+  # Let a pick or Close land after the replacement reads the pending revision.
+  printf '%s\n' 'if [ -e "$HCDIR/next" ]; then mv "$HCDIR/next" "$XDG_STATE_HOME/bercail/shep/questions.json"; fi' >>"$HCDIR/bin"
+  REPLAY=1 REPO="$REPO" BERCAIL_BIN="$HCDIR/bin" BERCAIL_SHEP_BIN="$ROOT/bin/bercail" node replay.mjs`,
   );
 });

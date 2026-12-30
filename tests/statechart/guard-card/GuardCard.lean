@@ -4,7 +4,7 @@
 GuardCard.tla's real configs as a Lean 4 proof: the same state, the same steps
 (the planted bugs off), and its safety rules as theorems. TLC checks them for
 `MaxFlips = 2`; here they hold for any number of flips, since `flip` has no
-bound. `crash` is always allowed, as `CanCrash = TRUE` has it. Left out, past
+bound. Unlike TLC, allow repeated pending crashes too. Left out, past
 what GuardCard.tla leaves out: the planted bugs (check.sh breaks each with
 TLC), the stuttering `Ended` step, and `EveryWorkerEnds`, `NoCardLeftPending`,
 `SweptIsTold` and `AllowIsTold`, which need fairness.
@@ -35,7 +35,7 @@ inductive Pc where
 
 inductive Event where
   | none | ran | ranDefault | ranOptin | denied | expired | withdrawn | changed | orphaned
-  | lost
+  | lost | twice
   deriving DecidableEq
 
 structure State where
@@ -43,6 +43,7 @@ structure State where
   world : Cls
   flips : Nat
   moved : Bool
+  recovered : Bool
   past : Bool
   said : Cls
   status : Status
@@ -66,6 +67,7 @@ def Init (s : State) : Prop :=
   s.said = .none ∧ s.status = .none ∧ s.lost = false ∧ s.answer = .none ∧ s.yours = .none ∧
   s.pc = .guard ∧ s.atGuard = .none ∧ s.seen = .none ∧ s.seenMoved = false ∧
   s.atDeadline = .none ∧ s.atLast = .none ∧ s.raced = false ∧ s.watched = false ∧
+  s.recovered = false ∧
   s.claimed = false ∧ s.runs = 0 ∧ s.event = .none
 
 /-- The worker's two ways to end: its step and its guard event. -/
@@ -133,7 +135,14 @@ inductive Step : State → State → Prop where
   | run (s) : s.pc = .run →
       Step s ({ s with runs := s.runs + 1 }.stop (if s.answer = Answer.dflt then .ranDefault else .ran))
   | crash (s) : s.pc ≠ .done → s.pc ≠ .dead → Step s { s with pc := .dead }
-  | sweep (s) : s.pc = .dead → s.status = .pending → Step s { s with status := .swept }
+  | disarm (s) : (s.pc = .dead ∨ s.pc = .deadline) → s.status = .pending → s.recovered = false →
+      Step s { s with recovered := true, said := .waits }
+  | resumeWorker (s) : s.pc = .dead → s.status = .pending → s.recovered = true →
+      Step s { s with pc := .waiting }
+  | contend (s) : (s.event = .orphaned ∨ s.event = .lost ∨
+      (s.recovered = true ∧ (s.event = .denied ∨ s.event = .withdrawn ∨ s.event = .changed))) → Step s s
+  | sweep (s) : s.pc = .dead → s.status = .pending → s.recovered = true → s.moved = true →
+      Step s { s with status := .swept }
   | tell (s) : s.pc = .dead → s.status = .swept → s.event = .none → Step s { s with event := .orphaned }
   | lose (s) : s.pc = .dead → (s.answer = .allow ∨ s.answer = .dflt) → s.claimed = false →
       s.event = .none → s.lost = false → Step s { s with lost := true }
@@ -167,7 +176,8 @@ def YourPickStands (s : State) : Prop :=
   (s.yours ≠ .none → s.answer = s.yours) ∧ (s.yours = .deny → s.runs = 0)
 
 /-- A card that said "waits for you" never defaults. -/
-def WaitsNeverDefaults (s : State) : Prop := s.said = .waits → s.answer ≠ .dflt
+def WaitsNeverDefaults (s : State) : Prop :=
+  (s.said = .waits → s.answer ≠ .dflt) ∧ (s.recovered = true → s.said = .waits)
 
 /-- Nothing defaults before the deadline, nor on a card you had no hour to see. -/
 def DefaultOnlyPastDeadline (s : State) : Prop := s.answer = .dflt → s.past = true
@@ -177,6 +187,7 @@ def DefaultOnlyWatched (s : State) : Prop := s.answer = .dflt → s.watched = tr
 /-- The event says whether it was your Allow or a default, and nothing ran on a
 denied, expired, withdrawn or changed card. -/
 def EventSaysWhoAllowed (s : State) : Prop :=
+  s.event ≠ .twice ∧
   (s.event = .expired → s.answer = .dflt) ∧
   (s.event = .ran → s.yours = .allow) ∧
   (s.event = .ranDefault → s.answer = .dflt ∧ s.yours = .none) ∧
@@ -202,6 +213,8 @@ def Inv (s : State) : Prop :=
   -- worker ran nothing.
   (s.pc ≠ .done ∧ s.pc ≠ .dead → s.runs = 0 ∧ s.event = .none) ∧ s.runs ≤ 1 ∧
   (s.pc = .dead → s.runs = 0) ∧
+  s.event ≠ .twice ∧ (s.status = .pending → s.event = .none) ∧
+  (s.recovered = true → s.said = .waits ∧ s.status ≠ .none) ∧
   (s.event = .orphaned → s.status = .swept) ∧ (s.status = .swept → s.pc = .dead) ∧
   -- Only the sweep marks a card lost: an Allow or a default nobody claimed, its worker dead.
   (s.lost = true → s.pc = .dead ∧ (s.answer = .allow ∨ s.answer = .dflt) ∧ s.claimed = false) ∧
@@ -232,9 +245,10 @@ def Inv (s : State) : Prop :=
 
 /-- The first state keeps it. -/
 theorem inv_init (s : State) (h : Init s) : Inv s := by
-  obtain ⟨_, _, _, _, _, hst, hl, ha, hy, hpc, _, _, _, _, _, _, _, _, hr, he⟩ := h
-  simp [Inv, hst, hl, ha, hy, hpc, hr, he]
+  obtain ⟨_, _, _, _, _, hst, hl, ha, hy, hpc, _, _, _, _, _, _, _, recovered, _, hr, he⟩ := h
+  simp [Inv, hst, hl, ha, hy, hpc, hr, he, recovered]
 
+set_option maxHeartbeats 500000 in
 /-- Every step keeps it. -/
 theorem inv_step (s t : State) (hs : Inv s) (h : Step s t) : Inv t := by
   unfold Inv at *

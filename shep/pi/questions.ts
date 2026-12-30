@@ -179,6 +179,8 @@ export interface QuestionGuard {
   /** The ticket under the state dir's guard-asks/, and the hc terminal that runs it. */
   ticket: string;
   worker: string;
+  /** The entire ticket as seen at creation. Older cards cannot prove a replacement read the same one. */
+  sha256?: string;
   /** What Shep's command asked, and what it acts on, as the guard pinned them. */
   op: Record<string, unknown>;
   facts: Record<string, unknown>;
@@ -568,6 +570,7 @@ function guard(value: QuestionSpec) {
     "facts",
     "expires",
     ...optional((g ?? {}) as Record<string, unknown>, ["defaults"]),
+    ...optional((g ?? {}) as Record<string, unknown>, ["sha256"]),
   ]);
   if (g.defaults !== undefined) {
     shape(g.defaults, ["why"], "defaults");
@@ -576,6 +579,7 @@ function guard(value: QuestionSpec) {
   if (typeof g.ticket !== "string" || !/^[0-9a-f]{12}$/.test(g.ticket) || g.worker !== `guard-ask-${g.ticket}`)
     fail("a guard card names its ticket and its worker, guard-ask-<ticket>");
   if (
+    (g.sha256 !== undefined && (typeof g.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(g.sha256))) ||
     !object(g.op) ||
     !["cleanup", "trail merge", "push", "command"].includes((g.op as { kind?: string }).kind as string) ||
     !object(g.facts) ||
@@ -1522,6 +1526,17 @@ export class QuestionStore {
       q.policyTrusted = { at: new Date().toISOString(), sha256 };
       return { question: q, accepted: true };
     }, true);
+  }
+
+  // A replacement must see the ticket the first worker pinned, including its command and cwd.
+  sameGuardTicket(q: Question): boolean {
+    const g = q.guard!;
+    try {
+      const ticket = JSON.parse(readFileSync(join(this.dir, "../guard-asks", `${g.ticket}.json`), "utf8"));
+      return createHash("sha256").update(JSON.stringify(ticket)).digest("hex") === g.sha256;
+    } catch {
+      return false;
+    }
   }
 
   // Retire a default permanently, without replacing the card or racing a pick or Close.

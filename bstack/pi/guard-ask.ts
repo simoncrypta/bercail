@@ -5,7 +5,8 @@
 //   bercail guard decide         the guard's decision on a command as Shep: {command, cwd} on stdin
 //   bercail guard land-sweep     what bercail land sweep runs
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -91,8 +92,15 @@ function report(
     ...extra,
   };
   const file = join(inbox, `guard-${ticket.id}.json`);
-  writeFileSync(`${file}.tmp`, `${JSON.stringify(event)}\n`, { mode: 0o600 });
-  renameSync(`${file}.tmp`, file);
+  // An untracked worker can still see the same Deny or Close after delivered/ was pruned.
+  const receipt = join(guardAsks(), `${ticket.id}.outcome`);
+  try {
+    writeFileSync(receipt, `${JSON.stringify(event)}\n`, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
+    throw error;
+  }
+  linkSync(receipt, file);
   console.log(`${outcome}${extra.why ? `: ${extra.why}` : ""}`);
 }
 
@@ -248,31 +256,46 @@ function run(ticket: GuardTicket, log: string): Promise<{ exit?: number }> {
   });
 }
 
-async function ask(id: string) {
+const fingerprint = (ticket: GuardTicket) => createHash("sha256").update(JSON.stringify(ticket)).digest("hex");
+
+async function ask(id: string, token?: string) {
   if (!ticketId.test(id)) throw new Error(`${id} is not a guard ticket`);
   const ticket = JSON.parse(readFileSync(join(guardAsks(), `${id}.json`), "utf8")) as GuardTicket;
   if (ticket.id !== id) throw new Error(`ticket ${id} names another id`);
+  const retry = onDisk(join(guardAsks(), `${id}.state`));
   // The guard gave up on this start: no card.
   if (markStart(id, "started") !== "started") return console.log("void: the guard refused it before this started");
+  const find = () => question(["json"]).questions.find((q: any) => q.guard?.ticket === id);
+  const card = token ? question(["get", token]) : retry && find();
+  if (card) {
+    if (card.guard?.ticket !== id || card.guard.sha256 !== fingerprint(ticket)) return;
+    if (card.guardClaim) return console.log(`not run: its Allow was already claimed at ${card.guardClaim.at}`);
+    if (card.guardLost) return console.log(`not run: Shep's sweep found its worker gone at ${card.guardLost.at}`);
+    if (card.status !== "pending" || card.guard.expires !== null) return;
+  }
+  let phase = "creating";
   try {
-    await handle(ticket);
+    await handle(ticket, card, (next) => (phase = next));
   } catch (error) {
-    // Nothing ran: run() reports its own end, and nothing after it throws. A card it put
-    // up, even one whose reply it lost, leaves the panel: no worker would act on it.
-    try {
-      const own = question(["pending"]).pending.find((q: any) => q.guard?.ticket === id && q.status === "pending");
+    // Before a claim another worker could still run it. Retry a failed restart on
+    // the next sweep; on a failed create, withdraw even if only the reply was lost.
+    if (phase === "watching") throw error;
+    if (phase === "creating") {
+      const own = find();
+      if (own && own.status !== "pending") return;
       if (own)
         question(["withdraw"], {
           requestId: `guard-${id}-failed`,
           token: `${own.id}@${own.revision}`,
           reason: "its worker stopped",
         });
-    } catch {}
+    }
     report(ticket, "failed", { why: (error as { stderr?: string }).stderr?.trim() || String(error) });
   }
 }
 
-async function handle(ticket: GuardTicket) {
+type Phase = (next: "watching" | "claimed") => void;
+async function handle(ticket: GuardTicket, existing: any, phase: Phase) {
   const id = ticket.id;
   const worker = `guard-ask-${id}`;
   // What entire showed that gave no pin goes in the ticket's log, which its event names.
@@ -282,6 +305,7 @@ async function handle(ticket: GuardTicket) {
     writeFileSync(log, `entire trail show gave this, which did not pin:\n${shown}\n`, { mode: 0o600, flag: "a" });
     return { log };
   };
+  if (existing) return watch(ticket, existing, keep, phase);
   // Whether nobody answering counts as an Allow: read before the card goes up, so the card
   // says it. A card going up with less than most of its hour left waits for the person.
   const read = await guardDefault(ticket.facts);
@@ -299,18 +323,16 @@ async function handle(ticket: GuardTicket) {
     guard: {
       ticket: id,
       worker,
+      sha256: fingerprint(ticket),
       op: ticket.op,
       facts: ticket.facts,
       expires: cls.defaults ? ticket.expires : null,
       ...(cls.defaults ? { defaults: { why: cls.why } } : {}),
     },
   });
-  // The card's own word on its default: a replayed create keeps the first one.
-  const said: string | undefined = card.guard?.defaults?.why;
-  const token = `${card.id}@${card.revision}`;
   // The panel often starts hidden: a desktop notice says a card is up. Not awaited.
   try {
-    const when = said ? `It defaults to Allow at ${clock(ticket.expires)}.` : "It waits for you.";
+    const when = card.guard.defaults ? `It defaults to Allow at ${clock(ticket.expires)}.` : "It waits for you.";
     spawn("notify-send", ["Bercail", `Decisions: allow ${opWhat(ticket.facts)}? ${when}`], {
       stdio: "ignore",
       detached: true,
@@ -318,6 +340,14 @@ async function handle(ticket: GuardTicket) {
       .on("error", () => {})
       .unref();
   } catch {}
+  return watch(ticket, card, keep, phase);
+}
+
+async function watch(ticket: GuardTicket, card: any, keep: (shown?: string) => object, phase: Phase) {
+  phase("watching");
+  const id = ticket.id;
+  const said: string | undefined = card.guard.defaults?.why;
+  const token = `${card.id}@${card.revision}`;
   const withdraw = (reason: string) => {
     try {
       question(["withdraw"], { requestId: `guard-${id}-withdraw`, token, reason });
@@ -372,6 +402,7 @@ async function handle(ticket: GuardTicket) {
   // Once claimed, never run again: a second worker, or a restart, stops here.
   const claim = question(["guard-claim", token, id]);
   if (!claim.accepted) return console.log(`not run: ${claim.reason}`);
+  phase("claimed");
   // What the claim took, the person's Allow or the card's default, decides the checks and the event.
   const defaulted: { defaulted?: true } =
     claim.question.answer.source === "guard default at expiry" ? { defaulted: true } : {};
@@ -524,7 +555,7 @@ async function sweep(args: string[]) {
 
 async function main() {
   const [cmd, ...args] = process.argv.slice(2);
-  if (cmd === "ask" && args.length === 1) return ask(args[0]);
+  if (cmd === "ask" && (args.length === 1 || args.length === 2)) return ask(args[0], args[1]);
   if (cmd === "check" && !args.length) return check();
   if (cmd === "decide" && !args.length) return decide();
   if (cmd === "land-sweep") return sweep(args);

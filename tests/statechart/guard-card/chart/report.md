@@ -1,7 +1,7 @@
 # GuardCard
 
-TLC reached 479 states and 1077 steps. The chart draws 16 states and 27 arrows.
-The chart does not draw 755 steps that stay in one chart state.
+TLC reached 365 states and 1049 steps. The chart draws 19 states and 34 arrows.
+The chart does not draw 709 steps that stay in one chart state.
 
 ## Rules that hold
 RunsOnlyOnAllowOrSafeDefault, NoCardOnlyOptedInPrivate, RunsOnce, YourPickStands, WaitsNeverDefaults, DefaultOnlyPastDeadline, DefaultOnlyWatched, EventSaysWhoAllowed, OrphanedOnlySwept, LostOnlyUnclaimed, NoDeadlock, EveryWorkerEnds, NoCardLeftPending, SweptIsTold, AllowIsTold

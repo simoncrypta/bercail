@@ -26,7 +26,7 @@ expect=(
   "bug-OptInPublic:NoCardOnlyOptedInPrivate RunsOnlyOnAllowOrSafeDefault"
   "bug-NoSweep:NoCardLeftPending"
   "bug-SilentSweep:SweptIsTold"
-  "bug-TellFirst:OrphanedOnlySwept"
+  "bug-TellFirst:OrphanedOnlySwept EventSaysWhoAllowed SweptIsTold"
   "bug-NoLose:AllowIsTold"
   "bug-LoseClaimed:LostOnlyUnclaimed"
 )
@@ -49,7 +49,8 @@ done
 rm -rf chart
 mkdir chart
 cp "$tmp/chart/report.md" "$tmp/chart/chart.mmd" "$tmp/chart/chart.pi.md" chart/
-sha256sum GuardCard.tla ./*.cfg view.mjs >sha256sums
+"$statechart" graph GuardCard.tla chart.cfg graph.json
+sha256sum GuardCard.tla ./*.cfg view.mjs graph.json >sha256sums
 
 # The proof: the same rules for any number of flips. Without Lean it is skipped,
 # and proof/ stays as the last run with Lean wrote it.

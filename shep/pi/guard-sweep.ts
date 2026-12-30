@@ -1,10 +1,10 @@
 // Shep's sweep of the guard cards whose worker is gone (bercail-wwgh). A Herdr core restart
 // ends every guard-ask worker, and its card would wait on the panel past its deadline with
-// nobody to act on it and no event. The sweep withdraws it and tells Shep, once. It starts
-// no worker: a new one could still default a card nobody had watched for most of its hour.
+// nobody to act on it and no event. A replacement waits only for the person.
 // An Allow whose worker was gone before it claimed it (bercail-wkya) is marked lost, which
 // it cannot be claimed past, then told: nothing ran.
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import fs, { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { KEEP_MS } from "./inbox.ts";
 import { terminalState } from "./land-chain.ts";
@@ -47,7 +47,16 @@ function publish(state: string, q: Question, outcome: string, extra: Record<stri
   const name = `guard-${g.ticket}.json`;
   const inbox = join(state, "inbox");
   mkdirSync(inbox, { recursive: true, mode: 0o700 });
-  const tmp = join(inbox, `.${name}.${process.pid}.tmp`);
+  const dir = join(state, "../guard-asks");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const receipt = join(dir, `${g.ticket}.outcome`);
+  const tmp = `${receipt}.pending`;
+  // Rename consumes only the pending link. A receipt alone survives delivery pruning.
+  if (existsSync(receipt)) {
+    if (fs.statSync(tmp, { throwIfNoEntry: false })?.ino === fs.statSync(receipt).ino)
+      renameSync(tmp, join(inbox, name));
+    return;
+  }
   const fd = openSync(tmp, "w", 0o600);
   try {
     writeFileSync(fd, `${JSON.stringify(event)}\n`);
@@ -55,6 +64,7 @@ function publish(state: string, q: Question, outcome: string, extra: Record<stri
   } finally {
     closeSync(fd);
   }
+  fs.linkSync(tmp, receipt);
   renameSync(tmp, join(inbox, name));
 }
 
@@ -66,13 +76,42 @@ function lostEvent(q: Question): Record<string, unknown> {
   return { why, ...(defaulted ? { defaulted: true } : {}) };
 }
 
+// A failed start leaves the disarmed card pending for the next sweep. As at handoff,
+// hc starts it on the server, so pass the state directory and the same CLI explicitly.
+function resume(state: string, q: Question) {
+  const g = q.guard!;
+  const dir = join(state, "..", "guard-asks");
+  const bin = process.env.BERCAIL_SHEP_BIN || "bercail";
+  const args = ["run", "--bg", "--name", g.worker, "--cwd", dir, "--outlive-parent", "--no-notify", "--rm"];
+  const env = ["BERCAIL_ROLE=shep", `XDG_STATE_HOME=${join(state, "../..")}`];
+  for (const key of ["BERCAIL_BIN", "ENTIRE_BIN"]) if (process.env[key]) env.push(`${key}=${process.env[key]}`);
+  args.push("--", "env", ...env, bin, "guard", "ask", g.ticket, tokenOf(q));
+  const r = spawnSync(process.env.HC_BIN || "hc", args, { encoding: "utf8", timeout: 10000 });
+  if (r.status !== 0) throw new Error(`hc could not resume ${g.worker}: ${r.stderr?.trim() || r.error || r.status}`);
+}
+
+// Serialize hc's get + start across racing timers without holding the ledger lock
+// during either. The worker still checks the card again before it starts watching.
+export function sweepGuard(state: string): string[] {
+  mkdirSync(state, { recursive: true, mode: 0o700 });
+  const lock = openSync(join(state, "guard-sweep.lock"), "a", 0o600);
+  try {
+    const r = spawnSync("flock", ["-n", "3"], { stdio: ["ignore", "pipe", "pipe", lock] });
+    if (r.status === 1) return [];
+    if (r.status !== 0) throw new Error("cannot lock guard sweep");
+    return sweep(state);
+  } finally {
+    closeSync(lock);
+  }
+}
+
 // Shep's timer, beside the land sweep: each guard card still pending whose worker hc says is
-// gone is withdrawn, then each such withdrawal not yet told is told. Each Allow nobody
+// gone resumes on its original ticket, or is withdrawn if it cannot be verified. Each Allow nobody
 // claimed, with no guard event, whose worker hc says is gone is marked lost, then each
 // such loss not yet told is told. A worker hc cannot answer for is left until next time; a
 // tell that failed, until the next sweep. An answer older than delivered/ keeps an event
 // (30 days) is never marked: its event may have come and gone.
-export function sweepGuard(state: string): string[] {
+function sweep(state: string): string[] {
   const store = new QuestionStore(state);
   const done: string[] = [];
   let failed: unknown = null;
@@ -101,7 +140,19 @@ export function sweepGuard(state: string): string[] {
       }
       let card = q;
       if (q.status === "pending" && terminalState(q.guard!.worker) === "gone") {
-        const why = `its worker ${q.guard!.worker} ended while card ${token} waited (a Herdr restart ends every worker), so the card is withdrawn and nothing ran`;
+        if (q.guard!.sha256) {
+          const { ticket, defaults } = q.guard!;
+          const end = defaults && q.brief!.lastIndexOf("It defaults to Allow at ", q.brief!.lastIndexOf(defaults.why));
+          const brief = end ? `${q.brief!.slice(0, end)}It waits for you because its worker was lost.` : q.brief!;
+          const { question } = store.waitGuard(token, ticket, brief);
+          if (question.status !== "pending") continue;
+          if (store.sameGuardTicket(question)) {
+            resume(state, question);
+            done.push(`${token} resumed`);
+            continue;
+          }
+        }
+        const why = `its worker ${q.guard!.worker} ended while card ${token} waited and its original ticket could not be verified, so the card is withdrawn and nothing ran`;
         const took = store.orphanGuard(token, why);
         if (took.accepted) done.push(`${token} orphaned`);
         card = took.question;

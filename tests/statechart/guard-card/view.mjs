@@ -9,11 +9,13 @@ const ended = {
   expired: "default failed: nothing ran",
   withdrawn: "closed: nothing ran",
   changed: "changed: nothing ran",
+  twice: "reported twice",
   none: "not run",
 };
 
 export const state = (v) => {
-  if (v.pc === "dead") return v.runs > 0 ? "ran, then the worker died" : "worker died: nothing runs";
+  if (v.pc === "dead" && v.status === "pending") return v.recovered ? "manual restart due" : "worker gone";
+  if (v.pc === "dead") return v.lost ? "Allow lost" : v.status === "swept" ? "bad ticket" : "worker stopped";
   if (v.pc === "done") return ended[v.event];
   if (v.pc === "guard") return v.optIn ? "asked, repo opts in" : "asked";
   if (v.pc === "classify" || v.pc === "create") return "card going up";
@@ -29,7 +31,7 @@ export const state = (v) => {
 // the chart shows unless they make the card move; their arrows are labeled.
 export const step = (action, from, to) =>
   action === "Pick"
-    ? `you ${to.answer === "allow" ? "Allow" : "Deny"}`
+    ? `you ${from.pc === "dead" ? "pick" : to.answer === "allow" ? "Allow" : "Deny"}`
     : action === "SeesDeadline" && from.status !== "pending"
       ? "stale read"
       : ({
@@ -57,6 +59,8 @@ export const step = (action, from, to) =>
           LastCheck: to.pc === "run" ? "last check holds" : "last check fails",
           Run: "runs it once",
           Crash: "worker dies",
+          Disarm: "remove clock",
+          Resume: "resume same card",
           Sweep: "sweep withdraws it",
           Tell: "sweep tells Shep",
           Lose: "sweep marks it lost",

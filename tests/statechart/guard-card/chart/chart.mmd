@@ -11,62 +11,74 @@ stateDiagram-v2
   class lg1 orange
   class lg2 teal
   s0: asked
-  s1: asked, repo opts in
-  s2: card going up
-  s3: ran with no card
-  s4: defaults to Allow at HH:MM
-  s5: waits for you
-  s6: you allowed it
-  s7: you denied it
-  s8: you closed it
+  s1: card going up
+  s2: defaults to Allow at HH:MM
+  s3: waits for you
+  s4: you allowed it
+  s5: you denied it
+  s6: worker gone
+  s7: you closed it
+  s8: worker stopped
   s9: denied: nothing ran
   s10: deadline: checks again
   s11: closed: nothing ran
-  s12: changed: nothing ran
-  s13: defaulted to Allow
-  s14: ran on your Allow
-  s15: ran by default
+  s12: manual restart due
+  s13: Allow lost
+  s14: defaulted to Allow
+  s15: bad ticket
+  s16: changed: nothing ran
+  s17: ran on your Allow
+  s18: ran by default
   [*] --> s0
-  [*] --> s1
-  s0 --> s2: to a card
-  s1 --> s3: reads private
-  s2 --> s4: card up
-  s2 --> s5: card up
-  s4 --> s6: you Allow
-  s4 --> s7: you Deny
-  s4 --> s8: you Close
-  s5 --> s6: you Allow
-  s5 --> s7: you Deny
-  s5 --> s8: you Close
-  s7 --> s9: sees your Deny
-  s8 --> s11: sees it closed
-  s4 --> s10: deadline passes
-  s4 --> s12: sees it moved
-  s5 --> s12: sees it moved
-  s6 --> s10: stale read
-  s7 --> s10: stale read
-  s10 --> s5: no safe default
-  s10 --> s6: you picked first
+  s0 --> s1: to a card
+  s1 --> s2: card up
+  s1 --> s3: card up
+  s2 --> s4: you Allow
+  s2 --> s5: you Deny
+  s2 --> s6: worker dies
+  s2 --> s7: you Close
+  s3 --> s4: you Allow
+  s3 --> s5: you Deny
+  s3 --> s6: worker dies
+  s3 --> s7: you Close
+  s4 --> s8: worker dies
+  s5 --> s8: worker dies
+  s5 --> s9: sees your Deny
+  s6 --> s8: you pick or you Close
+  s6 --> s12: remove clock
+  s7 --> s8: worker dies
+  s7 --> s11: sees it closed
+  s2 --> s10: deadline passes
+  s8 --> s13: sweep marks it lost
+  s10 --> s6: worker dies
+  s10 --> s3: no safe default
+  s12 --> s8: you pick or you Close
+  s12 --> s3: resume same card
+  s10 --> s8: worker dies
+  s10 --> s5: you picked first
   s10 --> s7: you picked first
-  s10 --> s8: you picked first
-  s10 --> s13: records default
-  s10 --> s12: sees it moved
-  s6 --> s14: runs it once
-  s6 --> s12: last check fails
-  s13 --> s15: runs it once
-  s13 --> s12: last check fails
+  s10 --> s14: records default
+  s12 --> s15: sweep withdraws it
+  s4 --> s17: runs it once
+  s14 --> s8: worker dies
+  s3 --> s16: sees it moved
+  s14 --> s18: runs it once
+  s4 --> s16: last check fails
   class s0 orange
   class s1 orange
-  class s2 orange
-  class s3 teal
-  class s4 blue
-  class s5 blue
-  class s6 orange
+  class s2 blue
+  class s3 blue
+  class s4 orange
+  class s5 orange
+  class s6 teal
   class s7 orange
-  class s8 orange
+  class s8 teal
   class s9 teal
   class s11 teal
   class s12 teal
-  class s13 orange
-  class s14 teal
+  class s13 teal
+  class s14 orange
   class s15 teal
+  class s16 teal
+  class s17 teal
+  class s18 teal
