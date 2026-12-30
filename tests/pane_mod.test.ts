@@ -9,7 +9,7 @@ import Pane, { followsMouse, tomlLines } from "../bercail/mods/bercail-pane/main
 import { tomlLines as deskTomlLines } from "../bercail/mods/bercail-desk/main.js";
 // @ts-expect-error Herdr loads this mod as plain JavaScript.
 import { followsMouse as shepFollowsMouse, tomlLines as shepTomlLines } from "../bercail/mods/bercail-shep/main.js";
-import { elementRecord, setHerdr } from "./herdr-stub.ts";
+import { byId, elementRecord, setHerdr, text } from "./herdr-stub.ts";
 
 const root = join(import.meta.dirname, "..");
 const mod = join(root, "bercail/mods/bercail-pane");
@@ -19,11 +19,15 @@ const configs = readdirSync(fixtures)
   .map((file) => [file, readFileSync(join(fixtures, file), "utf8")] as const);
 const enabled = "[layout]\nfocus_follows_mouse = true\n";
 
-async function header(config: string | null, { active = true, focused = false } = {}) {
+async function header(config: string | null, { active = true, focused = false, details = {} } = {}) {
   vi.stubGlobal("window", { is_window_active: () => active });
   const state = setHerdr({
     props: { pane: "p1" },
-    panes: [{ pane: "p1", terminal: "t1", focused, program: null, status: null }],
+    panes: [
+      { pane: "p1", terminal: "t1", tab: "a", focused, program: null, status: null, ...details },
+      { pane: "p2", terminal: "t2", tab: "a" },
+      { pane: "p3", terminal: "t3", tab: "b" },
+    ],
     files: config === null ? {} : { "/home/me/.config/bercail/config.toml": config },
   });
   const pane = new Pane();
@@ -61,6 +65,30 @@ it("the pane, desk and Shep readers agree on layout config", () => {
     expect(deskTomlLines(config), name).toEqual(tomlLines(config));
     expect(shepTomlLines(config), name).toEqual(tomlLines(config));
     expect(shepFollowsMouse(config), name).toBe(followsMouse(config));
+  }
+});
+
+it("the sheet header shows the branch and lets a zoomed pane return to its tab with pointer focus on", async () => {
+  const { tree, calls } = await header(enabled, {
+    details: { title: "t1", cwd: "/home/me/work", branch: "topic", zoomed: true, status: "blocked" },
+  });
+  expect(text(tree)).toEqual(["terminal", "Zoomed · 2 panes", "~/work · topic", "Needs you"]);
+  const stop = vi.fn();
+  byId(tree, "ph-zoomed-p1").on.on_click({}, { stop_propagation: stop });
+  expect(stop).toHaveBeenCalledOnce();
+  expect(calls).toEqual([["pane.zoom", { pane: "p1" }]]);
+});
+
+it("the sheet header leaves the program background visible and contrasts its title without pointer focus", async () => {
+  for (const [background, ink] of [
+    ["#ffffff", "#000000"],
+    ["#000000", "#ffffff"],
+  ]) {
+    const { tree } = await header(null, { details: { title: "editor", program_background: background } });
+    expect(tree.styles.bg).toBeUndefined();
+    const title = elementRecord(tree.kids[0]);
+    expect(text(title)).toEqual(["editor"]);
+    expect(title.styles.text_color).toEqual([ink]);
   }
 });
 

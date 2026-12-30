@@ -3,12 +3,182 @@
   "theme": "graphite",
   "cloned_from": {
     "name": "main",
-    "version": "0.1.6"
+    "version": "0.1.21"
+  },
+  "options": {
+    "pane_gaps": {
+      "kind": "choice",
+      "label": "Pane gaps",
+      "description": "Space between split panes.",
+      "default": "off",
+      "choices": [
+        {
+          "value": "off",
+          "label": "Off"
+        },
+        {
+          "value": "4",
+          "label": "4"
+        },
+        {
+          "value": "8",
+          "label": "8"
+        },
+        {
+          "value": "12",
+          "label": "12"
+        }
+      ],
+      "set": {
+        "4": {
+          "sheet": {
+            "background": "chrome",
+            "corners": null,
+            "gap": 4,
+            "divider": null
+          },
+          "main": {
+            "background": "chrome",
+            "content": {
+              "pane": {
+                "gap": 4,
+                "border": {
+                  "width": 1,
+                  "color": "border"
+                },
+                "corners": {
+                  "radii": [
+                    11,
+                    11,
+                    11,
+                    11
+                  ],
+                  "outside": "chrome"
+                }
+              }
+            }
+          },
+          "panel": {
+            "background": "background",
+            "corners": {
+              "radii": [
+                11,
+                11,
+                11,
+                11
+              ],
+              "outside": "chrome"
+            },
+            "padding": 0
+          }
+        },
+        "8": {
+          "sheet": {
+            "background": "chrome",
+            "corners": null,
+            "gap": 8,
+            "divider": null
+          },
+          "main": {
+            "background": "chrome",
+            "content": {
+              "pane": {
+                "gap": 8,
+                "border": {
+                  "width": 1,
+                  "color": "border"
+                },
+                "corners": {
+                  "radii": [
+                    11,
+                    11,
+                    11,
+                    11
+                  ],
+                  "outside": "chrome"
+                }
+              }
+            }
+          },
+          "panel": {
+            "background": "background",
+            "corners": {
+              "radii": [
+                11,
+                11,
+                11,
+                11
+              ],
+              "outside": "chrome"
+            },
+            "padding": 0
+          }
+        },
+        "12": {
+          "sheet": {
+            "background": "chrome",
+            "corners": null,
+            "gap": 12,
+            "divider": null
+          },
+          "main": {
+            "background": "chrome",
+            "content": {
+              "pane": {
+                "gap": 12,
+                "border": {
+                  "width": 1,
+                  "color": "border"
+                },
+                "corners": {
+                  "radii": [
+                    11,
+                    11,
+                    11,
+                    11
+                  ],
+                  "outside": "chrome"
+                }
+              }
+            }
+          },
+          "panel": {
+            "background": "background",
+            "corners": {
+              "radii": [
+                11,
+                11,
+                11,
+                11
+              ],
+              "outside": "chrome"
+            },
+            "padding": 0
+          }
+        }
+      }
+    },
+    "sidebar_button": {
+      "kind": "choice",
+      "label": "Sidebar button",
+      "description": "What clicking the sidebar button does.",
+      "default": "rail",
+      "choices": [
+        {
+          "value": "rail",
+          "label": "Fold to rail"
+        },
+        {
+          "value": "hide",
+          "label": "Hide"
+        }
+      ]
+    }
   },
   "type": "row",
   "children": [
     {
-      "id": "shep-nav",
+      "id": "sheet-nav",
       "type": "block",
       "content": {
         "mod": "bercail-shep",
@@ -189,10 +359,13 @@
       "hidden": true,
       "children": [
         {
-          "id": "brand",
+          "id": "sidebar-top",
           "type": "block",
           "content": {
-            "mod": "workspace-chrome"
+            "mod": "sheet-side",
+            "props": {
+              "part": "top"
+            }
           },
           "size": {
             "px": 46
@@ -215,6 +388,12 @@
         {
           "id": "sidebar-lists",
           "type": "column",
+          "divider": {
+            "width": 1,
+            "color": "border",
+            "hover": "accent",
+            "active": "accent"
+          },
           "children": [
             {
               "id": "spaces",
@@ -244,13 +423,13 @@
           "id": "sidebar-footer",
           "type": "block",
           "content": {
-            "mod": "workspace-chrome",
+            "mod": "sheet-side",
             "props": {
-              "footer": true
+              "part": "foot"
             }
           },
           "size": {
-            "px": 69
+            "px": 32
           }
         }
       ],
@@ -259,7 +438,6 @@
       },
       "min": 44,
       "max": 480,
-      "background": "chrome",
       "resizable": false
     },
     {
@@ -270,159 +448,201 @@
           "id": "tabs",
           "type": "block",
           "content": {
-            "mod": "tabs"
+            "mod": "sheet-tabs"
           },
           "size": {
-            "px": 42
+            "px": 46
           },
           "window_drag": true
         },
         {
           "id": "work-body",
           "type": "row",
+          "resizable": false,
           "children": [
             {
-              "id": "desk",
-              "type": "column",
-              "children": [
-                {
-                  "id": "desk-header",
-                  "type": "block",
-                  "content": {
-                    "mod": "bercail-desk"
-                  },
-                  "size": {
-                    "px": 32
-                  }
-                },
-                {
-                  "id": "agent-stack",
-                  "type": "stack",
-                  "children": [
-                    {
-                      "id": "empty",
-                      "type": "block",
-                      "content": {
-                        "mod": "bercail-desk",
-                        "props": {
-                          "role": "empty"
-                        }
-                      }
-                    }
-                  ],
-                  "active": "empty"
-                }
-              ],
+              "id": "sheet-left-margin",
+              "type": "row",
               "size": {
-                "weight": 1
+                "px": 8
               },
-              "min": 320,
+              "hidden": true,
+              "children": []
+            },
+            {
+              "id": "sheet",
+              "type": "row",
               "background": "background",
-              "border": {
+              "corners": {
+                "radii": [
+                  11,
+                  11,
+                  11,
+                  11
+                ],
+                "outside": "chrome"
+              },
+              "divider": {
                 "width": 1,
                 "color": "border"
               },
-              "radius": 10,
-              "focus": {
-                "border": {
-                  "width": 1,
-                  "color": "accent"
-                }
-              }
-            },
-            {
-              "id": "main",
-              "type": "block",
-              "content": {
-                "tab": "active",
-                "pane": {
-                  "header": {
-                    "content": {
-                      "mod": "bercail-pane"
+              "children": [
+                {
+                  "id": "desk",
+                  "type": "column",
+                  "children": [
+                    {
+                      "id": "desk-header",
+                      "type": "block",
+                      "content": {
+                        "mod": "bercail-desk"
+                      },
+                      "size": {
+                        "px": 32
+                      }
                     },
-                    "reveal": "always",
-                    "height": 30,
-                    "position": "top"
+                    {
+                      "id": "agent-stack",
+                      "type": "stack",
+                      "children": [
+                        {
+                          "id": "empty",
+                          "type": "block",
+                          "content": {
+                            "mod": "bercail-desk",
+                            "props": {
+                              "role": "empty"
+                            }
+                          }
+                        }
+                      ],
+                      "active": "empty"
+                    }
+                  ],
+                  "size": {
+                    "weight": 1
                   },
+                  "min": 320,
                   "background": "background",
                   "border": {
                     "width": 1,
                     "color": "border"
                   },
-                  "focus": {
-                    "width": 1,
-                    "color": "accent"
-                  },
                   "radius": 10,
-                  "gap": 8,
-                  "lone": true
-                }
-              },
-              "size": {
-                "weight": 1
-              }
-            },
-            {
-              "id": "panel",
-              "type": "stack",
-              "children": [
+                  "focus": {
+                    "border": {
+                      "width": 1,
+                      "color": "accent"
+                    }
+                  }
+                },
                 {
-                  "id": "panel-body",
+                  "id": "main",
+                  "type": "block",
+                  "background": "border",
+                  "content": {
+                    "tab": "active",
+                    "pane": {
+                      "header": {
+                        "content": {
+                          "mod": "bercail-pane"
+                        },
+                        "program_background": true,
+                        "height": 32
+                      },
+                      "background": "background",
+                      "border": {
+                        "width": 1,
+                        "color": "background"
+                      },
+                      "focus": {
+                        "width": 1,
+                        "color": "accent"
+                      },
+                      "focus_lone": false,
+                      "veil": 0.15,
+                      "gap": 1,
+                      "lone": true
+                    }
+                  },
+                  "size": {
+                    "weight": 1
+                  }
+                },
+                {
+                  "id": "panel",
                   "type": "stack",
+                  "hidden": true,
+                  "padding": [
+                    1,
+                    0
+                  ],
                   "children": [
                     {
-                      "id": "files",
-                      "type": "block",
-                      "content": {
-                        "mod": "files"
-                      }
-                    },
-                    {
-                      "id": "changes",
-                      "type": "block",
-                      "content": {
-                        "mod": "changes"
-                      }
+                      "id": "panel-body",
+                      "type": "stack",
+                      "children": [
+                        {
+                          "id": "files",
+                          "type": "block",
+                          "content": {
+                            "mod": "files",
+                            "props": {
+                              "bare": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "changes",
+                          "type": "block",
+                          "content": {
+                            "mod": "changes",
+                            "props": {
+                              "bare": true
+                            }
+                          }
+                        }
+                      ],
+                      "active": "files"
                     }
                   ],
-                  "active": "changes"
+                  "active": "panel-body",
+                  "size": {
+                    "px": 368
+                  },
+                  "min": 280,
+                  "max": 900
                 }
-              ],
-              "active": "panel-body",
+              ]
+            },
+            {
+              "id": "sheet-right-margin",
+              "type": "row",
               "size": {
-                "px": 280
+                "px": 8
               },
-              "min": 280,
-              "max": 900
+              "children": []
             }
-          ],
-          "padding": 8,
-          "gap": 8
+          ]
         },
         {
-          "id": "status",
-          "type": "block",
-          "content": {
-            "mod": "workspace-status"
-          },
+          "id": "work-bottom",
+          "type": "row",
           "size": {
-            "px": 28
-          }
+            "px": 8
+          },
+          "children": []
         }
       ],
       "resizable": false,
       "hidden": true
     }
   ],
-  "background": "canvas",
+  "background": "chrome",
   "terminal_padding": [
-    14,
-    12
+    6,
+    18
   ],
-  "divider": {
-    "width": 1,
-    "color": "border"
-  },
   "titlebar": "none",
   "traffic_lights": [
     12,

@@ -72,7 +72,7 @@ function check(label: string) {
 }
 // The layout as Herdr saved it on 2026-11-02: the panel column gone, panel-body in its place.
 function collapsePanel(tree: any, body: any) {
-  const work = find(tree, "work-body"),
+  const work = find(tree, "sheet") ?? find(tree, "work-body"),
     i = work.children.findIndex((c: { id: string }) => c.id === "panel");
   work.children[i] = { ...find(work.children[i], "panel-body"), ...body };
 }
@@ -699,6 +699,26 @@ it("the space, subspace and agent commands select and focus as the keys expect",
   }
 });
 
+it("the sheet keeps the desk beside the active tab and the panel under one tab bar", () => {
+  expect(find(shipped, "sidebar-top")?.content).toEqual({ mod: "sheet-side", props: { part: "top" } });
+  expect(find(shipped, "sidebar-footer").content).toEqual({ mod: "sheet-side", props: { part: "foot" } });
+  const work = find(shipped, "work");
+  expect(find(work, "tabs").content.mod).toBe("sheet-tabs");
+  expect(find(work, "work-body").children.map((c: any) => c.id)).toEqual([
+    "sheet-left-margin",
+    "sheet",
+    "sheet-right-margin",
+  ]);
+  const sheet = find(work, "sheet");
+  expect(sheet.children.map((c: any) => c.id)).toEqual(["desk", "main", "panel"]);
+  expect(find(sheet.children[0], "agent-stack").active).toBe("empty");
+  expect(sheet.children[1].content).toMatchObject({
+    tab: "active",
+    pane: { lone: true, header: { program_background: true, content: { mod: "bercail-pane" } } },
+  });
+  expect(sheet.children[2].hidden).toBe(true);
+});
+
 it("the shipped layout has a panel stack holding panel-body", async () => {
   // The panel: Herdr's tab bar finds a "panel" node holding the "panel-body" stack.
   // A stack: Herdr has saved the layout without the one-child panel column it had.
@@ -715,7 +735,6 @@ it("the shipped layout has a panel stack holding panel-body", async () => {
       find(panel, "panel-body").children.map((c: any) => c.id),
       "panel-body must hold files and changes",
     ).toEqual(["files", "changes"]);
-    expect(find(shipped, "work-body").children.at(-1).id, "the panel must be work-body's last child").toBe("panel");
     expect([panel.min, panel.max], "panel min/max").toEqual([280, 900]);
     expect(panel.size?.px, "panel width").toBeGreaterThanOrEqual(panel.min);
   }
@@ -733,14 +752,14 @@ it("the panel keys and the tab bar's buttons open, switch and close one panel", 
 });
 
 it("a saved layout that lost its panel gets it back, and Files/Changes work on it", async () => {
-  for (const [body, want] of [
-    [{ size: { px: 24 } }, { px: 280, hidden: undefined }], // as after the 2026-11-02 reboot: under the min
-    [
-      { size: { px: 420 }, hidden: true },
-      { px: 420, hidden: true },
-    ],
-  ]) {
+  for (const [parent, body, want] of [
+    ["work-body", { size: { px: 24 }, active: "changes" }, { px: 280, hidden: undefined }],
+    ["sheet", { size: { px: 420 }, hidden: true }, { px: 420, hidden: true }],
+  ] as const) {
     const d = setup({ terminals: [] });
+    // Older saved layouts put the panel directly in work-body.
+    const sheet = find(herdr.layout, "sheet");
+    if (parent === "work-body" && sheet) find(herdr.layout, parent).children = sheet.children;
     collapsePanel(herdr.layout, body);
     show(d, "s1");
     const panel = find(herdr.layout, "panel");

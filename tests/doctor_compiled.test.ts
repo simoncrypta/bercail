@@ -548,12 +548,12 @@ it("a statechart with tla-ts but no Lean, a stale helper and a host with nothing
   env.HERDR_APP_CONFIG_DIR = "link/../herdr";
   tool("herdr-app", "herdr-app 0.1.2");
   setup('cd "$1"; cp -R "$ROOT/bercail/mods" real/herdr/', dir);
-  installedMods(herdr, '{"pane":{"main.js":"new"}}');
+  installedMods(herdr, '{"sheet-pane":{"main.js":"new"}}');
   updateNotes(herdr, "\ufeff## [99]\nx\u2028## [98]\r## [97]\n ## [96]\n## [v95]\n## [0.2]\n", '{"last_run":"0.1"}');
   const { output } = report({ cwd: dir });
   expect(output).toContain("  hint  Herdr 0.2 is downloaded (running 0.1)");
   expect(output).toContain(
-    "  hint  bercail-pane is bercail's copy of Herdr 0.1.18's pane mod and this Herdr is 0.1.2; update Herdr",
+    "  hint  bercail-pane is bercail's copy of Herdr 0.1.21's sheet-pane mod and this Herdr is 0.1.2; update Herdr",
   );
   expect(output).toContain(`
   old  pi ${old} (bstack needs >=${min})

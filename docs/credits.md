@@ -18,9 +18,9 @@ of these upstreams moves.
 | `bstack/pi/extensions/pi-emphasis/` | [pi-emphasis](https://github.com/johnlindquist/pi-emphasis) | John Lindquist | MIT | `index.ts`, byte for byte: the [reply pills](bstack.md#reply-pills) in bstack's roles and Shep |
 | `skills/statechart/` | pstack's [statechart skill](https://github.com/cursor/plugins/tree/main/pstack/skills/statechart) | Lauren Tan | MIT | `scripts/` and `references/` byte for byte, beside bercail's own `SKILL.md` and four scripts ([statecharts](bstack.md#statecharts)) |
 | `bercail/mods/bercail-pane/follow.js` | [herdr-focus-to-hover](https://github.com/jankeesvw/herdr-focus-to-hover) | Jankees van Woezik | MIT | `follow.js`, byte for byte: [focus follows the mouse](config.md#focus-follows-the-mouse) |
-| `bercail/mods/bercail-pane/main.js` | the Herdr app's `pane` mod 0.1.18 | Herdr | Apache 2.0 | the mod, with `follow` added |
+| `bercail/mods/bercail-pane/main.js` | the Herdr app's `sheet-pane` mod 0.1.21 | Herdr | Apache 2.0 | the mod, with `follow` added |
 | `bercail/mods/bercail-spaces/`, `bercail/mods/bercail-agents/` | the Herdr app's `spaces` and `agents` mods 0.1.18 | Herdr | Apache 2.0 | forks: each `main.js` header lists bercail's changes |
-| `bercail/layouts/bercail.json` | the Herdr app's `main` layout 0.1.6 | Herdr | Apache 2.0 | a fork ([RECIPE.md](../bercail/RECIPE.md#built-from)) |
+| `bercail/layouts/bercail.json` | the Herdr app's `main` layout 0.1.21 | Herdr | Apache 2.0 | a fork ([RECIPE.md](../bercail/RECIPE.md#built-from)) |
 | `bercail/herdr-keys/` | [Herdr's default keys](https://github.com/herdrdev/herdr-app) | Herdr | Apache 2.0 | `keys.json` and `keys.macos.json`, unchanged |
 
 ## Ideas bercail borrows

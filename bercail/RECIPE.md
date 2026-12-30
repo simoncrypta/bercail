@@ -53,8 +53,7 @@ Second choice, the layout on its own, when the person says no:
   herdr-core (`hc`). Its installer brings both and the app keeps them
   updated: `curl -fsSL https://releases.herdr.dev/app/install.sh | sh`
   (see [herdr.dev](https://herdr.dev)). Built and checked with herdr-app
-  0.1.21 and hc 0.1.23; its copies of Herdr's mods need herdr-app 0.1.18 or
-  newer.
+  0.1.21 and hc 0.1.23. The sheet layout needs herdr-app 0.1.21 or newer.
 - Not the `herdr` terminal (`~/.config/herdr`, `herdr plugin install`,
   `herdr-plugin.toml`): it has no layouts or mods, and this layout does not
   run in it.
@@ -156,12 +155,12 @@ lights at 12,16).
   back to Shep while it runs, unless a press landed outside the field while
   the send was on its way.
 - **Sidebar**, 268px wide (min 44, max 480, not resizable), `chrome`
-  background. Herdr's own brand row (46px), then **Home** (44px),
+  background. Herdr's sidebar controls (46px), then **Home** (44px),
   then the spaces list and the agents list sharing the rest
-  equally (min 90px each), then the footer (69px, Settings / Add machine).
+  equally (min 90px each), then the footer (32px, machine and Settings).
   While Shep shows, no space reads as selected.
-- **Work column**: the tab bar (42px), the work body, and the status bar
-  (28px). The work body has 8px padding and 8px gaps between its three parts:
+- **Work column**: Herdr's tab bar (46px) above a single sheet. In
+  Settings → Look, choose pane gaps and whether the sidebar folds or hides.
   - **The desk**, weight 1 (min 320px): a card with `background` fill, 1px
     `border`, radius 10, and a 1px `accent` border while the keyboard is in
     it. A 32px header row on `chrome`: a 7px status dot, the agent's program
@@ -169,12 +168,14 @@ lights at 12,16).
     the status word in the status color. Below it, the agent's terminal with
     6px padding. With no desk agent, the column shows "No agent in this
     space", a "Start the agent" button filled with `solid`, and a hint line.
-  - **The tabs**, weight 1, so desk and tabs split the width evenly: the
-    shown tab's panes as cards (radius 10, 1px `border`, `accent` on focus,
-    8px gaps, a 30px `bercail-pane` header always shown, also on a lone pane).
-  - **Files / Changes**, a 280px `panel` (280–900px, Herdr's limits)
-    showing Herdr's `files` or `changes` panel.
-- Terminal text padding is 14×12px. The layout defaults to Graphite.
+  - **The active tab**, weight 1, shares the width evenly with the desk.
+    Each pane has a 32px header, even when there is only one. It shows the
+    branch beside the folder and uses the program's background when set.
+  - **Files / Changes**, hidden at first, opens at 368px (280–900px).
+    The tab bar remembers the panel per space. When a desk first loads,
+    it can inherit the previous space's panel instead. Select the panel
+    you want again to save it.
+- Terminal text padding is 6×18px. The layout defaults to Graphite.
   Herdr’s theme picker overrides it.
 
 ## How it behaves
@@ -246,8 +247,8 @@ lights at 12,16).
 
 ## Built from
 
-- `layouts/bercail.json`, cloned from Herdr's `main` (0.1.6). Node tree:
-  `root` row → the navigator, `home` column (launch cards and desk keys),
+- `layouts/bercail.json`, based on Herdr's `main` (0.1.21). Node tree:
+  `root` row → `sheet-nav`, `home` column (launch cards and desk keys),
   `shep` column (padding 8; `shep-card` column: `shep-header`
   block = `bercail-shep` with `props: {role: "header"}`, `window_drag`;
   `shep-body` row: the hidden `shep-side` column of the hidden blocks
@@ -257,21 +258,23 @@ lights at 12,16).
   `props: {role: "empty"}`, plus the `{terminal: …}` block `shep-<address>`
   the mod adds;
   `shep-keys` block, 0px = `bercail-desk` with
-  `props: {role: "keys"}`), `sidebar` column (`brand` workspace-chrome, the
-  Home button, `sidebar-lists` column
-  of `spaces` (`bercail-spaces`) and `agents`, `sidebar-footer`
-  workspace-chrome with `props: {footer: true}`) and `work` column (shipped
-  `hidden: true`; `tabs` mod, `work-body` row, `status` workspace-status). `work-body`: `desk` column (`desk-header`
+  `props: {role: "keys"}`), `sidebar` column (`sheet-side` top, the
+  Home button, `sidebar-lists` column of `spaces` and `agents`, `sheet-side`
+  foot) and `work` column (shipped `hidden: true`; `sheet-tabs`, `work-body`,
+  `work-bottom`). Between the margins in `work-body`, `sheet` holds the
+  `desk` column (`desk-header`
   block = `bercail-desk` mod; `agent-stack` stack of `empty`, the
   `bercail-desk` mod with `props: {role: "empty"}`, plus one
   `{terminal: …}` block per desk, `desk-<address>`, that the mod adds), `main` block `{tab: "active", pane: {...}}`,
   `panel` stack holding the `panel-body` stack of `files` and `changes`
-  (the ids Herdr's `tabs` mod shows and hides). `panel` is a stack: Herdr
+  (the ids Herdr's `sheet-tabs` mod uses). `panel` is a stack: Herdr
   has saved the layout with the one-child `panel` column gone, keeping the
-  one-child stacks.
-- Shipped mods used: `workspace-chrome`, `tabs`, `files`, `changes`,
-  `workspace-status`, and `pane`'s icons.
-- `mods/bercail-pane` (`place: "none"`): Herdr's `pane` mod (0.1.18), the
+  one-child stacks. The navigator has a new id so Herdr mounts it afresh
+  when upgrading from `shep-nav`. Otherwise it remembers adding Shep's
+  terminal to a stack the upgrade just replaced.
+- Shipped mods used: `sheet-side`, `sheet-tabs`, `files`, `changes`, and
+  icons from `workspace-chrome` and `pane`.
+- `mods/bercail-pane` (`place: "none"`): Herdr's `sheet-pane` mod (0.1.21), the
   header on each pane of the tab block. Changed only to read
   `[layout] focus_follows_mouse` from `~/.config/bercail/config.toml` when it
   loads; when that is `true`, the header is wrapped in `follow` from

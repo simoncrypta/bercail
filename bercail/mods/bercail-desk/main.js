@@ -140,7 +140,7 @@ function findNode(node, id) {
 // bercail ships now.
 function restorePanel(tree) {
   if (findNode(tree, "panel")) return false;
-  const work = findNode(tree, "work-body");
+  const work = findNode(tree, "sheet") ?? findNode(tree, "work-body");
   const i = work?.children?.findIndex((c) => c.id === "panel-body") ?? -1;
   if (i < 0) return false;
   const { size, hidden, ...body } = work.children[i];

@@ -46,7 +46,7 @@ async function fixture() {
   }
   async function appEditsThenUpdate() {
     await freshInstall();
-    await direct(`jq '.background = "chrome"' "$APP/layouts/bercail.json" >"$BATS_TEST_TMPDIR/l" && mv "$BATS_TEST_TMPDIR/l" "$APP/layouts/bercail.json"
+    await direct(`jq '.background = "canvas"' "$APP/layouts/bercail.json" >"$BATS_TEST_TMPDIR/l" && mv "$BATS_TEST_TMPDIR/l" "$APP/layouts/bercail.json"
       echo 'local edit' >>"$APP/mods/bercail-desk/main.js"`);
     await deploy();
   }
@@ -117,7 +117,7 @@ linux("a forced preview and install write through linked Herdr files and keep th
   expect(result.status, result.output).toBe(0);
   expect(result.output).toContain('kept your toast mod "mine"');
   expect(result.output).toContain("warning: key ctrl-shift-f: yours is mine");
-  expect(await layout('.background == "canvas" and .toast == "mine"')).toBe(true);
+  expect(await layout('.background == "chrome" and .toast == "mine"')).toBe(true);
   expect(await keys('.global["ctrl-shift-t"] == "tab.new"')).toBe(true);
   expect(
     await predicate(`[[ -L "$APP/layouts/bercail.json" && -L "$APP/keys.json" &&
@@ -373,7 +373,7 @@ it("bercail's Pi keys leave no Pi app key shadowed by the shipped layout", async
 it("update keeps the app's layout edits and restores the mod", async () => {
   const { appEditsThenUpdate, layout, same } = await fixture();
   await appEditsThenUpdate();
-  expect(await layout('.background == "chrome"')).toBe(true);
+  expect(await layout('.background == "canvas"')).toBe(true);
   expect(await same("mods/bercail-desk/main.js")).toBe(true);
 });
 
@@ -391,14 +391,20 @@ it("a new shipped layout replaces the installed one", async () => {
 it("a new shipped layout keeps the live desk blocks", async () => {
   const { freshInstall, direct, deploy, layout, predicate } = await compiled();
   await freshInstall();
-  // The old layout had no panel column. A running desk won't re-add its block.
-  await direct(`jq 'walk(if type == "object" and .id == "panel" then .children[0] + {size: {px: 240}} else . end)' "$ROOT/bercail/layouts/bercail.json" >"$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json"
+  // Before the sheet, desk and main sat directly in work-body. Some copies lost the panel column too.
+  await direct(`jq 'walk(if type == "object" and .id == "panel" then .children[0] + {size: {px: 240}}
+    elif type == "object" and .content.props.role == "nav" then .id = "shep-nav"
+    elif type == "object" and .id == "work-body" then .children |= map(if .id == "sheet" then .children[] else . end)
+    else . end)' "$ROOT/bercail/layouts/bercail.json" >"$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json"
     jq '(.. | objects | select(.id == "agent-stack")) |= (.children += [
         {id: "desk-t2x", type: "block", content: {terminal: "t2x"}, padding: [6, 6]},
         {id: "desk-t5p", type: "block", content: {terminal: "t5p"}, padding: [6, 6]}] | .active = "desk-t5p")' "$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json" >"$APP/layouts/bercail.json"`);
   await deploy();
+  // The old nav remembers adding Shep. Reusing its id leaves the new, empty Shep stack blank.
+  expect(await layout('.children[] | select(.content.props.role == "nav") | .id != "shep-nav"')).toBe(true);
   expect(
-    await layout(`[.. | objects | select(.id == "agent-stack")][0] | [.children[].id] == ["empty", "desk-t2x", "desk-t5p"]
+    await layout(`.. | objects | select(.id == "sheet") | .. | objects | select(.id == "agent-stack")
+      | [.children[].id] == ["empty", "desk-t2x", "desk-t5p"]
       and .active == "desk-t5p" and .children[2].content.terminal == "t5p"`),
   ).toBe(true);
   expect(await layout('.. | objects | select(.id == "panel") | any(.children[]; .id == "panel-body")')).toBe(true);
@@ -422,7 +428,7 @@ it("a new shipped layout keeps the person's toast mod", async () => {
     `jq '.background = "old" | .toast = "omarchy-notifications"' "$ROOT/bercail/layouts/bercail.json" >"$APP/layouts/bercail.json"`,
   );
   const out = await direct('out="$(deploy_herdr_app)"\n_sc_out=$out');
-  expect(await layout('.toast == "omarchy-notifications" and .background == "canvas"')).toBe(true);
+  expect(await layout('.toast == "omarchy-notifications" and .background == "chrome"')).toBe(true);
   expect(await reported(out, 'kept your toast mod "omarchy-notifications"', "-qF"), out).toBe(true);
 });
 

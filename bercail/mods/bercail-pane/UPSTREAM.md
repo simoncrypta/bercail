@@ -13,9 +13,9 @@ window. It reads `panes()` and runs only `pane.focus`: no network, no file, no
 command.
 
 Upstream's own header (`mods/focus-to-hover/main.js`) is a copy of Herdr 0.1.12's
-`pane` mod. bercail does not take it: `main.js` here is Herdr 0.1.18's `pane` mod
-(Apache License 2.0, `LICENSE-APACHE`) with `follow` added, as upstream's README
-suggests, so pane names and a bottom header still show as Herdr draws them.
+`pane` mod. Instead, `main.js` here is Herdr 0.1.21's `sheet-pane` mod
+(Apache License 2.0, `LICENSE-APACHE`). It wraps the header in `follow` only
+when `[layout] focus_follows_mouse = true` in bercail's `config.toml`.
 `mod.json`'s `cloned_from` records that copy for `bercail doctor`.
 
 To check the copy, or move it to a newer commit:

@@ -1380,13 +1380,13 @@ esac
 
   const lacks = (mod: string, name: string, version = "0.1.18") =>
     `  hint  Herdr's ${name} mod changed after ${version}; bercail-${mod} is bercail's copy of that one and lacks the change until bercail updates it`;
-  const older = (mod: string, running: string) =>
-    `  hint  bercail-${mod} is bercail's copy of Herdr 0.1.18's ${mod} mod and this Herdr is ${running}; update Herdr`;
+  const older = (mod: string, running: string, name = mod, version = "0.1.18") =>
+    `  hint  bercail-${mod} is bercail's copy of Herdr ${version}'s ${name} mod and this Herdr is ${running}; update Herdr`;
   // Herdr's installed.json naming a main.js no shipped copy came from.
   const movedOn = (herdr: string) =>
     writeFileSync(
       join(herdr, "installed.json"),
-      JSON.stringify(Object.fromEntries(["pane", "agents", "spaces"].map((m) => [m, { "main.js": "new" }]))),
+      JSON.stringify(Object.fromEntries(["sheet-pane", "agents", "spaces"].map((m) => [m, { "main.js": "new" }]))),
     );
 
   posixOnly(
@@ -1402,7 +1402,7 @@ esac
           hint("0.1.11", "0.1.9"),
           older("spaces", "0.1.9"),
           older("agents", "0.1.9"),
-          older("pane", "0.1.9"),
+          older("pane", "0.1.9", "sheet-pane", "0.1.21"),
         ]);
         // The missing herdr-layout.sh still fails doctor.
         expect(exit._tag).toBe("Failure");
@@ -1442,45 +1442,45 @@ esac
     );
   }
 
-  // Recorded from Herdr 0.1.18, independent of the shipped copies the doctor compares.
-  const installed0118 = (changed?: "spaces" | "agents" | "pane") =>
+  // Recorded from Herdr 0.1.21, independent of the shipped copies the doctor compares.
+  const installed0121 = (changed?: "spaces" | "agents" | "sheet-pane") =>
     JSON.stringify({
       spaces: { "main.js": changed === "spaces" ? "new" : "8067902d05d475e4" },
       agents: { "main.js": changed === "agents" ? "new" : "1cf79c0c5f578fcd" },
-      pane: { "main.js": changed === "pane" ? "new" : "319ae828b1629cd2" },
+      "sheet-pane": { "main.js": changed === "sheet-pane" ? "new" : "69da65da24c49eab" },
     });
   // Empty metadata uses the shipped copies. A missing banner means the running version is unknown.
   const metadataCases: ReadonlyArray<
     [name: string, meta: string, installed: string, hint: string | undefined, banner?: string]
   > = [
-    ["is silent for each shipped copy against Herdr 0.1.18's installed mods", "", installed0118(), undefined, "0.1.18"],
+    ["is silent for each shipped copy against Herdr 0.1.21's installed mods", "", installed0121(), undefined, "0.1.21"],
     [
       "names only bercail-spaces when Herdr's spaces mod moved on from 0.1.18",
       "",
-      installed0118("spaces"),
+      installed0121("spaces"),
       lacks("spaces", "spaces"),
       "0.1.18",
     ],
     [
       "names only bercail-agents when Herdr's agents mod moved on from 0.1.18",
       "",
-      installed0118("agents"),
+      installed0121("agents"),
       lacks("agents", "agents"),
       "0.1.18",
     ],
     [
       "advises updating an older Herdr for only the changed agents copy",
       "",
-      installed0118("agents"),
+      installed0121("agents"),
       older("agents", "0.1.14"),
       "0.1.14",
     ],
     [
-      "names only bercail-pane when Herdr's pane mod moved on from 0.1.18",
+      "names only bercail-pane when Herdr's sheet-pane mod moved on from 0.1.21",
       "",
-      installed0118("pane"),
-      lacks("pane", "pane"),
-      "0.1.18",
+      installed0121("sheet-pane"),
+      lacks("pane", "sheet-pane", "0.1.21"),
+      "0.1.21",
     ],
     ["is silent with no installed.json", "", "", undefined],
     [
@@ -1571,7 +1571,7 @@ esac
       movedOn(home.herdr);
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
       expect((yield* TestConsole.logLines).slice(-8 - 2 * SKILL_IDS.length)).toEqual([
-        older("pane", "0.1.9"),
+        older("pane", "0.1.9", "sheet-pane", "0.1.21"),
         ...SKILL_IDS.map(notCompared),
         ...SKILL_IDS.map((id) => notOurs(home.pi, id)),
         PI_OK,
