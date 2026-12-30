@@ -16,16 +16,16 @@
 // No local checkout: reviewEntry clones to ~/Work/<repo>, which has no Graphite
 // config, so that path takes the GitHub walk.
 import { closeSync, openSync } from "node:fs";
-import { dirname } from "node:path";
 import type { Schema } from "effect";
 import { Console, Effect, FileSystem, Option } from "effect";
 import { ExitWith } from "./commands/failed.ts";
 import { forgeRunner } from "./commands/reviewForge.ts";
-import { exists, readText } from "./files.ts";
-import { git, gitOk, gitOut } from "./git.ts";
+import { exists, nodeMessage, readText } from "./files.ts";
+import { git, gitOk, gitOut, heedSigint } from "./git.ts";
 import { Env, Proc, Which } from "./platform/capabilities.ts";
 import { isDirectory, isFile } from "./repo.ts";
 import { isJsonObject, jsonOf } from "./json.ts";
+import { stageClone } from "./reviewSource.ts";
 
 export type StackOrder =
   | { readonly code: 0; readonly numbers: ReadonlyArray<string> }
@@ -330,6 +330,19 @@ const removed = (path: string) => FileSystem.FileSystem.use((fs) => fs.remove(pa
 
 const fail = (code: number) => Effect.fail(new ExitWith({ code }));
 
+const clonePrivate = (source: string, sync: string) =>
+  Effect.gen(function* () {
+    const staged = yield* stageClone(sync);
+    if (!(yield* gitOk(["clone", "--quiet", source, staged.source], { stdoutFd: 2 }))) {
+      return yield* fail(1);
+    }
+    yield* staged.install;
+  }).pipe(
+    Effect.scoped,
+    Effect.tapErrorTag("PlatformError", (error) => Console.error(nodeMessage(error))),
+    Effect.isSuccess,
+  );
+
 // The requested PR's gh stack, synced in the private clone SYNC and never in
 // SOURCE: the PR's remote stack through gh stack checkout, else the stack the
 // source catalog lists it in. Prints {trunk, members}; 3 when there is neither.
@@ -404,7 +417,7 @@ export const ghStack = (
       return yield* fail(1);
     }
     const quiet = { stdoutFd: 2 };
-    if (!(yield* isDirectory(`${sync}/.git`)) && !(yield* gitOk(["clone", "--quiet", source, sync], quiet))) {
+    if (!(yield* isDirectory(`${sync}/.git`)) && !(yield* clonePrivate(source, sync))) {
       return yield* fail(1);
     }
     const own = yield* gitOut(["-C", sync, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
@@ -546,20 +559,18 @@ export const graphiteStack = (source: string, branch: string, sync: string) =>
     const gt = (args: ReadonlyArray<string>, fds?: { stdoutFd: number; stderrFd: number }) =>
       proc
         .run(gtBin.value, [...args, "--no-interactive", "--cwd", sync], { env, keepOutputOnSignal: true, ...fds })
-        .pipe(Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: "" })));
+        .pipe(
+          Effect.flatMap(heedSigint),
+          Effect.orElseSucceed(() => ({ exitCode: 127, stdout: "", stderr: "" })),
+        );
     const quiet = { stdoutFd: 2 };
     // Own git dir, origin and Graphite config copied from the source.
     const origin = yield* gitOut(["-C", source, "remote", "get-url", "origin"]);
     if (!origin.ok) {
       return failed();
     }
-    if (!(yield* exists(`${sync}/.git`))) {
-      yield* FileSystem.FileSystem.use((fs) => fs.makeDirectory(dirname(sync), { recursive: true })).pipe(
-        Effect.ignore,
-      );
-      if (!(yield* gitOk(["clone", "--quiet", source, sync], quiet))) {
-        return failed();
-      }
+    if (!(yield* exists(`${sync}/.git`)) && !(yield* clonePrivate(source, sync))) {
+      return failed();
     }
     const mine = (yield* commonDir(source)).out;
     const theirs = (yield* commonDir(sync)).out;
@@ -594,8 +605,7 @@ export const graphiteStack = (source: string, branch: string, sync: string) =>
           const ran = yield* gt(["get", from, "--remote-upstack", "--no-checkout", "--no-restack"], {
             stdoutFd: fd,
             stderrFd: fd,
-          });
-          closeSync(fd);
+          }).pipe(Effect.ensuring(Effect.sync(() => closeSync(fd))));
           return { got: ran, output: yield* readText(said).pipe(Effect.orElseSucceed(() => "")) };
         }),
       );

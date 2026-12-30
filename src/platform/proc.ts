@@ -1,3 +1,4 @@
+import { closeSync, openSync } from "node:fs";
 import { constants } from "node:os";
 import { isatty } from "node:tty";
 import { Effect, Layer, Stream } from "effect";
@@ -8,9 +9,28 @@ import { Proc, ProcError, ProcOutputLimit, ProcTimeout } from "./capabilities.ts
 // Signal numbers by name, for a signaled child's status.
 const signals: Readonly<Record<string, number | undefined>> = constants.signals;
 
+// A hook can open /dev/tty even when all three standard streams are redirected.
+const hasTerminal = () => {
+  try {
+    closeSync(openSync("/dev/tty", "r"));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// Stay in the foreground so hooks can read the terminal. Git resets ignored
+// signals in its hooks, so block INT across exec instead. macOS lacks GNU env.
+const blockInt = (command: string, args: ReadonlyArray<string>) => {
+  if (process.platform === "darwin") {
+    const mask = "sigprocmask(SIG_BLOCK, POSIX::SigSet->new(SIGINT)) or die $!; exec @ARGV or die $!";
+    return ["/usr/bin/perl", ["-MPOSIX", "-e", mask, "--", command, ...args]] as const;
+  }
+  return ["env", ["--block-signal=INT", command, ...args]] as const;
+};
+
 // Every OS: Effect's spawner takes argv and finds .exe on Windows' PATH. The
-// child stays in bercail's process group, as under a shell: whatever it leaves
-// running when it exits is not killed with it, unless the run asks for killGroup.
+// child stays in bercail's process group unless the run asks for its own.
 export const ProcLive = Layer.effect(
   Proc,
   Effect.gen(function* () {
@@ -36,6 +56,10 @@ export const ProcLive = Layer.effect(
           ),
       run: (command, args, options) => {
         const maxBuffer = options?.maxBuffer;
+        const defer = options?.deferSigint === true && !options.killGroup && process.platform !== "win32";
+        // Without a terminal, a separate group also keeps hooks interruptible by their own callers.
+        const isolateGroup = defer && !hasTerminal();
+        const [program, argv] = defer && !isolateGroup ? blockInt(command, args) : [command, args];
         // What one run's child printed so far. stdout and stderr share one budget,
         // as spawnSync's maxBuffer did: past it the run fails with what was read,
         // the chunk that crossed it included, and leaving the scope kills the child.
@@ -61,10 +85,10 @@ export const ProcLive = Layer.effect(
           const run = Effect.gen(function* () {
             const input = options?.stdin;
             const child = yield* spawner.spawn(
-              ChildProcess.make(command, args, {
+              ChildProcess.make(program, argv, {
                 cwd: options?.cwd,
                 env: options?.env,
-                detached: options?.killGroup ?? false,
+                detached: options?.killGroup || isolateGroup,
                 forceKillAfter: options?.killGroup ? (options.killAfter ?? 100) : undefined,
                 additionalFds: options?.inheritFd === undefined ? undefined : { fd3: options.inheritFd },
                 stdin: options?.silent
@@ -119,6 +143,10 @@ export const ProcLive = Layer.effect(
               [collect(read, "stdout", child.stdout), collect(read, "stderr", child.stderr), ended],
               { concurrency: "unbounded" },
             );
+            // Otherwise closing the scope kills even a successful child's background jobs.
+            if (isolateGroup && exitCode === 0) {
+              yield* Effect.asVoid(child.unref);
+            }
             return died === undefined ? { exitCode, stdout, stderr } : { exitCode, stdout, stderr, signal: died };
           }).pipe(
             Effect.scoped,

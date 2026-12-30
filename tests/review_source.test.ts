@@ -192,25 +192,27 @@ it("find-source asks the running Herdr app's spaces next, in sorted order, then 
   expect(calls()).toBe("status\nls\nstatus\n");
 });
 
-const cloning = `echo "\${0##*/} $*" >>"$CALLS"; echo cloning; git init -q "$DEST"`;
+const cloning = `echo "\${0##*/} $*" >>"$CALLS"; echo cloning; git init -q "$4"`;
 
 it("clone-source clones to ~/Work/<repo> and marks it, then finds it there without a clone", (ctx) => {
-  const { home, env, stub, calls, clone } = setup(ctx);
-  const dest = (env.DEST = join(home, "Work/widgets"));
+  const { home, stub, calls, clone } = setup(ctx);
+  const dest = join(home, "Work/widgets");
   stub("gh", cloning);
   expect(clone()).toEqual({ status: 0, output: dest, error: "cloning\n" });
   expect(readFileSync(join(dest, ".git/bercail-review-repo"), "utf8")).toBe("github.com/acme/widgets\n");
   expect(clone()).toEqual(found(dest));
-  expect(calls()).toBe(`gh repo clone github.com/acme/widgets ${dest} -- --quiet\n`);
+  expect(calls().replace(home, "~")).toMatch(
+    /^gh repo clone github\.com\/acme\/widgets ~\/Work\/[^/]+\/source -- --quiet\n$/,
+  );
 });
 
 it("clone-source uses ~/Work/<owner>-<repo> when the first path is taken, with origin for an Origin repo", (ctx) => {
-  const { home, env, stub, calls, repo, clone } = setup(ctx);
+  const { home, stub, calls, repo, clone } = setup(ctx);
   repo("home/Work/widgets", "https://github.com/else/widgets");
-  const dest = (env.DEST = join(home, "Work/acme-widgets"));
+  const dest = join(home, "Work/acme-widgets");
   stub("origin", cloning);
   expect(clone("origin", "origin.cursor.com")).toEqual({ status: 0, output: dest, error: "cloning\n" });
-  expect(calls()).toBe(`origin repo clone acme/widgets ${dest}\n`);
+  expect(calls().replace(home, "~")).toMatch(/^origin repo clone acme\/widgets ~\/Work\/[^/]+\/source\n$/);
   expect(existsSync(join(home, "Work/widgets/.git/bercail-review-repo"))).toBe(false);
 });
 
@@ -227,6 +229,36 @@ it("clone-source refuses two taken paths before any clone", (ctx) => {
   expect(calls()).toBe("");
 });
 
+it("clone-source refuses a path taken during the clone, even an empty directory", (ctx) => {
+  const { home, sh, stub, clone } = setup(ctx);
+  stub("gh", 'git init -q "$4" && mkdir -p "$HOME/Work/widgets"');
+  expect(clone()).toEqual({ status: 1, output: "", error: `error: refusing to overwrite ${home}/Work/widgets\n` });
+  expect(sh('ls -A "$HOME/Work/widgets"')).toBe("");
+  expect(sh('ls -A "$HOME/Work"')).toBe("widgets");
+});
+
+it("clone-source reports a failed rename and releases its reservation for a retry", (ctx) => {
+  const { home, env, sh, stub, clone } = setup(ctx);
+  const dest = join(home, "Work/widgets");
+  // A symlink passes the marker write but cannot be renamed over a directory.
+  env.REAL_GIT = sh("command -v git");
+  stub("git", 'if [ -L "$2" ]; then echo "$2/.git"; else exec "$REAL_GIT" "$@"; fi');
+  stub("gh", 'git init -q "$4.checkout" && ln -s "$4.checkout" "$4"');
+  expect(clone()).toMatchObject({ status: 1, error: expect.stringContaining("rename") });
+  expect(sh('ls -A "$HOME/Work"')).toBe("");
+  stub("gh", cloning);
+  expect(clone()).toEqual({ status: 0, output: dest, error: "cloning\n" });
+});
+
+it("clone-source never marks a surrounding checkout when the clone left an empty folder", (ctx) => {
+  const { repo, sh, stub, clone } = setup(ctx);
+  const work = repo("home/Work", "https://github.com/else/work");
+  stub("gh", 'mkdir "$4"');
+  expect(clone().status).toBe(1);
+  expect(existsSync(join(work, ".git/bercail-review-repo"))).toBe(false);
+  expect(sh('ls -A "$HOME/Work"')).toBe(".git");
+});
+
 it("clone-source stops on a failed clone, or one that left no checkout", (ctx) => {
   const { home, stub, clone } = setup(ctx);
   stub("gh", "echo denied >&2; exit 4");
@@ -237,16 +269,15 @@ it("clone-source stops on a failed clone, or one that left no checkout", (ctx) =
 });
 
 it("clone-source gives a clone past its deadline time to remove what it fetched", (ctx) => {
-  const { home, env, stub, clone } = setup(ctx);
-  const dest = (env.DEST = join(home, "Work/widgets"));
+  const { env, sh, stub, clone } = setup(ctx);
   // gh ends at once; its git, like a real clone, cleans up.
   stub(
     "gh",
-    `git init -q "$DEST"
-    (trap 'sleep 0.4; rm -rf "$DEST"; exit' TERM; echo ready >"$CALLS"; while :; do sleep 0.05; done) &
+    `git init -q "$4"
+    (trap 'sleep 0.4; rm -rf "$4"; echo cleaned >>"$CALLS"; exit' TERM; echo ready >"$CALLS"; while :; do sleep 0.05; done) &
     wait`,
   );
   expect(clone("gh", "github.com", "1")).toMatchObject({ status: 1, output: "" });
-  expect(readFileSync(env.CALLS!, "utf8")).toBe("ready\n");
-  expect(existsSync(dest)).toBe(false);
+  expect(readFileSync(env.CALLS!, "utf8")).toBe("ready\ncleaned\n");
+  expect(sh('ls -A "$HOME/Work"')).toBe("");
 });

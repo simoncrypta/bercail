@@ -76,11 +76,12 @@ it("abandons stack discovery when the parent lookup hangs", (ctx) => {
 
 it("stops a hung clone at the transfer deadline", (ctx) => {
   const { home, hung } = fixture(ctx);
-  hung(
+  const output = hung(
     ["clone-source", "github.com", "acme", "repo", "gh", "1"],
     1,
-    `repo clone github.com/acme/repo ${home}/Work/repo -- --quiet`,
+    /^repo clone github\.com\/acme\/repo .+\/Work\/[^/]+\/source -- --quiet$/m,
   );
+  expect(output).toContain(`error: could not clone github.com/acme/repo to ${home}/Work/repo`);
 });
 
 it("names the branch whose lookup timed out", (ctx) => {

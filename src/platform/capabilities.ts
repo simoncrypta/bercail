@@ -87,6 +87,8 @@ export interface ProcOptions {
   // Drain a signaled child's output and return exitCode 128 + its signal, as
   // bash's $? does, instead of failing with ProcError.
   readonly keepOutputOnSignal?: boolean;
+  // POSIX: let a foreground write finish through the caller's Ctrl-C.
+  readonly deferSigint?: boolean;
   // POSIX: run the child in its own process group, and when the run ends kill
   // the whole group, KILL 100ms after TERM: a probe leaves no helper behind,
   // and one that ignores TERM cannot outlast its timeout.

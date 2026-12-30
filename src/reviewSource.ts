@@ -1,10 +1,12 @@
 // The checkout review-pr makes a stack's worktree beside: the main checkout of
 // one on disk, else a clone in ~/Work.
-import { Console, Effect, Option } from "effect";
+import { rmdir } from "node:fs/promises";
+import { dirname } from "node:path";
+import { Effect, FileSystem } from "effect";
 import { die } from "./commands/config.ts";
 import { Failed } from "./commands/failed.ts";
 import { forgeRunner } from "./commands/reviewForge.ts";
-import { exists, makeDirectory, readText, writeText } from "./files.ts";
+import { entryAt, nodeMessage, readText } from "./files.ts";
 import { gitOut } from "./git.ts";
 import { hasHelper } from "./herdr.ts";
 import { at, jsonOf } from "./json.ts";
@@ -92,35 +94,63 @@ export const findSource = (host: string, owner: string, repo: string) =>
     return "";
   });
 
+// An interrupted clone can leave .git behind. Keep it out of the next
+// gather's search path until the checkout is ready.
+export const stageClone = (dest: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const parent = dirname(dest);
+    yield* fs.makeDirectory(parent, { recursive: true });
+    const tmp = yield* fs.makeTempDirectoryScoped({ directory: yield* fs.realPath(parent), prefix: ".review-" });
+    const source = `${tmp}/source`;
+    // Claim the name with mkdir: rename alone replaces an empty directory.
+    // Only undo a successful mkdir. rmdir leaves files, links and nonempty directories alone.
+    const release = Effect.tryPromise(() => rmdir(dest)).pipe(Effect.ignore);
+    const install = fs.makeDirectory(dest).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "AlreadyExists",
+        () => die(`refusing to overwrite ${dest}`),
+      ),
+      Effect.andThen(fs.rename(source, dest).pipe(Effect.tapError(() => release))),
+      Effect.uninterruptible,
+    );
+    return { source, install };
+  });
+
 // With no checkout: a normal clone in ~/Work, outside the state dir. Never over
 // a path that is not this repo.
 export const cloneSource = (host: string, owner: string, repo: string, backend: string, seconds: number) =>
   Effect.gen(function* () {
     const slug = `${host}/${owner}/${repo}`;
     const dirs = yield* workDirs(owner, repo);
-    const free = yield* Effect.findFirst(dirs, (dir) =>
-      Effect.zipWith(isRepo(dir, host, owner, repo), exists(dir), (ours, taken) => ours || !taken),
-    );
-    if (Option.isNone(free)) {
-      return yield* die(`refusing to overwrite ${dirs.join(" or ")}; neither is a checkout of ${slug}`);
-    }
-    const dest = free.value;
-    if (!(yield* exists(`${dest}/.git`))) {
-      const said = Effect.catch((error: { readonly message: string }) => Console.error(error.message));
-      yield* makeDirectory(`${(yield* Paths).home}/Work`, { recursive: true }).pipe(said);
-      const origin = backend === "origin";
-      // A stopped git clone removes what it fetched. Cut short, the rest would
-      // pass for a checkout next time.
-      const run = yield* forgeRunner(origin, seconds, { stdoutFd: 2, stderrFd: 2, killAfter: 1000 });
-      const args = origin ? [`${owner}/${repo}`, dest] : [slug, dest, "--", "--quiet"];
-      if ((yield* run("repo", "clone", ...args)).exitCode !== 0) {
-        return yield* die(`could not clone ${slug} to ${dest}`);
+    for (const dest of dirs) {
+      if (yield* entryAt(dest)) {
+        if (!(yield* isRepo(dest, host, owner, repo))) {
+          continue;
+        }
+      } else {
+        const { source, install } = yield* stageClone(dest);
+        const fs = yield* FileSystem.FileSystem;
+        const origin = backend === "origin";
+        const run = yield* forgeRunner(origin, seconds, { stdoutFd: 2, stderrFd: 2, killAfter: 1000 });
+        const args = origin ? [`${owner}/${repo}`, source] : [slug, source, "--", "--quiet"];
+        const failed = die(`could not clone ${slug} to ${dest}`);
+        if ((yield* run("repo", "clone", ...args)).exitCode !== 0) {
+          return yield* failed;
+        }
+        // Git may have found a surrounding repo instead of the new clone.
+        const common = yield* commonDir(source, false);
+        if (!common.ok || common.out !== `${source}/.git`) {
+          return yield* failed;
+        }
+        yield* fs.writeFileString(`${common.out}/bercail-review-repo`, `${slug}\n`, { flag: "wx" });
+        yield* install;
       }
-      const common = yield* commonDir(dest, false);
-      if (common.ok) {
-        // Only in a clone made here, never in a repo of the person's.
-        yield* writeText(`${common.out}/bercail-review-repo`, `${slug}\n`).pipe(said);
-      }
+      return (yield* mainOf(dest)) ?? (yield* new Failed());
     }
-    return (yield* mainOf(dest)) ?? (yield* new Failed());
-  });
+    return yield* die(`refusing to overwrite ${dirs.join(" or ")}; neither is a checkout of ${slug}`);
+  }).pipe(
+    Effect.scoped,
+    Effect.catchTag("FileError", (error) => die(error.message)),
+    Effect.catchTag("PlatformError", (error) => die(nodeMessage(error))),
+  );

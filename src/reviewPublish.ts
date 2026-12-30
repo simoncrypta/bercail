@@ -94,7 +94,16 @@ export const publishReview = (gather: Gather & { readonly stack: string; readonl
     }
     // Even a clean worktree can refuse a switch (for example, a locked index).
     const check = Console.error(`bercail review-pr: stack files unchanged; check the worktree at ${worktree}`);
-    yield* placeWorktree(stack, source, worktree, first.head_sha).pipe(Effect.onInterrupt(() => check));
+    // The interrupt mask waits for Git, but terminal Ctrl-C hits the whole group.
+    yield* placeWorktree(stack, source, worktree, first.head_sha).pipe(
+      Effect.updateService(Proc, (proc) =>
+        Proc.of({
+          ...proc,
+          run: (command, args, options) => proc.run(command, args, { ...options, deferSigint: true }),
+        }),
+      ),
+      Effect.onInterrupt(() => check),
+    );
 
     const fs = yield* FileSystem.FileSystem;
     let done = "no heads published";

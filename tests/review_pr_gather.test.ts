@@ -33,6 +33,98 @@ it("Ctrl-C before the gather program runs stops it without opening a desk", (ctx
   absent(`${log}/spawned`, stack);
 });
 
+it("Ctrl-C during PR view stops the calling shell before its failure handler", async (ctx) => {
+  const { bash, log, start } = fixture(ctx);
+  bash(
+    "gh",
+    `[[ $1 == pr && $2 == view ]] || exit 1
+    : >"$LOG/view"
+    while [[ -d $LOG && $SECONDS -lt 60 ]]; do sleep .05; done`,
+  );
+  const caller = 'cd "$WORK" || exit 1; "$@" || echo "error: PR view failed"';
+  const child = start(["bash", "-c", caller, "caller", ...noRun]);
+  let output = "";
+  child.stdout.on("data", (chunk) => (output += chunk));
+  const ended = once(child, "close");
+  await vi.waitFor(() => statSync(`${log}/view`), { timeout: 30_000 });
+  process.kill(-child.pid!, "SIGINT");
+  expect(await ended, output).toEqual([null, "SIGINT"]);
+  expect(output).not.toContain("error:");
+});
+
+it.for(["pr view", "repo clone"])("Ctrl-C reaching Origin %s first leaves a clean retry", (step, ctx) => {
+  const { bash, env, home, invoke, log } = fixture(ctx);
+  const args = [cli, "review-pr", "https://review.cursor.com/pr/acme/widgets/7", "--no-run"];
+  env.STOP_INPUT = step;
+  bash(
+    "origin",
+    `if [[ "$1 $2" == "$STOP_INPUT" ]]; then
+      if [[ $2 == clone ]]; then mkdir -p "$4/.git" || exit 1; fi
+      echo "$1 $2" >"$LOG/interrupted"
+      kill -INT "$$"
+    fi
+    case "$1 $2" in
+      'pr view') cat "$FIX/pr-7.json" ;;
+      'repo clone') git clone -q "$REMOTE" "$4" ;;
+      'stack view') echo '{"trunk":"main","members":[{"branch":"retry","parent":"main","number":7}]}' ;;
+      'pr checks') echo '[]' ;;
+      *) exit 1 ;;
+    esac`,
+  );
+  const out = invoke(args);
+  expect(text(`${log}/interrupted`)).toBe(`${step}\n`);
+  expect(out.signal, out.output).toBe("SIGINT");
+  expect(out.output).not.toContain("error:");
+  const checkout = `${home}/Work/widgets`;
+  absent(checkout, `${checkout}.review-7`);
+  if (step === "repo clone") expect(readdirSync(`${home}/Work`)).toEqual([]);
+  delete env.STOP_INPUT;
+  const retry = invoke(args);
+  expect(retry.status, retry.output).toBe(0);
+  expect(JSON.parse(retry.stdout).worktree).toBe(`${checkout}.review-7`);
+});
+
+function graphite(ctx: TestContext) {
+  const f = fixture(ctx);
+  writeJson(`${f.work}/.git/.graphite_repo_config`, { trunk: "main" });
+  f.ok("git", "-C", f.work, "update-ref", "refs/branch-metadata/retry", "HEAD");
+  return f;
+}
+
+it("a plain gt get exit 130 still reports the failed step", (ctx) => {
+  const { bash, invoke } = graphite(ctx);
+  bash("gt", "[[ $1 == get ]] || exit 1; echo denied >&2; exit 130");
+  const out = invoke();
+  expect(out.status, out.output).toBe(1);
+  expect(out.output).toContain("gt get retry failed in the private clone: denied");
+});
+
+it.for(["gt get", "git clone"])("Ctrl-C reaching %s first leaves Graphite ready to retry", (step, ctx) => {
+  const { bash, file, invoke, log, ok, work, wrap } = graphite(ctx);
+  ok("git", "-C", work, "branch", "retry");
+  const stop = `echo "$1" >"$LOG/interrupted"; kill -INT "$$"`;
+  if (step === "git clone") {
+    wrap("git", `if [[ $1 == clone && ! -f $LOG/interrupted ]]; then mkdir -p "\${!#}/.git" || exit 1; ${stop}; fi`);
+  }
+  bash(
+    "gt",
+    `case "$1" in
+      get) if [[ ! -f $LOG/interrupted ]]; then ${stop}; fi ;;
+      log) printf '◉ retry\\n◯ main\\n' ;;
+      branch) printf 'PR #7\\nParent: main\\n' ;;
+      *) exit 1 ;;
+    esac`,
+  );
+  const out = invoke();
+  expect(text(`${log}/interrupted`).trim()).toBe(step.split(" ")[1]);
+  expect(out.signal, out.output).toBe("SIGINT");
+  expect(out.output).not.toMatch(/error:|gt get .* failed/);
+  absent(file, `${work}.review-7`);
+  const retry = invoke();
+  expect(retry.status, retry.output).toBe(0);
+  expect(json(file).via).toBe("graphite");
+});
+
 it("the gather measures elapsed time even when Bash uses a decimal comma", (ctx) => {
   const { file, invoke } = fixture(ctx);
   const out = invoke(["bash", "-c", 'unset EPOCHREALTIME; EPOCHREALTIME=1,25; source "$0"', ...noRun]);
@@ -184,13 +276,76 @@ it("Ctrl-C during preparation is not a failed gather and leaves saved files alon
   ok("diff", "-r", `${log}/before`, stack);
 });
 
-it("Ctrl-C looking up the marker of a new worktree is not a failed marker write", (ctx) => {
-  const { work, file, wrap, invoke } = fixture(ctx);
+it.skipIf(process.platform !== "linux")("a gather keeps the controlling terminal for checkout hooks", (ctx) => {
+  const { bash, dir, need, ok, run, work } = fixture(ctx);
+  need(ctx, "script");
+  ok("git", "-C", work, "config", "core.hooksPath", `${dir}/bin`);
+  bash(
+    "post-checkout",
+    `echo "checkout hook on tty" >/dev/tty || exit 8
+    read -r -t 5 answer </dev/tty || exit 9
+    if [[ $answer == interrupt ]]; then kill -INT -- "-$CALLER" || exit 10; fi
+    echo "finished $answer" >/dev/tty`,
+  );
+  const command = `export CALLER=$$; exec "$ROOT/bin/bercail" review-pr ${url} --no-run`;
+  for (const [answer, status] of [
+    ["interrupt", 130],
+    ["retry", 0],
+    ["redirected", 0],
+  ] as const) {
+    const redirect = answer === "redirected" ? ' </dev/null >"$LOG/out" 2>&1' : "";
+    const result = run(["script", "-qefc", command + redirect, "/dev/null"], {
+      cwd: work,
+      env: { SHELL: "/bin/sh" },
+      input: `${answer}\n`,
+    });
+    expect(result.status, result.output).toBe(status);
+    expect(result.output).toContain(`finished ${answer}`);
+    expect(result.output).not.toContain("error:");
+  }
+});
+
+it("Ctrl-C during worktree add leaves the review worktree usable on retry", async (ctx) => {
+  const { bash, dir, env, invoke, lock, log, ok, start, work } = fixture(ctx);
+  env.LOCK = lock;
+  ok("git", "-C", work, "config", "core.hooksPath", `${dir}/bin`);
+  bash(
+    "post-checkout",
+    `if [[ ! -f $LOG/checkout ]]; then
+      : >"$LOG/checkout"
+      kill -INT -- "-$CALLER"
+      # The hook can leave a job behind. Git ending must not kill it.
+      (while [[ -L $LOCK && $SECONDS -lt 10 ]]; do sleep .05; done
+       [[ ! -L $LOCK ]] && : >"$LOG/released") &
+    fi`,
+  );
+  const caller = 'cd "$WORK"; export CALLER=$$; exec "$@" >"$LOG/output" 2>&1';
+  const child = start(["bash", "-ec", caller, "caller", ...noRun]);
+  expect(await once(child, "close"), text(`${log}/output`)).toEqual([null, "SIGINT"]);
+  expect(statSync(`${log}/checkout`).isFile()).toBe(true);
+  expect(text(`${log}/output`)).not.toContain("error:");
+  absent(lock);
+  await vi.waitFor(() => statSync(`${log}/released`), { timeout: 10_000 });
+  const retry = invoke();
+  expect(retry.status, retry.output).toBe(0);
+  expect(JSON.parse(retry.stdout).worktree).toBe(`${work}.review-7`);
+});
+
+// Give the child-only SIGINT cases their own session, never the test runner's terminal.
+async function stoppedGather(start: ReturnType<typeof fixture>["start"], args = noRun) {
+  const child = start(["bash", "-ec", 'cd "$WORK"; exec "$@"', "caller", ...args]);
+  let output = "";
+  child.stdout.on("data", (chunk) => (output += chunk));
+  expect(await once(child, "close"), output).toEqual([null, "SIGINT"]);
+  expect(output).toContain("stack files unchanged");
+  expect(output).not.toContain("error:");
+  return output;
+}
+
+it("Ctrl-C looking up the marker of a new worktree is not a failed marker write", async (ctx) => {
+  const { work, file, wrap, start } = fixture(ctx);
   wrap("git", `if [[ $2 == *.review-7 && $4 == --absolute-git-dir ]]; then kill -INT "$$"; fi`);
-  const out = invoke();
-  expect(out.code, out.output).toBe(130);
-  expect(out.output).toContain("stack files unchanged");
-  expect(out.output).not.toContain("error:");
+  await stoppedGather(start);
   expect(statSync(`${work}.review-7`).isDirectory()).toBe(true);
   absent(file);
 });
@@ -417,8 +572,8 @@ it("a gather queues only its own heads even if the stack changes between launche
   expect([prs[0].pass, prs[2].head_sha, prs[2].pass]).toEqual(["started", "replacement", "waiting"]);
 });
 
-it("a switch stopped by Ctrl-C keeps the previous stack without reporting a failed step", (ctx) => {
-  const { invoke, log, need, ok, succeeds, threePrs, wrap } = stackSource(ctx);
+it("a switch stopped by Ctrl-C keeps the previous stack without reporting a failed step", async (ctx) => {
+  const { start, log, need, ok, succeeds, threePrs, wrap } = stackSource(ctx);
   need(ctx, "diff");
   const { stack, sib, sha21, sha22 } = threePrs();
   succeeds(middle);
@@ -426,11 +581,7 @@ it("a switch stopped by Ctrl-C keeps the previous stack without reporting a fail
   writeFileSync(`${stack}/pr-21/${sha21}/intent.md`, "previous notes\n");
   ok("cp", "-R", stack, `${log}/before`);
   wrap("git", `if [[ " $* " == *' switch '* ]]; then printf '\\tfile-in-the-way\\n' >&2; kill -INT "$$"; fi`);
-  const out = invoke(middle);
-  expect(out.code, out.output).toBe(130);
-  expect(out.output).toContain("stack files unchanged");
-  expect(out.output).not.toContain("error:");
-  expect(out.output).toContain("file-in-the-way");
+  expect(await stoppedGather(start, middle)).toContain("file-in-the-way");
   ok("diff", "-r", `${log}/before`, stack);
   expect(ok("git", "-C", sib, "rev-parse", "HEAD")).toBe(sha22);
 });
