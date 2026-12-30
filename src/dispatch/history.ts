@@ -3,9 +3,10 @@
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
 import type { Types } from "effect";
-import { exists, readText } from "../files.ts";
-import { decodeFields, decodeRecord, nullable, parseJson } from "../json.ts";
-import { DispatchError, fail, hc, mainOf, state } from "./host.ts";
+import { entryAt, exists, readJson, readText } from "../files.ts";
+import { at, decodeFields, decodeRecord, nullable, parseJson } from "../json.ts";
+import { variable } from "../platform/env.ts";
+import { DispatchError, fail, hc, mainOf, run, state } from "./host.ts";
 
 const text = nullable(Schema.String);
 
@@ -15,6 +16,8 @@ export const Terminal = Schema.Struct({
   address: text,
   cwd: text,
   state: text,
+  status: Schema.optional(Schema.Unknown),
+  turn: Schema.optional(Schema.Unknown),
   pid: nullable(Schema.Number),
   labels: nullable(Schema.Record(Schema.String, Schema.String)),
   foreground: nullable(
@@ -160,6 +163,55 @@ export const idle = (t: Terminal) => {
   );
 };
 
+// A terminal can outlive its space. Only use the window to explain a refusal,
+// never to discount a live terminal or mistake a failed lookup for a closed space.
+const Spaces = Schema.Struct({ spaces: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })) });
+const listedSpaces = (repo: string) =>
+  Effect.gen(function* () {
+    const app = (yield* variable("HERDR_APP_BIN")) || "herdr-app";
+    const { spaces } = yield* run(app, ["ls"], repo).pipe(
+      Effect.flatMap(parseJson),
+      Effect.flatMap(Schema.decodeUnknownEffect(Spaces)),
+      Effect.catch(() => fail("cannot verify the partial creation's space; check herdr-app ls, then retry")),
+    );
+    return spaces.map((s) => s.id);
+  });
+
+// The desk mod can start plain Pi without a record. With a wrapper, claim()
+// writes the issue there before labelling the terminal. A saved transcript
+// also means this isn't the empty Pi a space just started.
+const bareDesk = (t: Terminal, space: string) =>
+  Effect.gen(function* () {
+    const { address, labels } = t;
+    if (
+      t.state !== "live" ||
+      !address ||
+      !/^[a-z0-9][a-z0-9_-]*$/i.test(address) ||
+      (t.status !== undefined && t.status !== null && at(t.status, "state") !== "idle") ||
+      (t.turn ?? 0) !== 0 ||
+      labels?.["bercail.role"] !== "agent" ||
+      labels["bercail.space"] !== space ||
+      labels["bercail.issue"] ||
+      labels["bercail.review.session"] ||
+      labels["bercail.shep"]
+    ) {
+      return false;
+    }
+    const path = join(yield* state, "desk-sessions", `${address}.json`);
+    if (!(yield* entryAt(path))) {
+      return true;
+    }
+    const record = yield* readJson(path);
+    const file = at(record, "session_file") ?? "";
+    return (
+      at(record, "address") === address &&
+      at(record, "space") === space &&
+      at(record, "harness") === "pi" &&
+      at(record, "issue") === "" &&
+      (file === "" || (typeof file === "string" && !(yield* entryAt(file))))
+    );
+  }).pipe(Effect.orElseSucceed(() => false));
+
 // A desk may still come up in a partial creation's space (the space's own desk
 // starts by itself), so its outcome is settled only once that space is closed.
 // A retry that finishes the creation starts that desk itself: for it (shells),
@@ -176,16 +228,38 @@ export const closed = (repo: string, lines: ReadonlyArray<Handoff>, shells = fal
           if (t.state !== "live") {
             continue;
           }
-          if (!shells || !idle(yield* terminal(repo, String(t.address)))) {
+          const address = String(t.address);
+          // Only the original retry checks for a bare desk. A follow-up can
+          // reach this refusal for its own verified owner, not a stray.
+          const detail = shells ? yield* terminal(repo, address) : undefined;
+          if (detail && idle(detail)) {
+            open.add(space);
+            continue;
+          }
+          if ((yield* listedSpaces(repo)).includes(space)) {
             return yield* fail(
-              `space ${space} of the partial creation is still open (terminal ${String(t.address)}${shells ? ", not an idle shell" : ""}); close it, then retry`,
+              `space ${space} of the partial creation is still open (terminal ${address}${shells ? ", not an idle shell" : ""}); close it, then retry`,
             );
           }
-          open.add(space);
+          const other = detail?.labels?.["herdr.space"];
+          if (other && other !== space) {
+            return yield* fail(`terminal ${address} names both closed space ${space} and space ${other}; inspect it`);
+          }
+          if (detail?.address === address && (yield* bareDesk(detail, space))) {
+            return yield* fail(
+              `desk ${address} kept running after space ${space} closed. If you confirm it is unused, run hc kill ${address}, then retry`,
+            );
+          }
+          return yield* fail(`terminal ${address} is labelled with closed space ${space}; inspect it, then retry`);
         }
       }
     }
     if (open.size > 1) {
+      const listed = yield* listedSpaces(repo);
+      const missing = [...open].find((id) => !listed.includes(id));
+      if (missing) {
+        return yield* fail(`idle shells still refer to closed space ${missing}; inspect them, then retry`);
+      }
       return yield* fail(
         `spaces ${[...open].join(", ")} of the partial creations are still open, and one desk fills one; close all but one, then retry`,
       );

@@ -116,6 +116,8 @@ export class World {
   labelFails = false;
   // hc ls by label fails, likewise.
   listFails = false;
+  // herdr-app ls: by default every space named by a terminal is open.
+  spaceListing?: ProcResult;
   // Run before each git and hc call dispatch makes: a desk may change between two reads.
   onGit: (args: ReadonlyArray<string>) => void = () => {};
   onHc: (args: ReadonlyArray<string>) => void = () => {};
@@ -529,6 +531,18 @@ export class World {
                 this.calls.push(`hc ${args.join(" ")}`);
                 this.onHc(args);
                 return Effect.sync(() => this.hc(args));
+              case "herdr-app": {
+                this.calls.push(`herdr-app ${args.join(" ")}`);
+                if (args.join(" ") !== "ls") {
+                  return Effect.die(new Error(`unexpected herdr-app ${args.join(" ")}`));
+                }
+                const ids = [...this.terminals.values()].flatMap(({ labels }) => [
+                  labels?.["herdr.space"],
+                  labels?.["bercail.space"],
+                ]);
+                const spaces = [...new Set(ids.filter(Boolean))].map((id) => ({ id }));
+                return Effect.succeed(this.spaceListing ?? ok(JSON.stringify({ spaces })));
+              }
               case "gh":
                 this.calls.push(`gh ${args.join(" ")}`);
                 return Effect.sync(() => ok(JSON.stringify(this.pr)));
