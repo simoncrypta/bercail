@@ -98,8 +98,9 @@ it against the original.
    check the choice against the person's routing rules before starting it.
    Read any `Decided before:` references (`bercail shep
    question get TOKEN` or `bd show ID`), including reversals, and cite relevant
-   decisions in the job. Resolve any conflict before `--wait-ready`. Past
-   answers are context, not authority. Never probe with a placeholder message.
+   decisions in the job. Resolve any conflict before `--wait-ready` and list
+   every reference you read in `"decisionsRead":["Q1083@1","app-2"]`.
+   Past answers are context, not authority. Never probe with a placeholder message.
    Omit “stage only, no commit or push”: staging for review is the default.
    Request a commit or publication only when the person asked.
    Name the step each limit covers. Leave judge selection to the desk.

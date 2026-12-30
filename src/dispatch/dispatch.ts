@@ -458,7 +458,7 @@ const locked = (
       status: "creating",
       next: "Inspect visible creation result",
     };
-    const decided = adoption || restart ? undefined : yield* decidedBefore(common, value, all);
+    const decided = adoption || restart ? undefined : yield* decidedBefore(common, value, all, raw.decisionsRead);
     const done = yield* create(repo, value, task, {
       existing: existing || (restart && (yield* kept(task.branch))),
       reuse: false,

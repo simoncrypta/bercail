@@ -21,7 +21,7 @@ const ledger = (contents: string) => {
   writeFileSync(join(w.state, "shep/questions.json"), contents);
 };
 
-it.effect("a matching topic warns on preview and launch, not on a follow-up or for another repo", () =>
+it.effect("only the first launch needs every decision from the preview, at its current revision", () =>
   Effect.gen(function* () {
     const target = { repo: join(w.repo, ".git"), issue: "app-9", topic: "gateway-token" };
     const card = {
@@ -51,7 +51,21 @@ it.effect("a matching topic warns on preview and launch, not on a follow-up or f
     expect(dry).toMatchObject({ status: "would-start", authority: false });
     expect(dry.warning).toBe("Decided before: Q5@2, Q10@2. Check these records before proceeding.");
     expect(w.spawns).toHaveLength(0);
-    expect(yield* w.dispatch(request)).toMatchObject({ status: "started", warning: dry.warning });
+    const first = yield* w.dispatch(request, { waitReady: true }).pipe(Effect.result);
+    expect(w.spawns).toHaveLength(0);
+    expect(w.task()).toBeUndefined();
+    expect(first).toMatchObject({ failure: { data: { missing: ["Q5@2", "Q10@2"] } } });
+    const text = { ...request, decisionsRead: "Q5@2, Q10@2" };
+    expect(yield* Effect.flip(w.dispatch(text))).toMatchObject({ data: { missing: ["Q5@2", "Q10@2"] } });
+    const partial = { ...request, decisionsRead: ["Q5@2", "Q10@1"] };
+    expect(yield* Effect.flip(w.dispatch(partial))).toMatchObject({ data: { missing: ["Q10@2"] } });
+    expect(w.spawns).toHaveLength(0);
+    expect(w.task()).toBeUndefined();
+
+    const corrected = { ...request, decisionsRead: ["Q10@2", "Q5@2"] };
+    expect(yield* w.dispatch(corrected)).toMatchObject({ status: "started", warning: dry.warning });
+    expect(yield* w.dispatch(request)).toMatchObject({ status: "queued" });
+    expect(w.spawns).toHaveLength(1);
     const follow = yield* w.dispatch(w.request("r2"));
     expect(follow.status).toBe("queued");
     expect(follow.warning).toBeUndefined();

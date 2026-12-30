@@ -320,6 +320,23 @@ it.effect("an issue bound to another target is target_owned, naming the target i
   }),
 );
 
+it.effect("a first dispatch names the dropped job to read and how to acknowledge it", () =>
+  Effect.gen(function* () {
+    w.partialLaunch();
+    w.put({ id: "app-2", title: "Repair login", status: "closed", close_reason: "Dropped" });
+    expect(yield* refusal(w.create(), "--wait-ready")).toMatchObject({
+      exit: 1,
+      document: {
+        reason: "dispatch_refused",
+        message: expect.stringContaining("decisionsRead"),
+        data: { missing: ["app-2"] },
+      },
+    });
+    expect(w.spawns).toHaveLength(0);
+    expect(w.calls.some((call) => call.startsWith("bd update"))).toBe(false);
+  }),
+);
+
 it.effect("any other refusal is dispatch_refused, with its words as the message", () =>
   Effect.gen(function* () {
     expect(yield* refusal(without(w.request(), "kind"))).toEqual({

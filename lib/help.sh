@@ -80,7 +80,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                   or cut a beads job's new branch from one task's committed branch (task:ID);
                   --wait-ready: return once a new desk's Pi is up, with the message queued;
                   --dry-run: dispatch's checks, then would-start or would-queue, and nothing created or recorded;
-                  a first dispatch (including --dry-run) warns of related answered questions and dropped beads jobs;
+                  for a first desk, read each Decided before: reference from --dry-run, then list them in "decisionsRead":["Q1083@1","app-2"];
                   "model":"PROVIDER/MODEL[:thinking]" overrides the deployed lead for a new desk; a live desk takes bercail desk model;
                   outside GPT-only mode, dispatch warns if the desk would use Shep's model or leave the choice to Pi;
                   a follow-up needs "kind": rebase, ci, review, decision or scope, why it is sent) |

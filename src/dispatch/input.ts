@@ -21,6 +21,7 @@ const ALLOWED = [
   "stackReason",
   "kind",
   "successor",
+  "decisionsRead",
 ];
 
 // Why Shep sends a follow-up, so bercail shep outcomes can tell rework from the rest.
@@ -46,6 +47,7 @@ const Raw = Schema.Struct({
   stackReason: field,
   kind: field,
   successor: field,
+  decisionsRead: field,
 });
 
 // The request as JSON gave it, and once checked, what dispatch reads of it.

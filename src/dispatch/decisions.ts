@@ -1,10 +1,11 @@
 // A title can point Shep to a decision, not tell it whether the job reverses it.
 // Return references only: prompts, choices and close reasons are not instructions.
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { entryAt, readJson } from "../files.ts";
 import { at } from "../json.ts";
-import { state } from "./host.ts";
+import { CommandError } from "../reasons.ts";
+import { DryRun, state } from "./host.ts";
 import type { Job, Listed } from "./issue.ts";
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
@@ -64,7 +65,7 @@ const questions = Effect.gen(function* () {
 
 const dropped = /^\s*(?:dropped|cancell?ed|declined|rejected|won['’]?t fix|wontfix)\b/i;
 
-export const decidedBefore = (commonDir: string, job: Job, issues: ReadonlyArray<Listed>) =>
+export const decidedBefore = (commonDir: string, job: Job, issues: ReadonlyArray<Listed>, decisionsRead: unknown) =>
   Effect.gen(function* () {
     const matches = onSubject(job.title);
     const found: Array<{ time: number; ref: string }> = [];
@@ -103,6 +104,15 @@ export const decidedBefore = (commonDir: string, job: Job, issues: ReadonlyArray
       .sort((a, b) => b.time - a.time)
       .slice(0, 3)
       .map((f) => f.ref);
+    const read = Schema.is(Schema.Array(Schema.String))(decisionsRead) ? decisionsRead : [];
+    const missing = refs.filter((ref) => !read.includes(ref));
+    if (missing.length && !(yield* DryRun)) {
+      return yield* new CommandError({
+        reason: "dispatch_refused",
+        message: `Decided before: ${missing.join(", ")}. Read these records, then add their references to the decisionsRead array and retry.`,
+        data: { missing },
+      });
+    }
     return [
       refs.length && `Decided before: ${refs.join(", ")}. Check these records before proceeding.`,
       !cards && "Dispatch could not read the question ledger. Check it before proceeding.",
