@@ -28,7 +28,7 @@ import { TestClock, TestConsole } from "effect/testing";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { applyClaim, applyDesk, sessionIDs } from "../config/pi/extensions/bercail-desk.ts";
 import deps from "../lib/deps.json" with { type: "json" };
-import { jqRead, restorePlan } from "../src/desk/resume.ts";
+import { jqLine, jqRead, restorePlan } from "../src/desk/resume.ts";
 import { Proc } from "../src/platform/capabilities.ts";
 import { platformLayer } from "../src/platform/layer.ts";
 import { runCli } from "../src/usage.ts";
@@ -877,6 +877,40 @@ linuxOnly("a terminal whose first word jq cannot read stops the dry run for ever
 // Linux's limit for one argument, its NUL included: bash's gather passed jq the
 // record's text, hc's terminal and the claims each as one.
 const ARG_MAX = 128 * 1024;
+
+linuxOnly("a longer --version note does not move the dry run's limit for a pi pick", () =>
+  Effect.gen(function* () {
+    terminal("t1", bare);
+    putRecord("t1", "ses_a", 60);
+    terminal("t2", running);
+    const path = process.env.PATH;
+    const bashBytes = (use: string, own: string) => {
+      const note = `its pi ${use} is gone, and bercail's pi ${own} fails on --version; put Pi ${MIN} or newer first on PATH (bercail bstack setup installs it)`;
+      return Buffer.byteLength(jqLine({ use, note, ok: false }));
+    };
+    const plan = listed(
+      `t1     would resume  x-1  ses_a  ${dir}`,
+      "t2     skip: already running  (x-1)",
+      "1 would come back",
+    );
+    const stopped = leftAlone(`${records()}/t2.json is too long to check`);
+    const prefix = 'π" exited with code 42 on --version ';
+    for (const size of [ARG_MAX, ARG_MAX - 1]) {
+      // The missing name appears twice; vary the PATH folder by one byte for odd padding.
+      const padding = size - bashBytes(prefix, join(dir, "p/pi"));
+      const own = join(dir, padding % 2 ? "pp/pi" : "p/pi");
+      const missing = prefix + "x".repeat(Math.floor(padding / 2));
+      expect(bashBytes(missing, own)).toBe(size);
+      putRecord("t2", "ses_b", 60, missing);
+      mkdirSync(dirname(own));
+      vi.stubEnv("PATH", `${dirname(own)}:${path}`);
+      for (const status of [1, 42]) {
+        writeFileSync(own, `#!/bin/sh\nexit ${status}\n`, { mode: 0o755 });
+        expect(yield* dry(), `${size} bytes, exit ${status}`).toEqual(size === ARG_MAX ? stopped : plan);
+      }
+    }
+  }),
+);
 
 linuxOnly("a record bercail-desk-agent wrote past what bash could pass jq stops the dry run", () =>
   Effect.gen(function* () {

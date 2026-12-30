@@ -29,10 +29,12 @@ import { dirname, join, relative } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
 import { ConfigProvider, Effect, Exit, Fiber, Layer } from "effect";
+import * as PlatformError from "effect/PlatformError";
 import { TestClock, TestConsole } from "effect/testing";
 import deps from "../lib/deps.json" with { type: "json" };
 import { die } from "../src/commands/config.ts";
 import { atShell, jqRead, piPick, resumeCommand } from "../src/desk/resume.ts";
+import { Proc, ProcError, ProcTimeout } from "../src/platform/capabilities.ts";
 import { platformLayer } from "../src/platform/layer.ts";
 import { runCli } from "../src/usage.ts";
 import { isolate, ROOT } from "./shell.ts";
@@ -989,7 +991,7 @@ linuxOnly("a pi whose --version prints past 64 KiB fails on it", () =>
     writeRecord((r) => (r.pi = `${dir}/loud`));
     expect(yield* restart("t9")).toEqual(
       failed(
-        `${NAME} is not restarted: its pi ${dir}/loud fails on --version, and bercail's pi ${bin()}/pi is Pi 0.75.5, older than the ${MIN} bercail needs; put Pi ${MIN} or newer first on PATH (bercail bstack setup installs it)`,
+        `${NAME} is not restarted: its pi ${dir}/loud printed more than 64 KiB on --version, and bercail's pi ${bin()}/pi is Pi 0.75.5, older than the ${MIN} bercail needs; put Pi ${MIN} or newer first on PATH (bercail bstack setup installs it)`,
       ),
     );
     expect(alive(), "the desk's Pi was ended").toBe(true);
@@ -1141,11 +1143,11 @@ linuxOnly("a desk whose own pi and bercail's will not do is left running, and no
   Effect.gen(function* () {
     fakePi(join(bin(), "pi"), "0.75.5");
     // A pi that fails on --version, though its error names a version.
-    writeFileSync(join(pathbin(), "pi"), '#!/bin/sh\necho "node 22.22.3 cannot load it" >&2\nexit 1\n');
+    writeFileSync(join(pathbin(), "pi"), '#!/bin/sh\necho "node 22.22.3 cannot load it" >&2\nexit 42\n');
     const setup = "put Pi " + MIN + " or newer first on PATH (bercail bstack setup installs it)";
     expect(yield* restart("t9")).toEqual(
       failed(
-        `${NAME} is not restarted: its pi ${pathbin()}/pi fails on --version, and bercail's pi ${bin()}/pi is Pi 0.75.5, older than the ${MIN} bercail needs; ${setup}`,
+        `${NAME} is not restarted: its pi ${pathbin()}/pi exited with code 42 on --version, and bercail's pi ${bin()}/pi is Pi 0.75.5, older than the ${MIN} bercail needs; ${setup}`,
       ),
     );
     // None: the folder its PATH named was removed, as mise removes an old install.
@@ -1537,6 +1539,58 @@ linuxOnly("the resume line is bash's desk_resume_command's, quoting, flags and r
   }),
 );
 
+linuxOnly("a failed read of --version output is not a failed start", () =>
+  Effect.gen(function* () {
+    const want = join(pathbin(), "pi");
+    const own = join(bin(), "pi");
+    fakePi(want, "99.0.0");
+    fakePi(own, "99.0.0");
+    for (const stream of ["stdout", "stderr"]) {
+      const pick = piPick(work, want).pipe(
+        Effect.updateService(Proc, (proc) => ({
+          ...proc,
+          run: (command, args) => {
+            const method = args.includes(want) ? `fromReadable(${stream})` : "spawn";
+            const cause = PlatformError.systemError({ _tag: "Unknown", module: "ChildProcess", method });
+            return Effect.fail(new ProcError({ command, cause }));
+          },
+        })),
+      );
+      const read = "ran, but its --version output could not be read";
+      const start = "could not start for --version";
+      expect((yield* port(pick)).value, stream).toEqual({
+        ok: false,
+        pi: want,
+        note: `its pi ${want} ${read}, and bercail's pi ${own} ${start}; put Pi ${MIN} or newer first on PATH (bercail bstack setup installs it)`,
+        extraBytes: read.length + start.length - 2 * "fails on --version".length,
+      });
+    }
+  }),
+);
+
+linuxOnly("a pi that cannot start, times out or is interrupted on --version says which", () =>
+  Effect.gen(function* () {
+    const pi = join(bin(), "pi");
+    fakePi(pi, "99.0.0");
+    const refused = (why: string) => ({
+      ok: false,
+      pi,
+      note: `its pi ${pi} ${why}, and it is the first pi on bercail's PATH too; put Pi ${MIN} or newer first on PATH (bercail bstack setup installs it)`,
+      extraBytes: why.length - "fails on --version".length,
+    });
+    const slow = piPick(work, pi).pipe(
+      Effect.updateService(Proc, (proc) => ({
+        ...proc,
+        run: (command, _, options) => Effect.fail(new ProcTimeout({ command, timeout: options?.timeout ?? 0 })),
+      })),
+    );
+    expect((yield* port(slow)).value).toEqual(refused("did not answer in 10 seconds when asked for --version"));
+    expect((yield* port(piPick(join(dir, "gone"), pi))).value).toEqual(refused("could not start for --version"));
+    writeFileSync(pi, "#!/bin/sh\nkill -TERM $$\n");
+    expect((yield* port(piPick(work, pi))).value).toEqual(refused("was interrupted during --version"));
+  }),
+);
+
 // What lib/desk.sh's _desk_pi_pick gave on each case below at 47c60888, the last
 // bash that had it: ok or no, DESK_PI and DESK_PI_NOTE, @MIN@ for the oldest Pi bercail runs.
 const BASH_PICKS = JSON.parse(readFileSync(join(ROOT, "tests/fixtures/desk-pi-pick.json"), "utf8")) as Record<
@@ -1584,8 +1638,12 @@ linuxOnly("the pi a desk starts on, and why, is bash's _desk_pi_pick's", () =>
       }
       for (const want of wants) {
         const name = `${what}, want ${want.replace(dir, "@DIR@")}`;
-        const [ok, pi, note] = String(BASH_PICKS[name]).replaceAll("@DIR@", dir).replaceAll("@MIN@", MIN).split("|");
-        expect((yield* port(piPick(work, want))).value, name).toEqual({ ok: ok === "ok", pi, note });
+        // The failing stand-in exits 1. Bash did not include that status in its note.
+        const bash = String(BASH_PICKS[name]);
+        const detailed = bash.replace("fails on --version", "exited with code 1 on --version");
+        const [ok, pi, note] = detailed.replaceAll("@DIR@", dir).replaceAll("@MIN@", MIN).split("|");
+        const extraBytes = detailed.length - bash.length;
+        expect((yield* port(piPick(work, want))).value, name).toEqual({ ok: ok === "ok", pi, note, extraBytes });
         compared.push(name);
       }
     }

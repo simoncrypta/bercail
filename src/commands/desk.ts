@@ -1446,7 +1446,7 @@ const gather = Effect.gen(function* () {
     const cwd = field("cwd");
     const pick = (yield* isFolder(cwd)) ? yield* piPick(cwd, field("pi")) : undefined;
     const pi = pick === undefined ? null : { use: pick.pi, note: pick.note, ok: pick.ok };
-    if (!fits(jqLine(pi))) {
+    if (Buffer.byteLength(jqLine(pi)) - (pick?.extraBytes ?? 0) >= ARG_MAX) {
       return yield* leftAlone(`${dir}/${address}.json is too long to check`);
     }
     facts.push({

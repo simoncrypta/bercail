@@ -11,6 +11,7 @@ import { access, open } from "node:fs/promises";
 import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Clock, Console, Effect, FileSystem, Option, Schema } from "effect";
+import { isPlatformError } from "effect/PlatformError";
 import { minimum, piVersionUnfit } from "../commands/doctor.ts";
 import { die } from "../commands/config.ts";
 import { Failed } from "../commands/failed.ts";
@@ -568,6 +569,13 @@ export const resumeCommand = (record: unknown, pi: string, mode: "restart" | "re
     ].join(" ");
   });
 
+// Restore checks the size of the argument bash passed jq. Count the bytes
+// added to each failure so a more detailed note can't stop another desk.
+const versionFailure = (why: string) => ({
+  why,
+  extraBytes: Buffer.byteLength(jqLine(why)) - Buffer.byteLength(jqLine("fails on --version")),
+});
+
 // _desk_pi_unfit: why the pi at PI cannot run a desk's lead in folder CWD, or
 // nothing: it must be a file that runs and says, for --version, at least
 // lib/deps.json's minimum. Asked in the desk's folder, where the resume line
@@ -579,7 +587,7 @@ export const resumeCommand = (record: unknown, pi: string, mode: "restart" | "re
 const piUnfit = (cwd: string, pi: string) =>
   Effect.gen(function* () {
     if (!(yield* isFile(pi)) || !(yield* runs(pi))) {
-      return "is gone";
+      return { why: "is gone", extraBytes: 0 };
     }
     const env = yield* (yield* Env).vars;
     const asked = yield* (yield* Proc)
@@ -592,9 +600,35 @@ const piUnfit = (cwd: string, pi: string) =>
         maxBuffer: 64 * 1024,
         stdoutEncoding: "latin1",
       })
-      .pipe(Effect.option);
-    const ok = Option.isSome(asked) && asked.value.exitCode === 0;
-    return piVersionUnfit(ok, Option.isSome(asked) ? asked.value.stdout : "");
+      .pipe(Effect.result);
+    if (asked._tag === "Success") {
+      const { exitCode, stdout } = asked.success;
+      if (exitCode !== 0) {
+        return versionFailure(`exited with code ${exitCode} on --version`);
+      }
+      const why = piVersionUnfit(true, stdout);
+      return why === undefined ? undefined : { why, extraBytes: 0 };
+    }
+    const error = asked.failure;
+    switch (error._tag) {
+      case "ProcTimeout":
+        return versionFailure(`did not answer in ${error.timeout / 1000} seconds when asked for --version`);
+      case "ProcOutputLimit":
+        return versionFailure(`printed more than ${error.maxBuffer / 1024} KiB on --version`);
+      case "ProcError":
+        switch (isPlatformError(error.cause) ? error.cause.reason.method : undefined) {
+          case "access": // The spawner checks the working folder first.
+          case "spawn":
+            return versionFailure("could not start for --version");
+          case "exitCode":
+            return versionFailure("was interrupted during --version");
+          case "fromReadable(stdout)":
+          case "fromReadable(stderr)":
+            return versionFailure("ran, but its --version output could not be read");
+          default:
+            return versionFailure("could not be checked with --version");
+        }
+    }
   });
 
 // _desk_pi_pick: the pi a desk in folder CWD starts on: WANT, the one it ran,
@@ -604,12 +638,14 @@ const piUnfit = (cwd: string, pi: string) =>
 export const piPick = (cwd: string, want: string, none = "its record names no pi") =>
   Effect.gen(function* () {
     let why = none;
+    let extraBytes = 0;
     if (want !== "") {
       const unfit = yield* piUnfit(cwd, want);
       if (unfit === undefined) {
-        return { ok: true, pi: want, note: "" };
+        return { ok: true, pi: want, note: "", extraBytes };
       }
-      why = `its pi ${want} ${unfit}`;
+      why = `its pi ${want} ${unfit.why}`;
+      extraBytes += unfit.extraBytes;
     }
     const found = Option.getOrElse(yield* (yield* Which).find("pi"), () => "");
     const own = found === "" || found.startsWith("/") ? found : `${process.cwd()}/${found}`;
@@ -621,13 +657,15 @@ export const piPick = (cwd: string, want: string, none = "its record names no pi
     } else {
       const unfit = yield* piUnfit(cwd, own);
       if (unfit === undefined) {
-        return { ok: true, pi: own, note: `${why}; starting ${own} instead` };
+        return { ok: true, pi: own, note: `${why}; starting ${own} instead`, extraBytes };
       }
-      ownWhy = `bercail's pi ${own} ${unfit}`;
+      ownWhy = `bercail's pi ${own} ${unfit.why}`;
+      extraBytes += unfit.extraBytes;
     }
     return {
       ok: false,
       pi: want,
+      extraBytes,
       note: `${why}, and ${ownWhy}; put Pi ${minimum("pi")} or newer first on PATH (bercail bstack setup installs it)`,
     };
   });
