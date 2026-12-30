@@ -1,6 +1,7 @@
 // The checkout's pr-state.sh polls a private gh, on Bash's real clock.
 import { join } from "node:path";
 import { expect, it, vi } from "vite-plus/test";
+import { BATS_RUN } from "./bats_run.ts";
 import { ROOT } from "./shell.ts";
 import { shellChild } from "./shell_child.ts";
 
@@ -71,13 +72,9 @@ FAKE
 
     state() { "$SCRIPT" --repo "$BATS_TEST_TMPDIR" "$@"; }
 
-    # Bats run --separate-stderr: a fresh file for each read. A substitution
-    # drops trailing newlines on stdout; read trims IFS whitespace on stderr.
     capture() {
-      local bats_run_separate_stderr_file
-      bats_run_separate_stderr_file="$(mktemp "$BATS_TEST_TMPDIR/separate-stderr-XXXXXX")"
-      output="$(set +eET; state "$@" 2>>"$bats_run_separate_stderr_file")" && status=0 || status=$?
-      read -d '' -r stderr <"$bats_run_separate_stderr_file" || true
+      set -- --separate-stderr state "$@"
+      ${BATS_RUN}
     }
   }`);
   async function check(body: string) {

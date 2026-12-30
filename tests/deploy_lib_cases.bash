@@ -3,17 +3,14 @@
 # deploy_copy.test.ts: each case_N runs in the HOME isolate() gives it, with T
 # a folder of its own, and prints why when it fails. Sourced by the case.
 
+# The launcher's capture function sets both after each command.
+declare status output
 BIN="$HOME/.local/bin"
 mkdir -p "$BIN" "$T"
 
 fail() {
   printf '%s\n' "$*"
   exit 1
-}
-
-# CMD...: its status in status, its output with stderr in output, as bats run.
-capture() {
-  output="$("$@" 2>&1)" && status=0 || status=$?
 }
 
 # SCRIPT run on this checkout's libs.

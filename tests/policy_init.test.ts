@@ -2,6 +2,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vite-plus/test";
+import { BATS_RUN } from "./bats_run.ts";
 import { shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
@@ -54,10 +55,7 @@ async function fixture() {
       mkdir -p "$REPO/.entire"
       printf '{"enabled":true}\n' >"$REPO/.entire/settings.json"
     }
-
-    # Like Bats run, leave the merged output and status in the case shell,
-    # with errexit and the ERR and DEBUG traps off in the substitution.
-    capture() { output="$(set +eET; "$@" 2>&1)" && status=0 || status=$?; }
+    capture() { ${BATS_RUN}; }
   }`);
   async function check(body: string, detail?: string) {
     const passed = await predicate(body);

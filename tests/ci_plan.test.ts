@@ -1,6 +1,7 @@
 // .github/scripts/test-plan.sh: what each CI job runs for the event that
 // started it. A stand-in tests/plan.sh, so the readers map can change freely.
 import { it, type TestContext, vi } from "vite-plus/test";
+import { BATS_RUN } from "./bats_run.ts";
 import { shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
@@ -11,8 +12,7 @@ async function fixture(ctx: TestContext) {
   env.BATS_TEST_TMPDIR = dir;
   const { direct } = await source(String.raw`{
 fail() { printf 'FAIL: %s\n' "$*" >&2; return 1; }
-# Bats run merges streams and clears e, E and T in the substitution.
-run() { output="$(set +eET; "$@" 2>&1)" && status=0 || status=$?; }
+run() { ${BATS_RUN}; }
 
 setup() {
   tree="$BATS_TEST_TMPDIR/tree"

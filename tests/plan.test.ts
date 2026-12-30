@@ -2,6 +2,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it, type TestContext, vi } from "vite-plus/test";
+import { BATS_RUN } from "./bats_run.ts";
 import { ROOT } from "./shell.ts";
 import { shellChild } from "./shell_child.ts";
 
@@ -19,20 +20,7 @@ async function fixture(ctx: TestContext, { node = false } = {}) {
   env.BATS_TEST_DIRNAME = join(ROOT, "tests");
   const { direct } = await source(String.raw`{
 source "$BATS_TEST_DIRNAME/test_helper.bash" # git_init and fail
-
-# Bats run merges streams and clears e, E and T in the substitution.
-run() {
-  # --separate-stderr: a fresh file for each read, as in trace.test.ts.
-  if [[ "$1" == --separate-stderr ]]; then
-    shift
-    local bats_run_separate_stderr_file
-    bats_run_separate_stderr_file="$(mktemp "$BATS_TEST_TMPDIR/separate-stderr-XXXXXX")"
-    output="$(set +eET; "$@" 2>>"$bats_run_separate_stderr_file")" && status=0 || status=$?
-    read -d '' -r stderr <"$bats_run_separate_stderr_file" || true
-    return
-  fi
-  output="$(set +eET; "$@" 2>&1)" && status=0 || status=$?
-}
+run() { ${BATS_RUN}; }
 
 setup() {
   # A tree of its own: the planner, a weights table, and .bats files to deal.

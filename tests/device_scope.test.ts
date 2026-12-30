@@ -2,6 +2,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext, vi } from "vite-plus/test";
+import { BATS_RUN } from "./bats_run.ts";
 import { ROOT } from "./shell.ts";
 import { shellChild } from "./shell_child.ts";
 
@@ -53,8 +54,7 @@ SH
       "$scope" check "$token" app-1 dev-box "$@" || return 1
       for action in "$@"; do printf '%s\\n' "$action" >>"$HOME/actions"; done
     }
-    # Bats run merges streams and clears e, E and T in the substitution.
-    capture() { output="$(set +eET; "$@" 2>&1)" && status=0 || status=$?; }
+    capture() { ${BATS_RUN}; }
     refused() {
       capture "$scope" check "$token" "$@"
       [[ "$status" -ne 0 && "$output" == *'ask Shep for a new scope card'* ]] || fail "check $*: $status $output"

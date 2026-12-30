@@ -3,6 +3,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, type TestContext, vi } from "vite-plus/test";
+import { BATS_RUN } from "./bats_run.ts";
 import { DOCTOR, shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
@@ -73,7 +74,7 @@ EOF
     secret_json() { "$ROOT/bin/bercail" policy show --json "$1" | jq -c .desk_secret; }
     problem() { "$ROOT/bin/bercail" policy show --json "$REPO" | jq -r .desk_secret.problem; }
     shim() { BERCAIL_OP_SERVICE_ACCOUNT="$SECRET" "$SHIM" "$@"; }
-    capture() { output="$(set +eET; "$@" 2>&1)" && status=0 || status=$?; }
+    capture() { ${BATS_RUN}; }
   }`);
   return { direct, predicate, localOut };
 }

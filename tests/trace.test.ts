@@ -3,6 +3,7 @@
 // what tests/<name>.reads lists by writing those paths there.
 import { join } from "node:path";
 import { it, type TestContext, vi } from "vite-plus/test";
+import { BATS_RUN } from "./bats_run.ts";
 import { ROOT } from "./shell.ts";
 import { shellChild } from "./shell_child.ts";
 
@@ -15,16 +16,7 @@ async function fixture(ctx: TestContext) {
   env.BATS_TEST_DIRNAME = join(ROOT, "tests");
   const { direct } = await source(String.raw`{
 source "$BATS_TEST_DIRNAME/test_helper.bash" # git_init and fail
-
-# Bats run --separate-stderr: a fresh file for each read. A substitution
-# drops trailing newlines on stdout; read trims IFS whitespace on stderr.
-run() {
-  shift # --separate-stderr, trace's only flag
-  local bats_run_separate_stderr_file
-  bats_run_separate_stderr_file="$(mktemp "$BATS_TEST_TMPDIR/separate-stderr-XXXXXX")"
-  output="$(set +eET; "$@" 2>>"$bats_run_separate_stderr_file")" && status=0 || status=$?
-  read -d '' -r stderr <"$bats_run_separate_stderr_file" || true
-}
+run() { ${BATS_RUN}; }
 
 setup() {
   tree="$BATS_TEST_TMPDIR/tree"

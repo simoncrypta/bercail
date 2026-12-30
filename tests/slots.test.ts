@@ -6,6 +6,7 @@ import { writeFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext, vi } from "vite-plus/test";
+import { BATS_RUN } from "./bats_run.ts";
 import { ROOT } from "./shell.ts";
 import { DOCTOR, shellChild } from "./shell_child.ts";
 
@@ -19,9 +20,7 @@ async function fixture(ctx: TestContext) {
   env.BATS_TEST_DIRNAME = join(ROOT, "tests");
   const { direct } = await source(String.raw`{
 source "$BATS_TEST_DIRNAME/test_helper.bash" # fail
-
-# Bats run merges streams and clears e, E and T in the substitution.
-run() { output="$(set +eET; "$@" 2>&1)" && status=0 || status=$?; }
+run() { ${BATS_RUN}; }
 
 setup() {
   # A copy of the runner in a tree of its own, with a bats and a vp that log

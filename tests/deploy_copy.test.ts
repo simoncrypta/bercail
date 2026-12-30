@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
+import { BATS_RUN } from "./bats_run.ts";
 import { isolate } from "./shell.ts";
 
 function deploy() {
@@ -115,7 +116,11 @@ const LIB_FOLDER_CASES: [string, string][] = [
 for (const [name, fn] of LIB_FOLDER_CASES) {
   it(name, () => {
     const { run, dir } = isolate();
-    const result = run(["bash", "-c", 'set -e; source "$ROOT/tests/deploy_lib_cases.bash"; "$1"', "case", fn], {
+    const script = `set -e
+      capture() { ${BATS_RUN}; }
+      source "$ROOT/tests/deploy_lib_cases.bash"
+      "$1"`;
+    const result = run(["bash", "-c", script, "case", fn], {
       env: { T: join(dir, "case") },
     });
     expect(result.status, result.output).toBe(0);

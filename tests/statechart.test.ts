@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { dirname, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { expect, it, type TestContext } from "vite-plus/test";
+import { BATS_RUN } from "./bats_run.ts";
 import { isolate, ROOT } from "./shell.ts";
 import { shellChild } from "./shell_child.ts";
 
@@ -18,7 +19,7 @@ async function statechart(body: string, needs?: [TestContext, ...string[]]) {
   const { direct } = await source(String.raw`{
 source "$ROOT/tests/test_helper.bash"
 source "$ROOT/tests/statechart.bash"
-run() { output="$(set +eET; "$@" 2>&1)" && status=0 || status=$?; }
+run() { ${BATS_RUN}; }
 statechart_setup
 }`);
   await direct(`statechart_case() {${body}\n}\nstatechart_case`);
