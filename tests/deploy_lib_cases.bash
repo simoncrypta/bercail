@@ -302,6 +302,8 @@ case_8() { # an update stopped between the renames that make an older install's 
   mkdir -p "$pause" "$share"
   # The older install: lib/ a folder, and the CLI from before it was a link.
   cp -RL "$ROOT/lib" "$share/lib"
+  release_tree a
+  cp -R "$T/a/libexec" "$share/"
   git -C "$ROOT" show HEAD:bin/bercail >"$BIN/bercail"
   printf '#!/bin/sh\nexit 0\n' >"$T/pause-bin/omarchy-hook-install"
   chmod +x "$BIN/bercail" "$T/pause-bin/omarchy-hook-install"

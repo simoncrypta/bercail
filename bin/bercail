@@ -258,7 +258,7 @@ lib_as_folder() {
 asks_help() {
   local cmd="$1" word
   shift
-  [[ "$cmd" != help && "$cmd" != -h && "$cmd" != --help ]] || return 1
+  [[ "$cmd" != help && "$cmd" != -h && "$cmd" != --help && "$cmd" != -- ]] || return 1
   for word in "$@"; do
     [[ "$word" != -- ]] || return 1
     [[ "$word" != --help && "$word" != -h ]] || return 0
@@ -307,32 +307,47 @@ unknown_command() {
   exit 2
 }
 
+# An older lib ignores show_help's arguments. Check its own command list
+# before falling back to root help during a mixed update.
+cli_help() {
+  local lib
+  lib="$(find_lib_dir)" || { printf 'error: cannot find bercail lib (re-run install.sh)\n' >&2; exit 1; }
+  # shellcheck source=/dev/null
+  source "$lib/common.sh"
+  # shellcheck source=/dev/null
+  source "$lib/help.sh"
+  if declare -F compiled_help >/dev/null; then
+    compiled_help "$@"
+  elif [[ -z "${1:-}" || $1 == -h || $1 == --help || $1 == -- ]] ||
+    help_commands | cmd="$1" awk '/^  [a-z]/ && $1 == ENVIRON["cmd"] { found=1 } END { exit !found }'; then
+    show_help
+  else
+    unknown_command "$1"
+  fi
+}
+
 main() {
   local cmd="${1:-help}"
   shift || true
   bercail_mark_packaged
 
-  # A question is answered with CMD's line in bercail help, and CMD never runs,
-  # even when printing fails. Not handed to CMD: some verbs ignore their words
-  # (shep run starts Shep), install.sh installs a runtime before it reads its
-  # flags, and a compiled command's own help needs the compiled bercail.
+  # Never hand a question to CMD, even on failure: shep run ignores its
+  # words and install.sh installs a runtime before it reads its flags.
   if asks_help "$cmd" "$@"; then
-    load_libs
-    # 3 is a command help does not list; any other failure, help that did not print.
-    help_command "$cmd" || { (($? != 3)) || unknown_command "$cmd"; exit 1; }
-    exit 0
+    [[ "$cmd" != -v && "$cmd" != --version ]] || cmd=version
+    cli_help "$cmd" "$@"
+    return
   fi
 
   case "$cmd" in
     install)
       cmd_install "$@"
       ;;
-    version)
+    version|-v|--version)
       compiled version "$@"
       ;;
     help|-h|--help)
-      load_libs
-      show_help
+      cli_help "$@"
       ;;
     doctor)
       compiled doctor
@@ -500,6 +515,11 @@ main() {
       uninstall_bercail
       ;;
     *)
+      # An unknown name is a usage error even without the compiled runtime.
+      local error
+      error="$(cli_help "$cmd" 2>&1)" || {
+        (($? == 2)) && { printf '%s\n' "$error" >&2; exit 2; }
+      }
       unknown_command "$cmd"
       ;;
   esac

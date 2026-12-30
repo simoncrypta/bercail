@@ -9,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -232,9 +233,11 @@ it("on Linux an old bash stops with the package manager way, not bercail's insta
 });
 
 it("a bash 4.4 or later runs bercail as it is, whatever bash is installed", (ctx) => {
-  const { installed, tree, run } = release(ctx);
+  const { installed, tree, run, needCompiled } = release(ctx);
+  needCompiled(ctx);
+  symlinkSync(join(import.meta.dirname, "../node_modules"), join(tree, "node_modules"));
   broken(installed);
   const { status, output } = run(["bash", join(tree, "bin/bercail"), "help"]);
   expect(status, output).toBe(0);
-  expect(output).toContain("bercail update");
+  expect(output).toMatch(/^bercail v\S+\nBuild: /);
 });

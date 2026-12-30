@@ -120,7 +120,7 @@ done
 report
 
 check "a package's bercail help, not installed" "$home" /dev/null 0 "$old" "$tree/bin/bercail" help
-grep -qF 'bercail update' "$tmp/out" || why="${why:+$why; }no help"
+grep -qxF "bercail v$release_version" "$tmp/out" || why="${why:+$why; }no help"
 [ -z "$(ls -A "$home")" ] || why="${why:+$why; }wrote to HOME: $(ls -A "$home")"
 report
 
@@ -160,7 +160,7 @@ done
 report
 
 check "the installed bercail help" "$home" /dev/null 0 "$old" "$home/.local/bin/bercail" help
-grep -qF 'bercail update' "$tmp/out" || why="${why:+$why; }no help"
+grep -qxF "bercail v$release_version" "$tmp/out" || why="${why:+$why; }no help"
 report
 
 check "the installed bercail version" "$home" /dev/null 0 "$old" "$home/.local/bin/bercail" version

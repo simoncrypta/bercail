@@ -106,11 +106,12 @@ archive_commit() {
   fi
   git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "$1"
   git -C "$repo" archive --prefix=bercail-9.9.0/ -o "$BATS_TEST_TMPDIR/tree.tar.gz" HEAD
-  rm -rf "$stage"
+  if [[ $1 != release ]]; then git -C "$repo" rev-parse HEAD; return; fi
   mkdir -p "$stage/libexec"
   git -C "$repo" archive HEAD | tar -x -C "$stage"
   : >"$stage/.bercail-package"
-  echo 'console.log("release bundle")' >"$stage/libexec/bercail.mjs"
+  (cd "$ROOT" && node_modules/.bin/vp pack src/main.ts --no-config -f esm --platform node -d "$BATS_TEST_TMPDIR/pack") >/dev/null 2>&1 || return 1
+  cp "$BATS_TEST_TMPDIR/pack/main.mjs" "$stage/libexec/bercail.mjs"
   (cd "$stage" && ls -A | tar -czf "$BATS_TEST_TMPDIR/asset.tar.gz" -T -)
   git -C "$repo" rev-parse HEAD
 }
@@ -213,6 +214,7 @@ archive_commit() {
   printf '#!/bin/sh\nexit 0\n' >"$BATS_TEST_TMPDIR/bin/herdr-app"
   printf '#!/bin/sh\nexit 0\n' >"$BATS_TEST_TMPDIR/bin/hc"
   chmod +x "$BATS_TEST_TMPDIR/bin/herdr-app" "$BATS_TEST_TMPDIR/bin/hc"
+  need_compiled
   local sha
   sha="$(archive_commit release)"
   LATEST_TAG=v9.9.0 bash -s -- --yes --client box <"$ROOT/install.sh" >"$OUT" 2>&1 || fail "install: $(cat "$OUT")"
@@ -221,6 +223,8 @@ archive_commit() {
   sha="$(archive_commit trunk)"
   BERCAIL_REF=master "$HOME/.local/bin/bercail" update >"$OUT" 2>&1 || fail "update: $(cat "$OUT")"
   grep -qxF "download: $ARCHIVE/master.tar.gz" <(sed 's/^→ //' "$OUT") || fail "not the source archive: $(cat "$OUT")"
-  [[ "$("$HOME/.local/bin/bercail" help | sed -n 2p)" == "Build: $sha" ]] \
-    || fail "update from master: $("$HOME/.local/bin/bercail" help | sed -n 1,2p)"
+  # A source archive has no compiled help, but still records its build.
+  [[ "$(<"$HOME/.local/share/bercail/lib/build-id")" == "$sha" ]] || fail "wrong build after update"
+  run "$HOME/.local/bin/bercail" help
+  [[ "$status" == 1 && "$output" != *$'\n'* ]] || fail "$status: $output"
 }

@@ -59,7 +59,7 @@ async function fixture() {
   }
   async function commands() {
     const list = await direct(
-      String.raw`while IFS= read -r cmd; do _sc_out+="$cmd"$'\n'; done < <(sed -n '/^main() {/,/^}/s/^    \([a-z-]*\))$/\1/p' "$ROOT/bin/bercail")`,
+      String.raw`while IFS= read -r cmd; do _sc_out+="$cmd"$'\n'; done < <(sed -n '/^main() {/,/^}/s/^    \([a-z-]*\)[)|].*/\1/p' "$ROOT/bin/bercail")`,
     );
     return list.split("\n").slice(0, -1);
   }
@@ -238,7 +238,7 @@ it("bercail config set from a terminal writes through a link, keeping it and its
 it("an unknown command, asked for help or not, is one line on stderr and exits 2", async () => {
   const { usage, localOut } = await fixture();
   await localOut("child");
-  for (const args of ["nope", "nope --help", "nope -h", "--version"]) {
+  for (const args of ["nope", "nope --help", "nope -h", "\\150elp --help", "-- -h", "-- --help"]) {
     await usage(args, `error: unknown command: ${args.split(" ")[0]}; run bercail help`);
   }
 });
@@ -246,9 +246,32 @@ it("an unknown command, asked for help or not, is one line on stderr and exits 2
 it("bercail help lists each command bercail dispatches", async () => {
   const { direct, commands, predicate } = await fixture();
   await direct('help="$(bash "$ROOT/bin/bercail" help)"');
+  expect(await predicate('[[ "$help" == "bercail v$BERCAIL_VERSION\nBuild: $(bercail_build_id)\n"* ]]')).toBe(true);
+  for (const args of ["-h --help", "-h --", "--help -- bogus"]) {
+    expect(
+      await predicate('out="$(bash "$ROOT/bin/bercail" "$@")" && [[ "$help" == "$out" ]]', ...args.split(" ")),
+    ).toBe(true);
+  }
   for (const cmd of await commands()) {
     expect(await predicate('grep -q "^  $1 " <<<"$help"', cmd), cmd).toBe(true);
   }
+});
+
+it("the native executable does not advertise the launcher's sandbox", async () => {
+  const { bash } = await fixture();
+  const native = (...args: string[]) => bash('"$1" "$ROOT/src/main.ts" "${@:2}"', process.execPath, ...args);
+  const root = await native("--help");
+  expect(root.status, root.output).toBe(0);
+  expect(root.output).not.toMatch(/^\s*sandbox\s/m);
+  expect((await native("help", "sandbox")).status).toBe(2);
+});
+
+it("--version and -v print the same version as version", async () => {
+  const { bash } = await fixture();
+  const version = await bash('bash "$ROOT/bin/bercail" version');
+  expect(version.status, version.output).toBe(0);
+  expect(version.output).toMatch(/^bercail \S+ \S+$/);
+  for (const flag of ["--version", "-v"]) expect(await bash('bash "$ROOT/bin/bercail" "$1"', flag)).toEqual(version);
 });
 
 it("a bash usage error is its one line on stderr, with its command's prefix, and exits 2", async () => {
@@ -277,64 +300,69 @@ it("a bash usage error is its one line on stderr, with its command's prefix, and
     await usage(args, error, true);
 });
 
-it("help that fails to print exits 1, not as an unknown command, and a name is looked up as written", async () => {
-  const { bin, direct, predicate, text, equal } = await fixture();
-  for (const [tool, code] of [
-    ["awk", 1],
-    ["cat", 1],
-    ["cat", 3],
-  ] as const) {
-    writeFileSync(join(bin, tool), `#!/bin/sh\nexit ${code}\n`, { mode: 0o777 });
-    await direct(`code=0
-      PATH="$BATS_TEST_TMPDIR/bin:$PATH" bash "$ROOT/bin/bercail" desk --help >/dev/null 2>"$BATS_TEST_TMPDIR/err" || code=$?`);
-    if (tool === "cat") await direct('rm -f "$BATS_TEST_TMPDIR/bin/cat"');
-    expect(await predicate('[[ "$code" -eq 1 && ! -s "$BATS_TEST_TMPDIR/err" ]]'), `${tool} exits ${code}`).toBe(true);
-    if (tool === "awk") await direct('rm -f "$BATS_TEST_TMPDIR/bin/awk"');
-  }
-  await direct(`code=0
-    bash "$ROOT/bin/bercail" '\\150elp' --help >/dev/null 2>"$BATS_TEST_TMPDIR/err" || code=$?`);
-  expect(await predicate('[[ "$code" -eq 2 ]]')).toBe(true);
-  await equal(await text('cat "$BATS_TEST_TMPDIR/err"'), "error: unknown command: \\150elp; run bercail help");
+it("help job show and both help flags show the leaf's options, not its parent's help", async () => {
+  const { bash } = await fixture();
+  const leaf = await bash('bash "$ROOT/bin/bercail" help job show');
+  expect(leaf.status, leaf.output).toBe(0);
+  expect(leaf.output).toContain("bercail job show");
+  for (const flag of ["--repo", "--json"]) expect(leaf.output).toContain(flag);
+  for (const flag of ["--help", "-h"]) expect(await bash('bash "$ROOT/bin/bercail" job show "$1"', flag)).toEqual(leaf);
+  for (const suffix of ["", " -- -h"])
+    expect((await bash(`bash "$ROOT/bin/bercail" help job shwo${suffix}`)).status).toBe(2);
+  const parent = await bash('bash "$ROOT/bin/bercail" job --help');
+  expect(parent.status, parent.output).toBe(0);
+  expect(parent.output).not.toBe(leaf.output);
+  expect((await bash('bash "$ROOT/bin/bercail" help review-pr gather')).status).toBe(2);
+  const question = await bash('bash "$ROOT/bin/bercail" help shep question expire');
+  expect(question.status).toBe(0);
+  expect(await bash('bash "$ROOT/bin/bercail" shep question expire -h')).toEqual(question);
+  if (process.platform === "linux") expect((await bash('bash "$ROOT/bin/bercail" help >/dev/full')).status).toBe(1);
 });
 
-it("a --help or -h before -- prints the command's usage and exits 0, from a clone or a deployed CLI, and runs nothing", async () => {
+it("a --help or -h before -- runs nothing, even if compiled help is missing or fails", async () => {
   const { bin, dir, direct, stdout, localOut, assignOut, commands, predicate, text, equal } = await fixture();
   await localOut("child");
   for (const tool of ["hc", "pi", "npm", "curl", "mise", "tuicr", "wt", "bd", "claude"]) {
     writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} $*" >>"${dir}/calls"\n`, { mode: 0o777 });
   }
+  await direct(`printf '#!/bin/sh\\nexec %q "$@"\\n' "$1" >"$BATS_TEST_TMPDIR/bin/node"`, process.execPath);
   // Deployed: no install.sh beside it, no compiled bercail, and lib under HOME.
   const before = await direct(`deployed="$BATS_TEST_TMPDIR/deployed/bercail"
     mkdir -p "$BATS_TEST_TMPDIR/deployed" "$HOME/.local/share/bercail"
     cp "$ROOT/bin/bercail" "$deployed"
     cp -RL "$ROOT/lib" "$HOME/.local/share/bercail/lib"
+    exe="$HOME/.local/share/bercail/lib/libexec/bercail"
+    mkdir -p "\${exe%/*}"
+    printf '#!/bin/sh\\necho failed >&2\\nexit 1\\n' >"$exe"
     before="$(find "$HOME" | sort)"
     _sc_out=$before`);
   const asks = (await commands()).flatMap((cmd) => [`${cmd} --help`, `${cmd} -h`]);
   asks.push("shep run --help", "shep question expire --help", "routine run verify -h", "install --client box --help");
-  for (const cli of ["$ROOT/bin/bercail", "$deployed"]) {
-    for (const ask of asks) {
-      const { status, output } = await assignOut(
-        `cd "$HOME" && PATH="$BATS_TEST_TMPDIR/bin:$PATH" bash "${cli}" "$@" 2>&1`,
-        ...ask.split(" "),
-      );
-      expect(status, `${cli} ${ask}: ${output}`).toBe(0);
-      expect(await predicate('[[ "$1" == "bercail ${2%% *} "* ]]', output, ask), `${cli} ${ask}: ${output}`).toBe(true);
-    }
+  const run = 'cd "$HOME" && PATH="$BATS_TEST_TMPDIR/bin:$PATH" bash';
+  for (const ask of ["help", "nope --help", "nope -h", ...asks]) {
+    const result = await stdout(`${run} "$deployed" "$@" 2>"$BATS_TEST_TMPDIR/err"`, ...ask.split(" "));
+    expect(result, ask).toEqual({ status: 1, output: "" });
+    expect(readFileSync(join(dir, "err"), "utf8"), ask).toMatch(/^[^\n]+\n$/);
   }
-  // Failing to print on a closed pipe still runs nothing.
-  await direct(`mkdir -p "$BATS_TEST_TMPDIR/sigpipe"
-    printf '#!/bin/sh\\nexit 141\\n' >"$BATS_TEST_TMPDIR/sigpipe/awk"
-    chmod +x "$BATS_TEST_TMPDIR/sigpipe/awk"`);
-  const code = await direct(`rc=0
-    (cd "$HOME" && PATH="$BATS_TEST_TMPDIR/sigpipe:$BATS_TEST_TMPDIR/bin:$PATH" bash "$ROOT/bin/bercail" reconfigure --help >/dev/null 2>&1) || rc=$?
-    _sc_out=$rc`);
-  await equal(code, "1");
-  const help = await stdout('bash "$ROOT/bin/bercail" -h --help');
-  expect(help.status, help.output).toBe(0);
-  expect(await predicate('[[ "$1" == "bercail v"* ]]', help.output), help.output).toBe(true);
+  expect((await assignOut(`${run} "$deployed" nope 2>&1`)).status).toBe(2);
+  await direct('chmod +x "$exe"');
+  expect(await assignOut(`${run} "$deployed" reconfigure --help 2>&1`)).toEqual({ status: 1, output: "failed" });
+  for (const ask of asks.filter((arg) => !/^\S+ -h$/.test(arg))) {
+    const { status, output } = await assignOut(`${run} "$ROOT/bin/bercail" "$@" 2>&1`, ...ask.split(" "));
+    expect(status, `${ask}: ${output}`).toBe(0);
+    expect(output, ask).toContain(ask.startsWith("help ") ? "bercail v" : `bercail ${ask.split(" ")[0]}`);
+  }
   await equal(await text('find "$HOME" | sort'), before);
   expect(await predicate('[[ ! -e "$BATS_TEST_TMPDIR/calls" ]]')).toBe(true);
+
+  // Both update orders: old show_help ignores arguments; the old gate maps a failed lookup to exit 1.
+  await direct(
+    `printf '%s\\n' 'show_help() { echo root; }' 'help_commands() { echo "  version  Print version"; }' >"$HOME/.local/share/bercail/lib/help.sh"`,
+  );
+  for (const arg of ["nope", "nope --help"]) expect((await assignOut(`${run} "$deployed" ${arg} 2>&1`)).status).toBe(2);
+  expect((await assignOut(`${run} "$deployed" -h -- 2>&1`)).status).toBe(0);
+  const oldGate = 'source "$ROOT/lib/common.sh"; source "$ROOT/lib/help.sh"; help_command nope || exit 1';
+  expect((await assignOut(`bash -o pipefail -c '${oldGate}' 2>&1`)).status).toBe(2);
 
   // Past -- the words belong to sandbox's command, even when they look like help.
   writeFileSync(join(dir, "argv"), '#!/bin/sh\nprintf "[%s]" "$@"\n', { mode: 0o777 });

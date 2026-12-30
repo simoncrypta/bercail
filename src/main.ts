@@ -8,7 +8,9 @@ import { recordTiming } from "./heavyTiming.ts";
 import type { Observation } from "./platform/heavyRecorder.ts";
 import { platformLayer } from "./platform/layer.ts";
 import { detect } from "./platform/Platform.ts";
-import { prepareCli } from "./usage.ts";
+import { launcherHelp, prepareCli } from "./usage.ts";
+
+const args = process.argv.slice(2);
 
 if (process.send && process.argv.length === 3 && process.argv[2] === "--heavy-recorder") {
   process.once("disconnect", () => process.kill(process.pid, "SIGKILL"));
@@ -16,10 +18,14 @@ if (process.send && process.argv.length === 3 && process.argv[2] === "--heavy-re
     process.channel?.unref();
     recordTiming(request).pipe(Effect.provide(NodeServices.layer), NodeRuntime.runMain);
   });
+} else if (args[0] === "help" && process.env.BERCAIL_BUILD_ID !== undefined) {
+  // Only the launcher supplies a build ID. Native help (Windows) must not
+  // advertise Bash commands. Launcher help needs no config or platform layer.
+  NodeRuntime.runMain(launcherHelp(args.slice(1), process.env.BERCAIL_BUILD_ID));
 } else {
   // Keep Node's SIGTERM and SIGINT defaults until imports finish. NodeRuntime
   // treats both as interrupts (130), even before the command has started.
-  const program = await Effect.runPromiseExit(prepareCli(process.argv.slice(2)));
+  const program = await Effect.runPromiseExit(prepareCli(args));
   // lib/todo.sh execs these commands. Remember TERM even during config loading,
   // then let the runtime interrupt the backend and report any uncertain write.
   let terminated = false;

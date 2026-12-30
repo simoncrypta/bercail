@@ -346,6 +346,7 @@ expect_client_only() {
 }
 
 @test "bercail help names the commit a clean clone deployed, on the line after its version" {
+  need_compiled
   clone_install
   sha="$(git -C "$CLONE" rev-parse HEAD)"
   [[ "$(help_head "$HOME/.local/bin/bercail")" == "bercail v$VERSION"$'\n'"Build: $sha" ]] \
@@ -353,6 +354,7 @@ expect_client_only() {
 }
 
 @test "the installed build stays the deployed one when the clone moves on, wherever bercail runs from" {
+  need_compiled
   clone_install
   sha="$(git -C "$CLONE" rev-parse HEAD)"
   git -C "$CLONE" commit -q --allow-empty -m "after the deploy"
@@ -362,6 +364,7 @@ expect_client_only() {
 }
 
 @test "a clone's own bercail names its current commit, and dirty with an untracked file" {
+  need_compiled
   clone_install
   git -C "$CLONE" commit -q --allow-empty -m "after the deploy"
   [[ "$(help_head "$CLONE/bin/bercail" | sed -n 2p)" == "Build: $(git -C "$CLONE" rev-parse HEAD)" ]] \
@@ -373,6 +376,7 @@ expect_client_only() {
 }
 
 @test "each deploy replaces the recorded build: dirty, then the clean commit" {
+  need_compiled
   clone_install
   printf 'local\n' >"$CLONE/untracked.txt"
   out="$(BERCAIL_REF=HEAD "$HOME/.local/bin/bercail" update 2>&1)" || fail "update: $out"
@@ -391,6 +395,8 @@ expect_client_only() {
   git -C "$HOME" init -q
   git -C "$HOME" -c user.email=t@t -c user.name=t commit -q --allow-empty -m dotfiles
   git -C "$BATS_FILE_TMPDIR/seed.git" archive HEAD | tar -x -C "$tree"
+  need_compiled
+  package_compiled "$tree"
   printf '$Format:%%H$\n' >"$tree/build-id"
   out="$(bash "$tree/install.sh" --yes --client box 2>&1)" || fail "install --client: $out"
   [[ "$(help_head "$HOME/.local/bin/bercail" | sed -n 2p)" == "Build: unknown" ]] \
@@ -564,7 +570,9 @@ package_compiled() {
 }
 
 @test "a mise/packslip release names the commit git archive wrote into it" {
+  need_compiled
   activate_package "$BATS_FILE_TMPDIR/seed.git" "$BATS_TEST_TMPDIR/stage"
+  package_compiled "$BATS_TEST_TMPDIR/stage"
   out="$("$HOME/.local/bin/bercail" install --yes --client box 2>&1)" || fail "install --client: $out"
   [[ "$(help_head "$HOME/.local/bin/bercail" | sed -n 2p)" == "Build: $(git -C "$BATS_FILE_TMPDIR/seed.git" rev-parse HEAD)" ]] \
     || fail "help: $(help_head "$HOME/.local/bin/bercail")"

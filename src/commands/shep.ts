@@ -24,7 +24,7 @@ const dispatch = Command.make(
     ),
     dryRun: Flag.Boolean("dry-run").pipe(
       Flag.withDefault(false),
-      Flag.withDescription("check everything, write nothing and start no desk"),
+      Flag.withDescription("dispatch's checks, then would-start or would-queue, and nothing created or recorded"),
     ),
   },
   (flags) =>
@@ -33,7 +33,15 @@ const dispatch = Command.make(
       const answer = yield* taskCommand(yield* parseJson(text), flags);
       yield* Console.log(JSON.stringify(answer));
     }).pipe(reported("dispatch_refused")),
-).pipe(Command.withDescription("Start a task's first desk, or queue a follow-up to its desk (JSON on stdin)"));
+).pipe(
+  Command.withShortDescription("Start a task's first desk, or queue a follow-up to its desk (JSON on stdin)"),
+  Command.withDescription(
+    `Send JSON on stdin to start a task's first desk or queue a follow-up to its desk.
+If a bare desk outlives its space and blocks a retry, next tells you how to end it.
+For a first desk, read each Decided before: reference from --dry-run,
+then list them in "decisionsRead":["Q1083@1","app-2"].`,
+  ),
+);
 
 // No op is a usage error.
 const task = Command.make("task", {}, () =>

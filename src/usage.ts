@@ -1,11 +1,11 @@
 // The usage contract for the effect/cli tree (docs/cli.md#exit-codes): a usage
 // error is one line on stderr, nothing on stdout and no help dump, and exits 2.
-// Help asked for and the version print as effect/cli prints them.
-import { Console, Effect } from "effect";
-import { CliConfig, CliError, CliOutput, Command, GlobalFlag } from "effect/cli";
+import { writeFileSync } from "node:fs";
+import { Console, Effect, Option } from "effect";
+import { CliConfig, CliError, CliOutput, Command, CommandSpec, GlobalFlag } from "effect/cli";
 import manifest from "../manifest.json" with { type: "json" };
-import { bercail, load, routine } from "./cli.ts";
-import { ExitWith } from "./commands/failed.ts";
+import { bercail, helpTree, load, routine } from "./cli.ts";
+import { ExitWith, failAs, usage } from "./commands/failed.ts";
 
 // What went wrong, from the first error only, with at most one suggestion.
 const what = (error: CliError.NonShowHelpErrors) => {
@@ -79,6 +79,70 @@ const parserArgs = (args: ReadonlyArray<string>) => {
       : args,
   );
 };
+
+// Project the path without parsing any values. Even a flag that takes --help
+// as its value must never reach a handler, prompt or effectful default.
+export const launcherHelp = (args: ReadonlyArray<string>, build: string) =>
+  Effect.gen(function* () {
+    const tree = yield* helpTree;
+    const path: Array<string> = [tree.name];
+    const resolve = () => Option.getOrThrow(CommandSpec.resolve(tree, path, { builtIns: [] }));
+    let spec = resolve();
+    const end = args.findIndex((word) => word === "--" || word === "-h" || word === "--help");
+    const flagged = end >= 0 && args[end] !== "--";
+    for (const name of end < 0 ? args : args.slice(0, end)) {
+      if (!spec.subcommands.some((sub) => sub.name === name && !sub.unlisted)) {
+        if (path.length > 1 && flagged) {
+          break;
+        }
+        return yield* usage(`error: unknown command: ${name}; run bercail help`);
+      }
+      path.push(name);
+      spec = resolve();
+    }
+    const lines: Array<string> = [];
+    if (path.length === 1) {
+      lines.push(
+        `bercail v${manifest.version}`,
+        `Build: ${build}`,
+        "Usage: bercail <command> ...   |   help <path>   |   -h, --help   |   -v, --version",
+      );
+    } else {
+      // todo's timeout and usage line come from its launcher, not the caller.
+      const positional = spec.arguments.filter((a) => path[1] !== "todo" || a.name === "word");
+      const words = positional.map((a) => {
+        const arg = `<${a.metavar ?? a.name}>${a.variadic ? "..." : ""}`;
+        return a.required ? arg : `[${arg}]`;
+      });
+      lines.push([...path, ...words].join(" "));
+      if (spec.description) {
+        lines.push(spec.description);
+      }
+      for (const arg of positional) {
+        if (arg.description) {
+          lines.push(`  ${arg.name}  ${arg.description}`);
+        }
+      }
+      for (const flag of spec.flags.filter((f) => !f.hidden)) {
+        const value = flag.typeName === "boolean" ? "" : ` <${flag.metavar ?? flag.typeName}>`;
+        const aliases = flag.aliases.map((alias) => `-${alias}, `).join("");
+        const required = flag.required ? " (required)" : "";
+        lines.push(`  ${aliases}--${flag.name}${value}${required}  ${flag.description ?? ""}`.trimEnd());
+      }
+    }
+    let group;
+    for (const sub of spec.subcommands.filter((s) => !s.unlisted)) {
+      if (group !== sub.group) {
+        group = sub.group;
+        lines.push("", `${group}:`);
+      }
+      lines.push(`  ${sub.name.padEnd(13)} ${sub.shortDescription ?? sub.description ?? ""}`.trimEnd());
+    }
+    yield* Effect.try({
+      try: () => writeFileSync(1, `${lines.join("\n")}\n`),
+      catch: (cause) => ({ message: String(cause) }),
+    }).pipe(failAs("bercail help"));
+  });
 
 // The run of the tree with the presenter, no --wizard or --log-level, and a
 // usage error's exit status 2 in place of effect/cli's 1 (0 for implicit help).

@@ -1,4 +1,4 @@
-import { Console, Effect } from "effect";
+import { Array, Console, Effect, Option } from "effect";
 import { Command } from "effect/cli";
 import { Failed } from "./commands/failed.ts";
 
@@ -149,6 +149,185 @@ export const load = <A>(name: string, run: () => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: (error) => `bercail: could not load ${name}: ${String(error)}` }).pipe(
     Effect.catch((error) => Console.error(error).pipe(Effect.andThen(Effect.fail(new Failed())))),
   );
+
+// Public paths only: the launcher runs some commands itself and uses others
+// (install, cleanup, scratch) for private steps with a different grammar.
+const shell = (name: string, summary: string, detail = summary) =>
+  Command.make(name).pipe(Command.withShortDescription(summary), Command.withDescription(detail));
+
+const modelCheck = `If Pi lists models but not one you configured, reconfigure and bstack setup stop.
+Update reports the error and continues. All three keep the previous Pi profile.`;
+const roleScratch = `For a judge or builder, the guard refuses paths into your bercail state.
+Use a scratch fixture under $TMPDIR or bercail sandbox. Nested scratch commands
+use the role's own folder. Without a locked folder these roles do not start.`;
+
+export const helpTree = Effect.gen(function* () {
+  const tree = yield* bercail([]);
+  const children = tree.subcommands.flatMap((group) => group.commands);
+  const get = (name: keyof typeof commands, summary?: string) => {
+    const child = Option.getOrThrow(Array.findFirst(children, (c) => c.name === name));
+    return summary ? Command.withShortDescription(child, summary) : child;
+  };
+  const verbs = (name: keyof typeof commands, omit: ReadonlyArray<string> = []) =>
+    get(name)
+      .subcommands.flatMap((g) => g.commands)
+      .filter((c) => !c.unlisted && !omit.includes(c.name));
+  const desk = shell("desk", "Restore or restart a desk, switch models or answer the guard").pipe(
+    Command.withSubcommands([
+      ...verbs("desk", ["resume-plan", "transcript", "gate", "theme", "remember", "report-resume"]),
+      shell("agent", "Start the desk agent"),
+    ]),
+  );
+  const shep = shell("shep", "Run Shep, dispatch work and check the queue").pipe(
+    Command.withSubcommands([
+      ...verbs("shep", ["context"]),
+      shell("run", "Start Shep on Pi"),
+      shell(
+        "bg",
+        "Run a background task under the guard",
+        `bg --issue ID [--cwd DIR] starts a background Shep under the guard.
+A fresh matching limit adds limited: {model, resetsAt} to the reply, with an ISO time or null.
+The worker still starts. Use its name or address with bercail desk model.`,
+      ),
+      shell("discuss", "Discuss a question on its branch, read-only"),
+      shell("repos", "List known repos"),
+      shell("board", "Show open jobs and what waits on you"),
+      shell("brief", "Summarize one issue and its desk", "brief ISSUE [--repo DIR] [--budget CHARS]"),
+      shell("hold", "Set or clear blockers"),
+      shell("queue", "Show work waiting for review"),
+      shell("remember", "Save a standing rule"),
+      shell("list", "List standing rules"),
+      shell("forget", "Remove a rule by number"),
+      shell("mistake", "Record or list mistakes"),
+      shell("questions", "List pending questions", "questions [--json [--all]]: replies are unverified."),
+      shell("question", "Manage a question on the panel").pipe(
+        Command.withSubcommands([
+          shell("create", "Ask a question"),
+          shell("revise", "Update a question"),
+          shell("advise", "Record advice"),
+          shell("reply", "Record a proposed answer"),
+          shell("answer", "Record the person's answer"),
+          shell("withdraw", "Withdraw a question"),
+          shell("get", "Read one revision"),
+          shell("check", "Check the target and policy"),
+          shell("thread", "Read a thread"),
+          shell("panel", "Print the panel as JSON"),
+          shell("expire", "Record defaults that are due"),
+          shell("waiting", "Show pending decisions"),
+          shell("discuss", "Open a discussion branch"),
+          shell("closed", "Tell Shep the discussion closed"),
+          shell("push-approval", "Claim the answer for one push"),
+          shell("policy-trust", "Trust the approved policy"),
+        ]),
+      ),
+    ]),
+  );
+  const scratch = shell("scratch", "Manage leased temporary folders").pipe(
+    Command.withSubcommands([
+      shell("run", "Run a command with its own TMPDIR"),
+      shell("dir", "Print a process's temporary folder"),
+      shell("sweep", "Remove unused folders and old temporary files"),
+    ]),
+  );
+  const sibling = get("sibling", "Start a builder, judge or autopilot on this desk");
+  const bstack = shell(
+    "bstack",
+    "Set up Pi and check role logins",
+    `Set up Pi and check role logins.\n${modelCheck}\n${roleScratch}`,
+  ).pipe(
+    Command.withSubcommands([
+      ...verbs("bstack").filter((c) => c.name === "status"),
+      shell("setup", "Install Pi and the Claude bridge", `Install Pi and the Claude bridge.\n${modelCheck}`),
+    ]),
+  );
+  const policy = shell("policy", "Inspect or trust a repo's Git policy").pipe(
+    Command.withSubcommands(verbs("policy", ["trust-pinned"])),
+  );
+  const routine = shell("routine", "Schedule, inspect and run routines").pipe(
+    Command.withSubcommands(verbs("routine", ["board", "query", "restart"])),
+  );
+  const land = get("land", "Commit a reviewed change and start a background CI wait (Shep only)").pipe(
+    Command.withSubcommands([...verbs("land"), shell("sweep", "Remove landed CI refs. Only Shep runs this.")]),
+  );
+  return Command.make("bercail").pipe(
+    Command.withSubcommands([
+      {
+        group: "Desks",
+        commands: [
+          desk,
+          bstack,
+          get("web", "Check or restart the web holder"),
+          shell(
+            "cleanup",
+            "Retire a finished worktree and its desk",
+            "cleanup [--check] WORKTREE: archive .bercail, stop the desk and remove the worktree.\nUse --check to preview. Use --gone PATH only for an already removed checkout.",
+          ),
+        ],
+      },
+      {
+        group: "Shep and jobs",
+        commands: [shep, get("job"), get("todo", "Manage todo lists and routes"), routine, get("notify")],
+      },
+      {
+        group: "Review and land",
+        commands: [
+          shell(
+            "review-pr",
+            "Review a PR stack. Use review-pr close to retire it.",
+            "review-pr <PR URL or branch> [--no-run]",
+          ).pipe(Command.withSubcommands(verbs("review-pr", ["gather"]))),
+          get("describe", "Write and check a change description"),
+          get("catch-up"),
+          land,
+          policy,
+        ],
+      },
+      {
+        group: "Setup and update",
+        commands: [
+          shell(
+            "install",
+            "Install bercail from a release",
+            "Use --client MACHINE for just the Herdr app, or --yes for defaults. See ./install.sh --help.",
+          ),
+          shell(
+            "update",
+            "Refresh the installation and list sessions running older code",
+            `Use --force to replace a changed layout and worktrunk config. A client updates only its app and CLI.\n${modelCheck}`,
+          ),
+          shell(
+            "reconfigure",
+            "Refresh skills and Pi from config.toml",
+            `Refresh skills and Pi from config.toml.\n${modelCheck}`,
+          ),
+          shell("dry-run", "Preview installation without changes"),
+          shell("uninstall", "Remove managed files and shell integration"),
+          get("doctor"),
+          get("config"),
+          get("tool", "Update a tracked tool from its release"),
+          get("version", "Print the version and target platform"),
+          shell("help", "Show commands or help for one path"),
+        ],
+      },
+      {
+        group: "Agent helpers",
+        commands: [
+          sibling.pipe(Command.withDescription(`${sibling.description}\n${roleScratch}`)),
+          get("beads-copy", "Back up a repo's beads to a private GitHub repo"),
+          get("root", "Run one command as root with your approval"),
+          get("heavy", "Queue a test suite, build or other heavy command"),
+          scratch,
+          shell(
+            "sandbox",
+            "Run a command in an isolated HOME",
+            "sandbox DIR -- CMD: HOME, XDG directories and TMPDIR move into DIR.\nStop any core you start with bercail sandbox DIR -- hc server stop.",
+          ),
+          shell("guard", "Check and carry out guard decisions"),
+        ],
+      },
+    ]),
+  );
+});
 
 export const bercail = (args: ReadonlyArray<string>) => {
   const all = Object.entries(commands);

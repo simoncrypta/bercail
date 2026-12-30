@@ -312,7 +312,15 @@ const model = Command.make("model", { desk: deskArg, model: modelArg }, ({ desk,
       return yield* die(`${address} refused ${model}: ${raw(at(answer, "reason"))}`);
     }
   }),
-).pipe(Command.withDescription("Switch models for a Pi desk, background Shep or native Linux Pi builder or judge"));
+).pipe(
+  Command.withShortDescription("Switch models for a Pi desk, background Shep or native Linux Pi builder or judge"),
+  Command.withDescription(
+    `Switch at idle, after tool calls or during a quota pause. Builders and judges require native Pi on Linux.
+For a background Shep, use the worker name or address from bercail shep bg.
+The same outcomes and exit codes apply: 0 switched, 1 refused or unknown_outcome, 2 bad model format.
+Without a matching reply the switch can still happen. Check the bercail.model label with hc get DESK --json.`,
+  ),
+);
 
 const ANSWER_USAGE =
   "usage: bercail desk prompt DESK | desk answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run]";
