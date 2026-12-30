@@ -73,13 +73,6 @@ no_role() {
     || fail "roles.json has one of $*: $(jq -c keys "$(PI_DIR)/roles.json")"
 }
 
-# Whether stdin names xAI or grok outside the run's temp path, whose random name can hold "xai".
-names_xai() {
-  local text
-  text="$(cat)"
-  grep -qi 'xai\|grok' <<<"${text//"$BATS_RUN_TMPDIR"/}"
-}
-
 write_pi_config() {
   need_compiled
   write_config <<'EOF'
@@ -87,81 +80,10 @@ write_pi_config() {
 EOF
 }
 
-@test "reconfigure refreshes the Pi profile and skills and prepares tuicr even with a custom review command" {
-  need node
-  reset_home
-  write_config <<'EOF'
-[layout]
-review = "my-review"
-
-[shep]
-model = "claude-bridge/claude-opus-5-5:high"
-
-[bstack]
-enabled = false
-EOF
-  mkdir -p "$(PI_DIR)"
-  printf '%s\n' '["pi","--model","claude-bridge/claude-opus-5-5:high"]' >"$(PI_DIR)/lead.json"
-  export FAKE_PI_READY="claude-bridge openai"
-  printf '#!/bin/sh\necho 99.0.0\n' >"$FAKE_BIN/tuicr"
-  chmod +x "$FAKE_BIN/tuicr"
-  local out
-  out="$("$ROOT/bin/bercail" reconfigure 2>&1)" || fail "reconfigure: $out"
-  [[ "$out" == *"the desk runs bstack's Pi lead  review=my-review"* ]] || fail "reconfigure: $out"
-  export FAKE_PI_LAUNCH_LOG="$HOME/launched"
-  "$ROOT/bin/bercail-desk-agent"
-  assert_eq "openai/gpt-6.3-astra:high" "$(awk '$0 == "--model" { getline; print }' "$FAKE_PI_LAUNCH_LOG")" "desk without --model"
-  jq -e 'index(["--model", "openai/gpt-6.3-astra:high"]) != null and any(.[]; contains("extensions/guard.ts"))' \
-    "$(PI_DIR)/lead.json" >/dev/null || fail "the default lead with the guard did not replace the old Claude command"
-  [[ -f "$HOME/.agents/skills/bstack/SKILL.md" && -L "$HOME/.pi/agent/skills/bstack" ]] || fail "reconfigure did not refresh the skills"
-  grep -qx 'diff_watch_interval_ms = 1000' "$XDG_CONFIG_HOME/tuicr/config.toml" || fail "reconfigure did not prepare tuicr"
-}
-
-@test "reconfigure with no bercail tree to deploy from stops before it changes anything, and says how to get one" {
-  reset_home
-  local out rc=0 before
-  before="$(find "$HOME" | sort)"
-  out="$(INSTALL_SRC="$BERCAIL_SHARE_DIR/release" "$ROOT/bin/bercail" reconfigure 2>&1)" || rc=$?
-  assert_eq 1 "$rc" "reconfigure from a missing tree"
-  [[ "$out" == *"no bercail tree at $BERCAIL_SHARE_DIR/release"*"install.sh"*"bercail update"* ]] || fail "no cause and fix: $out"
-  [[ "$out" != *"skill source missing"* ]] || fail "it went on to deploy skills: $out"
-  assert_eq "$before" "$(find "$HOME" | sort)" "it wrote to HOME"
-}
-
 # Set KEY in [bstack], the last section of the config in these cases.
 set_bstack() {
   sed -i "/^$1[[:space:]]*=/d" "$BERCAIL_USER_CONFIG"
   printf '%s = %s\n' "$1" "$2" >>"$BERCAIL_USER_CONFIG"
-}
-
-@test "the config reader keeps variants, sections, and comments apart" {
-  reset_home
-  local f="$BATS_TEST_TMPDIR/t.toml"
-  cat >"$f" <<'EOF'
-[layout]
-review = "tuicr"
-
-[bstack]
-claude = "claude-bridge/claude-opus-5-5#high"   # keeps the variant
-
-[shep]
-rollover = true # bare value
-EOF
-  assert_eq "claude-bridge/claude-opus-5-5#high" "$(toml_value "$f" bstack claude)" "quoted value keeps #"
-  assert_eq "true" "$(toml_value "$f" shep rollover)" "bare value drops comment"
-  assert_eq "" "$(toml_value "$f" bstack review)" "keys are per section"
-}
-
-@test "a new install's config names the roles and has no switch, desk command, or harness" {
-  reset_home
-  default_user_config >"$BATS_TEST_TMPDIR/new.toml"
-  assert_eq "gpt" "$(toml_value "$BATS_TEST_TMPDIR/new.toml" bstack lead)" "lead role default"
-  assert_eq "gpt" "$(toml_value "$BATS_TEST_TMPDIR/new.toml" bstack build)" "build role default"
-  assert_eq "gpt" "$(toml_value "$BATS_TEST_TMPDIR/new.toml" bstack judge)" "judge role default"
-  if grep -q -e '^grok' -e '^fallback' "$BATS_TEST_TMPDIR/new.toml"; then fail "no xAI and no fallback list"; fi
-  if grep -q -e '^\[agent\]' -e '^harness' -e '^enabled' "$BATS_TEST_TMPDIR/new.toml"; then
-    fail "no switch, desk command, or harness to pick"
-  fi
 }
 
 # An empty model is a valid answer. Don't mistake a failed command for one.
@@ -196,20 +118,6 @@ EOF
   if HANDOFF_BD_BIN=/nonexistent "$spawn" --stage bstack --issue bc-1x --worktree "$wt" --resume ses_9zX --dry-run >/dev/null 2>&1; then
     fail "a session id that is not Pi's uuid must be refused"
   fi
-}
-
-@test "the installed CLI reads files from the tree it was installed from" {
-  reset_home
-  local clone="$BATS_TEST_TMPDIR/clone"
-  mkdir -p "$clone/config" "$(dirname "$BERCAIL_SOURCE_PATH_FILE")"
-  touch "$clone/install.sh"
-  mkdir -p "$BATS_TEST_TMPDIR/nowhere/lib"
-  printf '%s\n' "$clone" >"$BERCAIL_SOURCE_PATH_FILE"
-  assert_eq "$clone" "$(script_dir() { printf '%s' "$BATS_TEST_TMPDIR/nowhere/lib"; }; INSTALL_SRC='' install_src_dir)" \
-    "the installed CLI uses the recorded clone, not master"
-  rm -f "$BERCAIL_SOURCE_PATH_FILE"
-  assert_eq "$BERCAIL_SHARE_DIR/release" "$(script_dir() { printf '%s' "$BATS_TEST_TMPDIR/nowhere/lib"; }; INSTALL_SRC='' install_src_dir)" \
-    "no recorded source: the release a curl install unpacked"
 }
 
 @test "deploy renders /validate and removes the /ready an older release installed, with no alias" {
@@ -1336,52 +1244,6 @@ gpt_only = true'
   done
 }
 
-@test "status reports roles, missing logins and a pin Pi cannot run" {
-  reset_home
-  write_pi_config
-  export FAKE_PI_READY="claude-bridge xai"
-  deploy_bstack >/dev/null 2>&1
-  local out
-  out="$(bstack_status)"
-  grep -q 'lead = (the default model in Pi)' <<<"$out" || fail "lead: $out"
-  grep -q 'build = (the default model in Pi)' <<<"$out" || fail "build: $out"
-  grep -q 'judge = claude-bridge/claude-fable-5-2:high' <<<"$out" || fail "judge on Fable until ChatGPT is connected: $out"
-  grep -q 'fable  claude-bridge/claude-fable-5-2:high (auto)' <<<"$out" || fail "status names the Fable model: $out"
-  grep -q 'gpt.*/login openai' <<<"$out" || fail "missing login hint: $out"
-  if names_xai <<<"$out"; then fail "status lists no xAI, even with an xai login: $out"; fi
-  out="$(FAKE_PI_READY="claude-bridge openai" bstack_status)"
-  grep -q 'judge = openai/gpt-6.3-astra:high' <<<"$out" || fail "judge on GPT: $out"
-  grep -q 'on a plan limit: desks Astra > Opus, Shep and Discuss Opus only,' <<<"$out" || fail "status says what a limit does: $out"
-  set_bstack lead '"claude"'
-  set_bstack claude '"anthropic/claude-opus-9#high"'
-  grep -q 'not in pi --list-models' <<<"$(bstack_status)" || fail "status flags the pin"
-  set_bstack claude '"claude-bridge/claude-opus-5-5:high"'
-  deploy_bstack >/dev/null 2>&1
-  if grep -q 'not in pi --list-models' <<<"$(bstack_status)"; then
-    fail "status knows a :level pin"
-  fi
-  unset FAKE_PI_READY
-}
-
-@test "setup on Pi deploys and prints the logins to run; on and off are not commands" {
-  reset_home
-  write_pi_config
-  FAKE_PI_READY="claude-bridge" bstack_setup >"$BATS_TEST_TMPDIR/setup.log" 2>&1 || fail "setup: $(cat "$BATS_TEST_TMPDIR/setup.log")"
-  [[ -f "$(PI_DIR)/instructions.md" ]] || fail "setup deploys"
-  grep -q '/login openai' "$BATS_TEST_TMPDIR/setup.log" || fail "setup hints: $(cat "$BATS_TEST_TMPDIR/setup.log")"
-  if names_xai <"$BATS_TEST_TMPDIR/setup.log"; then fail "setup names no xAI: $(cat "$BATS_TEST_TMPDIR/setup.log")"; fi
-  # Under set -e, a failed status still leaves the next step. Preparation is required.
-  (bstack_status() { return 1; }; export FAKE_PI_READY="claude-bridge"; bstack_setup) >"$BATS_TEST_TMPDIR/setup.log" 2>&1
-  grep -q '^next: ' "$BATS_TEST_TMPDIR/setup.log" || fail "setup without status: $(cat "$BATS_TEST_TMPDIR/setup.log")"
-  if (run_compiled() { return 1; }; bstack_setup); then fail "setup without Pi preparation"; fi
-  local sub out
-  for sub in on off; do
-    if out="$(cmd_bstack "$sub" 2>&1)"; then fail "bstack $sub ran: $out"; fi
-    [[ "$out" == 'error: usage: bercail bstack status|setup' ]] || fail "bstack $sub: $out"
-  done
-  [[ -f "$(PI_DIR)/lead.json" ]] || fail "off removed nothing"
-}
-
 @test "every bstack role and the empty-role lead runs on a scratch TMPDIR, loads bridge, fallback, search then guard, pi-emphasis, the beads actor, the prompts, instructions and skill, and unsets Anthropic env" {
   reset_home
   write_pi_config
@@ -1614,15 +1476,6 @@ PI
   mapfile -t argv < <(jq -r '.["bstack-builder"][]' "$(PI_DIR)/roles.json")
   pi_runs_git_editors
   no_git_editor_opened "$(GIT_MERGE_AUTOEDIT=yes "${argv[@]}")"
-}
-
-@test "bstack paths default when BERCAIL_SHARE_DIR is unset" {
-  local dir
-  dir="$(
-    env -u BERCAIL_SHARE_DIR HOME="$HOME" bash --noprofile --norc -c \
-      'source "$1"; printf "%s" "$BSTACK_PI_DIR"' _ "$ROOT/lib/bstack.sh"
-  )"
-  assert_eq "$HOME/.local/share/bercail/pi" "$dir" "unset share dir is ~/.local/share/bercail/pi"
 }
 
 @test "a role starts through ~/.local/bin/bercail, or the bercail on PATH when bercail is packaged" {

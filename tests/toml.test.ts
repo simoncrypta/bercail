@@ -334,6 +334,11 @@ posixOnly("toml_get exits 2 with a raw value as written, and toml_value passes i
 posixOnly("toml_value returns a raw bool, a compact array, and a default when missing", () => {
   const missing = join(mkdtempSync(join(process.env.HOME!, "toml-")), "missing.toml");
   expect(shell("toml_value", fixturePath, "layout", "auto_review")).toEqual(ok("false"));
+  expect(shell("toml_value", fixturePath, "bstack", "claude")).toEqual(ok("claude-bridge/claude-opus-5-5#high"));
+  expect(shell("toml_value", fixturePath, "bstack", "review")).toEqual(ok(""));
+  expect(shell("toml_value", tomlFile("[shep]\nrollover = true # bare value\n"), "shep", "rollover")).toEqual(
+    ok("true"),
+  );
   expect(shell("toml_value", fixturePath, "shep", "compact_at")).toEqual(ok("250000"));
   expect(shell("toml_value", fixturePath, 'policy."~/Work/a.b"', "rules")).toEqual(
     ok("Use gh, never gt.\nSimon merges."),
