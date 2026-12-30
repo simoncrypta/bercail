@@ -540,21 +540,43 @@ function specIsTag(spec: string): boolean {
   return isTagRef(colon >= 0 ? bare.slice(0, colon) : bare) || isTagRef(refDest(bare));
 }
 
+// At a shell character boundary, never inside a literal or past an escaped backslash.
+// Keep indices in the original text: a nested command gets to read its own quotes.
+function skipContinuations(text: string, i: number): number {
+  while (text[i] === "\\" && text[i + 1] === "\n") i += 2;
+  return i;
+}
+
+// Past the blanks and backslash-newlines at i, never a real newline.
+function blanksEnd(text: string, i: number): number {
+  i = skipContinuations(text, i);
+  while (text[i] === " " || text[i] === "\t") i = skipContinuations(text, i + 1);
+  return i;
+}
+
 type Heredoc = { delim: string; strip: boolean; quoted: boolean };
 
 // The heredoc a << at i opens, and where its delimiter word ends. A <<< is a here-string.
 function heredocAt(text: string, i: number): (Heredoc & { end: number }) | undefined {
-  const op = text[i] === "<" ? redirectAt(text, i) : undefined;
+  const op = text[i] === "<" ? operatorAt(text, i) : undefined;
   if (op?.op !== "<<") return undefined;
-  let j = op.end;
+  let j = skipContinuations(text, op.end);
   const strip = text[j] === "-";
   if (strip) j++;
   j = blanksEnd(text, j);
   let delim = "";
   let quoted = false;
-  while (j < text.length && !" \t\n;|&<>()".includes(text[j])) {
+  let double = false;
+  for (; j < text.length; j = skipContinuations(text, j)) {
     const ch = text[j];
-    if (ch === "'" || ch === '"') {
+    if (!double && wordBreak.includes(ch)) break;
+    if (ch === '"') {
+      quoted = true;
+      double = !double;
+      j++;
+      continue;
+    }
+    if (!double && ch === "'") {
       quoted = true;
       const end = text.indexOf(ch, j + 1);
       if (end < 0) {
@@ -565,7 +587,7 @@ function heredocAt(text: string, i: number): (Heredoc & { end: number }) | undef
       j = end + 1;
       continue;
     }
-    if (ch === "\\") {
+    if (ch === "\\" && (!double || '$`"\\'.includes(text[j + 1]))) {
       quoted = true;
       delim += text[j + 1] ?? "";
       j += 2;
@@ -577,24 +599,26 @@ function heredocAt(text: string, i: number): (Heredoc & { end: number }) | undef
   return delim ? { delim, strip, quoted, end: j } : undefined;
 }
 
-// Past the blanks and backslash-newlines at i, never a real newline.
-function blanksEnd(text: string, i: number): number {
-  while (text[i] === " " || text[i] === "\t" || (text[i] === "\\" && text[i + 1] === "\n"))
-    i += text[i] === "\\" ? 2 : 1;
-  return i;
-}
-
 // A heredoc's body from the line start at i: its lines, and where the line after
 // its delimiter starts.
 function heredocBody(text: string, i: number, doc: Heredoc): { lines: string[]; end: number } {
   const lines: string[] = [];
+  let line = "";
   while (i < text.length) {
     let end = text.indexOf("\n", i);
     if (end < 0) end = text.length;
-    const line = text.slice(i, end);
+    // In an expanding body bash joins lines before even testing the delimiter.
+    let k = end;
+    if (!doc.quoted && end < text.length) {
+      while (k > i && text[k - 1] === "\\") k--;
+    }
+    const continued = (end - k) % 2 === 1;
+    line += text.slice(i, continued ? end - 1 : end);
     i = end + 1;
+    if (continued && i < text.length) continue;
     if ((doc.strip ? line.replace(/^\t+/, "") : line) === doc.delim) break;
     lines.push(line);
+    line = "";
   }
   return { lines, end: i };
 }
@@ -612,27 +636,23 @@ function escapedEnd(text: string, i: number, quote: string): number {
 
 // Characters that end a word, so what follows starts one.
 const wordBreak = " \t\n;&|()<>";
-const keyword = /[A-Za-z!{]+/y;
 
-// The { of a ${ at i, past the backslash-newlines bash drops, and the marker after it
-// that makes it a Bash 5.3 ${ cmd; } or ${| cmd; }: a blank, a newline or a |.
-function dollarBrace(text: string, i: number): { brace: number; marker: number | undefined } | undefined {
-  const past = (j: number) => {
-    while (text[j] === "\\" && text[j + 1] === "\n") j += 2;
-    return j;
-  };
-  const brace = past(i + 1);
-  if (text[brace] !== "{") return undefined;
-  const marker = past(brace + 1);
-  return { brace, marker: marker < text.length && " \t\n|".includes(text[marker]) ? marker : undefined };
+// The marker after ${ that makes it a Bash 5.3 ${ cmd; } or ${| cmd; }.
+function braceMarker(text: string, brace: number): number | undefined {
+  const marker = skipContinuations(text, brace + 1);
+  return marker < text.length && " \t\n|".includes(text[marker]) ? marker : undefined;
 }
 
-// paren: a ( or $(; brace: a ${ cmd; } or ${| cmd; }; param: a ${NAME...}; quote: a ".
+function processAt(text: string, i: number): boolean {
+  return (text[i] === "<" || text[i] === ">") && text[skipContinuations(text, i + 1)] === "(";
+}
+
+// paren: a (; sub: a $(, <( or >(; brace: a ${ cmd; } or ${| cmd; }; param: a ${NAME...}; quote: a ".
 // cases: the case commands open in it; groups: the { } groups open in a brace, each by
 // the cases open when it opened; command: a ( opened where a command starts, so its )
 // ends a subshell.
 type Frame = {
-  kind: "paren" | "brace" | "param" | "quote";
+  kind: "paren" | "sub" | "brace" | "param" | "quote";
   at: number;
   cases: number;
   groups: number[];
@@ -671,24 +691,35 @@ function readBalanced(text: string, open: number, brace = false): { body: string
       command = start = false;
       continue;
     }
+    const next = skipContinuations(text, i + 1);
+    const dollar = c === "$" ? text[next] : undefined;
     // In double quotes only a $( or ${ cmd; } opens one; a ${NAME} stays text.
-    const dollar = c === "$" ? dollarBrace(text, i) : undefined;
-    if (dollar && (dollar.marker !== undefined || frame.kind !== "quote")) {
-      if (dollar.marker === undefined) push("param", dollar.brace);
-      else push("brace", dollar.marker);
-      command = start = dollar.marker !== undefined;
-      i = (dollar.marker ?? dollar.brace) + 1;
+    if (dollar === "{") {
+      const marker = braceMarker(text, next);
+      if (marker !== undefined || frame.kind !== "quote") {
+        if (marker === undefined) push("param", next);
+        else push("brace", marker);
+        command = start = marker !== undefined;
+        i = (marker ?? next) + 1;
+        continue;
+      }
+    }
+    if (dollar === "(" || (frame.kind !== "quote" && frame.kind !== "param" && processAt(text, i))) {
+      push("sub", next);
+      command = start = true;
+      i = next + 1;
       continue;
     }
     if (frame.kind === "quote") {
-      start = c === "$" && text[i + 1] === "(";
+      start = false;
       if (c === '"') frames.pop();
-      else if (start) {
-        push("paren", i + 1);
-        command = true;
-        i++;
-      }
       i++;
+      continue;
+    }
+    if (c === "'" || dollar === "'") {
+      i = c === "'" ? text.indexOf("'", i + 1) + 1 : escapedEnd(text, next + 1, "'");
+      if (i <= 0) return undefined;
+      command = start = false;
       continue;
     }
     // A ${NAME...} ends at its }, past its quotes and the substitutions in it.
@@ -697,27 +728,12 @@ function readBalanced(text: string, open: number, brace = false): { body: string
         frames.pop();
         command = start = false;
       } else if (c === '"') push("quote", i);
-      else if (c === "'" || (c === "$" && text[i + 1] === "'")) {
-        i = c === "'" ? text.indexOf("'", i + 1) + 1 : escapedEnd(text, i + 2, "'");
-        if (i <= 0) return undefined;
-        continue;
-      } else if (c === "$" && text[i + 1] === "(") {
-        push("paren", i + 1);
-        command = start = true;
-        i++;
-      }
       i++;
       continue;
     }
     if (c === "#" && start) {
       const end = text.indexOf("\n", i);
       i = end < 0 ? text.length : end;
-      continue;
-    }
-    if (c === "'" || (c === "$" && text[i + 1] === "'")) {
-      i = c === "'" ? text.indexOf("'", i + 1) + 1 : escapedEnd(text, i + 2, "'");
-      if (i <= 0) return undefined;
-      command = start = false;
       continue;
     }
     if (c === '"') {
@@ -746,11 +762,11 @@ function readBalanced(text: string, open: number, brace = false): { body: string
       command = true;
     } else if (c === ")" && !frame.cases) {
       // In a ${ cmd; } a ) that ends nothing is a syntax error.
-      if (frame.kind !== "paren") return undefined;
+      if (frame.kind !== "paren" && frame.kind !== "sub") return undefined;
       frames.pop();
       if (!frames.length) return { body: text.slice(open + 1, i), end: i + 1 };
       command = frame.command;
-      head = !frame.command && text[frame.at - 1] !== "$" && blanksEnd(text, frame.at + 1) === i;
+      head = frame.kind === "paren" && !frame.command && blanksEnd(text, frame.at + 1) === i;
     } else if (
       c === "}" &&
       start &&
@@ -759,7 +775,7 @@ function readBalanced(text: string, open: number, brace = false): { body: string
       // In an open case, a } with no group of its own may be a pattern. Only the
       // substitution's own } may be glued to more of its word.
       (frame.groups.length
-        ? frame.groups.at(-1) === frame.cases && (i + 1 === text.length || wordBreak.includes(text[i + 1]))
+        ? frame.groups.at(-1) === frame.cases && (next === text.length || wordBreak.includes(text[next]))
         : !frame.cases)
     ) {
       if (frame.groups.length) frame.groups.pop();
@@ -769,9 +785,13 @@ function readBalanced(text: string, open: number, brace = false): { body: string
         command = false;
       }
     } else if (start && !wordBreak.includes(c)) {
-      keyword.lastIndex = i;
-      const word = keyword.exec(text)?.[0] ?? "";
-      const whole = word !== "" && (i + word.length === text.length || wordBreak.includes(text[i + word.length]));
+      let word = "";
+      let j = i;
+      while (j < text.length && /[A-Za-z!{]/.test(text[j])) {
+        word += text[j];
+        j = skipContinuations(text, j + 1);
+      }
+      const whole = word !== "" && (j === text.length || wordBreak.includes(text[j]));
       if (command && whole && word === "case") frame.cases++;
       if (command && whole && word === "esac" && frame.cases) frame.cases--;
       const group = frame.kind === "brace" && (command || head) && whole && word === "{";
@@ -780,7 +800,8 @@ function readBalanced(text: string, open: number, brace = false): { body: string
       named = command && whole && word === "function";
       command = group || (command && whole && (shellPrefixes.has(word) || ["fi", "done", "esac"].includes(word)));
     } else if (";&|\n".includes(c) || (c === ")" && frame.cases)) command = true;
-    start = wordBreak.includes(c);
+    // A substitution ends inside its word: a # glued to it is not a comment.
+    start = wordBreak.includes(c) && !(c === ")" && frame.kind === "sub" && !frame.cases);
     i++;
   }
   return undefined;
@@ -798,13 +819,15 @@ function scanSub(text: string, i: number, process = false): Sub | undefined {
     const body = end < 0 ? "" : text.slice(i + 1, end - 1);
     return { body, end, output: false, temp: makesTempDir(body) };
   }
-  const marker = c === "$" ? dollarBrace(text, i)?.marker : undefined;
+  if (c !== "$" && !(process && (c === "<" || c === ">"))) return undefined;
+  const next = skipContinuations(text, i + 1);
+  const marker = c === "$" && text[next] === "{" ? braceMarker(text, next) : undefined;
   if (marker !== undefined) {
     const inner = readBalanced(text, marker, true);
     return { body: inner?.body ?? "", end: inner?.end ?? -1, output: text[marker] === "|", temp: false };
   }
-  if (!(c === "$" || (process && (c === "<" || c === ">"))) || text[i + 1] !== "(") return undefined;
-  const inner = readBalanced(text, i + 1);
+  if (text[next] !== "(") return undefined;
+  const inner = readBalanced(text, next);
   const body = inner?.body ?? "";
   return { body, end: inner?.end ?? -1, output: c === ">", temp: c === "$" && makesTempDir(body) };
 }
@@ -871,7 +894,7 @@ type Token =
   | { kind: "op"; op: string }
   | { kind: "word"; value: string; quoted: boolean; literal: boolean; inexact: boolean; plain: boolean }
   | ({ kind: "redirect" } & Redirect)
-  | { kind: "sub"; value: string; output?: boolean }
+  | { kind: "sub"; value: string; output?: boolean; process?: boolean }
   | { kind: "doc"; value: string }
   | { kind: "unclosed" };
 
@@ -881,20 +904,21 @@ const redirectFd = /^(?:\d+|\{[A-Za-z_]\w*\})$/;
 // The escapes of $'...' the guard decodes; it keeps any other as written.
 const ansiEscapes: Record<string, string> = { "\\": "\\", "'": "'", '"': '"', n: "\n", t: "\t" };
 
-// The redirect operator at i and where it ends, past the backslash-newlines bash
-// drops before it reads >&2, 2>&1 or &>file. A <( or >( is a process substitution.
-function redirectAt(command: string, i: number): { op: string; end: number } | undefined {
-  if ("<>".includes(command[i]) && command[i + 1] === "(") return undefined;
+// Longest first. A <( or >( is a process substitution, not a redirect.
+const operators = [...redirectOps, ";;&", ";;", ";&", "&&", "||", ";", "&", "|"];
+function operatorAt(command: string, i: number): { op: string; end: number } | undefined {
+  if (command[i] === "\n") return { op: "\n", end: i + 1 };
+  if (!"<>&|;".includes(command[i]) || processAt(command, i)) return undefined;
   let text = "";
   const ends: number[] = [];
   let j = i;
   while (text.length < 3) {
-    while (j > i && command[j] === "\\" && command[j + 1] === "\n") j += 2;
-    if (j >= command.length || !"<>&|".includes(command[j])) break;
+    j = skipContinuations(command, j);
+    if (j >= command.length || !"<>&|;".includes(command[j])) break;
     text += command[j++];
     ends.push(j);
   }
-  const op = redirectOps.find((candidate) => text.startsWith(candidate));
+  const op = operators.find((candidate) => text.startsWith(candidate));
   return op ? { op, end: ends[op.length - 1] } : undefined;
 }
 
@@ -943,7 +967,7 @@ function tokenize(command: string, tag = "", split = false): Token[] {
       // An unquoted < or > ends the word, as in bash: echo hi>x writes x. A <( or >(
       // here is one the top could not close: the rest is left unchecked.
       if (ch === "<" || ch === ">") {
-        if (i === start && command[i + 1] === "(") {
+        if (i === start && processAt(command, i)) {
           tokens.push({ kind: "unclosed" });
           i = command.length;
         }
@@ -970,11 +994,12 @@ function tokenize(command: string, tag = "", split = false): Token[] {
         continue;
       }
       // $'...' ends at the first ' no backslash escapes.
-      if (ch === "$" && command[i + 1] === "'") {
+      const next = skipContinuations(command, i + 1);
+      if (ch === "$" && command[next] === "'") {
         piece("mixed");
         quoted = inexact = true;
         let text = "";
-        i += 2;
+        i = next + 1;
         while (i < command.length && command[i] !== "'") {
           if (command[i] === "\\" && i + 1 < command.length) {
             text += ansiEscapes[command[i + 1]] ?? command.slice(i, i + 2);
@@ -1009,8 +1034,12 @@ function tokenize(command: string, tag = "", split = false): Token[] {
         let other = false;
         while (i < command.length && command[i] !== '"') {
           if (command[i] === "\\" && i + 1 < command.length) {
-            if (!'$`"\\\n'.includes(command[i + 1])) inexact = true;
+            if (command[i + 1] === "\n") {
+              i = skipContinuations(command, i);
+              continue;
+            }
             other = true;
+            if (!'$`"\\'.includes(command[i + 1])) inexact = true;
             word += literal(command[i + 1]);
             i += 2;
             continue;
@@ -1024,7 +1053,7 @@ function tokenize(command: string, tag = "", split = false): Token[] {
           }
           if (sub) {
             // Only a $( ) counts as a whole one: not a backtick or ${ cmd; }.
-            if (command.startsWith("$(", i)) subs++;
+            if (command[i] === "$" && command[skipContinuations(command, i + 1)] === "(") subs++;
             else other = true;
             if (sub.temp) word += tempDir();
             else {
@@ -1045,11 +1074,11 @@ function tokenize(command: string, tag = "", split = false): Token[] {
         continue;
       }
       if (ch === "\\") {
-        piece("mixed");
         if (command[i + 1] === "\n") {
-          i += 2;
+          i = skipContinuations(command, i);
           continue;
         }
+        piece("mixed");
         escaped = true;
         if (i + 1 < command.length) word += literal(command[i + 1]);
         i += 2;
@@ -1093,11 +1122,9 @@ function tokenize(command: string, tag = "", split = false): Token[] {
     return { target: known && (target || quoted) ? target : undefined, text: target };
   };
   while (i < command.length) {
+    i = blanksEnd(command, i);
+    if (i >= command.length) break;
     const c = command[i];
-    if (c === " " || c === "\t") {
-      i++;
-      continue;
-    }
     // A # that starts a word comments out the rest of the line; the newline still ends it.
     // readWord keeps a # inside a word (a\ #b), so here one starts a word unless a sub
     // just ended there.
@@ -1130,35 +1157,26 @@ function tokenize(command: string, tag = "", split = false): Token[] {
       }
       continue;
     }
-    const redirect = redirectAt(command, i);
-    if (redirect) {
-      i = redirect.end;
-      i = blanksEnd(command, i);
-      tokens.push({ kind: "redirect", fd, op: redirect.op, ...readTarget() });
-      fd = "";
-      continue;
-    }
-    if (c === "\n" || c === ";" || c === "|" || c === "&") {
-      // ;; ;& and ;;& end a case arm.
-      const op =
-        c === ";"
-          ? ([";;&", ";;", ";&"].find((end) => command.startsWith(end, i)) ?? ";")
-          : (c === "|" || c === "&") && command[i + 1] === c
-            ? c + c
-            : c;
-      tokens.push({ kind: "op", op });
-      i += op.length;
+    const operator = operatorAt(command, i);
+    if (operator) {
+      const { op, end } = operator;
+      i = end;
+      if (redirectOps.includes(op)) {
+        i = blanksEnd(command, i);
+        tokens.push({ kind: "redirect", fd, op, ...readTarget() });
+        fd = "";
+      } else tokens.push({ kind: "op", op });
       continue;
     }
     // A <( ) or >( ); unless split, readWord keeps any other sub in its word.
     const sub = split || "<>".includes(c) ? subAt(i) : undefined;
     if (sub) {
-      tokens.push({ kind: "sub", value: sub.body, output: sub.output });
-      i = glued = sub.end;
+      tokens.push({ kind: "sub", value: sub.body, output: sub.output, process: c === "<" || c === ">" });
+      i = glued = skipContinuations(command, sub.end);
       continue;
     }
     const { word, quoted, literal, inexact, plain } = readWord();
-    if (!literal && redirectFd.test(word) && "<>".includes(command[i] ?? "\0") && command[i + 1] !== "(") fd = word;
+    if (!literal && redirectFd.test(word) && "<>".includes(command[i] ?? "\0") && !processAt(command, i)) fd = word;
     else if (word || quoted) tokens.push({ kind: "word", value: word, quoted, literal, inexact, plain });
   }
   return tokens.flat();
@@ -1303,6 +1321,8 @@ function segmentsOf(command: string, tag = "", split = false): Segment[] {
     else if (token.kind === "sub") {
       subs.push(token.value);
       captured.push(!token.output);
+      // A process substitution passes a path that is missing from words.
+      if (token.process) allPlain = false;
     } else if (token.kind === "doc") docs.push(token.value);
     else {
       words.push(token.value);
@@ -4825,8 +4845,7 @@ export function decideBash(
       !here.hiddenArgs &&
       !here.unreadPush &&
       !segment.unclosed &&
-      segment.plain &&
-      !/[<>]\(/.test(command);
+      segment.plain;
     // Empty words the guard cannot place leave the command unread.
     const unplaced = entire && !kept && raw.includes("");
     const kinds = readings.map(

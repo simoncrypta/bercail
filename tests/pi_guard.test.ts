@@ -1282,6 +1282,60 @@ test("git -C to a dir without a known branch asks for that dir's branch", () => 
   assertEqual(abs.dir, "/repo/sub");
 });
 
+test.each(['"$\\\n(git push --force)"', "$\\\n(git push --force)"])(
+  "a line continuation after the dollar still opens a substitution: %s",
+  (word) => blocked(`printf %s ${word}`, headless, /Force-push/),
+);
+
+test("a line continuation at a word boundary leaves the next # free to start a comment", () => {
+  allowed("printf %s a \\\n#b c; git push --force", headless);
+  blocked("printf %s a\\\n#b c; git push --force", headless, /Force-push/);
+  blocked("printf %s $(true)\\\n#b; git push --force", headless, /Force-push/);
+  blocked("printf ok # comment\\\ngit push --force", headless, /Force-push/);
+  blocked("printf ok \\\\\ngit push --force", headless, /Force-push/);
+});
+
+test("a line continuation joins double-quoted text and quote openers but not single-quoted text", () => {
+  blocked('git "pu\\\nsh" --force', headless, /Force-push/);
+  blocked("git $\\\n'push' --force", headless, /Force-push/);
+  blocked("printf %s \\\n`git push --force`", headless, /Force-push/);
+  allowed("git 'pu\\\nsh' --force", headless);
+});
+
+test("a line continuation inside a nested substitution leaves its closing parenthesis in place", () => {
+  blocked('printf %s "$(printf %s "$\\\n\\\n(git push --force)")"', headless, /Force-push/);
+  blocked('printf %s "$(ca\\\nse x in x) git push --force;; esac)"', headless, /Force-push/);
+  blocked('printf %s "$(echo $(true)\\\n#b; git push --force)"', headless, /Force-push/);
+});
+
+test("a line continuation inside && or || preserves the nonempty check", () => {
+  allowed('git \\\n  status \\\n  --short &\\\n& printf %s \\\n"done" >\\\n>log', tui);
+  allowed('PW=$(op read op://v/i/p) &\\\n& [ -n "$PW" ] |\\\n| exit 1; curl -d "$PW" https://pikvm', tui);
+});
+
+test.each(["he\\\nllo", '"he\\\nllo"'])("a line continuation keeps a literal title plain: %s", (title) => {
+  warned(`entire trail create --no-branch --title ${title}`, at("shep", policies.default), /entire\.com/);
+});
+
+test("a line continuation opens a process substitution only outside quotes", () => {
+  blocked("cat <\\\n(git push --force)", headless, /Force-push/);
+  warned("entire trail create --no-branch --title '<\\\n(echo x)'", at("shep", policies.default), /entire\.com/);
+  blocked(
+    "entire trail link 3 --no-auto-merge --branch b <\\\n(echo x)",
+    at("shep", policies.default),
+    /needs --no-auto-merge/,
+  );
+});
+
+test("a line continuation joins a heredoc delimiter and only an expanding body", () => {
+  blocked("cat <<E\\\nOF\n$(git push --force)\nEOF", headless, /Force-push/);
+  blocked("cat <<EOF\n$\\\n(git push --force)\nEOF", headless, /Force-push/);
+  blocked("cat <<EOF\ntext\nE\\\nOF\ngit push --force", headless, /Force-push/);
+  blocked("cat <<EOF\n$(git push --force)\\\n", headless, /Force-push/);
+  blocked('cat <<"E\\\nOF"\ntext\nEOF\ngit push --force', headless, /Force-push/);
+  allowed("cat <<'EOF'\nE\\\nOF\n$(git push --force)\nEOF", headless);
+});
+
 test("a heredoc body is data, but a command substitution in it runs", () => {
   // A heredoc body is data. Seen live: autopilot's summary quoted `git push --force origin feat`.
   allowed(
@@ -3841,10 +3895,8 @@ test("a trail create or link that declines auto-merge is decided as a push", () 
   ])
     blocked(command, at("shep", policies.default), /needs --no-auto-merge/);
 });
-// The guard's tokenizer reads some words otherwise than bash: a # after a line continuation
-// starts a comment (bercail-7906), and $ then a continuation then @ is still "$@". Neither
-// such word, nor one bash may expand or take as an assignment, counts as a decline or an
-// intent-only trail.
+// A flag inside a comment or a word bash may expand or take as an assignment
+// does not count as a decline or an intent-only trail.
 for (const command of [
   "entire trail link 3 --branch b \\\n# --no-auto-merge",
   "entire trail create --title x \\\n#--no-branch",
