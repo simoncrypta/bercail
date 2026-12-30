@@ -75,8 +75,13 @@ for action in "${actions[@]}"; do run_step "$action" || exit 1; done
 1. Name the data shape first: the types, the state, who reads and writes it.
 2. A change to a lifecycle, retry or resume, lock or lease, queue, recovery, or
    concurrent writers: draw the flow as a chart (below) in your plan and your
-   report, and get the owner's yes on it before you build. Model-check it
-   with the `statechart` skill as well when the owner or the issue asks, when
+   report. Get the owner's yes on the chart before you build. The only
+   exception: if Shep's planning card for that chart defaulted at the deadline
+   to a recommendation to build, you may build and stage only. This never
+   applies if the change is high stakes or the flow could lose durable work.
+   A default is not the owner's choice or LGTM. Stop on Reverse.
+
+   Model-check it with `statechart` when the owner or the issue asks, when
    the repo already keeps a spec for that flow (rerun its `check.sh` and
    replay; never write a second model), or when correctness depends on event
    order or recovery and a failure could lose or duplicate durable work,

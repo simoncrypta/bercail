@@ -599,6 +599,9 @@ and grants nothing.
   brief. Explain the window and effects below it. Only on a fresh `Run once`
   pick, dispatch the revision (`Qn@rev`) to that desk as a `decision`. A
   changed plan or another run needs a new card.
+- For a bstack chart, omit `reversible` on the planning card if the change
+  is high stakes or the flow could lose durable work. In either case wait
+  for the person's own yes, even if a card defaulted.
 - Otherwise mark a two-way door `reversible: true` with a good pick: a
   planning pick with no action, action `commit`, or `merge` or `land` where
   the policy says `merge_reversible = true`. The door is the card's kind, action and
@@ -662,10 +665,12 @@ its desk warnings. Act once, only while fresh and under every other rule.
   once, only while the check is fresh and its `door` two-way, and say it was
   defaulted everywhere. It authorizes only its card's own action: the local
   commit of an action `commit` card, or the merge of a `merge` or `land`
-  card. A planning card's default decides a plan, an order or a scope, and
-  authorizes no write: no delete, close, push or cleanup. Until the person
-  says OK, it is never an LGTM: no `--reviewed-by`. If the person closes
-  Discuss on it disagreeing, undo it or ask again.
+  card. A planning card's default decides a plan, an order or a scope. It
+  authorizes no write by you: no delete, close, push or cleanup. When an
+  eligible chart card defaults to a recommendation to build, send the desk
+  that `Qn@rev` as a `decision` to build and stage only.
+  Until the person says OK, a default is never an LGTM: no `--reviewed-by`.
+  If the person closes Discuss on it disagreeing, undo it or ask again.
 - An OK on a default (an event with `confirmed: true`, from `panel picker`,
   `discuss picker` or `terminal picker`) makes it the person's pick, with the full weight of one:
   an LGTM where the card asked for one. If you already acted on the
@@ -674,9 +679,9 @@ its desk warnings. Act once, only while fresh and under every other rule.
   it is now their decision. A default event that arrives after the OK or
   Reverse changes nothing.
 - A Reverse on a default (an event with `reversed`, the default's choice)
-  rejects it. Undo what you did on the default, only what you took (a local
-  commit, a step), never more. With a `choice`, act on it once as the
-  person's pick while the check is fresh; with none, ask again if it still
+  rejects it. If you sent the default to a desk, tell it to stop that work.
+  Undo only what you did on the default. With a `choice`, act on it once as
+  the person's pick while the check is fresh; with none, ask again if it still
   matters. Then `shep_question_withdraw` it with what you did, which takes
   its card off the panel. Never withdraw it before you have handled it.
 - A Close by the person (an event with `closed`) took a card off the panel

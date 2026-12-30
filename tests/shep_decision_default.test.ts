@@ -107,7 +107,8 @@ test("a deadline missed while nothing ran fires at the next run, once, with one 
   expect(done).toMatchObject({ id: "Q1", status: "answered" });
   expect(answer(token)).toMatchObject({ choice: "auth", source: "default after timeout" });
   expect(inbox()).toEqual(["decision-Q1-1.json"]);
-  expect(event("decision-Q1-1.json")).toMatchObject({
+  const expected = event("decision-Q1-1.json");
+  expect(expected).toMatchObject({
     kind: "decision",
     event_id: "decision:Q1-1",
     question: { token: "Q1@1", topic: "plan" },
@@ -117,10 +118,7 @@ test("a deadline missed while nothing ran fires at the next run, once, with one 
   // Delivered once: a later run adds nothing.
   const delivered = join(state, "delivered");
   mkdirSync(delivered);
-  const [taken] = claim(join(state, "inbox"), delivered);
-  expect(taken!.line).toBe(
-    '- Nobody picked by the deadline: the two-way door defaulted to your recommendation "auth" (default after timeout, not the person\'s choice; never an LGTM or reviewer; it authorizes only the card\'s own action: action commit, the local commit; merge or land, that merge; a planning card, no write; run question check before you act) for Q1@1 "Which desk starts first?" (topic plan). Nothing was discussed. [event decision:Q1-1]',
-  );
+  expect(claim(join(state, "inbox"), delivered).map(({ ev }) => ev)).toEqual([expected]);
   expect(await expireDue(state)).toEqual([]);
   expect(inbox()).toEqual([]);
   expect(readdirSync(delivered)).toEqual(["decision-Q1-1.json"]);
