@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { expect, it } from "vite-plus/test";
-import { bstack, configured } from "./bstack_fixture.ts";
+import { bstack, configured, hasArgs, roleIs } from "./bstack_fixture.ts";
 import { json, ROOT } from "./shell.ts";
 
 const read = (path: string) => readFileSync(path, "utf8");
@@ -22,12 +22,6 @@ const fable = "claude-bridge/claude-fable-5-2:high";
 const opus = "claude-bridge/claude-opus-5-5:high";
 const bridge = "npm:pi-claude-bridge@0.13.4";
 const templates = (home: string) => join(home, ".config/herdr-core/templates");
-
-// Check whole, consecutive argv entries, including repeated flags such as -e.
-function hasArgs(argv: string[], ...words: string[]) {
-  const found = argv.some((_, start) => words.every((word, i) => argv[start + i] === word));
-  expect(found, `missing ${JSON.stringify(words)} in ${JSON.stringify(argv)}`).toBe(true);
-}
 
 it("handoff stages bstack and autopilot run Pi on the lead and resume by its uuid", (ctx) => {
   const { dir, env, config, deploy, run, profile } = configured(ctx, "");
@@ -124,40 +118,6 @@ function checkRendered(profile: string) {
   expect(read(join(profile, "agents/bstack-pr-review.md")).split("\n")[0]).not.toBe("---");
   expect(statSync(join(profile, "agents/bstack-headless.md")).isFile()).toBe(true);
   accessSync(join(profile, "op-shim/op"), constants.X_OK);
-}
-
-function roleIs(profile: string, name: string, model: string) {
-  const role = name.split("-")[1];
-  const argv: string[] = json(join(profile, "roles.json"))[name];
-  expect(argv, name).toBeDefined();
-  expect(argv.slice(0, 19), name).toEqual([
-    "env",
-    "-u",
-    "ANTHROPIC_API_KEY",
-    "-u",
-    "ANTHROPIC_BASE_URL",
-    "-u",
-    "ANTHROPIC_AUTH_TOKEN",
-    "GIT_EDITOR=true",
-    "GIT_SEQUENCE_EDITOR=true",
-    "GIT_MERGE_AUTOEDIT=no",
-    `BERCAIL_ROLE=${role}`,
-    "BERCAIL_SIBLING=1",
-    "bercail",
-    "scratch",
-    "run",
-    "--",
-    "pi",
-    "--model",
-    model,
-  ]);
-  expect(argv).toContain("--no-extensions");
-  hasArgs(argv, "--append-system-prompt", join(profile, `agents/bstack-${role}.md`));
-  if (role === "builder" || role === "judge") {
-    const listener = join(profile, "../pi-extensions/bercail-desk.ts");
-    expect(read(listener)).toBe(read(join(ROOT, "config/pi/extensions/bercail-desk.ts")));
-    hasArgs(argv, "-e", listener);
-  }
 }
 
 function checkLaunchers(profile: string) {
