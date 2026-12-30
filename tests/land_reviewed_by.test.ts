@@ -5,6 +5,7 @@ import { isolate } from "./shell.ts";
 
 const lgtm = "LGTM, merge to master";
 const more = `echo more >>"$WT/file.txt"; git -C "$WT" add file.txt; described "$WT" 'file: add two lines'`;
+const restage = `git -C "$WT" merge -q --ff-only master; described "$WT" 'file: add a line'`;
 const pr = `printf 'push = "main"\\nintegrate = "pr"\\n' >"$WT/.bercail/policy.toml"
 git -C "$WT" add -f .bercail/policy.toml`;
 const hook = (body: string) =>
@@ -48,7 +49,6 @@ function setup(ctx: TestContext) {
     return token;
   };
   const check = (token: string) => JSON.parse(sh(`question check ${token}`));
-  const restage = `git -C "$WT" merge -q --ff-only master; described "$WT" 'file: add a line'`;
   const keepsPick = (highStakes = false) => {
     sh(`printf 'rebase_keeps_pick = true\\n${highStakes ? 'high_stakes = ["file.txt"]\\n' : ""}' >>"$MAIN/.bercail/policy.toml"
       git -C "$MAIN" commit -qam 'policy: keep picks'; git -C "$MAIN" push -q origin master
@@ -156,6 +156,55 @@ it("carries an LGTM only for the same patch under a still trusted policy", (ctx)
   sh('"$BERCAIL" policy trust "$MAIN"');
   expect(tree()).toBe(staged);
   commit();
+});
+
+function squashDesk(ctx: TestContext) {
+  const desk = setup(ctx);
+  desk.keepsPick();
+  desk.git("commit -qm 'file: original change'");
+  desk.sh(more);
+  const original = desk.short();
+  const token = desk.pick();
+  desk.git("reset --soft HEAD^");
+  return { ...desk, original, token };
+}
+
+it("keeps the LGTM through a squash of a commit and staged CI fix onto newer trunk", (ctx) => {
+  const { token, replay, check, tree, git, commit, sh } = squashDesk(ctx);
+  replay();
+  const replayed = { status: "fresh", rebased: { onto: git("rev-parse master"), tree: tree() } };
+  expect(check(token)).toMatchObject(replayed);
+  commit();
+  expect(git("rev-parse HEAD^@")).toBe(replayed.rebased.onto);
+  expect(git("log -1 --format=%s")).not.toBe("file: original change");
+  expect(check(token)).toMatchObject(replayed);
+  sh(more);
+  expect(check(token).status).toBe("stale");
+});
+
+const touchAndRevert = `echo temporary >>"$MAIN/file.txt"
+  git -C "$MAIN" commit -qam temporary; git -C "$MAIN" revert --no-edit HEAD`;
+
+it.for(["whitespace", "extra file", "mode", "trunk edit and revert"])("refuses a squash: %s", (why, ctx) => {
+  const { token, original, sh, git, replay, check, stale } = squashDesk(ctx);
+  expect(check(token).status).toBe("fresh");
+  if (why === "whitespace") sh(`git -C "$WT" show :file.txt | sed 's/more/m ore/' >"$WT/file.txt"`);
+  if (why === "extra file") sh('echo extra >"$WT/extra.txt"');
+  if (why === "mode") sh('chmod +x "$WT/file.txt"');
+  if (why === "trunk edit and revert") sh(touchAndRevert);
+  git("add -A");
+  replay();
+  expect(check(token).status).toBe("stale");
+  stale(token, original);
+});
+
+it("refuses a squash after a trunk edit and revert even when the staged tree is identical", (ctx) => {
+  const { token, sh, tree, check, refused } = squashDesk(ctx);
+  const staged = tree();
+  sh(`${touchAndRevert}; git -C "$MAIN" push -q origin master; ${restage}`);
+  expect(tree()).toBe(staged);
+  expect(check(token).status).toBe("stale");
+  refused("bercail land: refusing --reviewed-by Simon:");
 });
 
 function policyDesk(ctx: TestContext) {

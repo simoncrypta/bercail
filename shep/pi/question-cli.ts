@@ -21,6 +21,7 @@ import {
   shipped,
 } from "./questions.ts";
 import {
+  askedCommit,
   blockingGates,
   branchCommits,
   captureTarget,
@@ -149,9 +150,9 @@ async function main() {
     result = review;
     // Check the winning card, never fall back to an older fresh answer. A stack
     // also needs the patch as answered, and distinguishes a local commit from a land.
-    // A policy edit and revert can leave the exact answered tree on a stale card.
+    // A trunk edit and revert can leave the exact answered tree on a stale squash or policy push.
     const q = review.approved && questions.find((item) => tokenOf(item) === review.approved);
-    if (q && (op === "stack-approval" || (q.push && q.rebaseKeepsPick))) {
+    if (q && (op === "stack-approval" || (q.push && q.rebaseKeepsPick) || askedCommit(q.target) === "with-fix")) {
       const word = q.settled ?? q.answer!;
       const check = await checkQuestion(q);
       const ships =

@@ -461,31 +461,48 @@ function behindClean(question: Question, now: QuestionTarget, keepsPick: boolean
     git(["write-tree"]);
     if (git(["cat-file", "-e", `${patched}^{tree}`]) === null) return null;
     if (git(["merge-base", "--is-ancestor", b0, b1]) === null) return null;
-    // Git's replay onto the trunk makes the same changes, path, mode and blobs before and
-    // after, byte for byte: so the trunk changed none of those paths, and no rename of a
-    // folder the patch adds to moved it.
-    const merged = git(["merge-tree", "--write-tree", `--merge-base=${from}`, b1, patched])?.split("\n")[0];
-    const changes = (base: string, top: string) => git(["diff-tree", "-r", "-z", "--no-renames", "--raw", base, top]);
-    const patch = changes(from, patched);
-    if (!merged || !patch || patch !== changes(b1, merged)) return null;
-    // Nor did any one of those commits touch them, even to put them back: the patch itself may
-    // have landed and been reverted, which its pick did not foresee.
-    const commits = git(["rev-list", `${from}..${b1}`]);
-    const names = (args: string[], input?: string) =>
-      git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", ...args], input)?.split("\0");
-    const paths = names([from, patched]);
-    const touched = commits && names(["--stdin", "--no-commit-id", "-c"], commits);
-    if (!paths || !touched) return null;
-    const own = new Set(paths.filter(Boolean));
-    if (touched.some((path) => own.has(path))) return null;
-    return { base: from, onto: b1, commits: commits.trimEnd().split("\n").length };
+    const replay = exactReplay(git, from, patched, b1);
+    return replay && { base: from, onto: b1, commits: replay.commits };
   });
 }
 
+// A desk still behind trunk and a squash both need an exact replay: the same paths,
+// modes and blobs before and after, with no intervening touch, even one later reverted.
+function exactReplay(
+  git: (args: string[], input?: string) => string | null,
+  from: string,
+  patched: string,
+  onto: string,
+) {
+  const tree = git(["merge-tree", "--write-tree", `--merge-base=${from}`, onto, patched])?.split("\n")[0];
+  const changes = (base: string, top: string) =>
+    git(["-c", "core.quotePath=true", "diff-tree", "-r", "--no-renames", "--raw", "--no-abbrev", base, top]);
+  const patch = changes(from, patched);
+  if (!tree || !patch || patch !== changes(onto, tree)) return null;
+  if (from === onto) return { tree, commits: 0 };
+  const commits = git(["rev-list", `${from}..${onto}`]);
+  const names = (args: string[], input?: string) =>
+    git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", ...args], input)?.split("\0");
+  const paths = names([from, patched]);
+  const touched = commits && names(["--stdin", "--no-commit-id", "-c"], commits);
+  if (!paths || !touched) return null;
+  const own = new Set(paths.filter(Boolean));
+  if (touched.some((path) => own.has(path))) return null;
+  return { tree, commits: commits.trimEnd().split("\n").length };
+}
+
+// Only one ordinary commit directly on the asked base can be squashed with a staged fix.
+export function askedCommit({ worktree, head, base, stagedTree }: QuestionTarget) {
+  if (!worktree || !head || !base || head === base || !stagedTree) return null;
+  const asked = headers(worktree, head);
+  if (!asked?.tree || asked.parents.length !== 1 || asked.parents[0] !== base) return null;
+  return asked.tree === stagedTree ? "alone" : "with-fix";
+}
+
 // A pinned commit, merge or land card's proof of a clean rebase along the trunk
-// (docs/config.md): one patch, staged or one commit, before and after (staged may become
-// committed, never back; a commit keeps its message), with the same patch-id, and git's
-// merge of the asked tree onto the trunk commit the desk is on now is exactly the live tree.
+// (docs/config.md): one patch with the same patch-id, or an exact squash of a commit
+// and staged fix. Git's merge of the asked tree onto the trunk commit the desk is on
+// now must make exactly the live tree.
 // That commit is the asked base or a later one, up to the trunk's tip: short of the tip, the
 // caller asks behindClean about the rest. A desk asked while its HEAD was behind the asked
 // base, its change only staged, replays from that HEAD instead. An asked tree gone from the
@@ -510,9 +527,11 @@ function rebasedClean(question: Question, now: QuestionTarget, keepsPick: boolea
     const commit = reaches(h1, b1) ? null : headers(cwd, h1);
     const [onto, ...others] = commit ? commit.parents : [h1];
     if (!onto || others.length || !reaches(b0, onto) || !reaches(onto, b1)) return null;
-    // Still where it was asked, nothing was rebased.
     const from = patchStart(git, b0, h0);
-    if (onto === from || (!commit && h0 !== from)) return null;
+    const asked = h0 === from ? null : askedCommit(question.target);
+    if (h0 !== from && !asked) return null;
+    if (onto === from && asked !== "with-fix") return null;
+    if (asked === "alone" && !commit) return null;
     // The live index, written again here: the check's own write of it is gone.
     copyFileSync(gitPath(cwd, "index"), env.GIT_INDEX_FILE);
     const index = tree(git(["write-tree"]));
@@ -531,11 +550,12 @@ function rebasedClean(question: Question, now: QuestionTarget, keepsPick: boolea
       tree(git(["merge-tree", "--write-tree", `--merge-base=${onto}`, from, t1])) !== t0
     )
       return null;
-    // The one patch, from the base to its tree: staged on the asked base itself, or one
-    // ordinary commit on it, whose message the rebase keeps byte for byte.
-    if (h0 !== from) {
-      const asked = headers(cwd, h0);
-      if (asked?.tree !== t0 || JSON.stringify(asked.parents) !== JSON.stringify([b0])) return null;
+    // The squash may have a new message, but nothing staged on top of it.
+    if (asked === "with-fix") {
+      if (index !== t1 || question.push) return null;
+      return exactReplay(git, from, t0, onto)?.tree === t1 ? { onto, tree: t1 } : null;
+    }
+    if (asked === "alone") {
       const was = message(cwd, h0);
       const is = message(cwd, h1);
       if (!was || !is || !was.equals(is)) return null;

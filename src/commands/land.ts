@@ -112,9 +112,11 @@ their newest answer on that tree, on a review or action card that commits,
 merges or lands, is "LGTM", "LGTM, commit it", "LGTM, merge to <trunk>" or
 "LGTM, ship it" (a planning pick is not one). An LGTM on the tree before an
 exact replay counts where rebase_keeps_pick carried its card (its check
-fresh, rebased, the same patch), and a later Not yet on the worktree or
-job still takes it back. Else it is refused before any commit, and a commit
-a hook changed is undone, its merge kept.`,
+fresh, rebased, the same patch). That includes a commit and staged fix
+reviewed together, then squashed with the exact same changes and no
+overlap with trunk. A later Not yet on the worktree or job still takes
+it back. Else it is refused before any commit, and a commit a hook changed
+is undone, its merge kept.`,
   ),
   Command.withSubcommands([ask, stack, run]),
 );
