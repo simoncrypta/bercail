@@ -1,13 +1,12 @@
 import {
-  closeSync,
   existsSync,
-  fchmodSync,
+  linkSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -15,7 +14,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it } from "vite-plus/test";
-import { bstack, configured } from "./bstack_fixture.ts";
+import { bstack, configured, nonempty, restricted } from "./bstack_fixture.ts";
 import { json, writeJson } from "./shell.ts";
 
 const read = (file: string) => readFileSync(file, "utf8");
@@ -29,10 +28,6 @@ function keyPaths({ agent, env }: ReturnType<typeof bstack>) {
     file: join(agent, "keybindings.json"),
     record: join(env.XDG_STATE_HOME!, "bercail/pi-keybindings.json"),
   };
-}
-
-function nonempty(...files: string[]) {
-  for (const file of files) expect(statSync(file).size, file).toBeGreaterThan(0);
 }
 
 function absent(...files: string[]) {
@@ -63,18 +58,6 @@ function bothRefuse(fixture: ReturnType<typeof bstack>, intact: string) {
   fixture.stub("node", "exit 127");
   refused(fixture);
   nonempty(intact);
-}
-
-// Removal can rename the whole profile. Restore permissions on the same inode even on failure.
-function restricted(path: string, mode: number, restore: number, check: () => void) {
-  const fd = openSync(path, "r");
-  try {
-    fchmodSync(fd, mode);
-    check();
-  } finally {
-    fchmodSync(fd, restore);
-    closeSync(fd);
-  }
 }
 
 it("relative Pi keys refuse a misdecoded logical directory rather than recording its target", (ctx) => {
@@ -365,6 +348,130 @@ it("a refused managed unlink keeps the hash receipt", (ctx) => {
   for (const saved of backups(home)) expect(statSync(join(saved, "prompts")).isDirectory()).toBe(true);
   absent(profile);
   nonempty(`${profile}.sha256`);
+});
+
+it("uninstall refuses a linked profile before share deletion can orphan it", (ctx) => {
+  const fixture = bstack(ctx, "perl", "rmdir");
+  const { share, profile } = fixture;
+  mkdirSync(join(share, "real"), { recursive: true });
+  writeFileSync(join(share, "real/instructions.md"), "edited\n");
+  symlinkSync("real", profile);
+  bothRefuse(fixture, join(profile, "instructions.md"));
+  expect(lstatSync(profile).isSymbolicLink()).toBe(true);
+});
+
+it("uninstall refuses profile links into share, even through an alias", (ctx) => {
+  const fixture = bstack(ctx, "perl", "rmdir");
+  const { home, share, profile } = fixture;
+  const personal = join(share, "personal");
+  const instructions = join(profile, "instructions.md");
+  mkdirSync(profile, { recursive: true });
+  writeFileSync(personal, "edited\n");
+  symlinkSync("../personal", instructions);
+  bothRefuse(fixture, instructions);
+  renameSync(personal, join(home, "mine"));
+  symlinkSync(join(home, "mine"), personal);
+  bothRefuse(fixture, instructions);
+});
+
+it("uninstall refuses a linked legacy template or a template backup inside share", (ctx) => {
+  const fixture = bstack(ctx, "perl", "rmdir");
+  const { home, env, profile, share } = fixture;
+  const templates = join(env.XDG_CONFIG_HOME!, "herdr-core/templates");
+  const dest = join(share, "templates");
+  const judge = join(templates, "bstack-judge.md");
+  const lead = join(profile, "lead.json");
+  for (const dir of [profile, dest, templates]) mkdirSync(dir, { recursive: true });
+  writeFileSync(lead, '["pi"]\n');
+  writeFileSync(join(dest, "bstack-judge.md"), "managed by bercail (bstack)\nedited\n");
+  symlinkSync(join(dest, "bstack-judge.md"), judge);
+  bothRefuse(fixture, lead);
+  renameSync(templates, join(home, "old"));
+  symlinkSync(dest, templates);
+  bothRefuse(fixture, lead);
+  expect(read(judge).split("\n")).toContain("edited");
+});
+
+it("uninstall refuses a recorded key file that resolves into share", (ctx) => {
+  const fixture = bstack(ctx, "stat");
+  const { share, pi, agent, run } = fixture;
+  const { file } = keyPaths(fixture);
+  mkdirSync(share, { recursive: true });
+  mkdirSync(pi);
+  symlinkSync(share, agent);
+  run(installKeys);
+  writeFileSync(file, '{"mine":"ctrl+p"}\n');
+  bothRefuse(fixture, file);
+});
+
+it("uninstall never strands a Pi key link through share", (ctx) => {
+  const fixture = bstack(ctx, "stat");
+  const { home, share, agent, run } = fixture;
+  const { file } = keyPaths(fixture);
+  const mine = join(home, "mine");
+  const keys = join(home, "keys");
+  run(installKeys);
+  mkdirSync(share, { recursive: true });
+  renameSync(file, mine);
+  symlinkSync(mine, join(share, "alias"));
+  symlinkSync(join(share, "alias"), file);
+  bothRefuse(fixture, file);
+  renameSync(agent, keys);
+  renameSync(mine, join(keys, "keybindings.json"));
+  symlinkSync(keys, join(share, "parent-alias"));
+  symlinkSync(join(share, "parent-alias"), agent);
+  bothRefuse(fixture, file);
+});
+
+it("uninstall never rewrites a shared inode", (ctx) => {
+  const fixture = bstack(ctx, "stat");
+  const { home, needNode, stub, run } = fixture;
+  const { file } = keyPaths(fixture);
+  const mine = join(home, "mine");
+  writeFileSync(mine, '{"app.message.dequeue":"alt+q","mine":"ctrl+p"}\n');
+  for (const mode of ["compiled", "recovery"]) {
+    needNode();
+    run(installKeys);
+    unlinkSync(file);
+    linkSync(mine, file);
+    if (mode === "recovery") stub("node", "exit 127");
+    run("remove_bstack");
+    expect(json(mine)["app.message.dequeue"]).toBe("alt+q");
+    rmSync(file, { force: true });
+  }
+});
+
+it("uninstall detects an undecodable filename before Effect withdraws the lead", (ctx) => {
+  const fixture = bstack(ctx);
+  const lead = join(fixture.profile, "lead.json");
+  mkdirSync(fixture.profile, { recursive: true });
+  writeFileSync(lead, '["pi"]\n');
+  fixture.run(String.raw`touch "$BSTACK_PI_DIR/"$'\377' "$BSTACK_PI_DIR.sha256"`);
+  refused(fixture);
+  nonempty(lead);
+});
+
+it("receipt refusal does not take a working mixed profile offline", (ctx) => {
+  if (process.geteuid?.() === 0) ctx.skip("root can write mode 500");
+  const { share, profile, deploy, run } = configured(ctx, "");
+  deploy(login);
+  restricted(share, 0o500, 0o700, () => run("rc=0; deploy_bstack || rc=$?; [[ $rc == 1 ]]", login));
+  nonempty(join(profile, "lead.json"), join(profile, "extensions/guard.ts"));
+});
+
+it("an unreadable old template blocks uninstall but not publication", (ctx) => {
+  if (process.geteuid?.() === 0) ctx.skip("root can read mode 000");
+  const fixture = configured(ctx, "", "stat", "sha256sum", "perl", "rmdir");
+  const templates = join(fixture.env.XDG_CONFIG_HOME!, "herdr-core/templates");
+  const builder = join(templates, "bstack-builder.md");
+  mkdirSync(templates, { recursive: true });
+  writeFileSync(builder, "managed by bercail (bstack)\n");
+  restricted(builder, 0, 0o600, () => {
+    fixture.deploy(login);
+    nonempty(join(fixture.profile, "lead.json"));
+    bothRefuse(fixture, builder);
+    restricted(templates, 0, 0o700, () => refused(fixture));
+  });
 });
 
 it("uninstall removes only the Pi profile; deploy has no switch, whatever enabled or harness say", (ctx) => {

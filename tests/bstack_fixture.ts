@@ -1,10 +1,26 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, fchmodSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type TestContext } from "vite-plus/test";
 import { isolate, json, ROOT } from "./shell.ts";
 
 const read = (path: string) => readFileSync(path, "utf8");
+
+export function nonempty(...files: string[]) {
+  for (const file of files) expect(statSync(file).size, file).toBeGreaterThan(0);
+}
+
+// Removal can rename the whole profile. Restore permissions on the same inode even on failure.
+export function restricted(path: string, mode: number, restore: number, check: () => void) {
+  const fd = openSync(path, "r");
+  try {
+    fchmodSync(fd, mode);
+    check();
+  } finally {
+    fchmodSync(fd, restore);
+    closeSync(fd);
+  }
+}
 
 // Check whole, consecutive argv entries, including repeated flags such as -e.
 export function hasArgs(argv: string[], ...words: string[]) {
@@ -85,7 +101,8 @@ export function bstack(ctx: TestContext, ...extraTools: string[]) {
     expect(result.status, `${command}\n${result.stdout}${result.stderr}`).toBe(expected);
     return result;
   }
-  return { ...shell, pi, agent, run };
+  const share = join(home, ".local/share/bercail");
+  return { ...shell, pi, agent, run, share, profile: join(share, "pi") };
 }
 
 export function configured(ctx: TestContext, ready = "claude-bridge openai", ...tools: string[]) {
@@ -100,6 +117,5 @@ export function configured(ctx: TestContext, ready = "claude-bridge openai", ...
   const deploy = (extra?: NodeJS.ProcessEnv, expected = 0) => run("deploy_bstack", extra, expected);
   const status = (extra?: NodeJS.ProcessEnv) => run('"$ROOT/bin/bercail" bstack status', extra).stdout;
   const resolve = (extra?: NodeJS.ProcessEnv) => JSON.parse(run("run_compiled bstack resolve-models", extra).stdout);
-  const profile = join(home, ".local/share/bercail/pi");
-  return { ...fixture, config, deploy, status, resolve, profile };
+  return { ...fixture, config, deploy, status, resolve };
 }

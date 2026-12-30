@@ -15,11 +15,12 @@ tests/benchmarks_replay.test.ts	1.800
 tests/benchmarks_replay_agent.test.ts	2.033
 tests/bstack.bats	633.597
 tests/bstack_config.test.ts	5.115
+tests/bstack_gpt.test.ts	15.536
 tests/bstack_models.test.ts	9.941
 tests/bstack_pi.test.ts	19.521
 tests/bstack_prepare.test.ts	7.632
 tests/bstack_profile.test.ts	13.247
-tests/bstack_remove.test.ts	15.087
+tests/bstack_remove.test.ts	20.162
 tests/ci_plan.test.ts	0.179
 tests/cleanup.test.ts	165.414
 tests/client_install.bats	194.553
