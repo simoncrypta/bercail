@@ -4144,13 +4144,13 @@ function decideRoot(words: string[], input: GuardInput, hidden: boolean): GuardD
 // that take a value. npm, pnpm and bun start it from a subcommand (bun runs a file
 // with run or without), and op run after its --.
 const runners: Record<string, string[]> = {
-  npx: ["-p", "--package"],
-  bunx: ["-p", "--package"],
+  npx: ["-p", "--package", "-w", "--workspace", "--prefix"],
+  bunx: ["-p", "--package", "--cwd"],
   vpx: [],
   node: ["-r", "--require", "--import", "--loader"],
   tsx: ["-r", "--require", "--import", "--tsconfig"],
   npm: ["-w", "--workspace", "--prefix"],
-  pnpm: ["-F", "--filter", "-C", "--dir"],
+  pnpm: ["-F", "--filter", "--filter-prod", "-C", "--dir"],
   bun: ["--cwd", "-c", "--config"],
 };
 const runnerSubs: Record<string, string[]> = { npm: ["exec", "x"], pnpm: ["exec", "dlx"], bun: ["x", "run", "exec"] };
@@ -4171,6 +4171,7 @@ const runnerDirs: Record<string, string> = { "-C": "pnpm", "--dir": "pnpm", "--c
 const runnerLost: Record<string, string> = {
   "-F": "pnpm",
   "--filter": "pnpm",
+  "--filter-prod": "pnpm",
   "-w": "npm",
   "--workspace": "npm",
   "--prefix": "npm",
@@ -4238,6 +4239,7 @@ function wranglerWrites(args: string[], hidden?: boolean): boolean {
   for (let i = 0; i < args.length && subs.length < 3; i++)
     if (wranglerValue.has(args[i])) i++;
     else if (!args[i].startsWith("-")) subs.push(args[i]);
+  if (subs[0] === "preview" && subs[1] === "base-config" && subs[2] === "secret") return true;
   const deploys = ["deploy", "publish", "rollback", "secret"];
   return subs.slice(0, 2).some((sub) => deploys.includes(sub)) || subs.includes("delete");
 }
@@ -4281,16 +4283,29 @@ const cfLocal = [
   "workers types",
   "workers check",
 ];
-// Reads, each a leaf of cf 1.0's command tree (dist/_meta/) whose handler only reads and
+// Reads, each a leaf of cf's command tree (dist/_meta/) whose handler only reads and
 // returns no credential, so the words after one are its arguments, whatever they spell. Not
-// d1 migrations list: it creates the migrations table first. service-tokens get returns the
-// token's client_id, name and expiry; its client_secret comes back only from create and rotate.
+// d1 migrations list: it creates the migrations table first. Token list and get return
+// metadata, not the value. In contrast, tunnels token get returns the credential itself.
 // workers scripts list is not on it: cf has no such command (Unknown command: list).
 const cfReads = [
   "auth whoami",
   "auth list",
   "auth scopes",
   "accounts list",
+  "accounts get",
+  "accounts subscriptions get",
+  "accounts tokens list",
+  "accounts tokens get",
+  "user tokens list",
+  "user tokens get",
+  // Includes plaintext application settings, not the secrets passed at instance startup.
+  "containers applications list",
+  "containers images list",
+  "tunnels list",
+  "tunnels get",
+  "tunnels config get",
+  "tunnels connections list",
   "zones list",
   "zones get",
   "dns records list",
@@ -4301,6 +4316,7 @@ const cfReads = [
   "workers versions list",
   "workers versions get",
   "workers scripts search",
+  "zero-trust access service-tokens list",
   "zero-trust access service-tokens get",
   "builds list",
   "d1 list",
@@ -4317,6 +4333,24 @@ const cfDevValue = new Set(["--port", "--ip", "--host", "-m", "--mode"]);
 
 // An option's key as yargs reads it: --no-dry-run=x and --dryRun are dryrun.
 const optionKey = (word: string) => word.slice(2).split("=")[0].replace(/^no-/, "").replace(/-/g, "").toLowerCase();
+
+function listedCfCommand(path: string[]): boolean {
+  const starts = (command: string) => command.split(" ").every((word, i) => path[i] === word);
+  return cfLocal.some(starts) || cfReads.some(starts);
+}
+
+// Bare npx passes its words through. Trust other runners only for listed cf commands,
+// never a write made local by a flag: npm exec can take even a trailing option for itself.
+function runnerPassesArgs(words: string[], inner: string[]): boolean {
+  const prefix = words.length - inner.length;
+  if (basename(words[0]) === "npx") return prefix === 1;
+  if (inner[0] !== "cf" || !listedCfCommand(inner.slice(1))) return false;
+  if (words[0] === "bunx") return prefix === 1;
+  if (words[1] !== "exec") return false;
+  if (words[0] === "pnpm") return prefix === 2;
+  if (words[0] !== "npm") return false;
+  return prefix === 2 ? !inner.some((w) => w.startsWith("-")) : prefix === 3 && words[2] === "--";
+}
 
 // cf that may act on Cloudflare. Unlike wrangler, cf's resource commands reach the account
 // unless told otherwise (d1 migrations apply included), so it asks by default. It runs
@@ -4335,11 +4369,44 @@ function cfWrites(args: string[], hidden?: boolean): boolean {
     else if (path.length) break;
     else if (cfValue.has(opts[i])) i++;
   }
-  const starts = (command: string) => command.split(" ").every((word, i) => path[i] === word);
-  if (cfLocal.some(starts) || cfReads.some(starts)) return false;
+  if (listedCfCommand(path)) return false;
   if (path[0] === "dev") return !cfDevArgs(args);
   if (path.length === 0 || cfFlag(opts, "help", "h")) return false;
   return !cfFlag(opts, "dry-run") && !cfFlag(opts, "local");
+}
+
+// One literal for-loop with one command. Every value supplies ordinary words, never
+// an option, even when the shell splits $cmd. Don't infer a variable past another command.
+function cfDiscoveryLoop(segments: Segment[]): Segment | undefined {
+  if (segments.length !== 3 && segments.length !== 4) return;
+  const [head, start] = segments;
+  const body = segments[segments.length - 2];
+  const end = segments[segments.length - 1];
+  if (segments.some((s) => s.subs.length || s.docs.length || s.pastFunction || s.unclosed || !fdOnly(s.redirects)))
+    return;
+  if (!head.plain || head.words[0] !== "for" || head.words[2] !== "in" || head.words.length < 4) return;
+  const name = head.words[1];
+  const values = head.words.slice(3);
+  if (!/^[a-z][a-z0-9_]*$/.test(name) || !values.every((v) => /^\w[\w-]*(?: +\w[\w-]*)*$/.test(v))) return;
+  if (start.words[0] !== "do" || (start !== body && start.words.length !== 1)) return;
+  if (end.words.length !== 1 || end.words[0] !== "done") return;
+  const words = body.marked.slice(start === body ? 1 : 0);
+  if (words[0] === "npx") words.shift();
+  if (words.shift() !== "cf") return;
+  const variable = (word: string) => word === `$${name}` || word === `\${${name}}`;
+  const search = words.length === 3 && words[0] === "cli" && words[1] === "search" && variable(words[2]);
+  if (
+    !search &&
+    (words.at(-1) !== "--help" || !words.slice(0, -1).every((w) => variable(w) || /^[a-z][\w-]*$/.test(w)))
+  )
+    return;
+  // Even a literal expansion can leave extra words for dev's server. Check every
+  // iteration as a direct invocation, splitting an unquoted variable on spaces.
+  for (const value of values) {
+    const args = words.flatMap((w) => (variable(w) ? (body.inexact ? value.split(/ +/) : [value]) : [w]));
+    if (cfWrites(args)) return;
+  }
+  return body;
 }
 
 // Check the source words too: unparen can drop an escaped parenthesis, and under
@@ -4357,6 +4424,7 @@ function wrappedCfDev(segment: Segment, raw: string[], words: string[]): boolean
 // ARGS are dev, -- and the options cfDevValue names, each with a value that is not an
 // option its server could read instead, such as -r.
 function cfDevArgs(args: string[]): boolean {
+  if (args.length === 2 && args[0] === "dev" && args[1] === "--help") return true;
   let dev = false;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i].split("=")[0];
@@ -4550,10 +4618,17 @@ export function decideBash(
   // Trust a cf dev wrapper only at the start or after plain directory changes.
   // Other commands can redefine the wrapper, for example with an alias.
   let onlyCds = depth === 0;
+  const discovery = depth === 0 && !input.hiddenArgs && !command.includes("\\") && cfDiscoveryLoop(segments);
+  // The split reading can invent a command from the tail of D=$(...)/cloudflare.
+  // Only the joined reading knows whether the path belongs to the assignment.
+  const joined =
+    split && segments.some((s) => s.subs.length && assign.test(s.words[0]))
+      ? segmentsOf(command, `${depth}`)
+      : undefined;
   let closed = false;
   // A function was defined: from there a call may move the shell, so each dir stays possible.
   let defined = false;
-  for (const segment of segments) {
+  for (const [index, segment] of segments.entries()) {
     // Apply a ) before the next segment, even when it stood alone after a ;.
     // No inner variables or cwd can be borrowed outside it.
     if (closed) {
@@ -4697,7 +4772,17 @@ export function decideBash(
       raw.includes("") ||
       undefined;
     onlyCds &&= bareCd && !segment.subs.length;
-    if (words.length)
+    const whole = joined?.[index];
+    const assignedPath =
+      whole?.words.length === 1 &&
+      !whole.verbatim[0] &&
+      assign.test(whole.words[0]) &&
+      segment.subs.length === 1 &&
+      whole.subs[0] === segment.subs[0] &&
+      raw.length === 2 &&
+      whole.words[0] === raw[0] + subWord + raw[1] &&
+      ["cf", "cloudflare", "wrangler"].includes(basename(raw[1]));
+    if (words.length && !assignedPath && segment !== discovery)
       decision = worse(
         decision,
         decideProduction(words, {
@@ -4723,16 +4808,14 @@ export function decideBash(
         inner.hcParents.some((parent) => parent !== here.selfTerminal))
     )
       decision = worse(decision, block(hcParentRefused));
-    if (inner?.words.length) {
+    if (inner?.words.length && segment !== discovery) {
       const dir = inner.dir === undefined ? runDir : inner.dir === null ? undefined : placeIn(runDir, inner.dir);
       const at = {
         ...runHere,
         startedFile: inner.file,
         // Lost until a folder the runner names resolves: pnpm -C sub under npm -w stays lost.
         runnerLost: inner.dir === null || (input.runnerLost && dir === undefined) || undefined,
-        // Only a bare npx PKG passes its words on as they are: npm exec reads --dry-run as its
-        // own, and an npx option such as --script-shell picks what runs them.
-        hiddenArgs: hiddenArgs || basename(words[0]) !== "npx" || words.length !== inner.words.length + 1 || undefined,
+        hiddenArgs: hiddenArgs || !runnerPassesArgs(words, inner.words) || undefined,
         // argvText quotes the words, so the inner command shows no substitution of its own.
         subbed: subbed || undefined,
         unreadPush: unread || undefined,

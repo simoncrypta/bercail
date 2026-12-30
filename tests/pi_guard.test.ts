@@ -5452,6 +5452,15 @@ test("a production write through op run, env and a package runner asks, and is r
   blocked(technician, { ...headless, role: "shep-bg", home: "/home/u" }, /background Shep waits/);
 });
 
+test.each(["put API_KEY", "delete API_KEY", "bulk secrets.json"])(
+  "wrangler preview base-config secret %s asks before writing",
+  (args) => {
+    const command = `wrangler preview base-config secret ${args}`;
+    asked(command, tui);
+    blocked(command, headless, /headless run does not change production/);
+  },
+);
+
 test("wrangler asks when it acts on Cloudflare, through any runner; its local store, dev and deploy --dry-run run unasked", () => {
   const remote = [
     "wrangler d1 execute DB --remote --command 'DELETE FROM users'",
@@ -5584,6 +5593,92 @@ test.each([
   allowed(shape.replace("ARGS", local), headless);
 });
 
+test.each([
+  "cd site && npx cf dev --help 2>&1 | grep -E -- '--(port|ip|local|remote)' | head",
+  'for x in workers d1; do cf "$x" --help; done',
+  "for cmd in dev deploy; do\n npx cf $cmd --help 2>&1\ndone",
+  'for q in "create D1 database" "deploy worker"; do cf cli search "$q"; done',
+  "cf accounts get",
+  "cf tunnels list",
+  "cf tunnels get t",
+  "cf tunnels config get t",
+  "cf tunnels connections list --tunnel-id t",
+  "cf zero-trust access service-tokens list",
+  "cf accounts tokens list",
+  "cf accounts tokens get id",
+  "cf user tokens list",
+  "cf user tokens get id",
+  "cf containers applications list",
+  "cf containers images list",
+  "cf accounts subscriptions get",
+  "pnpm exec cf build --mode lesentiel 2>&1 | tail -5",
+  "npm exec cf build",
+  "npm exec -- cf build --mode lesentiel",
+  "bunx cf build",
+  "pnpm exec cf workers list",
+  "npm exec cf docs search 'deploy worker'",
+  "bunx cf schema workers delete",
+  "D=$(dirname $(readlink -f apps/infra/node_modules/@alchemy.run/cloudflare))/../@distilled.cloud/cloudflare; ls -d $D ... || D=$(find node_modules/.pnpm ... -path '*@distilled.cloud/cloudflare' | head -1); echo $D; grep -ln 'createAccessServiceToken' -r $D/src | head -3",
+])("cf discovery, reads, builds and package paths run unasked: %s", (command) => {
+  allowed(command, tui);
+  allowed(command, headless);
+});
+
+test.each([
+  "cd site && npx cf dev --remote 2>&1 | head",
+  "cf dev -- --help",
+  "cf dev --help -- -r",
+  "cf dev --help false",
+  "for cmd in deploy --temporary-account; do npx cf $cmd --help; done",
+  'for x in workers d1; do cf "$x" delete db; done',
+  'for x in workers; do cf dev "$x" --help; done',
+  'for cmd in workers "dev workers"; do npx cf $cmd --help; done',
+  'for x in $commands; do cf "$x" --help; done',
+  'for x in workers d1; do cf "$other" --help; done',
+  'for q in "deploy worker" --temporary-account; do cf cli search "$q"; done',
+  'for q in "deploy worker"; do cf cli search "$q"; cf deploy; done',
+  'cf docs search "deploy worker" --temporary-account',
+  "cf accounts delete",
+  "cf tunnels delete t",
+  "cf tunnels config update t",
+  "cf tunnels connections cleanup t",
+  // Both Access application responses include SCIM authentication in their schemas.
+  "cf zero-trust access applications list",
+  "cf zero-trust access applications get app",
+  "cf zero-trust access applications delete app",
+  "cf accounts tokens create",
+  "cf user tokens delete id",
+  "cf containers applications delete app",
+  "cf containers images delete image:tag",
+  "cf accounts subscriptions update id",
+  "pnpm exec cf deploy --mode lesentiel 2>&1 | tail -5",
+  "npm exec cf deploy",
+  "bunx cf tunnels token get t",
+  "pnpm --filter api exec cf build",
+  "pnpm --filter-prod api exec cf build",
+  "pnpm --filter-prod api exec cf deploy",
+  "npm --workspace site exec cf build",
+  "pnpm --dir site exec cf build",
+  "npm exec cf build --workspace site",
+  "npx --workspace site cf build",
+  "bunx --cwd site cf build",
+  "npm exec -- cf deploy --dry-run",
+  "pnpm exec cf deploy --local",
+  "pnpm exec cf workers delete list",
+  "pnpm exec wrangler preview base-config secret put API_KEY",
+  "npm exec cf user tokens create",
+  "bunx cf workers delete w",
+  "pnpm exec cf build --temporary-account",
+  'bunx cf build "$flags"',
+  "D=$(dirname src) ./node_modules/.bin/cloudflare",
+  "D=$(dirname src) ./node_modules/.bin/cloudflare deploy",
+  "D=$(cf deploy)/cloudflare",
+  "echo cloudflare | cf deploy",
+])("cf writes, secrets, uncertain loops and scoped runners ask: %s", (command) => {
+  asked(command, tui);
+  blocked(command, headless, /headless run does not change production/);
+});
+
 test("cf asks when it acts on Cloudflare, through any runner; a build, dev, a listed read, --help, --dry-run and --local run unasked", () => {
   const remote = [
     "cf deploy",
@@ -5615,7 +5710,6 @@ test("cf asks when it acts on Cloudflare, through any runner; a build, dev, a li
     // A service token's secret comes back from create and rotate.
     "cf zero-trust access service-tokens create --name ci",
     "cf zero-trust access service-tokens rotate 4b21a277",
-    "cf zero-trust access service-tokens list",
     // Not a cf command, so not a vetted read.
     "cf workers scripts list",
     // Listing D1 migrations creates their table on the account first.
