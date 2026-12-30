@@ -359,9 +359,16 @@ it("leaves a desk alone that is at work or that it cannot tell from the person's
   expect([did(), signals()]).toEqual([[], ""]);
 });
 
+const unknownDesk =
+  "error: cannot tell whether space s1 already has a review desk; check hc ls --label bercail.space=s1 before reopening the stack\n";
+
+// setup rejects any other call, including run, kill and rm.
+const listOnly = ({ dir, stub }: ReturnType<typeof setup>, listing: string, status = 0) =>
+  stub("hc", `if [ "$1" = ls ]; then echo '${listing}'; exit ${status}; fi; echo "hc $*" >>"${dir}/calls"; exit 1`);
+
 it("says why it has no desk", (ctx) => {
   const shell = setup(ctx);
-  const { dir, stub, run, stack } = shell;
+  const { dir, run, stack } = shell;
   const { wt, space, ask, resumes } = inSpace(shell);
   const why = (tree?: string) => run(ask(tree)).output;
   resumes();
@@ -374,12 +381,27 @@ it("says why it has no desk", (ctx) => {
   rmSync(wt, { recursive: true });
   symlinkSync(dir, join(dir, "link"));
   const two = JSON.stringify({ terminals: ["t8", "t9"].map((address) => ({ address, state: "live" })) });
-  stub("hc", `[ "$1" = ls ] && echo '${two}' && exit; echo "no core for $1" >&2; exit 1`);
-  const said = "Space s1 has ambiguous desks\nno core for run\n";
-  expect(why(join(dir, "link/widgets.review-7"))).toBe(
-    `${said}error: could not attach the review desk to ${session}\n`,
-  );
+  listOnly(shell, two);
+  expect(run(ask(join(dir, "link/widgets.review-7")))).toEqual({
+    status: 1,
+    output: `Space s1 has ambiguous desks\n${unknownDesk}`,
+  });
 });
+
+for (const [reason, listing, status] of [
+  ["fails despite printing an empty list", '{"terminals":[]}', 1],
+  ["omits a live desk's address", '{"terminals":[{"state":"live"}]}', 0],
+  ["prints a malformed listing", '{"terminals":', 0],
+] as const) {
+  it(`leaves the review desk alone when hc ls ${reason}`, (ctx) => {
+    const shell = setup(ctx);
+    const { space, ask } = inSpace(shell);
+    space();
+    listOnly(shell, listing, status);
+    expect(shell.run(ask())).toEqual({ status: 1, output: unknownDesk });
+    expect(existsSync(join(shell.stack, "desk.json"))).toBe(false);
+  });
+}
 
 for (const background of [false, true]) {
   it(`a Ctrl-C while the desk starts ${background ? "does not reach a background pass" : "ends its caller"}`, async (ctx) => {

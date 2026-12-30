@@ -130,8 +130,7 @@ export const spaceTabs = (id: string) =>
 export const spaceShell = (id: string) =>
   Effect.map(spaceTabs(id), ([tab]) => text(at(list(at(tab, "terminals"))[0], "terminal")));
 
-// The space's live desk, or "" for none, and also when hc cannot say which: a failed
-// lookup, a desk with no address, or two.
+// The space's live desk, "" for none, or undefined when hc cannot say which.
 export const spaceDesk = (id: string) =>
   Effect.gen(function* () {
     const args = ["ls", "--json", "--label", "bercail.role=agent", "--label", `bercail.space=${id}`];
@@ -139,11 +138,11 @@ export const spaceDesk = (id: string) =>
     const terminals = said.exitCode === 0 ? at(yield* jsonOf(said.stdout), "terminals") : undefined;
     const desks = list(terminals).flatMap((t) => (at(t, "state") === "live" ? [text(at(t, "address"))] : []));
     if (!Array.isArray(terminals) || !desks.every((desk) => /^[A-Za-z0-9_-]+$/.test(desk))) {
-      return "";
+      return undefined;
     }
     if (desks.length > 1) {
       yield* Console.error(`Space ${id} has ambiguous desks`);
-      return "";
+      return undefined;
     }
     return desks[0] ?? "";
   });

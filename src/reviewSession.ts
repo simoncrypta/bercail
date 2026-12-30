@@ -81,8 +81,13 @@ export const deskSession = (helper: string, profile: string, stack: string, wt: 
     const argv: ReadonlyArray<string> = yield* reviewerArgv(helper, profile);
     const open = Effect.gen(function* () {
       const space = given || (yield* reviewSpace(stack, wt));
-      const session = yield* sessionOf(stack);
       const old = yield* spaceDesk(space);
+      if (old === undefined) {
+        return yield* refuse(
+          `cannot tell whether space ${space} already has a review desk; check hc ls --label bercail.space=${space} before reopening the stack`,
+        );
+      }
+      const session = yield* sessionOf(stack);
       const facts = old ? yield* hc(["get", old, "--json"]) : undefined;
       if (facts?.exitCode) {
         return yield* refuse(`could not inspect the review desk ${old}`);
