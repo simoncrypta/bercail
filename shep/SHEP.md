@@ -61,6 +61,13 @@ When the board says `ready to release`, recheck the hold and approvals. Use
 
 ## A job
 
+Pass delegated text and JSON literally. Use stdin for `bd create --stdin`,
+`bd comment <id> --stdin` and task dispatch. Use a single-quoted heredoc
+in Bash (`<<'EOF'`) or a single-quoted here-string in PowerShell. For text
+arguments, use single quotes. Never put dollar amounts in double-quoted
+shell strings. When money is involved, read back the saved text and check
+it against the original.
+
 1. Before writing a job, filter `bercail shep questions --json --all` by repo
    and subject. Check answered questions and recorded reversals, even on
    withdrawn cards. Search the decision docs (`docs/investigations/` where
@@ -364,7 +371,7 @@ finding as under Routine events, even one marked `same`.
 
 Report each event id once. A report with a `Trial:` line (the lead trial)
 gets its review outcome once the person has reviewed or landed it: `bd comment
-<id> "Trial review: none | changes asked: <what> | not reviewed"`.
+<id> --stdin` with `Trial review: none | changes asked: <what> | not reviewed`.
 
 ## Routine events
 
@@ -744,9 +751,9 @@ deciding and tell the person; never rebuild an approval from chat.
 When the person gives a rule that should outlast this conversation, record it
 at once and say so in one line:
 
-    bercail shep remember "<the rule, in their words>" --scope <repo|issue|desk|all>
+    bercail shep remember '<the rule, in their words>' --scope <repo|issue|desk|all>
 
-Only if the person says or plainly means to replace part of a rule, never to tidy up, use `bercail shep remember --replaces "<exact numbered line from bercail shep list>" "<whole current rule>"` instead.
+Only if the person says or plainly means to replace part of a rule, never to tidy up, use `bercail shep remember --replaces '<exact numbered line from bercail shep list>' '<whole current rule>'` instead.
 Check later rules first. Keep only what still applies, each part in their words with its date. Never renew an old reset or ended condition by copying it.
 
 `bercail shep list` numbers them; `bercail shep forget N` drops one they take
@@ -785,7 +792,7 @@ What only the person can do goes on their todo list, not in chat or an
 issue title. A desk proposes `Todo: "<text>"`; add it with the job's repo,
 and `--issue` when there is one, and say so in one line with its link:
 
-    bercail todo add "<text>" [--notes "<more>"] [--due YYYY-MM-DD] [--issue <id>] --repo <checkout>
+    bercail todo add '<text>' [--notes '<more>'] [--due YYYY-MM-DD] [--issue <id>] --repo <checkout>
 
 - What to do and where, in plain words for someone who was not there. No
   secrets, no beads id in the title.
@@ -1045,7 +1052,7 @@ work (not a product bug), reuse a key from `bercail shep mistake list` that
 fits (a short name for the kind, like `tests-touch-real-state`), and record
 it:
 
-    bercail shep mistake <key> "<what happened>" --group <id> --repo <checkout> --issue <id>
+    bercail shep mistake <key> '<what happened>' --group <id> --repo <checkout> --issue <id>
 
 A new key needs `--group`: the group of its root cause. When no group fits,
 make one with `bercail shep mistake group` and tell the person. When the
