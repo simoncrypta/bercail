@@ -10,15 +10,19 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { constants as os } from "node:os";
-import { expect, it, type TestContext, vi } from "vite-plus/test";
-import { isolate, json, ROOT } from "./shell.ts";
+import { expect, it, onTestFinished, type TestContext, vi } from "vite-plus/test";
+import { end, reply, session } from "./review_pr_fixture.ts";
+import { isolate, json, ROOT, writeJson } from "./shell.ts";
 
 const cli = `${ROOT}/bin/bercail`;
-const url = "https://github.com/acme/widgets/pull/7";
+const pulls = "https://github.com/acme/widgets/pull/";
+const url = `${pulls}7`;
 const gather = [cli, "review-pr", url];
 const noRun = [...gather, "--no-run"];
 const text = (path: string) => readFileSync(path, "utf8");
@@ -60,7 +64,8 @@ function fixture(ctx: TestContext, app: "up" | "down" = "down") {
   function ok(...args: string[]) {
     const { status, output } = run(args);
     expect(status, output).toBe(0);
-    return output.trimEnd();
+    // As in shell command substitution, keep spaces in Git config values.
+    return output.replace(/\n+$/, "");
   }
   const sha = ok(
     "bash",
@@ -158,7 +163,15 @@ function fixture(ctx: TestContext, app: "up" | "down" = "down") {
       "issue view") cat "$FIX/issue-12.json" ;;
       "repo clone") git clone -q "$REMOTE" "$4" ;;
       "repo view") echo '{"defaultBranchRef":{"name":"main"}}' ;;
-      "api --hostname"|"pr list") echo '[]' ;;
+      "api --hostname") echo '[]' ;;
+      "pr list")
+        while [ "$#" -gt 1 ]; do
+          case "$1" in
+            --head|--base) list="$FIX/list-\${1#--}-$2.json"; break ;;
+          esac
+          shift
+        done
+        if [ -f "$list" ]; then cat "$list"; else echo '[]'; fi ;;
       *) echo "fake gh: $*" >&2; exit 2 ;;
     esac`,
   );
@@ -169,8 +182,21 @@ function fixture(ctx: TestContext, app: "up" | "down" = "down") {
     st="$HERDR_STATE"
     case "$1 $2" in
       "status ") echo '{"space":"s0"}' ;;
-      "ls ") cat "$st" ;;
+      "ls ")
+        if [ -n "$HOLD_LIST" ]; then
+          touch "$LOG/listing"
+          left=600
+          while [ -d "$LOG" ] && [ ! -f "$LOG/release" ] && [ "$left" -gt 0 ]; do
+            sleep .05
+            left=$((left - 1))
+          done
+        fi
+        [ -z "$FAKE_HERDR_LS_FAIL" ] || exit 1
+        cat "$st" ;;
+      "do space.close")
+        jq --arg id "$4" '.spaces |= map(select(.id != $id))' "$st" >"$st.tmp" && mv "$st.tmp" "$st" ;;
       "do space.new")
+        if [ -n "$BERCAIL_TEST_INT_GROUP" ]; then kill -INT "-$BERCAIL_TEST_INT_GROUP"; fi
         if [ "$STOP" = owner ]; then kill -TERM "$(readlink "$LOCK")"; fi
         jq --arg n "$4" --arg f "$6" '.spaces += [{id:"s1",name:$n,folder:$f,tabs:[{name:"Shell",terminals:[{terminal:"t-sh"}]}]}]' "$st" >"$st.tmp" && mv "$st.tmp" "$st"
         echo '{"space":"s1"}' ;;
@@ -198,8 +224,8 @@ function fixture(ctx: TestContext, app: "up" | "down" = "down") {
     bash(tool, `${body}\nexec "$${key}" "$@"`);
   }
   // Bash run reports 128 + signal; direct callers can distinguish a signal from an ordinary exit 130.
-  function invoke([program, ...args] = noRun) {
-    const out = spawnSync(program!, args, { cwd: work, env, encoding: "utf8", timeout: 90_000 });
+  function invoke([program, ...args] = noRun, cwd = work) {
+    const out = spawnSync(program!, args, { cwd, env, encoding: "utf8", timeout: 90_000 });
     if (out.error) throw out.error;
     const { status, signal, stdout, stderr } = out;
     const code = signal ? 128 + os.signals[signal] : status;
@@ -210,7 +236,7 @@ function fixture(ctx: TestContext, app: "up" | "down" = "down") {
     expect(status, output).toBe(0);
     return `${stack}/pr-7/${sha}`;
   }
-  return { ...shell, work, log, fix, stack, file, lock, ok, pr, bash, wrap, invoke, saved };
+  return { ...shell, work, log, fix, stack, file, lock, sha, ok, pr, bash, wrap, invoke, saved };
 }
 
 it("Ctrl-C before the gather program runs stops it without opening a desk", (ctx) => {
@@ -308,7 +334,7 @@ it("a plain jq exit 130 while saving the review space is not a signal and keeps 
 it("a zero-padded PR URL uses the same full view for discovery and gather", (ctx) => {
   const { fix, log, invoke } = fixture(ctx);
   copyFileSync(`${fix}/pr-7.json`, `${fix}/pr-007.json`);
-  const padded = `${url.slice(0, -1)}007`;
+  const padded = `${pulls}007`;
   const out = invoke([cli, "review-pr", padded, "--no-run"]);
   expect(out.status, out.output).toBe(0);
   const report = JSON.parse(out.stdout);
@@ -471,4 +497,393 @@ it("no-source fallback is ~/Work/<repo>, or ~/Work/<owner>-<repo> if that path i
   expect(clone("occupied")).toBe(`${home}/Work/acme-occupied`);
   expect(text(`${home}/Work/occupied`)).toBe("occupied\n");
   expect(clone("occupied")).toBe(`${home}/Work/acme-occupied`);
+});
+
+const close = [cli, "review-pr", "close"];
+const close7 = [...close, "7"];
+
+// Gather through the launcher, including the desk or headless pass that close will find.
+function closeFixture(ctx: TestContext, app: "up" | "down") {
+  const f = fixture(ctx, app);
+  f.need(ctx, "timeout");
+  const { bash, file, invoke, log, ok, work } = f;
+  const review = `${work}.review-7`;
+  const git = (...args: string[]) => ok("git", "-C", work, ...args);
+  const registered = () => git("worktree", "list", "--porcelain");
+  function kept() {
+    expect(statSync(review).isDirectory()).toBe(true);
+    expect(statSync(file).isFile()).toBe(true);
+    expect(registered()).toContain("widgets.review-7");
+  }
+  function succeeds(args: string[], cwd = work) {
+    const out = invoke(args, cwd);
+    expect(out.status, out.output).toBe(0);
+    return out.output;
+  }
+  function gatherSpace(args: string[], cwd = work) {
+    const { status, stdout, output } = invoke(args, cwd);
+    expect(status, output).toBe(0);
+    const desk = json(`${log}/desk.json`);
+    expect(desk.labels["bercail.space"], output).toBe("s1");
+    const pi = json(`${JSON.parse(stdout).stack}/desk/pi.json`);
+    expect(pi.session).toBe(desk.labels["bercail.review.session"]);
+    process.kill(pi.pid, 0);
+  }
+  function refuses(args: string[], cwd = work) {
+    const out = invoke(args, cwd);
+    expect(out.status, out.output).toBeGreaterThan(0);
+    return out.output;
+  }
+
+  // Wait for the actual children, but never send a signal to a PID saved by a previous command.
+  async function settle() {
+    if (!size(`${log}/spawned`)) return;
+    await vi.waitFor(
+      () => {
+        for (const pid of text(`${log}/spawned`).trim().split("\n").map(Number))
+          expect(() => process.kill(pid, 0), `pid ${pid}`).toThrowError(expect.objectContaining({ code: "ESRCH" }));
+      },
+      { timeout: 35_000 },
+    );
+    writeFileSync(`${log}/spawned`, "");
+    absent(`${log}/pass.failed`);
+  }
+  onTestFinished(async () => {
+    rmSync(`${log}/desk.json`, { force: true });
+    await settle();
+  });
+  // The pass can stall before it even creates its lock. Let its parent stop and reap it.
+  bash(
+    "setsid",
+    `[[ $1 == -f ]] && shift
+    (timeout -k 2 30 "$@" || echo "$?" >"$LOG/pass.failed") &
+    echo "$!" >>"$LOG/spawned"`,
+  );
+  if (app === "up") {
+    bash(
+      "hc",
+      `echo "$*" >>"$LOG/hc"
+      desk="$LOG/desk.json"
+      case "$1" in
+        ls) if [[ -f $desk ]]; then jq '{terminals:[{address:.address,state:"live"}]}' "$desk"; else echo '{"terminals":[]}'; fi ;;
+        get) cat "$desk" ;;
+        run)
+          shift
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              --parent|--name) shift 2 ;;
+              --cwd) cwd="$2"; shift 2 ;;
+              --label)
+                case "$2" in
+                  bercail.space=*) space="\${2#*=}" ;;
+                  bercail.review.session=*) session="\${2#*=}" ;;
+                esac
+                shift 2 ;;
+              --*) shift ;;
+              *) break ;;
+            esac
+          done
+          jq -n --arg space "$space" --arg session "$session" '{address:"t-desk",state:"live",status:{state:"idle"},labels:{"bercail.role":"agent","bercail.space":$space,"bercail.review.session":$session}}' >"$desk"
+          cd "$cwd" || exit 1
+          "$@" </dev/null >>"$LOG/desk.log" 2>&1 &
+          echo "$!" >>"$LOG/spawned" ;;
+        kill|rm) rm -f "$desk" ;;
+      esac`,
+    );
+    bash(
+      "pi",
+      `for arg in "$@"; do
+        [[ $prev != --session-id ]] || sid="$arg"
+        [[ $prev != --model ]] || model="\${arg%%:*}"
+        prev="$arg"
+      done
+      jq -n --argjson pid "$$" --arg s "$sid" --arg model "$model" '{pid:$pid,session:$s,model:$model,pin:null}' >desk/pi.json
+      while [[ -f "$LOG/desk.json" && -f desk/pi.json && $SECONDS -lt 120 ]]; do sleep .05; done`,
+    );
+  } else {
+    const events = [
+      session("ses_fake"),
+      end("Read intent.md and diff.patch."),
+      end("```json\n" + JSON.stringify(reply) + "\n```"),
+    ];
+    writeFileSync(`${f.fix}/pass.jsonl`, events.join("\n") + "\n");
+    bash(
+      "pi",
+      `[[ " $* " == *" -p "* ]] || exit 1
+      echo "$*" >>"$LOG/pi.runs"
+      cat "$FIX/pass.jsonl"`,
+    );
+  }
+  return { ...f, review, git, registered, kept, succeeds, gatherSpace, refuses, settle };
+}
+
+async function reviewed7(ctx: TestContext) {
+  const f = closeFixture(ctx, "down");
+  try {
+    f.succeeds([cli, "review-pr", `${url}/files`]);
+  } finally {
+    await f.settle();
+  }
+  expect(json(`${f.stack}/pr-7/${f.sha}/run.json`).status).toBe("ready");
+  return f;
+}
+
+function space7(ctx: TestContext) {
+  const f = closeFixture(ctx, "up");
+  f.gatherSpace(noRun, "/");
+  return f;
+}
+
+// Save the source before gathering, with another worktree that must not move.
+function stackSource(ctx: TestContext) {
+  const f = closeFixture(ctx, "up");
+  const { dir, fix, git, ok, stack, work } = f;
+  const other = `${work}.other`;
+  const source = () => ({
+    head: git("rev-parse", "HEAD"),
+    branch: git("branch", "--show-current"),
+    status: git("status", "--porcelain"),
+    config: git("config", "--local", "--null", "--list").split("\0").sort(),
+  });
+  const before = source();
+  writeFileSync(`${work}/.git/FETCH_HEAD`, "sentinel\n");
+  git("worktree", "add", "--detach", "-q", other, "HEAD");
+  const otherHead = () => ok("git", "-C", other, "rev-parse", "HEAD");
+  const otherSha = otherHead();
+  function untouched() {
+    expect(source()).toEqual(before);
+    expect(otherHead()).toBe(otherSha);
+    expect(text(`${work}/.git/FETCH_HEAD`)).toBe("sentinel\n");
+  }
+
+  // Pull heads #21 <- #22 <- #23. Only the middle PR is thin.
+  function threePrs() {
+    const seed = `${dir}/seed`;
+    const commit = (...args: string[]) => ok("git", "-C", seed, ...args);
+    commit("switch", "-q", "main");
+    mkdirSync(`${seed}/lib`, { recursive: true });
+    function push(number: number, title: string, body: string, baseRefName: string, headRefName: string) {
+      const baseRefOid = commit("rev-parse", "HEAD");
+      commit("switch", "-qc", headRefName);
+      const path = `lib/${headRefName}.sh`;
+      writeFileSync(`${seed}/${path}`, `${headRefName.toUpperCase()}ONLY\n`);
+      if (number === 22) symlinkSync("/etc/hostname", `${seed}/lib/s2-link`);
+      if (number === 23) writeFileSync(`${seed}/package-lock.json`, "{}\n");
+      commit("add", ".");
+      commit("commit", "-qm", headRefName);
+      const headRefOid = commit("rev-parse", "HEAD");
+      commit("push", "-q", f.env.REMOTE!, `HEAD:refs/pull/${number}/head`);
+      const listed = { number, baseRefName, headRefName, url: `${pulls}${number}` };
+      writeJson(`${fix}/pr-${number}.json`, {
+        ...listed,
+        title,
+        body,
+        author: { login: "dana" },
+        isDraft: false,
+        headRefOid,
+        baseRefOid,
+        closingIssuesReferences: number === 21 ? json(`${fix}/pr-7.json`).closingIssuesReferences : [],
+        files: [{ path, additions: 1, deletions: 0, changeType: "ADDED" }],
+        statusCheckRollup: [],
+      });
+      if (number !== 23) writeJson(`${fix}/list-head-${headRefName}.json`, [listed]);
+      if (number !== 21) writeJson(`${fix}/list-base-${baseRefName}.json`, [listed]);
+      return headRefOid;
+    }
+    const sha21 = push(21, "Stack one", "Adds the first slice.", "main", "s1");
+    push(22, "Stack two", "", "s1", "s2");
+    const sha23 = push(23, "Stack three", "Adds the third slice for ENG-23.", "s2", "s3");
+    return { stack: stack.replace(/stack-7$/, "stack-21"), sib: `${work}.review-21`, sha21, sha23 };
+  }
+  return { ...f, other, untouched, threePrs };
+}
+
+it("foreground Ctrl-C does not reach a background gather opening its space", async (ctx) => {
+  const { file, log, start } = closeFixture(ctx, "up");
+  // start gives the caller its own group. The fake app interrupts it at space.new.
+  const caller = `cd "$WORK" || exit 1
+    export BERCAIL_TEST_INT_GROUP=$$
+    trap 'touch "$LOG/interrupted"' INT
+    "$@" & job=$!
+    wait "$job" || wait "$job"`;
+  const child = start(["bash", "-c", caller, "caller", ...noRun]);
+  child.stdout.resume();
+  expect(await once(child, "close")).toEqual([0, null]);
+  expect(statSync(`${log}/interrupted`).isFile()).toBe(true);
+  expect(json(file).space).toBe("s1");
+});
+
+it("a gather with no ready card starts no stack summary, so none holds the stack", (ctx) => {
+  const { stack } = space7(ctx);
+  absent(`${stack}/summary.log`);
+});
+
+const middle = [cli, "review-pr", `${pulls}22`, "--no-run"];
+
+it("a mismatched forge response stops the gather before replacing any saved PR", (ctx) => {
+  const { fix, invoke, threePrs } = stackSource(ctx);
+  const { stack, sha21 } = threePrs();
+  const saved = `${stack}/pr-21/${sha21}`;
+  mkdirSync(saved, { recursive: true });
+  writeFileSync(`${saved}/pr.json`, "previous PR\n");
+  const tip = `${fix}/pr-23.json`;
+  writeJson(tip, { ...json(tip), number: 24 });
+  const out = invoke(middle);
+  expect(out.status, out.output).toBe(1);
+  expect(text(`${saved}/pr.json`)).toBe("previous PR\n");
+  expect(out.output).toContain("invalid PR data for #23");
+  absent(`${stack}/context.lock`, `${stack}/stack.json`);
+});
+
+it("close from the review worktree removes it, the desk, the run dir and the space, and nothing of yours; again is a no-op", (ctx) => {
+  const { env, gatherSpace, git, log, registered, review, stack, succeeds, untouched } = stackSource(ctx);
+  gatherSpace(noRun, "/");
+  const refs = git("for-each-ref");
+  writeFileSync(`${log}/herdr`, "");
+  writeFileSync(`${log}/hc`, "");
+  succeeds(close, review);
+  absent(review, stack);
+  expect(registered()).not.toContain("widgets.review-7");
+  expect(json(env.HERDR_STATE!).spaces).toMatchObject([{ id: "s0" }]);
+  expect(text(`${log}/hc`)).toContain("kill t-desk");
+  expect(text(`${log}/herdr`).match(/^do .*/gm)).toEqual(["do space.close --id s1 --confirmed true"]);
+  expect(git("for-each-ref")).toBe(refs);
+  untouched();
+  expect(succeeds(close7)).toContain("nothing to close for PR #7");
+  expect(succeeds([...close, "--stack", stack], "/")).toContain("nothing to close");
+});
+
+it("close refuses a worktree with local changes, and --force drops them; without the Herdr app the rest still goes", async (ctx) => {
+  const { git, kept, refuses, review, stack, succeeds } = await reviewed7(ctx);
+  const before = git("status", "--porcelain");
+  writeFileSync(`${review}/note`, "note\n");
+  const out = refuses(close7);
+  expect(out).toContain("local changes");
+  expect(out).toContain("--force");
+  kept();
+  expect(statSync(`${review}/note`).isFile()).toBe(true);
+  expect(succeeds([...close, url, "--force"])).not.toContain("by hand");
+  absent(review, stack);
+  expect(git("status", "--porcelain")).toBe(before);
+});
+
+it("close with the Herdr app down removes the worktree and run dir and says the space is left to close by hand", (ctx) => {
+  const { env, review, stack, succeeds } = space7(ctx);
+  delete env.FAKE_HERDR_UP;
+  expect(succeeds(close7)).toContain("close the review space there by hand");
+  absent(review, stack);
+});
+
+it("close --stack with no value prints the close usage and removes nothing", async (ctx) => {
+  const { kept, refuses, review } = await reviewed7(ctx);
+  expect(refuses([...close, "--stack"], review)).toContain(
+    "usage: bercail review-pr close [<PR url> | N] [--stack DIR] [--force]",
+  );
+  kept();
+});
+
+it("close in the background, interrupted alone during space lookup, releases the lock without removing anything", async (ctx) => {
+  const { env, kept, lock, log, stack, start } = space7(ctx);
+  // Bash starts an async command with INT ignored. Signal only that job while ls holds it in close.
+  const caller = `cd "$ROOT"
+    HOLD_LIST=1 "$@" & pid=$!
+    until [[ -f $LOG/listing ]]; do
+      [[ $SECONDS -lt 30 && $(jobs -pr) == "$pid" ]] || exit 1
+      sleep .05
+    done
+    [[ $(jobs -pr) == "$pid" ]]
+    kill -INT "$pid"
+    touch "$LOG/release"
+    wait "$pid"`;
+  const child = start(["bash", "-ec", caller, "caller", ...close, "--stack", stack]);
+  child.stdout.resume();
+  expect(await once(child, "close")).toEqual([130, null]);
+  expect(statSync(`${log}/release`).isFile()).toBe(true);
+  absent(lock);
+  kept();
+  expect(json(env.HERDR_STATE!).spaces).toHaveLength(2);
+});
+
+it("close with a failing herdr-app ls still removes the worktree and run dir, and names the space it left", (ctx) => {
+  const { env, review, stack, succeeds } = space7(ctx);
+  env.FAKE_HERDR_LS_FAIL = "1";
+  const out = succeeds(close7);
+  expect(out).toContain("removed worktree");
+  expect(out).toContain("removed run dir");
+  expect(out).toContain("close the review space and its desk there by hand");
+  absent(review, stack);
+});
+
+it("close refuses while a gather, a pass, an open or the desk's summary or start runs, and removes nothing", async (ctx) => {
+  const { kept, refuses, sha, stack } = await reviewed7(ctx);
+  for (const name of ["context", `pr-7/${sha}/pass`, `pr-7/${sha}/open`, "summary", "desk-init"]) {
+    const lock = `${stack}/${name}.lock`;
+    symlinkSync(String(process.pid), lock);
+    expect(refuses(close7), name).toMatch(/try again when it ends|let it end, then close/);
+    kept();
+    rmSync(lock);
+  }
+});
+
+it("close removes only a worktree review-pr made for this stack, and only a run dir under the reviews root", async (ctx) => {
+  const { dir, env, file, git, kept, log, ok, refuses, review, sha, stack, work } = await reviewed7(ctx);
+  const reviews = `${env.XDG_STATE_HOME}/bercail/reviews`;
+  const repo = `${reviews}/github.com/acme/widgets`;
+  const marker = `${ok("git", "-C", review, "rev-parse", "--absolute-git-dir")}/bercail-review-stack`;
+  writeFileSync(marker, `${repo}/stack-8\n`);
+  expect(refuses(close7)).toContain("not this stack's review worktree");
+  kept();
+  writeFileSync(marker, `${stack}\n`);
+
+  const saved = `${log}/stack.saved`;
+  copyFileSync(file, saved);
+  writeJson(file, { ...json(saved), worktree: work });
+  expect(refuses([...close, "--stack", stack, "--force"], "/")).toContain("main checkout");
+  expect(statSync(`${work}/README`).isFile()).toBe(true);
+  kept();
+  copyFileSync(saved, file);
+
+  ok("git", "-C", review, "commit", "-q", "--allow-empty", "-m", "mine");
+  expect(refuses(close7)).toContain("on no branch");
+  kept();
+  ok("git", "-C", review, "switch", "-q", "--detach", sha);
+  expect(refuses([...close, "--stack", `${stack}/pr-7`], "/")).toContain("not a review run dir");
+
+  const other = `${reviews}/ghe.example.com/acme`;
+  mkdirSync(other, { recursive: true });
+  renameSync(repo, `${other}/widgets`);
+  git("remote", "set-url", "origin", "https://github.com/acme/widgets.git");
+  expect(refuses(close7)).toContain("no review of this checkout's repo");
+  expect(statSync(review).isDirectory()).toBe(true);
+  renameSync(`${other}/widgets`, repo);
+  expect(refuses(close7, "/")).toContain("pass the PR url");
+  kept();
+
+  const stray = `${dir}/stray/stack-7`;
+  mkdirSync(stray, { recursive: true });
+  copyFileSync(saved, `${stray}/stack.json`);
+  expect(refuses([...close, "--stack", stray, "--force"], "/")).toContain("not a review run dir");
+  expect(statSync(`${stray}/stack.json`).isFile()).toBe(true);
+  kept();
+});
+
+it("close by a middle PR closes its whole stack; a worktree on a PR's branch goes and the branch stays; a worktree already gone is unregistered", (ctx) => {
+  const { gatherSpace, git, ok, other, registered, review, stack, succeeds, threePrs, untouched } = stackSource(ctx);
+  const { stack: root, sib, sha23 } = threePrs();
+  gatherSpace(middle);
+  succeeds([cli, "review-pr", "checkout", "23", "--stack", root], ROOT);
+  expect(ok("git", "-C", sib, "symbolic-ref", "--short", "HEAD")).toBe("s3");
+  const out = succeeds([...close, "22"]);
+  absent(sib, root);
+  expect(git("rev-parse", "s3")).toBe(sha23);
+  expect(out).toContain("branch s3 stays");
+  untouched();
+
+  // Deleted by hand: git still lists it until close.
+  gatherSpace(noRun);
+  rmSync(review, { recursive: true });
+  succeeds(close7);
+  expect(registered()).not.toContain("widgets.review-7");
+  absent(stack);
+  expect(statSync(other).isDirectory()).toBe(true);
 });
