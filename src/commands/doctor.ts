@@ -25,7 +25,7 @@ import { bridgeDeclared, claudeReady, listModels, piReady } from "../bstackLogin
 import { bstackProfileFiles, EMPHASIS } from "../bstackProfile.ts";
 import { octal, searchAccount, secretProblem, secretRows } from "../deskSecret.ts";
 import { projectTrust } from "../entireExtension.ts";
-import { HERDR_RESUME_MIN } from "../herdr.ts";
+import { HERDR_RESUME_MIN, keyConflicts } from "../herdr.ts";
 import { at, compact, jsonOf } from "../json.ts";
 import { entireCapture, physical, tilde } from "../repo.ts";
 import { routineLoopStatus } from "../routineList.ts";
@@ -64,17 +64,6 @@ const HERDR_APP_MOD_FILES = [
   "mods/bercail-pane/LICENSE",
   "mods/bercail-pane/LICENSE-APACHE",
 ];
-
-// lib/config.sh's _herdr_app_keys_conflicts, with bercail's keys.json on
-// stdin and the person's slurped: each of their JSON values on its own, an
-// error ending only that value's lines, as when jq reads it as its input.
-const KEY_CONFLICTS = `.[0] as $ours | $live[] | try (
-  ($ours[$s] // {}) as $new | (.[$s] // {}) as $mine | (.terminal // {}) as $term
-  | $new | to_entries[] | .key as $k | .value as $v
-  | if ($term | has($k)) then "key \\($k): the terminal section binds it to \\($term[$k]) (bercail: \\($v))"
-    elif ($mine | has($k) | not) then "key \\($k): not in \\($s) (bercail: \\($v))"
-    elif $mine[$k] != $v then "key \\($k): yours is \\($mine[$k]) (bercail: \\($v))"
-    else empty end) catch empty`;
 
 // Pi's app.* keys by default on Linux and macOS (Pi 1.6.0, docs/keybindings.md).
 export const PI_APP_KEYS = `{"app.interrupt":"escape","app.clear":"ctrl+c","app.exit":"ctrl+d","app.suspend":"ctrl+z",
@@ -1922,10 +1911,7 @@ const sections = Effect.gen(function* () {
     if (ours === undefined) {
       return;
     }
-    const { stdout } = yield* proc
-      .run(jq, ["-r", "-s", "--arg", "s", section, "--slurpfile", "live", keys, KEY_CONFLICTS], { stdin: ours })
-      .pipe(Effect.orElseSucceed(() => ({ stdout: "" })));
-    for (const line of readLines(stdout)) {
+    for (const line of yield* keyConflicts(jq, keys, section, ours)) {
       yield* log(`  conflict  Herdr ${line}`);
     }
   });

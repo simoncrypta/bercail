@@ -10,6 +10,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import { configMigrate } from "../configMigrations.ts";
 import { FileError } from "../files.ts";
+import { installHerdr } from "../installHerdr.ts";
 import { bindings, defaultAgent, postUpdateHook } from "../omarchy.ts";
 import { Env, Host, Hyprland, Proc, Which } from "../platform/capabilities.ts";
 import type { Os } from "../platform/Platform.ts";
@@ -170,6 +171,20 @@ const migrate = Command.make(
   },
   ({ step, dry, file, lead }) => configMigrate(step, dry, file, lead).pipe(failAs("error")),
 ).pipe(Command.withDescription("Move Graphite settings to [git] or remove the old bstack switch"));
+
+const herdr = Command.make(
+  "herdr",
+  {
+    step: Argument.Literals("step", ["probe", "layout", "keys"]),
+    dry: preview,
+    force: Flag.Boolean("force").pipe(Flag.withDefault(false)),
+    source: sourceRoot,
+    lib: Argument.String("lib").pipe(Argument.withSchema(Schema.NonEmptyString)),
+    dest: Argument.String("destination").pipe(Argument.withSchema(Schema.NonEmptyString)),
+    shipped: Argument.String("shipped").pipe(Argument.withSchema(Schema.NonEmptyString)),
+  },
+  (args) => installHerdr(args).pipe(failAs("error")),
+).pipe(Command.withDescription("Deploy the Herdr app's layout or merge its key bindings"));
 
 const copy = Command.make(
   "skill-copy",
@@ -475,5 +490,5 @@ export const install = Command.make(
     }),
 ).pipe(
   Command.withDescription("Install the tools bercail needs, asking first (the part ported so far)"),
-  Command.withSubcommands([system, config, migrate, selected, copy, links, retire, remove, omarchy, rc]),
+  Command.withSubcommands([system, config, migrate, herdr, selected, copy, links, retire, remove, omarchy, rc]),
 );

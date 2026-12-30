@@ -53,8 +53,8 @@ export const copier = (dryRun: boolean) =>
     const mkdir = (path: string) =>
       dryRun ? preview(`mkdir -p ${path}`) : fs.makeDirectory(path, { recursive: true });
 
-    // A staged profile still reports the file's final name.
-    const copy = Effect.fn(function* (src: string, dest: string, display = dest) {
+    // A staged profile reports its final name. Last-shipped records are silent.
+    const copy = Effect.fn(function* (src: string, dest: string, display: string | null = dest) {
       const parent = dirname(dest);
       yield* mkdir(parent);
       const entry = yield* kind(dest, false);
@@ -66,9 +66,11 @@ export const copier = (dryRun: boolean) =>
         Effect.orElseSucceed(() => false),
       );
       if (type === "File" && (yield* same)) {
-        return yield* Console.log(`→ unchanged: ${display}`);
+        return display === null ? undefined : yield* Console.log(`→ unchanged: ${display}`);
       }
-      yield* Console.log(`→ install: ${display}`);
+      if (display !== null) {
+        yield* Console.log(`→ install: ${display}`);
+      }
       if (dryRun) {
         return yield* preview(`cp ${src} -> ${display}`);
       }

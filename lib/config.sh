@@ -111,46 +111,60 @@ HERDR_APP_MOD_FILES=(mods/bercail-desk/main.js mods/bercail-desk/mod.json
   mods/bercail-pane/main.js mods/bercail-pane/mod.json mods/bercail-pane/follow.js mods/bercail-pane/LICENSE mods/bercail-pane/LICENSE-APACHE)
 HERDR_APP_KEYS_SECTION="layout:bercail"
 
-# The app rewrites its layout file (the desk mod adds a block per desk with
-# layout.set), so the layout is copied only when missing or when bercail ships
-# a new one. The last shipped copy is kept to tell the two apart.
-_herdr_app_shipped_layout() {
-  printf '%s/herdr-app/%s' "$BERCAIL_SHARE_DIR" "$HERDR_APP_LAYOUT"
+deploy_herdr_app_layout() { _deploy_herdr_file layout "$HERDR_APP_LAYOUT"; }
+deploy_herdr_app_keys() { _deploy_herdr_file keys keys.json; }
+
+# Let Bash and the host's cp handle dangling links and access errors.
+_herdr_copy_path() {
+  local dir="${1%/*}"
+  [[ ( ! -L "$1" || -e "$1" ) && ( ! -f "$1" || -r "$1" ) &&
+     ( ! -e "$dir" || ( -d "$dir" && -w "$dir" && -x "$dir" ) ) ]]
 }
 
-# The layout without what the app changes at run time: the desks' and Shep's blocks
-# (and the shared agent block of older layouts), which stack child shows, which view
-# shows, and column weights; and the person's toast mod, the root's toast key.
+# Use the filters beside this config.sh even when installing from another tree.
+# Never retry a failed compiled step.
+_deploy_herdr_file() {
+  local src lib dest="$HERDR_APP_CONFIG_DIR/$2" shipped="$BERCAIL_SHARE_DIR/herdr-app/$2" probe
+  local -a args=()
+  src="$(install_src_dir)/bercail"
+  lib="$(dirname "${BASH_SOURCE[0]}")"
+  if [[ "$OSTYPE" == linux* && "$(detect_os)" == linux &&
+        "$HERDR_APP_LAYOUT" == layouts/bercail.json && "$HERDR_APP_KEYS_SECTION" == layout:bercail ]] &&
+    ! shopt -q nocasematch && _herdr_copy_path "$dest" && _herdr_copy_path "$shipped" &&
+    probe="$(run_compiled install herdr probe -- "$src" "$lib" "$dest" "$shipped" </dev/null 2>/dev/null)" &&
+    [[ "$probe" == install-herdr-v1 ]]; then
+    [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
+    [[ "$FORCE" -ne 1 ]] || args+=(--force)
+    run_compiled install herdr "$1" "${args[@]}" -- "$src" "$lib" "$dest" "$shipped" </dev/null
+    return
+  fi
+  "_bootstrap_herdr_$1" "$dest" "$shipped" "$src" "$lib"
+}
+
 _herdr_app_layout_shape() {
-  jq -S 'del(.toast) | walk(if type == "object" then
-      del(.active)
-      | if .id == "shep" or .id == "work" then del(.hidden) else . end
-      | if .id == "agent-stack" then .children |= map(select(.id != "agent" and (.id | startswith("desk-") | not))) else . end
-      | if .id == "shep-stack" then .children |= map(select(.id == "shep-empty")) else . end
-      | if (.size | type) == "object" then del(.size.weight) else . end
-    else . end)' "$1" 2>/dev/null
+  jq -Se -f "$(dirname "${BASH_SOURCE[0]}")/herdr-shape.jq" "$1" 2>/dev/null
 }
 
-# The shipped layout ($1) with the desk blocks of the app's copy ($2) in its agent
-# stack, and the desk it showed: a running desk mod doesn't add a block it added before.
-# The copy's root toast key (the person's toast mod) comes along too.
-_herdr_app_layout_with_desks() {
-  jq --slurpfile live "$2" '
-    (if $live[0] | has("toast") then .toast = $live[0].toast else . end)
-    | [$live[0] | .. | objects | select(.id == "agent-stack")][0] as $old
-    | [$old.children[]? | select(.id // "" | startswith("desk-"))] as $desks
-    | $old.active as $shown
-    | walk(if type == "object" and .id == "agent-stack" then
-        .children += $desks
-        | if any(.children[]; .id == $shown) then .active = $shown else . end
-      else . end)' "$1" 2>/dev/null
+_herdr_layout_object() {
+  jq -se 'length == 1 and (.[0] | type == "object")' >/dev/null
 }
 
-deploy_herdr_app_layout() {
-  local dest="$HERDR_APP_CONFIG_DIR/$HERDR_APP_LAYOUT" shipped new
-  shipped="$(_herdr_app_shipped_layout)"
+# Fall back only when the live file lacks a layout object. A failed
+# filter alone says nothing about the live file.
+_herdr_bad_layout() {
+  jq -ne 'try ([inputs][0] | type != "object") catch true' "$1" >/dev/null
+}
+
+_bootstrap_herdr_layout() {
+  local dest="$1" shipped="$2" new filter ours live
+  for filter in "$4/herdr-shape.jq" "$4/herdr-desks.jq"; do
+    if [[ ! -s "$filter" || ! -r "$filter" ]]; then
+      warn "could not read $filter; keeping $dest"
+      return 1
+    fi
+  done
   new="$(mktemp)"
-  if ! DRY_RUN=0 deploy_install_file "bercail/$HERDR_APP_LAYOUT" "$new" >/dev/null; then
+  if ! DRY_RUN=0 copy_file "$3/$HERDR_APP_LAYOUT" "$new" >/dev/null; then
     rm -f "$new"
     warn "could not read the shipped bercail layout"
     return 1
@@ -162,7 +176,15 @@ deploy_herdr_app_layout() {
       return 0
     fi
     if [[ ! -f "$shipped" ]] && ! cmp -s "$new" "$dest"; then
-      if [[ "$(_herdr_app_layout_shape "$new")" == "$(_herdr_app_layout_shape "$dest")" ]]; then
+      if ! ours="$(_herdr_app_layout_shape "$new")" || ! _herdr_layout_object <<<"$ours" ||
+        ! live="$(_herdr_app_layout_shape "$dest")" || ! _herdr_layout_object <<<"$live"; then
+        if [[ -r "$dest" ]] && ! _herdr_bad_layout "$dest"; then
+          rm -f "$new"
+          warn "could not compare bercail layouts; keeping $dest"
+          return 1
+        fi
+        info "keeping existing $dest (bercail update --force replaces it)"
+      elif [[ "$ours" == "$live" ]]; then
         # bercail's layout as the app left it: adopt it, keep the app's values.
         info "unchanged: $dest (layout changes made in the app stay)"
         [[ "$DRY_RUN" -eq 1 ]] || DRY_RUN=0 copy_file "$new" "$shipped" >/dev/null
@@ -175,97 +197,40 @@ deploy_herdr_app_layout() {
   fi
   local out="$new" merged
   merged="$(mktemp)"
-  if [[ -f "$dest" ]] && _herdr_app_layout_with_desks "$new" "$dest" >"$merged"; then
-    out="$merged"
-    jq -e 'has("toast")' "$dest" >/dev/null 2>&1 \
-      && info "kept your toast mod $(jq -c .toast "$dest") in $dest"
+  if [[ -f "$dest" ]]; then
+    if jq -e --slurpfile live "$dest" -f "$4/herdr-desks.jq" "$new" >"$merged" 2>/dev/null &&
+      _herdr_layout_object <"$merged"; then
+      out="$merged"
+      jq -e 'has("toast")' "$dest" >/dev/null 2>&1 \
+        && info "kept your toast mod $(jq -c .toast "$dest") in $dest"
+    elif ! _herdr_bad_layout "$dest"; then
+      rm -f "$new" "$merged"
+      warn "could not merge live desks; keeping $dest"
+      return 1
+    fi
   fi
   copy_file "$out" "$dest"
   [[ "$DRY_RUN" -eq 1 ]] || copy_file "$new" "$shipped" >/dev/null
   rm -f "$new" "$merged"
 }
 
-# keys.json is the person's, and Herdr adds no new default keys to one that was edited:
-# bercail owns only the keys it ships (layout:bercail, and Herdr's own defaults) that are
-# still as it last shipped them. The last shipped file is kept to tell the two apart; with
-# none kept, every section is the person's own.
-_herdr_app_shipped_keys() {
-  printf '%s/herdr-app/keys.json' "$BERCAIL_SHARE_DIR"
-}
-
-# The keys bercail ships: Herdr's defaults for this OS, copied from herdr-app's
-# defaults/keys*.json, under bercail's own (layout:bercail, and terminal Ctrl+Shift+C/V,
-# which macOS's defaults lack). Herdr reads keys.json as the whole keymap, so without
-# them a file bercail starts has no Ctrl+Shift+T or Ctrl+Shift+L.
-_herdr_app_keys_ours() {
-  local src defaults=keys.json
-  src="$(install_src_dir)"
-  [[ "$(detect_os)" != macos ]] || defaults=keys.macos.json
-  jq -s '.[0] * .[1]' "$src/bercail/herdr-keys/$defaults" "$src/bercail/keys.json"
-}
-
-# The keys bercail ships now and the ones it shipped last, compact, one per line. With no
-# keys.json (never made, or set aside by Herdr's reset), nothing was shipped to it.
-_herdr_app_keys_sections() {
-  local ours="$1" shipped
-  shipped="$(_herdr_app_shipped_keys)"
-  jq -c . "$ours" || return 1
-  if [[ -f "$shipped" && -f "$HERDR_APP_CONFIG_DIR/keys.json" ]]; then
-    jq -c . "$shipped" || return 1
-  else
-    printf '{}\n'
+# After a reset, ignore the record. Otherwise use the first complete value,
+# even when jq later finds a parse error. An empty record stops the merge.
+_herdr_previous_keys() {
+  local line='{}'
+  if [[ -f "$1" && -f "$2" ]]; then
+    IFS= read -r line < <(jq -c . "$2") || return 1
   fi
+  printf '%s\n' "$line"
 }
 
-# Merge each section bercail ships into keys.json (stdin), per key:
-# - still as bercail last shipped it: bercail's now (or gone, when bercail dropped it);
-# - changed or added by the person: theirs;
-# - removed by the person: stays removed, unless bercail binds it to something new;
-#   a section removed after bercail shipped it stays removed.
-# A missing layout:bercail comes back whole. bercail adds no key the section already
-# binds under another spelling (shift-ctrl-t, ctrl-T: Herdr reads both as ctrl-shift-t),
-# or as the first keystroke of a sequence (ctrl-insert x).
-# To terminal, it adds no key another section binds, in the file or in what it ships:
-# terminal wins over them all, so it would take it (Herdr's ctrl-shift-f search would
-# take layout:bercail's files).
-_herdr_app_keys_merge() {
-  local mac=false
-  [[ "$(detect_os)" != macos ]] || mac=true
-  jq --arg layout "$HERDR_APP_KEYS_SECTION" --argjson new "$1" --argjson old "$2" --argjson mac "$mac" '
-    # A key as Herdr reads it (gpui Keystroke::parse): modifiers in any order and case.
-    def chord: [scan("\\S+")] | map(
-        (if endswith("-") then [(.[:-1] | split("-") | map(select(. != ""))), "-"]
-         else split("-") | [.[:-1], .[-1]] end) as [$mods, $key]
-        | ($mods | map(ascii_downcase | if . == "secondary" then (if $mac then "cmd" else "ctrl" end)
-            elif . == "super" or . == "win" then "cmd" else . end)) as $m
-        | if ($key | test("^[A-Z]$")) then ($m + ["shift"] | unique) + [$key | ascii_downcase]
-          else ($m | unique) + [$key | ascii_downcase] end
-        | join("-")) | join(" ");
-    # Whether a chord is one of $chords, or the first keystrokes of one.
-    def clash($chords): . as $c | any($chords[]; . == $c or startswith($c + " "));
-    . as $file
-    | reduce ($new | keys_unsorted[]) as $s (.;
-      $new[$s] as $n | ($old[$s] // {}) as $o
-      | if $s == $layout and .[$s] == null then .[$s] = $n
-        elif .[$s] == null and ($old | has($s)) then .
-        else
-          (.[$s] // {}) as $mine
-          | ([$mine | keys[] | chord]
-            + if $s != "terminal" then [] else [$file, $new | to_entries[] | select(.key != $s) | .value | objects | keys[] | chord] end) as $taken
-          | (reduce (($n + $o + $mine) | keys_unsorted[]) as $k ({};
-              if ($mine | has($k)) then
-                if ($o | has($k)) and $mine[$k] == $o[$k] then
-                  if ($n | has($k)) then .[$k] = $n[$k] else . end
-                else .[$k] = $mine[$k] end
-              elif ($n | has($k)) and (($o | has($k) | not) or $o[$k] != $n[$k]) and ($k | chord | clash($taken) | not) then
-                .[$k] = $n[$k]
-              else . end)) as $merged
-          | if .[$s] == null and $merged == {} then . else .[$s] = $merged end
-        end)'
-}
-
-deploy_herdr_app_keys() {
-  local keys="$HERDR_APP_CONFIG_DIR/keys.json" ours tmp base new old
+# Herdr reads keys.json as the whole keymap. Include its OS defaults under
+# bercail's bindings.
+_bootstrap_herdr_keys() {
+  local keys="$1" shipped="$2" ours tmp base mac=false defaults=keys.json
+  local previous
+  if [[ "$(detect_os)" == macos ]]; then mac=true; defaults=keys.macos.json; fi
+  previous="$(mktemp)"
   ours="$(mktemp)"
   tmp="$(mktemp)"
   base="$keys"
@@ -273,14 +238,18 @@ deploy_herdr_app_keys() {
     base="$(mktemp)"
     printf '{}\n' >"$base"
   fi
-  if ! _herdr_app_keys_ours >"$ours" \
-    || ! { read -r new && read -r old; } < <(_herdr_app_keys_sections "$ours") \
-    || ! _herdr_app_keys_merge "$new" "$old" <"$base" >"$tmp"; then
+  # Expect one object per input value, none for an empty or whitespace-only file.
+  if ! jq -s '.[0] * .[1]' "$3/herdr-keys/$defaults" "$3/keys.json" >"$ours" \
+    || ! _herdr_previous_keys "$keys" "$shipped" >"$previous" \
+    || ! jq --arg layout "$HERDR_APP_KEYS_SECTION" --argjson mac "$mac" --slurpfile new "$ours" \
+      --slurpfile old "$previous" -f "$4/herdr-keys.jq" <"$base" >"$tmp" \
+    || ! jq -se --slurpfile merged "$tmp" 'length == ($merged | length) and all($merged[]; type == "object")' <"$base" >/dev/null; then
     warn "could not merge bercail's keys into $keys; copy its sections from bercail/keys.json and bercail/herdr-keys"
-    rm -f "$ours" "$tmp"
+    rm -f "$ours" "$tmp" "$previous"
     [[ "$base" == "$keys" ]] || rm -f "$base"
     return 0
   fi
+  rm -f "$previous"
   [[ "$base" == "$keys" ]] || rm -f "$base"
   if [[ -f "$keys" ]] && jq -e --slurpfile new "$tmp" '. == $new[0]' "$keys" >/dev/null 2>&1; then
     info "unchanged: $keys (bercail's keys)"
@@ -288,7 +257,7 @@ deploy_herdr_app_keys() {
     info "install: $keys (bercail's keys)"
     [[ "$DRY_RUN" -eq 1 ]] || cp "$tmp" "$keys"
   fi
-  [[ "$DRY_RUN" -eq 1 ]] || DRY_RUN=0 copy_file "$ours" "$(_herdr_app_shipped_keys)" >/dev/null
+  [[ "$DRY_RUN" -eq 1 ]] || DRY_RUN=0 copy_file "$ours" "$shipped" >/dev/null
   [[ "$DRY_RUN" -eq 1 ]] || _herdr_app_keys_conflicts "$keys" "$ours" | while IFS= read -r line; do warn "$line"; done
   rm -f "$ours" "$tmp"
 }

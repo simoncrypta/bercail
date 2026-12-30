@@ -30,6 +30,26 @@ const ask =
 export const hc = ask("HC_BIN", "hc", false);
 export const hcQuiet = ask("HC_BIN", "hc", true);
 
+// Doctor and install read bercail's keys on stdin. Each live value stands
+// alone: a jq error ends only that value's lines, as in the Bash bootstrap.
+const KEY_CONFLICTS = `.[0] as $ours | $live[] | try (
+  ($ours[$s] // {}) as $new | (.[$s] // {}) as $mine | (.terminal // {}) as $term
+  | $new | to_entries[] | .key as $k | .value as $v
+  | if ($term | has($k)) then "key \\($k): the terminal section binds it to \\($term[$k]) (bercail: \\($v))"
+    elif ($mine | has($k) | not) then "key \\($k): not in \\($s) (bercail: \\($v))"
+    elif $mine[$k] != $v then "key \\($k): yours is \\($mine[$k]) (bercail: \\($v))"
+    else empty end) catch empty`;
+
+export const keyConflicts = Effect.fn(function* (jq: string, keys: string, section: string, ours: Uint8Array) {
+  const { stdout } = yield* (yield* Proc)
+    .run(jq, ["-r", "-s", "--arg", "s", section, "--slurpfile", "live", keys, KEY_CONFLICTS], { stdin: ours })
+    .pipe(Effect.orElseSucceed(() => ({ stdout: "" })));
+  return stdout
+    .split("\n")
+    .slice(0, -1)
+    .map((line) => line.replaceAll("\0", ""));
+});
+
 // The first herdr-core that resumes a kept program by itself: desks and the routine
 // loop. A feature's threshold, not lib/deps.json's pin.
 export const HERDR_RESUME_MIN = "0.1.23";

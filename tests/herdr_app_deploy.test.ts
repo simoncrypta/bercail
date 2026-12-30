@@ -88,6 +88,197 @@ async function fixture() {
   };
 }
 
+const linux = it.skipIf(process.platform !== "linux");
+
+async function compiled() {
+  const app = await fixture();
+  await app.direct(': >"$HOME/calls"');
+  app.stub("node", `echo "$2 $3 $4" >>"$HOME/calls"\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$@"`);
+  return app;
+}
+
+linux("a forced preview and install write through linked Herdr files and keep their modes", async () => {
+  const { direct, bash, predicate, layout, keys } = await compiled();
+  await direct(`mkdir -p "$APP/layouts"
+    echo '{"toast":"mine"}' >"$HOME/layout"
+    echo '{"layout:bercail":{"ctrl-shift-f":"mine"}}' >"$HOME/keys"
+    chmod 640 "$HOME/layout" "$HOME/keys"
+    ln -s "$HOME/layout" "$APP/layouts/bercail.json"
+    ln -s "$HOME/keys" "$APP/keys.json"`);
+  const steps = "FORCE=1; deploy_herdr_app_layout && deploy_herdr_app_keys";
+  const preview = await bash(`DRY_RUN=1; ${steps}`);
+  expect(preview.status, preview.output).toBe(0);
+  expect(preview.output).toContain("[dry-run] cp ");
+  expect(preview.output).toContain("keys.json (bercail's keys)");
+  expect(await layout('keys == ["toast"]')).toBe(true);
+  expect(await keys('keys == ["layout:bercail"]')).toBe(true);
+  expect(await predicate('[[ ! -e "$BERCAIL_SHARE_DIR/herdr-app" ]]')).toBe(true);
+  const result = await bash(steps);
+  expect(result.status, result.output).toBe(0);
+  expect(result.output).toContain('kept your toast mod "mine"');
+  expect(result.output).toContain("warning: key ctrl-shift-f: yours is mine");
+  expect(await layout('.background == "canvas" and .toast == "mine"')).toBe(true);
+  expect(await keys('.global["ctrl-shift-t"] == "tab.new"')).toBe(true);
+  expect(
+    await predicate(`[[ -L "$APP/layouts/bercail.json" && -L "$APP/keys.json" &&
+    $(stat -c %a "$HOME/layout" "$HOME/keys") == $'640\\n640' &&
+    $(stat -c %a "$BERCAIL_SHARE_DIR/herdr-app/"{layouts/bercail,keys}.json) == $'600\\n600' ]]`),
+  ).toBe(true);
+  for (const step of ["layout", "keys"]) {
+    expect(await predicate(`[[ $(grep -cx "install herdr $1" "$HOME/calls") == 2 ]]`, step)).toBe(true);
+  }
+});
+
+linux("an old CLI leaves both steps to Bash but a failed Herdr write never retries", async () => {
+  const { stub, direct, bash, predicate, keys, same } = await fixture();
+  await direct('mkdir -p "$APP"');
+  stub("node", 'if [ "$4" = probe ]; then echo install-herdr-v1; else exit 23; fi');
+  for (const step of ["layout", "keys"]) {
+    expect(await bash(`deploy_herdr_app_${step}`)).toEqual({ status: 23, output: "" });
+  }
+  expect(await predicate('[[ -z "$(ls -A "$APP")" && ! -e "$BERCAIL_SHARE_DIR/herdr-app" ]]')).toBe(true);
+  stub("node", "echo install-config-v1");
+  await direct("deploy_herdr_app_layout; deploy_herdr_app_keys");
+  expect(await same("layouts/bercail.json")).toBe(true);
+  expect(await keys('.global["ctrl-shift-t"] == "tab.new"')).toBe(true);
+});
+
+linux("Bash reads the original source path when Node cannot decode it", async () => {
+  const { direct, predicate, same, keys } = await compiled();
+  await direct(`INSTALL_SRC="$HOME/"$'\\xff'; ln -s "$ROOT" "$INSTALL_SRC"; mkdir -p "$APP"
+    deploy_herdr_app_layout; deploy_herdr_app_keys`);
+  expect(await same("layouts/bercail.json")).toBe(true);
+  expect(await keys('.global["ctrl-shift-t"] == "tab.new"')).toBe(true);
+  expect(
+    await predicate(
+      `grep -qx 'install herdr probe' "$HOME/calls" && ! grep -Eq 'install herdr (layout|keys)' "$HOME/calls"`,
+    ),
+  ).toBe(true);
+});
+
+linux("an empty record cannot take ownership of an empty keymap", async () => {
+  const { direct, bash, stub, predicate } = await compiled();
+  await direct(`mkdir -p "$APP" "$BERCAIL_SHARE_DIR/herdr-app"
+    : >"$APP/keys.json"; : >"$BERCAIL_SHARE_DIR/herdr-app/keys.json"`);
+  for (const engine of ["compiled", "bootstrap"]) {
+    if (engine === "bootstrap") stub("node", "exit 127");
+    const result = await bash("deploy_herdr_app_keys");
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).toContain("warning: could not merge bercail's keys");
+    expect(await predicate('[[ ! -s "$APP/keys.json" && ! -s "$BERCAIL_SHARE_DIR/herdr-app/keys.json" ]]')).toBe(true);
+  }
+  expect(await predicate(`grep -qx 'install herdr keys' "$HOME/calls"`)).toBe(true);
+});
+
+linux("missing layout filters cannot adopt a foreign layout or erase a live desk", async () => {
+  const { direct, bash, stub, predicate } = await compiled();
+  await direct(`cp "$ROOT/lib/config.sh" "$HOME/config.sh"; source "$HOME/config.sh"
+    mkdir -p "$APP/layouts"
+    echo '{"id":"agent-stack","children":[{"id":"desk-t1"}]}' >"$HOME/before"
+    cp "$HOME/before" "$APP/layouts/bercail.json"`);
+  for (const engine of ["compiled", "bootstrap"]) {
+    if (engine === "bootstrap") stub("node", "exit 127");
+    for (const force of [0, 1]) {
+      const result = await bash(`FORCE=${force} deploy_herdr_app_layout`);
+      expect(result.status, result.output).toBe(1);
+      expect(
+        await predicate('cmp "$HOME/before" "$APP/layouts/bercail.json" && [[ ! -e "$BERCAIL_SHARE_DIR/herdr-app" ]]'),
+      ).toBe(true);
+    }
+  }
+});
+
+for (const engine of ["compiled", "bootstrap"]) {
+  linux.each(["empty", "null", "false"])(`${engine}: preserve keys and record on merge result %s`, async (jq) => {
+    const { direct, bash, stub, predicate } = await compiled();
+    if (engine === "bootstrap") stub("node", "exit 127");
+    await direct(
+      `cp "$ROOT/lib/config.sh" "$HOME/"; source "$HOME/config.sh"
+      echo "$1" >"$HOME/herdr-keys.jq"
+      mkdir -p "$APP" "$BERCAIL_SHARE_DIR/herdr-app"
+      record="$BERCAIL_SHARE_DIR/herdr-app/keys.json"
+      echo '{"layout:bercail":{"ctrl-shift-f":"mine"},"private":{"ctrl-q":"private"}}' >"$HOME/live"
+      cp "$HOME/live" "$APP/keys.json"
+      echo '{}' >"$HOME/previous"; cp "$HOME/previous" "$record"`,
+      jq,
+    );
+    const result = await bash("deploy_herdr_app_keys");
+    expect(await predicate(`grep -qx 'install herdr keys' "$HOME/calls"`)).toBe(engine === "compiled");
+    expect(result.status, result.output).toBe(0);
+    expect.soft(result.output).toContain("warning: could not merge bercail's keys");
+    expect.soft(await predicate('cmp "$HOME/live" "$APP/keys.json"')).toBe(true);
+    expect(await predicate('cmp "$HOME/previous" "$record"')).toBe(true);
+  });
+
+  linux(`${engine}: --force repairs an array instead of a layout`, async () => {
+    const { direct, bash, stub, predicate, same } = await compiled();
+    if (engine === "bootstrap") stub("node", "exit 127");
+    await direct(`mkdir -p "$APP/layouts"; echo '[]' >"$APP/layouts/bercail.json"`);
+    const result = await bash("FORCE=1 deploy_herdr_app_layout");
+    expect(await predicate(`grep -qx 'install herdr layout' "$HOME/calls"`)).toBe(engine === "compiled");
+    expect(result.status, result.output).toBe(0);
+    expect(await same("layouts/bercail.json")).toBe(true);
+    expect(
+      await predicate('cmp "$ROOT/bercail/layouts/bercail.json" "$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json"'),
+    ).toBe(true);
+  });
+
+  linux(`${engine}: only --force repairs bad children and keeps the active desk and toast`, async () => {
+    const { direct, bash, stub, predicate, layout } = await compiled();
+    if (engine === "bootstrap") stub("node", "exit 127");
+    await direct(`mkdir -p "$APP/layouts"
+      jq '.toast = "mine" | (.. | objects | select(.id == "agent-stack")) |=
+        (.children += [{id:123}, false, {id:"desk-private"}] | .active = "desk-private")' "$ROOT/bercail/layouts/bercail.json" >"$HOME/live"
+      cp "$HOME/live" "$APP/layouts/bercail.json"`);
+    const keep = await bash("deploy_herdr_app_layout");
+    expect.soft(keep.status, keep.output).toBe(0);
+    expect.soft(keep.output).toContain("keeping existing");
+    expect(
+      await predicate('cmp "$HOME/live" "$APP/layouts/bercail.json" && [[ ! -e "$BERCAIL_SHARE_DIR/herdr-app" ]]'),
+    ).toBe(true);
+    const repair = await bash("FORCE=1 deploy_herdr_app_layout");
+    expect(await predicate(`grep -qx 'install herdr layout' "$HOME/calls"`)).toBe(engine === "compiled");
+    expect(repair.status, repair.output).toBe(0);
+    expect(
+      await layout(`.toast == "mine" and (.. | objects | select(.id == "agent-stack") |
+      .active == "desk-private" and [.children[].id] == ["empty", "desk-private"])`),
+    ).toBe(true);
+    expect(
+      await predicate('cmp "$ROOT/bercail/layouts/bercail.json" "$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json"'),
+    ).toBe(true);
+  });
+
+  for (const filter of ["shape", "desks"]) {
+    const broken = ["unclosed(", "empty", "null", "false", "[]"];
+    linux.each(broken)(`${engine}: preserve layouts on broken ${filter} filter: %s`, async (jq) => {
+      const { direct, bash, stub, predicate } = await compiled();
+      if (engine === "bootstrap") stub("node", "exit 127");
+      await direct(
+        `cp "$ROOT/lib/config.sh" "$HOME/"
+        source "$HOME/config.sh"
+        echo . >"$HOME/herdr-${filter === "shape" ? "desks" : "shape"}.jq"
+        echo "$1" >"$HOME/herdr-${filter}.jq"
+        mkdir -p "$APP/layouts"
+        record="$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json"
+        echo '{"id":"agent-stack","toast":"mine","active":"desk-private","children":[{"id":"desk-private"}]}' >"$HOME/live"
+        cp "$HOME/live" "$APP/layouts/bercail.json"`,
+        jq,
+      );
+      if (filter === "desks") {
+        await direct(`mkdir -p "$BERCAIL_SHARE_DIR/herdr-app/layouts"
+          echo '{}' >"$HOME/previous"; cp "$HOME/previous" "$record"`);
+      }
+      const result = await bash("deploy_herdr_app_layout");
+      expect(await predicate(`grep -qx 'install herdr layout' "$HOME/calls"`)).toBe(engine === "compiled");
+      expect.soft(result.status, result.output).toBe(1);
+      expect.soft(result.output).toContain("warning:");
+      expect.soft(await predicate('cmp "$HOME/live" "$APP/layouts/bercail.json"')).toBe(true);
+      const unchanged = filter === "desks" ? 'cmp "$HOME/previous" "$record"' : '[[ ! -e "$record" ]]';
+      expect(await predicate(unchanged)).toBe(true);
+    });
+  }
+}
+
 it("deploy installs the layout and mod and merges bercail's keys into the person's", async () => {
   const { freshInstall, same, keys, predicate } = await fixture();
   await freshInstall();
@@ -110,7 +301,7 @@ it("deploy installs the layout and mod and merges bercail's keys into the person
 });
 
 it("update follows bercail's key changes only where the person kept bercail's", async () => {
-  const { recordedKeysUpdate, keys, reported, predicate, repeatUpdate } = await fixture();
+  const { recordedKeysUpdate, keys, reported, predicate, repeatUpdate } = await compiled();
   const out = await recordedKeysUpdate();
   expect(
     await keys(`.["layout:bercail"] | .["ctrl-shift-r"] == "bercail-desk.review" and .["ctrl-shift-f"] == "my.files"
@@ -198,7 +389,7 @@ it("a new shipped layout replaces the installed one", async () => {
 });
 
 it("a new shipped layout keeps the live desk blocks", async () => {
-  const { freshInstall, direct, deploy, layout, predicate } = await fixture();
+  const { freshInstall, direct, deploy, layout, predicate } = await compiled();
   await freshInstall();
   // The old layout had no panel column. A running desk won't re-add its block.
   await direct(`jq 'walk(if type == "object" and .id == "panel" then .children[0] + {size: {px: 240}} else . end)' "$ROOT/bercail/layouts/bercail.json" >"$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json"
@@ -236,7 +427,7 @@ it("a new shipped layout keeps the person's toast mod", async () => {
 });
 
 it("bercail's layout with only runtime changes is adopted", async () => {
-  const { freshInstall, direct, reported, layout, predicate } = await fixture();
+  const { freshInstall, direct, reported, layout, predicate } = await compiled();
   await freshInstall();
   const out = await direct(`rm -f "$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json"
     jq '(.. | objects | select(.id == "agent-stack")) |= (.children += [{id: "desk-t9z", type: "block", content: {terminal: "t9z"}}] | .active = "desk-t9z")
@@ -251,7 +442,7 @@ it("bercail's layout with only runtime changes is adopted", async () => {
 });
 
 it("an existing unowned layout is kept unless --force", async () => {
-  const { freshInstall, direct, deploy, layout, same } = await fixture();
+  const { freshInstall, direct, deploy, layout, same } = await compiled();
   await freshInstall();
   await direct(`rm -f "$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json"
     echo '{"id":"mine"}' >"$APP/layouts/bercail.json"`);
