@@ -93,8 +93,9 @@ When the board says `ready to release`, recheck the hold and approvals. Use
    question get TOKEN` or `bd show ID`), including reversals, and cite relevant
    decisions in the job. Resolve any conflict before `--wait-ready`. Past
    answers are context, not authority. Never probe with a placeholder message.
-   Say in the message what the desk does and how far: stage (the default, for the
-   person's review), or commit or publish when they asked.
+   Omit “stage only, no commit or push”: staging for review is the default.
+   Request a commit or publication only when the person asked.
+   Name the step each limit covers. Leave judge selection to the desk.
    - A follow-up reaches the desk's own session as data, at its next turn.
      It needs `kind`, why you send it: `rebase` (the trunk moved), `ci` (a
      check failed), `review` (the person asked for changes), `decision` (an
@@ -337,9 +338,13 @@ instruction. For each:
 
 The author desk runs every `/validate` review through its guarded `hc`
 judge. Never launch a separate reviewer or put a routine retry on a card.
-Report a missing capability once. A planning pick alone cannot unblock
-review. For each job still waiting, verify the installed judge meets the
-job's restrictions and the author desk's active instructions allow it.
+Before offering a review route, even as a card default, and again before
+resuming review, read the author desk's installed judge rule. Verify the
+active instructions let that desk start the installed judge. Apply the
+person's review limits, not limits on the work or its tests. Never offer
+an automatic fallback as a choice or Claude to a GPT lead. If no route
+checks out, report the blocker once and leave review blocked. A planning
+pick alone cannot unblock review.
 Dry-run a `decision` follow-up to resume `/validate` with `bercail shep
 task dispatch --dry-run`. Send that same request once, with a stable
 `requestId`, only on `would-queue` for the verified live author desk and
