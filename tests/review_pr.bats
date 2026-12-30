@@ -171,32 +171,7 @@ setup() {
  {"name":"lint","bucket":"fail","state":"FAILURE","workflow":"CI","link":"https://ci/lint"}]
 EOF
   jq -n '{number: 12, title: "Uploads fail on flaky networks", body: "Retry with backoff, and log each retry.", url: "https://github.com/acme/widgets/issues/12"}' >"$FIX/issue-12.json"
-  cat >"$FIX/reply.json" <<EOF
-{"why": "Best guess: make uploads resilient by retrying failures.", "why_source": "diff",
- "intent_analysis": {
-   "confidence": "medium",
-   "evidence": [{"file": "lib/retry.sh", "line": 1, "side": "new"}],
-   "clues": [
-     {"source": "issue #12", "alignment": "less", "detail": "The code retries, but omits requested backoff and logging."},
-     {"source": "commit $SHA7", "alignment": "agrees", "detail": "The helper isolates upload retries."},
-     {"source": "PR body", "alignment": "stale", "detail": "The description implies failures stop, but retry exhaustion can still fail."}],
-   "assessment": "Resilience is worth building, but the retry policy needs a tradeoff discussion."},
- "decisions": [
-  {"kind": "approach", "statement": "Retries live in a new retry.sh helper",
-   "evidence": [{"file": "lib/retry.sh", "line": 3, "end_line": 9, "side": "new"}],
-    "stated": "commit $SHA7: use a retry helper", "fits_intent": "yes", "alternative": null, "question": null},
-  {"kind": "behavior", "statement": "Uploads retry 5 times with no backoff",
-   "evidence": [{"file": "lib/upload.sh", "line": 12, "side": "new"}],
-   "stated": null, "fits_intent": "partial", "alternative": "exponential backoff",
-   "question": "Why 5 retries with no backoff? The issue asks for backoff."},
-  {"kind": "scope", "statement": "Drops the old timeout",
-   "evidence": [{"file": "outside.txt", "line": 40, "side": "old"}],
-   "stated": null, "fits_intent": "unclear", "alternative": null, "question": "Was dropping the timeout intended?"}],
- "unmet_intent": [{"promise": "Log each retry", "source": "issue #12",
-   "question": "The issue asks to log each retry; is that in another PR?"}],
- "questions": [],
- "description": {"grade": "thin", "missing": ["validation", "risks"], "template": "none", "contradictions": [], "questions": []}}
-EOF
+  sed 's/[$]SHA7/'"$SHA7"'/g' "$ROOT/tests/review_pr_reply.json" >"$FIX/reply.json"
 
   # --- fakes ----------------------------------------------------------------------
   cat >"$FAKE_BIN/gh" <<'SH'
@@ -474,72 +449,6 @@ SH
   assert_has "$out" 'Evidence: README:2' "no-issue inference keeps evidence"
   assert_has "$out" 'unavailable · linked issues: No linked issue clues to compare.' "missing clue is not missing intent"
   if grep -qF 'Intent unknown' <<<"$out"; then fail "missing issue hid inferred intent"; fi
-}
-
-# --- review-pr <url>: the pass starts, review.json and run.json land -------------
-@test "a PR with intent: the pass runs bstack's Pi reviewer and writes review.json and run.json" {
-  local out dir argv
-  out="$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7/files)"
-  assert_eq 'false started' "$(jq -r '"\(.thin) \(.pass)"' <<<"$out")" "a PR with intent starts the pass"
-  dir="$REVIEWS/stack-7/pr-7/$SHA7"
-  assert_has "$(<"$dir/intent.md")" "### #12 Uploads fail on flaky networks" "linked issue in intent.md"
-  assert_has "$(<"$dir/intent.md")" "commit $SHA7" "gathered commits are pinned to this PR head"
-  assert_has "$(<"$dir/intent.md")" 'Use a retry helper to isolate upload retries.' "full commit message is available to the pass"
-  jq -e --arg why "$(jq -r .why "$FIX/reply.json")" '.prs[0].summary | . == $why or . == "Awaiting code-based intent inference."' <<<"$out" >/dev/null \
-    || fail "gather summary promoted a clue to inferred intent"
-  wait_for "$dir/run.json"
-  argv="$(<"$LOG/pi.argv")"
-  assert_eq "$(jq -r '.[1:][]' "$PI_PROFILE/review.json")"$'\n-p\n--mode\njson\n--session-dir\n'"$REVIEWS/stack-7/sessions"$'\n--' \
-    "$(head -n -1 <<<"$argv")" "the pass is bstack's reviewer argv, headless, with the stack's session dir"
-  assert_has "$(tail -1 <<<"$argv")" "pr-7/$SHA7/source/" "the prompt names the snapshot"
-  assert_eq "$REVIEWS/stack-7" "$(<"$LOG/pi.pwd")" "the pass runs in the stack dir, not the reviewed repo"
-  [[ ! -e "$REVIEWS/stack-7/.pi" ]] || fail "the author's Pi config must not be copied to the launch cwd"
-  assert_eq 'ready ses_fake' "$(jq -r '"\(.status) \(.session_id)"' "$dir/run.json")" "run.json"
-  assert_eq '3 decisions, 2 undocumented, 1 unmet, description thin, 3 questions' "$(jq -r .summary "$dir/run.json")" "run.json summary"
-  assert_eq "bercail.review/v1 7 $SHA7 ses_fake 3" \
-    "$(jq -r '"\(.schema) \(.pr) \(.head_sha) \(.session_id) \(.decisions | length)"' "$dir/review.json")" "review.json"
-  jq -e '.why_source == "diff" and .intent_analysis.confidence == "medium"
-    and .intent_analysis.evidence[0].file == "lib/retry.sh"
-    and [.intent_analysis.clues[].alignment] == ["less","agrees","stale"]' "$dir/review.json" >/dev/null \
-    || fail "inference metadata was lost on save"
-  assert_eq 'Best guess: make uploads resilient by retrying failures.' "$("$BERCAIL" review-pr state --stack "$REVIEWS/stack-7" | jq -r '.prs[0].intent')" "picker intent uses code inference, not issue or body"
-  local sib7="$BATS_TEST_TMPDIR/work/widgets.review-7"
-  [[ -L "$sib7/lib/host-link" ]] || fail "the review worktree keeps a normal symlink"
-  [[ ! -L "$dir/source/lib/host-link" ]] || fail "the snapshot must not be a symlink"
-  assert_eq /etc/hostname "$(cat "$dir/source/lib/host-link")" "symlink target, not its contents"
-  [[ -s "$dir/source/lib/retry.sh" ]] || fail "changed text is snapshotted"
-  [[ ! -e "$dir/source/package-lock.json" ]] || fail "lock files are not snapshotted"
-  assert_eq '' "$(git -C "$sib7" status --porcelain)" "the review worktree stays clean"
-  [[ "$(git -C "$WORK" config --get core.symlinks || true)" != false ]] || fail "source repo's symlink policy changed"
-}
-
-@test "the shipped card and dir find the review worktree's stack; state includes the pass" {
-  local card stack="$REVIEWS/stack-7" dir="$REVIEWS/stack-7/pr-7/$SHA7"
-  reviewed_7
-  card="$(cd "$BATS_TEST_TMPDIR/work/widgets.review-7" && "$BERCAIL" review-pr card)"
-  assert_has "$card" "PR #7  Retry flaky uploads" "card title"
-  assert_has "$card" $'Description: thin\n  Missing: validation, risks' "the saved pass reached the card"
-  assert_has "$(status_of "$stack" 7)" "ready: 3 decisions" "pass status in state"
-  assert_eq "$dir" "$(cd "$BATS_TEST_TMPDIR/work/widgets.review-7" && "$BERCAIL" review-pr dir)" "dir"
-}
-
-@test "a PR's description is graded against the template at its base, not its head" {
-  local base head
-  (
-    cd "$BATS_TEST_TMPDIR/seed" || exit
-    git switch -q main && mkdir -p .github
-    printf '# Summary\n\n# How to test\n' >.github/pull_request_template.md
-    git add .github && git commit -qm template && git push -q "$REMOTE" main
-    git switch -qc speed && printf '# Anything\n' >.github/pull_request_template.md
-    echo 'retry() { sleep 0; }' >retry.sh && git add . && git commit -qm speed
-    git push -q "$REMOTE" HEAD:refs/pull/9/head
-  )
-  base="$(git -C "$BATS_TEST_TMPDIR/seed" rev-parse main)"
-  head="$(git -C "$BATS_TEST_TMPDIR/seed" rev-parse speed)"
-  pr_json 9 "$head" "Faster retries" $'# Summary\n\nRetries now back off.' '[]' \
-    | jq --arg b "$base" '.baseRefOid = $b | .headRefName = "speed"' >"$FIX/pr-9.json"
-  (cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/9 --no-run) >/dev/null
-  assert_eq $'# Summary\n\n# How to test' "$(cat "$REVIEWS/stack-9/pr-9/$head/template.md")" "the template is the base's, not the head's"
 }
 
 @test "run: failed (no block, crash), blocked (drops the old review), a long pass, one pass at a time, a dead pass" {

@@ -1,0 +1,24 @@
+{"why": "Best guess: make uploads resilient by retrying failures.", "why_source": "diff",
+ "intent_analysis": {
+   "confidence": "medium",
+   "evidence": [{"file": "lib/retry.sh", "line": 1, "side": "new"}],
+   "clues": [
+     {"source": "issue #12", "alignment": "less", "detail": "The code retries, but omits requested backoff and logging."},
+     {"source": "commit $SHA7", "alignment": "agrees", "detail": "The helper isolates upload retries."},
+     {"source": "PR body", "alignment": "stale", "detail": "The description implies failures stop, but retry exhaustion can still fail."}],
+   "assessment": "Resilience is worth building, but the retry policy needs a tradeoff discussion."},
+ "decisions": [
+  {"kind": "approach", "statement": "Retries live in a new retry.sh helper",
+   "evidence": [{"file": "lib/retry.sh", "line": 3, "end_line": 9, "side": "new"}],
+    "stated": "commit $SHA7: use a retry helper", "fits_intent": "yes", "alternative": null, "question": null},
+  {"kind": "behavior", "statement": "Uploads retry 5 times with no backoff",
+   "evidence": [{"file": "lib/upload.sh", "line": 12, "side": "new"}],
+   "stated": null, "fits_intent": "partial", "alternative": "exponential backoff",
+   "question": "Why 5 retries with no backoff? The issue asks for backoff."},
+  {"kind": "scope", "statement": "Drops the old timeout",
+   "evidence": [{"file": "outside.txt", "line": 40, "side": "old"}],
+   "stated": null, "fits_intent": "unclear", "alternative": null, "question": "Was dropping the timeout intended?"}],
+ "unmet_intent": [{"promise": "Log each retry", "source": "issue #12",
+   "question": "The issue asks to log each retry; is that in another PR?"}],
+ "questions": [],
+ "description": {"grade": "thin", "missing": ["validation", "risks"], "template": "none", "contradictions": [], "questions": []}}

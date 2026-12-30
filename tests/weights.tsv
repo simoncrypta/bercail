@@ -126,7 +126,8 @@ tests/review_pi.test.ts	0.840
 tests/review_pr.bats	452.787
 tests/review_pr.test.ts	48.888
 tests/review_pr_cli.test.ts	2.750
-tests/review_pr_gather.test.ts	29.651
+tests/review_pr_gather.test.ts	31.115
+tests/review_pr_headless.test.ts	1.219
 tests/review_pr_pass.test.ts	34.587
 tests/review_pr_prepare.test.ts	54.180
 tests/review_pr_safety.test.ts	6.207

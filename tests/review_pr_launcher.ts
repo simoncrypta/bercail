@@ -1,0 +1,275 @@
+// The real review-pr launcher with a local PR head and the installed layout.
+import { spawnSync } from "node:child_process";
+import { lstatSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { constants as os } from "node:os";
+import { expect, onTestFinished, type TestContext, vi } from "vite-plus/test";
+import { end, session } from "./review_pr_fixture.ts";
+import { isolate, ROOT } from "./shell.ts";
+
+export const cli = `${ROOT}/bin/bercail`;
+export const pulls = "https://github.com/acme/widgets/pull/";
+export const url = `${pulls}7`;
+export const gather = [cli, "review-pr", url];
+export const noRun = [...gather, "--no-run"];
+export const text = (path: string) => readFileSync(path, "utf8");
+export const size = (path: string) => statSync(path, { throwIfNoEntry: false })?.size ?? 0;
+// A lock is a link to a PID, normally dangling.
+export function absent(...paths: string[]) {
+  for (const path of paths) expect(lstatSync(path, { throwIfNoEntry: false }), path).toBeUndefined();
+}
+
+export function fixture(ctx: TestContext, app: "up" | "down" = "down") {
+  const shell = isolate();
+  shell.need(ctx, "git", "jq");
+  shell.needCompiled(ctx);
+  const { dir, home, env, stub, run } = shell;
+  const work = `${dir}/work/widgets`;
+  const log = `${dir}/log`;
+  const fix = `${dir}/fix`;
+  const stack = `${env.XDG_STATE_HOME}/bercail/reviews/github.com/acme/widgets/stack-7`;
+  const lock = `${stack}/context.lock`;
+  const file = `${stack}/stack.json`;
+  Object.assign(env, {
+    GIT_ALLOW_PROTOCOL: "file",
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@t",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@t",
+    WORK: work,
+    REMOTE: `${dir}/remotes/acme/widgets.git`,
+    LOG: log,
+    FIX: fix,
+    BERCAIL_DESK_AGENT: `${ROOT}/bin/bercail-desk-agent`,
+    BERCAIL_HERDR_LAYOUT: `${ROOT}/config/worktrunk/herdr-layout.sh`,
+    HERDR_APP_BIN: `${dir}/bin/herdr-app`,
+    HC_BIN: `${dir}/bin/hc`,
+    HERDR_APP_CONFIG_DIR: `${home}/.config/herdr-app`,
+    HERDR_STATE: `${dir}/herdr.json`,
+    FAKE_HERDR_UP: app === "up" ? "1" : "",
+  });
+  function ok(...args: string[]) {
+    const { status, output } = run(args);
+    expect(status, output).toBe(0);
+    // As in shell command substitution, keep spaces in Git config values.
+    return output.replace(/\n+$/, "");
+  }
+  const sha = ok(
+    "bash",
+    "-ec",
+    `profile="$HOME/.local/share/bercail/pi"
+    mod="$HERDR_APP_CONFIG_DIR/mods/bercail-review"
+    mkdir -p "$FIX" "$LOG" "$profile/extensions" "$mod"
+    : >"$mod/main.js"
+    : >"$profile/extensions/review.ts"
+    jq -n --arg d "$profile" '["pi","--model","fake/model","-e","\\($d)/extensions/review.ts","--tools","read,grep,find,ls"]' >"$profile/review.json"
+    git init -q --bare -b main "$REMOTE"
+    git init -q -b main seed
+    cd seed
+    echo base >README && git add README && git commit -qm base
+    git push -q "$REMOTE" main
+    git switch -qc retry
+    mkdir lib && echo 'retry() { :; }' >lib/retry.sh
+    ln -s /etc/hostname lib/host-link
+    git add lib && git commit -qm retry -m 'Use a retry helper to isolate upload retries.'
+    git push -q "$REMOTE" HEAD:refs/pull/7/head
+    git clone -q "$REMOTE" "$WORK"
+    mkdir "$WORK/.pi" && echo '{"defaultProvider":"author"}' >"$WORK/.pi/settings.json"
+    if [[ -n $FAKE_HERDR_UP ]]; then
+      jq -n --arg f "$WORK" '{spaces:[{id:"s0",name:"Main_Widgets",folder:$f,tabs:[]}]}' >"$HERDR_STATE"
+    fi
+    git rev-parse retry`,
+  );
+  function pr(title: string, body: string, closing: object[], number = 7, headRefOid = sha) {
+    writeFileSync(
+      `${fix}/pr-${number}.json`,
+      JSON.stringify(
+        {
+          number,
+          title,
+          body,
+          url: `${pulls}${number}`,
+          author: { login: "dana" },
+          isDraft: false,
+          baseRefName: "main",
+          headRefName: "retry",
+          headRefOid,
+          closingIssuesReferences: closing,
+          files: [
+            { path: "lib/retry.sh", additions: 1, deletions: 0, changeType: "ADDED" },
+            { path: "package-lock.json", additions: 40, deletions: 2, changeType: "MODIFIED" },
+          ],
+          statusCheckRollup: [
+            {
+              __typename: "CheckRun",
+              name: "lint",
+              workflowName: "CI",
+              conclusion: "FAILURE",
+              status: "COMPLETED",
+              detailsUrl: "https://ci/lint",
+            },
+          ],
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+  }
+  const issue = { number: 12, url: "https://github.com/acme/widgets/issues/12" };
+  pr("Retry flaky uploads", "Adds a retry helper so uploads stop failing.\n\nCloses #12.", [issue]);
+  writeFileSync(`${fix}/pr-7.diff`, "diff --git a/lib/retry.sh b/lib/retry.sh\n+retry() { :; }\n");
+  writeFileSync(
+    `${fix}/checks.json`,
+    `[{"name":"test","bucket":"pass","state":"SUCCESS","workflow":"CI","link":"https://ci/test"},
+ {"name":"e2e","bucket":"pending","state":"IN_PROGRESS","workflow":"CI","link":"https://ci/e2e"},
+ {"name":"lint","bucket":"fail","state":"FAILURE","workflow":"CI","link":"https://ci/lint"}]
+`,
+  );
+  writeFileSync(
+    `${fix}/issue-12.json`,
+    JSON.stringify(
+      {
+        number: 12,
+        title: "Uploads fail on flaky networks",
+        body: "Retry with backoff, and log each retry.",
+        url: issue.url,
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+  stub(
+    "gh",
+    `echo "$*" >>"$LOG/gh"
+    case "$1 $2" in
+      "pr view") cat "$FIX/pr-$3.json" ;;
+      "pr diff") cat "$FIX/pr-$3.diff" ;;
+      "pr checks")
+        if [ -n "$FAKE_NO_CHECKS" ]; then echo "no checks reported" >&2; exit 1; fi
+        if [ -n "$STOP_READER" ] && [ "$(readlink "$STOP_READER")" = "$PPID" ]; then kill -HUP "$PPID"; fi
+        cat "$FIX/checks.json"; exit 8 ;;
+      "issue view") cat "$FIX/issue-12.json" ;;
+      "repo clone")
+        case " $* " in
+          *" --bare "*) git clone -q --bare "$REMOTE" "$4" ;;
+          *) git clone -q "$REMOTE" "$4" ;;
+        esac ;;
+      "repo view") echo '{"defaultBranchRef":{"name":"main"}}' ;;
+      "api --hostname") echo '[]' ;;
+      "pr list")
+        while [ "$#" -gt 1 ]; do
+          case "$1" in
+            --head|--base) list="$FIX/list-\${1#--}-$2.json"; break ;;
+          esac
+          shift
+        done
+        if [ -f "$list" ]; then cat "$list"; else echo '[]'; fi ;;
+      *) echo "fake gh: $*" >&2; exit 2 ;;
+    esac`,
+  );
+  stub(
+    "herdr-app",
+    `echo "$*" >>"$LOG/herdr"
+    [ -n "$FAKE_HERDR_UP" ] || exit 1
+    st="$HERDR_STATE"
+    case "$1 $2" in
+      "status ") echo '{"space":"s0"}' ;;
+      "ls ")
+        if [ -n "$HOLD_LIST" ]; then
+          touch "$LOG/listing"
+          left=600
+          while [ -d "$LOG" ] && [ ! -f "$LOG/release" ] && [ "$left" -gt 0 ]; do
+            sleep .05
+            left=$((left - 1))
+          done
+        fi
+        [ -z "$FAKE_HERDR_LS_FAIL" ] || exit 1
+        cat "$st" ;;
+      "do space.close")
+        jq --arg id "$4" '.spaces |= map(select(.id != $id))' "$st" >"$st.tmp" && mv "$st.tmp" "$st" ;;
+      "do space.new")
+        if [ -n "$BERCAIL_TEST_INT_GROUP" ]; then kill -INT "-$BERCAIL_TEST_INT_GROUP"; fi
+        if [ "$STOP" = owner ]; then kill -TERM "$(readlink "$LOCK")"; fi
+        jq --arg n "$4" --arg f "$6" '.spaces += [{id:"s1",name:$n,folder:$f,tabs:[{name:"Shell",terminals:[{terminal:"t-sh"}]}]}]' "$st" >"$st.tmp" && mv "$st.tmp" "$st"
+        echo '{"space":"s1"}' ;;
+      "do tab.new")
+        jq --argjson tab "$3" '(.spaces[] | select(.id==$tab.space) | .tabs) += [{id:"tb1",name:$tab.name,terminals:[]}]' "$st" >"$st.tmp" && mv "$st.tmp" "$st"
+        echo '{"space":"s1","tab":"tb1"}' ;;
+    esac`,
+  );
+  for (const tool of ["tuicr", "mise"]) stub(tool, `echo "$*" >>"$LOG/${tool}"; exit 1`);
+  stub(
+    "hc",
+    `echo "$*" >>"$LOG/hc"
+    [ "$1" = ls ] || exit 1
+    echo '{"terminals":[]}'`,
+  );
+  stub("pi", 'echo "$*" >>"$LOG/pi.runs"; exit 1');
+  stub("setsid", 'echo "$*" >>"$LOG/spawned"; exit 1');
+
+  function bash(name: string, body: string) {
+    writeFileSync(`${dir}/bin/${name}`, `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+  }
+  function wrap(tool: string, body: string) {
+    const key = `REAL_${tool.toUpperCase()}`;
+    env[key] = ok("bash", "-c", `type -P ${tool}`);
+    bash(tool, `${body}\nexec "$${key}" "$@"`);
+  }
+  // Bash run reports 128 + signal; direct callers can distinguish a signal from an ordinary exit 130.
+  function invoke([program, ...args] = noRun, cwd = work) {
+    const out = spawnSync(program!, args, { cwd, env, encoding: "utf8", timeout: 90_000 });
+    if (out.error) throw out.error;
+    const { status, signal, stdout, stderr } = out;
+    const code = signal ? 128 + os.signals[signal] : status;
+    return { status, signal, code, stdout, stderr, output: stdout + stderr };
+  }
+  function saved() {
+    const { status, output } = invoke();
+    expect(status, output).toBe(0);
+    return `${stack}/pr-7/${sha}`;
+  }
+  return { ...shell, work, log, fix, stack, file, lock, sha, ok, pr, bash, wrap, invoke, saved };
+}
+
+export function launcher(ctx: TestContext, app: "up" | "down" = "down") {
+  const f = fixture(ctx, app);
+  f.need(ctx, "timeout");
+  const { bash, log } = f;
+  // Wait for the actual children, but never send a signal to a PID saved by a previous command.
+  async function settle() {
+    if (!size(`${log}/spawned`)) return;
+    await vi.waitFor(
+      () => {
+        for (const pid of text(`${log}/spawned`).trim().split("\n").map(Number))
+          expect(() => process.kill(pid, 0), `pid ${pid}`).toThrowError(expect.objectContaining({ code: "ESRCH" }));
+      },
+      { timeout: 35_000 },
+    );
+    writeFileSync(`${log}/spawned`, "");
+    absent(`${log}/pass.failed`);
+  }
+  onTestFinished(async () => {
+    rmSync(`${log}/desk.json`, { force: true });
+    await settle();
+  });
+  // The pass can stall before it even creates its lock. Let its parent stop and reap it.
+  bash(
+    "setsid",
+    `[[ $1 == -f ]] && shift
+    (timeout -k 2 30 "$@" || echo "$?" >"$LOG/pass.failed") &
+    echo "$!" >>"$LOG/spawned"`,
+  );
+
+  function respond(message: string) {
+    const events = [session("ses_fake"), end("Read intent.md and diff.patch."), end(message)];
+    writeFileSync(`${f.fix}/pass.jsonl`, events.join("\n") + "\n");
+    bash(
+      "pi",
+      `[[ " $* " == *" -p "* ]] || exit 1
+      printf '%s\\n' "$PWD" >"$LOG/pi.pwd"
+      printf '%s\\n' "$@" >"$LOG/pi.argv"
+      printf '%s\\n' "\${*: -1}" >>"$LOG/pi.runs"
+      cat "$FIX/pass.jsonl"`,
+    );
+  }
+  return { ...f, settle, respond };
+}
