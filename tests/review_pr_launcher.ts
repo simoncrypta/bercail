@@ -209,8 +209,16 @@ export function fixture(ctx: TestContext, app: "up" | "down" = "down") {
         jq --arg n "$4" --arg f "$6" '.spaces += [{id:"s1",name:$n,folder:$f,tabs:[{name:"Shell",terminals:[{terminal:"t-sh"}]}]}]' "$st" >"$st.tmp" && mv "$st.tmp" "$st"
         echo '{"space":"s1"}' ;;
       "do tab.new")
-        jq --argjson tab "$3" '(.spaces[] | select(.id==$tab.space) | .tabs) += [{id:"tb1",name:$tab.name,terminals:[]}]' "$st" >"$st.tmp" && mv "$st.tmp" "$st"
-        echo '{"space":"s1","tab":"tb1"}' ;;
+        id="tb$(jq '[.spaces[].tabs[]?] | length' "$st")"
+        jq --argjson tab "$3" --arg id "$id" '
+          (.spaces[] | select(.id==$tab.space) | .tabs) += [{id:$id,name:$tab.name,
+            terminals:(if $tab.argv then [{terminal:("t-" + $id)}] else [] end)}]' "$st" >"$st.tmp" && mv "$st.tmp" "$st"
+        if printf '%s\\n' "$3" | jq -e '.mod' >/dev/null; then
+          printf '%s\\n' "$3" >>"$LOG/stack.mod"
+        else
+          printf '%s\\n' "$3" >"$LOG/stack.argv"
+        fi
+        printf '{"space":"s1","tab":"%s"}\\n' "$id" ;;
     esac`,
   );
   for (const tool of ["tuicr", "mise"]) stub(tool, `echo "$*" >>"$LOG/${tool}"; exit 1`);
@@ -252,22 +260,61 @@ export function launcher(ctx: TestContext, app: "up" | "down" = "down") {
   f.need(ctx, "timeout");
   const { bash, log } = f;
   // Wait for the actual children, but never send a signal to a PID saved by a previous command.
-  async function settle() {
-    if (!size(`${log}/spawned`)) return;
+  async function waitForExit(file: string) {
+    if (!size(file)) return;
     await vi.waitFor(
       () => {
-        for (const pid of text(`${log}/spawned`).trim().split("\n").map(Number))
+        for (const pid of text(file).trim().split("\n").map(Number))
           expect(() => process.kill(pid, 0), `pid ${pid}`).toThrowError(expect.objectContaining({ code: "ESRCH" }));
       },
       { timeout: 35_000 },
     );
-    writeFileSync(`${log}/spawned`, "");
+    writeFileSync(file, "");
+  }
+  async function settle() {
+    await waitForExit(`${log}/spawned`);
     absent(`${log}/pass.failed`);
   }
   onTestFinished(async () => {
-    rmSync(`${log}/desk.json`, { force: true });
-    await settle();
+    try {
+      await settle();
+    } finally {
+      rmSync(`${log}/desk.json`, { force: true });
+      await waitForExit(`${log}/desks`);
+    }
   });
+  if (app === "up") {
+    bash(
+      "hc",
+      `echo "$*" >>"$LOG/hc"
+      desk="$LOG/desk.json"
+      case "$1" in
+        ls) if [[ -f $desk ]]; then jq '{terminals:[{address:.address,state:"live"}]}' "$desk"; else echo '{"terminals":[]}'; fi ;;
+        get) cat "$desk" ;;
+        run)
+          shift
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              --parent|--name) shift 2 ;;
+              --cwd) cwd="$2"; shift 2 ;;
+              --label)
+                case "$2" in
+                  bercail.space=*) space="\${2#*=}" ;;
+                  bercail.review.session=*) session="\${2#*=}" ;;
+                esac
+                shift 2 ;;
+              --*) shift ;;
+              *) break ;;
+            esac
+          done
+          jq -n --arg space "$space" --arg session "$session" '{address:"t-desk",state:"live",status:{state:"idle"},labels:{"bercail.role":"agent","bercail.space":$space,"bercail.review.session":$session}}' >"$desk"
+          cd "$cwd" || exit 1
+          "$@" </dev/null >>"$LOG/desk.log" 2>&1 &
+          echo "$!" >>"$LOG/desks" ;;
+        kill|rm) rm -f "$desk" ;;
+      esac`,
+    );
+  }
   // The pass can stall before it even creates its lock. Let its parent stop and reap it.
   bash(
     "setsid",

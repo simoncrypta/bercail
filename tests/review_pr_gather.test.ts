@@ -316,36 +316,6 @@ function closeFixture(ctx: TestContext, app: "up" | "down") {
 
   if (app === "up") {
     bash(
-      "hc",
-      `echo "$*" >>"$LOG/hc"
-      desk="$LOG/desk.json"
-      case "$1" in
-        ls) if [[ -f $desk ]]; then jq '{terminals:[{address:.address,state:"live"}]}' "$desk"; else echo '{"terminals":[]}'; fi ;;
-        get) cat "$desk" ;;
-        run)
-          shift
-          while [[ $# -gt 0 ]]; do
-            case "$1" in
-              --parent|--name) shift 2 ;;
-              --cwd) cwd="$2"; shift 2 ;;
-              --label)
-                case "$2" in
-                  bercail.space=*) space="\${2#*=}" ;;
-                  bercail.review.session=*) session="\${2#*=}" ;;
-                esac
-                shift 2 ;;
-              --*) shift ;;
-              *) break ;;
-            esac
-          done
-          jq -n --arg space "$space" --arg session "$session" '{address:"t-desk",state:"live",status:{state:"idle"},labels:{"bercail.role":"agent","bercail.space":$space,"bercail.review.session":$session}}' >"$desk"
-          cd "$cwd" || exit 1
-          "$@" </dev/null >>"$LOG/desk.log" 2>&1 &
-          echo "$!" >>"$LOG/spawned" ;;
-        kill|rm) rm -f "$desk" ;;
-      esac`,
-    );
-    bash(
       "pi",
       `for arg in "$@"; do
         [[ $prev != --session-id ]] || sid="$arg"
