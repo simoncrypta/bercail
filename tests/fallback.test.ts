@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import deskExtension, { modelWatch, startTicks } from "../config/pi/extensions/bercail-desk.ts";
+import { configured, roleIs } from "./bstack_fixture.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const now = Date.parse("2026-11-28T12:00:00Z");
@@ -839,6 +840,24 @@ it.each([
   vi.setSystemTime(reset);
   await user();
   expect({ saved, before, at: on() }).toEqual({ saved: reset, before: astra, at: glm });
+});
+
+it("the deployed Flash builder continues on Astra then Opus at successive plan limits", async (ctx) => {
+  const { profile, deploy } = configured(ctx, "opencode-go openai claude-bridge");
+  const flash = "opencode-go/deepseek-v4.1-flash";
+  deploy({ FAKE_NEW_MODELS: flash });
+  roleIs(profile, "bstack-builder-deepseek", `${flash}:high`);
+  vi.stubEnv("BERCAIL_ROLE", "builder");
+  fallback = (await import(join(profile, "extensions/fallback.ts"))).default;
+  const builder = host(as(flash), ["opencode-go", "openai", "claude-bridge"]);
+  builder.setModel.mockImplementation(async (next) => {
+    builder.ctx.model = next;
+    return true;
+  });
+  await builder.emit("session_start");
+  await builder.settle(failed(flash, "429 OpenCode Go usage limit reached"), undefined, undefined, 0);
+  await builder.settle(gptLimit(as(astra)), undefined, undefined, 0);
+  expect(builder.setModel.mock.calls).toEqual([[as(astra)], [as(bridgeOpus)]]);
 });
 
 it("a lead whose own model is on OpenCode returns to it at the first reset", async () => {

@@ -182,20 +182,23 @@ function checkLaunchers(profile: string) {
 }
 
 it("deploy installs the bridge and renders the Pi profile and the roles bercail sibling starts, preserving unrelated settings", (ctx) => {
-  const { profile, agent, home, deploy } = configured(ctx, "claude-bridge openai xai");
+  const { profile, agent, home, deploy } = configured(ctx, "claude-bridge openai xai opencode-go");
   mkdirSync(agent, { recursive: true });
   const settings = join(agent, "settings.json");
   const auth = join(agent, "auth.json");
   writeFileSync(settings, '{"defaultModel":"mine"}\n');
   writeFileSync(auth, '{"token":"secret"}\n');
-  deploy();
+  deploy({ FAKE_NEW_MODELS: "opencode-go/deepseek-v4.1-flash" });
   checkRendered(profile);
   checkLaunchers(profile);
   roleIs(profile, "bstack-builder", astra);
   roleIs(profile, "bstack-judge", astra);
   roleIs(profile, "bstack-autopilot", astra);
   roleIs(profile, "bstack-builder-fable", fable);
-  roleIs(profile, "bstack-builder-gpt", astra);
+  roleIs(profile, "bstack-builder-deepseek", "opencode-go/deepseek-v4.1-flash:high");
+  const launchers = json(join(profile, "roles.json"));
+  hasArgs(launchers["bstack-builder-deepseek"], "-e", join(profile, "extensions/fallback.ts"));
+  expect(launchers).not.toHaveProperty("bstack-builder-gpt");
   roleIs(profile, "bstack-judge-fable", fable);
   roleIs(profile, "bstack-judge-sol", "openai/gpt-6.1-sol:high");
   roleIs(profile, "bstack-judge-claude", opus);
@@ -263,19 +266,41 @@ it("an update removes the herdr-core templates older releases rendered, and keep
   for (const name of Object.keys(json(join(profile, "roles.json")))) expect(name).not.toMatch(/^bstack-council/);
 });
 
-it("the lead trial's low-stakes builder runs on gpt-6.3-astra and its judge on Fable; high-stakes roles stay", (ctx) => {
-  const { config, profile, deploy } = configured(ctx);
+it("the optional builder takes the newest plain Go Flash with the configured effort, or leaves the normal builder", (ctx) => {
+  const { config, profile, deploy } = configured(ctx, "openai opencode-go");
+  config('effort = "medium"\n');
+  const plain = "opencode-go/deepseek-v4.10-flash opencode-go/deepseek-v4.9-flash";
+  const variants = `opencode-go/deepseek-v5-flash-fast opencode-go/deepseek-v6-flash-free
+    opencode-go/deepseek-v7-pro opencode/deepseek-v8-flash`;
+  deploy({ FAKE_NEW_MODELS: `${plain} ${variants}` });
+  roleIs(profile, "bstack-builder-deepseek", "opencode-go/deepseek-v4.10-flash:medium");
+  for (const unavailable of [
+    { FAKE_NEW_MODELS: plain, FAKE_PI_READY: "openai" },
+    { FAKE_NEW_MODELS: variants },
+    { FAKE_NEW_MODELS: "" },
+  ]) {
+    deploy(unavailable);
+    expect(json(join(profile, "roles.json"))).not.toHaveProperty("bstack-builder-deepseek");
+    roleIs(profile, "bstack-builder", "openai/gpt-6.3-astra:medium");
+  }
+});
+
+it("the trial judge still requires GPT 6.3 Astra and Fable, independently of the optional builder", (ctx) => {
+  const { config, env, profile, deploy } = configured(ctx, "claude-bridge openai opencode-go");
   const build = 'build = "claude"\n';
   config(build);
   deploy();
-  roleIs(profile, "bstack-builder-gpt", astra);
+  expect(json(join(profile, "roles.json"))).not.toHaveProperty("bstack-builder-gpt");
   roleIs(profile, "bstack-judge-fable", fable);
   roleIs(profile, "bstack-builder", opus);
   roleIs(profile, "bstack-judge", astra);
-  const noPair = () => {
+  env.FAKE_NEW_MODELS = "opencode-go/deepseek-v4-flash";
+  const noTrialJudge = () => {
     const roles = json(join(profile, "roles.json"));
     expect(roles).not.toHaveProperty("bstack-builder-gpt");
     expect(roles).not.toHaveProperty("bstack-judge-fable");
+    roleIs(profile, "bstack-builder-deepseek", "opencode-go/deepseek-v4-flash:high");
+    roleIs(profile, "bstack-builder", opus);
   };
   for (const pin of [
     'gpt = "openai/gpt-6.1-astra"',
@@ -284,14 +309,13 @@ it("the lead trial's low-stakes builder runs on gpt-6.3-astra and its judge on F
   ]) {
     config(`${build}${pin}\n`);
     deploy();
-    noPair();
+    noTrialJudge();
   }
   config(build);
   deploy();
-  roleIs(profile, "bstack-builder-gpt", astra);
   roleIs(profile, "bstack-judge-fable", fable);
-  deploy({ FAKE_PI_READY: "claude-bridge" });
-  noPair();
+  deploy({ FAKE_PI_READY: "claude-bridge opencode-go" });
+  noTrialJudge();
 });
 
 it("Pi deploy leaves a template without the marker alone", (ctx) => {

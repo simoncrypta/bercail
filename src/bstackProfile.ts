@@ -53,6 +53,7 @@ const Resolved = Schema.Struct({
   judge: Schema.String,
   fable: Schema.String,
   gpt: Schema.String,
+  deepseek: Schema.optional(Schema.String),
   sol: Schema.optional(Schema.String),
   claude: Schema.optional(Schema.String),
 });
@@ -118,9 +119,10 @@ const launchers = Effect.fn(function* (dir: string, resolved: typeof Resolved.Ty
   if (fable) {
     add("builder", fable, "-fable");
   }
-  // Both trial roles or neither: the GPT builder needs a judge on Fable.
+  if (resolved.deepseek) {
+    add("builder", pin(resolved.deepseek), "-deepseek");
+  }
   if (gpt.split(/[#:]/, 1)[0].endsWith("/gpt-6.3-astra") && fable.split(/[#:]/, 1)[0].includes("/claude-fable-")) {
-    add("builder", gpt, "-gpt");
     add("judge", fable, "-fable");
   }
   for (const family of ["sol", "claude"] as const) {

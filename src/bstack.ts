@@ -57,6 +57,7 @@ export const modelsText = (
 
 // The Pi providers behind a family, in login order.
 export type Provider = "claude-bridge" | "openai" | "openai-codex";
+export type PiProvider = Provider | "opencode-go";
 export const providers = (family: string): ReadonlyArray<Provider> =>
   ["gpt", "astra", "sol"].includes(family) ? ["openai", "openai-codex"] : ["claude-bridge"];
 
@@ -69,6 +70,8 @@ export const releases = (family: string, provider: string) => {
     case "astra":
     case "sol":
       return [new RegExp(`^${provider}/gpt-[0-9][0-9.]*-${family}$`)];
+    case "deepseek":
+      return [/^opencode-go\/deepseek-v[0-9]+(?:\.[0-9]+)*-flash$/];
     case "kimi":
       return [/^opencode-go\/kimi-k[0-9][0-9.]*-pro$/];
     case "glm":
@@ -93,7 +96,7 @@ export const NAMED: Readonly<Record<string, string>> = {
 
 // Per provider the first matching pattern wins, then its numerically highest
 // id. Status and Shep use numeric collation, not deployment's sort -V.
-export const newestListed = (rows: Catalog["rows"], family: string, from: ReadonlyArray<Provider>) => {
+export const newestListed = (rows: Catalog["rows"], family: string, from: ReadonlyArray<PiProvider>) => {
   const collator = new Intl.Collator("en", { numeric: true });
   for (const provider of from) {
     for (const re of releases(family, provider)) {

@@ -2,7 +2,7 @@
 // None calls a model.
 import { Console, Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import type { Catalog, Provider } from "../bstack.ts";
+import type { Catalog, PiProvider, Provider } from "../bstack.ts";
 import { BRIDGE, catalog, modelsText, NAMED, newestListed, providers, releases, variant } from "../bstack.ts";
 import { bridgeCached, bridgeDeclared, claudeLogin, listModels, piReady } from "../bstackLogins.ts";
 import { deployKeys, mergeModels, reserveBridge } from "../bstackPi.ts";
@@ -33,7 +33,7 @@ const listed = (rows: Catalog["rows"], model: string) => {
 
 // Deployment uses sort -V, including its tie-break on zero-padded releases.
 // Keep the last row even on failure: with pipefail, GPT then tries the next flavor too.
-const versionListed = Effect.fn(function* (rows: Catalog["rows"], family: string, from: ReadonlyArray<Provider>) {
+const versionListed = Effect.fn(function* (rows: Catalog["rows"], family: string, from: ReadonlyArray<PiProvider>) {
   const proc = yield* Proc;
   for (const provider of from) {
     const picks: Array<string> = [];
@@ -89,7 +89,7 @@ const loadState = Effect.fn(function* (caller: "deploy" | "status") {
   }
   const { bridge, rows, complete } = pi === undefined ? catalog(1, "") : yield* listModels(pi, gptOnly);
   const loggedIn = (family: string) => providers(family).filter((provider) => ready.has(provider));
-  const pick = Effect.fn(function* (family: string, from: ReadonlyArray<Provider> = loggedIn(family)) {
+  const pick = Effect.fn(function* (family: string, from: ReadonlyArray<PiProvider> = loggedIn(family)) {
     const model = caller === "status" ? newestListed(rows, family, from) : yield* versionListed(rows, family, from);
     const level = model === undefined ? "" : variant(rows, model, value("effort") || "high");
     return level === "" ? (model ?? "") : `${model}#${level}`;
@@ -130,7 +130,7 @@ const loadState = Effect.fn(function* (caller: "deploy" | "status") {
     }
     return "";
   });
-  return { value, gptOnly, pi, claude, bridge, rows, complete, loggedIn, pair, resolve, roleModel };
+  return { value, gptOnly, pi, claude, bridge, rows, complete, loggedIn, pick, pair, resolve, roleModel };
 });
 
 const status = Effect.gen(function* () {
@@ -217,7 +217,7 @@ const status = Effect.gen(function* () {
 });
 
 const resolveModels = Effect.gen(function* () {
-  const { value, gptOnly, rows, complete, pair, resolve, roleModel } = yield* loadState("deploy");
+  const { value, gptOnly, pi, rows, complete, pick, pair, resolve, roleModel } = yield* loadState("deploy");
   if (gptOnly) {
     const roles = yield* pair;
     const models = modelsText(rows, roles);
@@ -254,7 +254,9 @@ const resolveModels = Effect.gen(function* () {
     glm: yield* newest("glm"),
   });
   const sol = yield* resolve("sol");
-  yield* log(JSON.stringify({ gptOnly, lead, build, judge, claude, fable, gpt, sol, models }));
+  const flash = yield* pick("deepseek", ["opencode-go"]);
+  const deepseek = flash && pi && (yield* piReady(pi, "opencode-go")) ? flash : undefined;
+  yield* log(JSON.stringify({ gptOnly, lead, build, judge, claude, fable, gpt, sol, deepseek, models }));
 });
 
 // A banner can contain several versions. Take the first, even if Pi exited nonzero.

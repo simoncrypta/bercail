@@ -61,7 +61,7 @@ resolved() {
 @test "every bstack role and the empty-role lead runs on a scratch TMPDIR, loads bridge, fallback, search then guard, pi-emphasis, the beads actor, the prompts, instructions and skill, and unsets Anthropic env" {
   reset_home
   write_pi_config
-  export FAKE_PI_READY="claude-bridge openai"
+  export FAKE_PI_READY="claude-bridge openai opencode-go" FAKE_NEW_MODELS="opencode-go/deepseek-v4.1-flash"
   deploy_bstack >/dev/null 2>&1
   export ANTHROPIC_API_KEY=secret ANTHROPIC_BASE_URL=https://wrong ANTHROPIC_AUTH_TOKEN=secret
   export FAKE_PI_LAUNCH_LOG="$BATS_TEST_TMPDIR/pi-launch"
@@ -104,9 +104,11 @@ resolved() {
   }
   mapfile -t names < <(jq -r 'keys[]' "$p/roles.json")
   ((${#names[@]} == 8)) || fail "roles: ${names[*]}"
+  jq -e 'has("bstack-builder-deepseek")' "$p/roles.json" >/dev/null
   for name in "${names[@]}"; do
     mapfile -t argv < <(jq -r --arg n "$name" '.[$n][]' "$p/roles.json")
     launched "$name" "${argv[@]}"
+    if [[ $name == bstack-builder-deepseek ]]; then has_run "$name" --model "$FAKE_NEW_MODELS:high"; fi
   done
   launched lead bercail scratch run -- "$ROOT/bin/bercail-desk-agent"
   assert_eq 'claude-bridge/claude-opus-5-5#high' "$(resolved claude)" 'Claude auth probe also sanitizes env'

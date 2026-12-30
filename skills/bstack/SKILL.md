@@ -12,8 +12,8 @@ description: >-
 1. Record the exact command, input and output. No repro: say so and stop at a diagnosis.
 2. Find the first place the state goes wrong. Ask the judge if the cause is subtle.
 3. Write the failing test first when cheap. Follow `unit-testing` and repo rules.
-4. Fix the cause. The lead handles a single-file fix without a builder.
-   Delegate larger mechanical fixes to the builder.
+4. Delegate the fix by file as in **Siblings**, unless the edit is quicker
+   than the brief.
 5. Rerun the repro and tests. Both must change for the right reason.
 6. Finish with `/validate`, including independent review in a desk.
 
@@ -94,7 +94,8 @@ for action in "${actions[@]}"; do run_step "$action" || exit 1; done
 3. Settle the interface from the caller's side before the inside, and check the
    plan against the [design review list](#design-review-list). On a hard design
    fork, ask `bstack-judge`, or sketch two versions and compare.
-4. Build it in small steps that each end green (`bstack-builder`, with a brief per step).
+4. Settle shared interfaces first. Use **Siblings** in the lead instructions
+   to map file owners and write small briefs before launching builders.
    New behavior gets tests that follow the `unit-testing` skill.
 5. Drive the real path the user takes: the CLI, the app, the endpoint.
 6. Finish with `/validate`.

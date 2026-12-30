@@ -1,8 +1,8 @@
 # Work with the bstack agent
 
 The bstack lead is the Pi on your desk. It reads the playbook for your task
-and opens other skills as it needs them. For a single-file fix the lead does
-the work without a builder. Tests, `/validate` and independent review still apply.
+and splits the work into small briefs. It makes a quick edit itself if writing
+the brief would take longer. Tests, `/validate` and independent review still apply.
 
 ## The playbooks
 
@@ -44,18 +44,31 @@ Every role but the lead is an `hc` sibling agent the lead starts with
 | Role | Name | Gets |
 |------|----------|------|
 | lead | the desk | your ask; plans, routes, checks, reports |
-| build | `bstack-builder` | code from a precise brief |
-| build, on GPT | `bstack-builder-gpt` | the same, on low-stakes jobs in the lead trial through 2027-01-08 |
+| build, on DeepSeek Flash | `bstack-builder-deepseek` | well-defined briefs outside the policy file and `high_stakes` paths, even on a high-stakes job |
+| build | `bstack-builder` | the policy file, `high_stakes` paths and unclear briefs |
 | build, on Fable | `bstack-builder-fable` | the same, from the Fable builder trial that ended on 2026-11-30 |
 | judge | `bstack-judge` | a second opinion on hard design calls, prose, and the intent and description check at `/validate`; the lead decides |
 | judge, on Fable | `bstack-judge-fable` | the same, for low-stakes jobs with an Opus lead in the lead trial |
 | judge, on Sol | `bstack-judge-sol` | the independent judge for GPT leads |
 | autopilot | `bstack-autopilot` | an open PR to get green |
 
-The lead, builder and autopilot default to GPT. A role names a plan (`claude`,
+The lead, `bstack-builder` and autopilot default to GPT. A role names a plan (`claude`,
 `gpt`), `fable`, or a full Pi model id. A pin applies even without a sign-in.
 Without a GPT pin or login, the default lead and builder use Pi's default model.
 The ordinary judge tries GPT, then Fable, then Opus. GPT leads require Sol.
+
+Before launching builders, the lead maps files to owners. Independent briefs
+run in parallel in one checkout. Edits to the same file run in sequence or go
+to one owner. The lead sends unclear interfaces and design decisions to
+`bstack-builder`, which also fills in [when Flash or its login is missing](08-make-it-yours.md#models-and-roles).
+
+Each Flash brief names the exact outcome, the only files it may edit (usually
+1–5, at most 8), relevant signatures and patterns, and checks for those files.
+The brief sets a short turn limit. The builder stops and reports at that limit
+or if it needs another file. The lead corrects missing context or excess scope
+first. After two failures it switches to `bstack-builder` or gives Flash one
+last, narrower brief before switching. The lead checks each diff, reruns the
+proof and stages the whole change for independent review.
 
 In mixed mode a plan usage limit moves desks from Astra to Opus and the
 judge from Sol to Sonnet to GLM. Shep and Discuss stay on Opus, background
@@ -64,10 +77,9 @@ Shep on Astra. When every step is limited the role
 
 Through 2027-01-08 the lead trial runs some desks' leads on GPT-6.3 Astra,
 started by Shep with `--model` on low-stakes jobs, to compare them with Opus
-leads. When delegating a known change outside `high_stakes` paths and the
-policy file, leads use `bstack-builder-gpt` if both trial roles exist.
-Opus leads use `bstack-judge-fable` for those jobs
-and Fable leads use `bstack-judge`. GPT leads always need an independent
+leads. For known changes outside `high_stakes` paths and the policy file,
+Opus leads use `bstack-judge-fable` when available. Fable leads use
+`bstack-judge`. GPT leads always need an independent
 OpenAI Sol judge. If Sol cannot start, review stops; only a usage limit during review moves it down its chain. Every lead's report gets a `Trial:` line
 (lead model, builder model, stakes, judge rounds, mistakes). Shep adds the
 review outcome after you review it.
@@ -76,9 +88,6 @@ To run one desk's lead on another model, without changing the lead for every
 desk, hand it off with `--model` ([handoff](../handoff.md)). Only that desk's
 lead changes; the builder, judge, and autopilot it starts keep the
 models above.
-
-A sibling knows nothing you didn't put in its brief. The lead writes the
-brief, then checks the result itself before passing it on.
 
 ## What goes in a prompt
 

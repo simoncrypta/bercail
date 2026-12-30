@@ -63,6 +63,12 @@ each model as `auto` or `pinned`. A pin stays until you clear it, is used even
 when you are not signed in to its plan, and skips every new release;
 auto picks again on every update.
 
+In mixed mode, setup and updates also pick the newest plain DeepSeek Flash
+that Pi lists on `opencode-go` with a ready login. This separate builder takes
+[small, well-defined briefs](02-the-bstack-agent.md#the-roles). Without the
+model or login, the lead uses `build`. Neither `build` nor `opencode` pins Flash
+for this role. Run `bercail reconfigure` after changing logins.
+
 If Pi lists models but not one you configured, `bercail reconfigure` and
 `bercail bstack setup` name the setting and stop before replacing the profile.
 `bercail update` reports the same error and continues the rest of the update.
@@ -98,7 +104,11 @@ providers, select a model, or intercept `tool_call`: a `pi` you start loads it.
 
 After Pi's retries, a plan usage limit in mixed mode moves desks from Astra
 to Opus and the judge from Sol to Sonnet to GLM. Shep and Discuss wait on
-Opus, background Shep on Astra.
+Opus, background Shep on Astra. The DeepSeek builder starts on Flash before
+trying Astra and Opus. With [Use balance](https://opencode.ai/docs/console/go/#usage-beyond-limits)
+on, OpenCode can charge your balance instead of reporting a plan limit, so
+bercail stays on Flash.
+
 A step with no model, no login or `free` in its name is skipped. When every
 step is limited the desk waits for the first reset and reports itself
 blocked. Esc stops waiting. See [How it runs](../bstack.md#how-it-runs).

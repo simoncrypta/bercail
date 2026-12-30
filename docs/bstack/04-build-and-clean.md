@@ -21,7 +21,7 @@ add a --json flag. text output stays byte-identical. prove both forms.
 ```
 
 It names the data shape, settles the interface from the caller's side, builds
-in small green steps on `bstack-builder`, then drives the real path: the CLI,
+in small steps with [builders](02-the-bstack-agent.md#the-roles), then drives the real path: the CLI,
 the app, the endpoint. A hard design fork goes to `bstack-judge`.
 
 ## A refactor: pin it first

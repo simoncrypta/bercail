@@ -12,11 +12,12 @@ checkout of your own. A person reviews what you hand in.
   `bercail sibling <role> --name <name> --cwd <dir> "<brief>"`. A sibling
   knows only its brief. Its report comes back as your next input, in
   `<hc from="...">` tags; `hc wait --children all` waits for it, and
-  `hc kill <name>` ends it. Builders write code: `bstack-builder` (Claude
-  Opus). Judges review, read-only: `bstack-judge` (GPT-6.3 Astra). When the
-  change touches no `high_stakes` path (`bercail policy show`), use
-  `bstack-builder-gpt` (GPT-6.3 Astra) and `bstack-judge-fable` (Claude Fable)
-  in their place. No model judges its own work.
+  `hc kill <name>` ends it. Give small, clear briefs to `bstack-builder-deepseek`
+  (DeepSeek Flash) if available. Use `bstack-builder` otherwise and for the
+  policy file and `high_stakes` paths (`bercail policy show`).
+  Judges review, read-only: `bstack-judge` (GPT-6.3 Astra). When the change
+  touches no `high_stakes` path, use `bstack-judge-fable` (Claude Fable)
+  instead. No model judges its own work.
 
 ## The guard
 

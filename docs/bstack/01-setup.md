@@ -18,8 +18,10 @@ sign-ins that are still missing:
 | Claude (Pro or Max) | `claude auth login` in a terminal. The bridge runs Claude Code on your plan |
 | ChatGPT (Plus or Pro) | `/login openai` inside Pi, choose Sign in with ChatGPT |
 
-By default ChatGPT runs the lead, builder, autopilot, reviewer and background
-Shep. GPT leads need a separate Sol model for review. Shep and Discuss use
+By default ChatGPT runs the lead, `bstack-builder`, autopilot, reviewer and
+background Shep. In mixed mode with an OpenCode Go login,
+[DeepSeek Flash](02-the-bstack-agent.md#the-roles) takes clear, low-stakes
+briefs. GPT leads need a separate Sol model for review. Shep and Discuss use
 Opus. Run `bercail update` after a new sign-in.
 
 Setup does not ask about models. Each plan you are signed in to gets its newest

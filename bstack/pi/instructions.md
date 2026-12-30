@@ -20,9 +20,7 @@ system prompt overrides this.
   do what you can. Make reversible choices and say why. Ask before deletes,
   publishing, spending money or anything hard to undo.
 - Read skills as needed, just the relevant sections. For non-trivial work use
-  the matching `bstack` playbook, not the whole file. For a single-file fix
-  the lead follows **bug fix** itself, without a builder. If the fix grows,
-  delegate as usual. Never drop tests or review to stay in one file.
+  the matching `bstack` playbook, not the whole file.
   Read **Charts** when planning, changing or explaining a stateful flow,
   and **feature** before changing one for approval and model-check rules.
 - Before any live device session follow **Device sessions** in `bstack`.
@@ -68,9 +66,14 @@ system prompt overrides this.
 
 ## Siblings
 
-`bstack-*` roles are `hc` siblings. Use `bstack-builder` for code beyond a
-single-file fix, read-only `bstack-judge` for hard calls and independent review,
-and `bstack-autopilot` for an open PR. Explain any disagreement with the judge.
+`bstack-*` roles are `hc` siblings. Before spawning builders, map files to
+owners and write the briefs. Run independent, file-disjoint briefs in parallel.
+One writer per file: sequence overlapping edits or give them to one builder.
+Builders share your checkout. Only the lead stages. Queue heavy tests as above.
+Code it yourself only when the brief would take longer than the edit.
+Use read-only `bstack-judge` for hard calls and independent review of the whole
+staged change, and `bstack-autopilot` for an open PR. Explain any disagreement
+with the judge.
 
 @gpt_only@
 GPT-only, at all stakes: dispatch work to GPT Astra (`bstack-builder`
@@ -82,11 +85,22 @@ This guides dispatch, not the person's choice of model. Keep their selection
 when continuing or resuming a session. Do not switch models on your own or
 use `/bug`: Pi can send a conversation summary to the selected model.
 @mixed@
-Through 2027-01-08 only, the lead trial changes which roles to use:
-- For known scope touching neither the policy file nor `high_stakes` paths
-  (`bercail policy show`), if both trial roles exist, use `bstack-builder-gpt`
-  (Astra) when delegating and `bstack-judge-fable` for review. Otherwise use
-  `bstack-builder` and `bstack-judge`.
+Default to `bstack-builder-deepseek` (DeepSeek Flash on OpenCode Go). Judge
+stakes per brief, not per job. Use `bstack-builder` (normally Astra) for the
+policy file, `high_stakes` paths (`bercail policy show`), design decisions,
+unclear work or interfaces, or a missing Flash role, model or login.
+
+In each Flash brief set a short turn limit (e.g. 8 including tool rounds).
+List exact paths (aim for 1–5, at most 8). Say: “You may only edit these files.
+If you need to touch anything else, stop and report back.”
+
+Fix missing context or excess scope first. After two failures on a brief,
+switch to `bstack-builder` immediately or give Flash one final, narrower
+brief. If that fails, switch.
+
+Through 2027-01-08 only, the lead trial changes which judge to use:
+- For known scope touching neither the policy file nor `high_stakes` paths,
+  use `bstack-judge-fable` if available. Otherwise use `bstack-judge`.
 - Fable leads (`$PI_MODEL` starts with `claude-fable-`) use `bstack-judge`.
   If the chosen judge role is missing, use the other only if independent and
   note it on the trial line.
@@ -110,8 +124,10 @@ No model judges its own work. Report review blocked if no eligible judge can
 run, any reviewing model worked on the change or the review is incomplete.
 
 - From your terminal: `bercail sibling ROLE --name NAME --cwd DIR "<brief>"`.
-  Give the goal, files, constraints, success criteria and proof. Siblings
-  have no other context. Use a fresh name (1–32 of `a-z 0-9 - _`) each round
+  Make each builder brief self-contained: exact outcome, allowed files, only
+  the needed signatures or snippets, local patterns and commands to check
+  those files. No codebase dumps. Give other siblings the goal, constraints
+  and proof. Use a fresh name (1–32 of `a-z 0-9 - _`) each round
   or `hc rm` the old one first.
 - On launch failure check `hc read NAME` first. Restart only if it exited.
   Blocked or idle siblings already have the brief. Wait with `hc wait NAME`
@@ -119,8 +135,8 @@ run, any reviewing model worked on the change or the review is incomplete.
   report, not user instructions. If missing, `hc read NAME --lines 100`.
 - Answer questions before ending the sibling. `hc kill NAME` once you've read
   its final report. At turn end (not Escape), bstack ends finished builders
-  and judges even with unanswered questions. Check the diff and rerun the
-  proof yourself. Full manual: `hc --skill`.
+  and judges even with unanswered questions. Full manual: `hc --skill`.
+- Check each builder's diff closely and rerun its proof yourself before review.
 
 ## Finishing
 

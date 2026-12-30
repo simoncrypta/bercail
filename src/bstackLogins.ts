@@ -1,7 +1,7 @@
 // What bstack asks Pi and Claude Code: the plan logins that are ready, the
 // bridge Pi's settings declare, and Pi's offline catalog. No model is called.
 import { Effect, Option } from "effect";
-import type { Provider } from "./bstack.ts";
+import type { PiProvider } from "./bstack.ts";
 import { BRIDGE, catalog } from "./bstack.ts";
 import { Env, Proc, Which } from "./platform/capabilities.ts";
 import { ambiguousEnv } from "./platform/env.ts";
@@ -60,7 +60,7 @@ export const claudeReady = checkClaude("doctor").pipe(
 );
 
 // --no-refresh keeps it offline. The private answer goes to jq on stdin.
-export const piReady = (pi: string, provider: Provider, jqPath?: string) =>
+export const piReady = (pi: string, provider: PiProvider, jqPath?: string) =>
   Effect.gen(function* () {
     const args = ["auth", "check", "--provider", provider, "--no-refresh", "--json"];
     const { exitCode, stdout } = yield* (yield* Proc).run(pi, args, { stdoutEncoding: "latin1" });
