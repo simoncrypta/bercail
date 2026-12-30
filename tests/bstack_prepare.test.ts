@@ -1,63 +1,14 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, type TestContext } from "vite-plus/test";
-import { isolate, json, ROOT, writeJson } from "./shell.ts";
+import { expect, it } from "vite-plus/test";
+import { bstack, configured } from "./bstack_fixture.ts";
+import { json, writeJson } from "./shell.ts";
 
 const pin = "npm:pi-claude-bridge@0.13.4";
 const seed = `-ne -e ${pin} --list-models`;
 const prepare = "run_compiled bstack prepare-pi 1.5.1";
 const cache = (agent: string, key = "f35b2129") =>
   join(agent, "tmp/extensions/npm", key, "node_modules/pi-claude-bridge");
-
-function bstack(ctx: TestContext) {
-  const shell = isolate();
-  const { dir, home, env } = shell;
-  shell.need(ctx, "jq");
-  shell.needCompiled(ctx);
-  const tools = shell.run([
-    "bash",
-    "-ec",
-    `source "$ROOT/tests/tool_path.sh"
-    tool_path "$PWD/bin" bash sh env dirname readlink cat mkdir touch chmod cp mv rm mktemp find cmp pwd awk grep sort jq
-    source "$ROOT/tests/bstack.bash"
-    bstack_standins "$PWD/bin"`,
-  ]);
-  expect(tools.status, tools.output).toBe(0);
-  env.PATH = join(dir, "bin");
-  env.INSTALL_SRC = ROOT;
-  const pi = join(home, ".pi");
-  const agent = join(pi, "agent");
-
-  // shell.run merges the streams. A deployment warning belongs on stderr, not in the preview or model JSON.
-  function run(command: string, extra: NodeJS.ProcessEnv = {}, expected = 0) {
-    const script = `for lib in common detect deps config bstack; do source "$ROOT/lib/$lib.sh"; done
-      YES=1 DRY_RUN=0
-      ${command}`;
-    const result = spawnSync("bash", ["-ec", script], {
-      cwd: ROOT,
-      env: { ...env, ...extra },
-      encoding: "utf8",
-      timeout: 120_000,
-    });
-    if (result.error) throw result.error;
-    expect(result.stderr).not.toMatch(/command not found|spawn \S+ ENOENT/);
-    expect(result.status, `${command}\n${result.stdout}${result.stderr}`).toBe(expected);
-    return result;
-  }
-  return { ...shell, pi, agent, run };
-}
-
-function configured(ctx: TestContext) {
-  const fixture = bstack(ctx);
-  const { home, env, run } = fixture;
-  mkdirSync(join(home, ".config/bercail"), { recursive: true });
-  writeFileSync(join(home, ".config/bercail/config.toml"), "[bstack]\n");
-  env.FAKE_PI_READY = "claude-bridge openai";
-  const deploy = (extra?: NodeJS.ProcessEnv, expected = 0) => run("deploy_bstack", extra, expected);
-  const status = (extra?: NodeJS.ProcessEnv) => run('"$ROOT/bin/bercail" bstack status', extra).stdout;
-  return { ...fixture, deploy, status };
-}
 
 it("Pi preparation previews only the missing installs in the selected agent folder", (ctx) => {
   const { home, pi, env, run } = bstack(ctx);
@@ -153,9 +104,7 @@ it("deploy upgrades an older installed bridge to the pin, once, keeping other se
 });
 
 it("deploy requires the bridge once and a recent Pi; status checks the bridge and Claude subscription", (ctx) => {
-  const { pi, run, deploy, status } = configured(ctx);
-  const resolved = (extra: NodeJS.ProcessEnv) =>
-    JSON.parse(run("run_compiled bstack resolve-models", extra).stdout).claude;
+  const { pi, resolve, deploy, status } = configured(ctx);
   expect(status()).toContain("bridge: missing");
   expect(existsSync(join(pi, "bridge-installed"))).toBe(false);
   deploy({ FAKE_PI_INSTALL_FAIL: "1" }, 1);
@@ -171,12 +120,12 @@ it("deploy requires the bridge once and a recent Pi; status checks the bridge an
   expect(status({ FAKE_PI_BRIDGE_MISSING: "1" })).toContain("bridge: missing");
   for (const method of ["api_key", "api_key_helper", "third_party"]) {
     const auth = { FAKE_CLAUDE_AUTH_METHOD: method };
-    expect(resolved(auth), method).toBe("");
+    expect(resolve(auth).claude, method).toBe("");
     expect(status(auth), method).toContain("Claude auth: no subscription login");
   }
   const oauth = { FAKE_CLAUDE_AUTH_METHOD: "oauth_token" };
-  expect(resolved(oauth)).toBe("claude-bridge/claude-opus-5-5#high");
+  expect(resolve(oauth).claude).toBe("claude-bridge/claude-opus-5-5#high");
   expect(status(oauth)).toContain("Claude auth: ready");
-  expect(resolved({ FAKE_PI_READY: "anthropic" })).toBe("");
+  expect(resolve({ FAKE_PI_READY: "anthropic" }).claude).toBe("");
   deploy({ FAKE_PI_VERSION: "1.5.0" }, 1);
 });

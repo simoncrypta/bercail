@@ -110,3 +110,16 @@ SH
   chmod +x "$FAKE_BIN/claude"
   chmod +x "$FAKE_BIN/pi"
 }
+
+# Fail a publish copy and, optionally, every copy during rollback too.
+fail_copy() {
+  export FAIL_SOURCE="$1" FAIL_AGAIN="${2:-}"
+  cat >"$FAKE_BIN/cp" <<'SH'
+#!/usr/bin/env bash
+[[ $1 != -- ]] || shift
+[[ $1 == */"$FAIL_SOURCE" || ( -n $FAIL_AGAIN && -f $HOME/failed ) ]] || exec /bin/cp "$@"
+touch "$HOME/failed"
+exit 1
+SH
+  chmod +x "$FAKE_BIN/cp"
+}

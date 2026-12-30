@@ -169,83 +169,6 @@ resolved() {
   run_compiled bstack resolve-models | jq -er ".$1" || printf 'resolution failed'
 }
 
-@test "deployment orders releases with sort -V and keeps the blocked review pin separate from the newest GLM" {
-  reset_home
-  write_pi_config
-  export FAKE_PI_READY='openai openai-codex'
-  export FAKE_NEW_MODELS='openai/gpt-7-astra openai/gpt-07-astra openai-codex/gpt-9-astra opencode-go/glm-5.10 opencode-go/glm-5.3'
-  _bstack_install_pi >/dev/null
-  local result
-  result="$(run_compiled bstack resolve-models)" || fail "could not resolve launcher inputs: $result"
-  assert_eq 'openai/gpt-7-astra#high' "$(jq -r .lead <<<"$result")"
-  assert_eq 'openai/gpt-6.1-sol#high' "$(jq -r .sol <<<"$result")"
-  assert_eq $'claude=\nfable=\ngpt=openai/gpt-7-astra#high\nopencode=opencode-go/kimi-k3.1-pro\nblocked_review=opencode-go/glm-5.3\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.10' "$(jq -r .models <<<"$result")"
-}
-
-@test "deployment warns when Node cannot pass the Claude login folder intact" {
-  reset_home
-  write_pi_config
-  _bstack_install_pi >/dev/null
-  cat >"$FAKE_BIN/claude" <<'SH'
-#!/usr/bin/env bash
-[[ $CLAUDE_CONFIG_DIR == "$HOME/"$'claude-\xff' ]] || exit 1
-printf '%s\n' '{"loggedIn":true,"authMethod":"claude.ai"}'
-SH
-  local result err="$BATS_TEST_TMPDIR/resolve.err"
-  result="$(CLAUDE_CONFIG_DIR="$HOME/"$'claude-\xff' run_compiled bstack resolve-models 2>"$err")"
-  jq -e '.lead == "" and .judge == ""' <<<"$result" >/dev/null || fail "unexpected login: $result"
-  grep -q 'logins.*may be wrong' "$err" || fail "no warning for an ambiguous login: $(cat "$err")"
-}
-
-@test "roles resolve through families or full ids: only the judge falls back from GPT to Fable then Claude" {
-  need_compiled
-  reset_home
-  write_config <<'EOF'
-[bstack]
-claude = "claude-bridge/claude-opus-5-5#high"
-gpt = "openai/gpt-6.1-sol"
-lead = "openai/gpt-6.2-astra#fast"
-EOF
-  assert_eq "openai/gpt-6.1-sol" "$(resolved build)" "build takes the gpt pin"
-  assert_eq "openai/gpt-6.1-sol" "$(resolved judge)" "judge defaults to gpt"
-  assert_eq "openai/gpt-6.2-astra#fast" "$(resolved lead)" "a full id is used as is"
-  set_bstack gpt '""'
-  set_bstack lead '"gpt"'
-  assert_eq "" "$(resolved lead)" "lead does not fall back to the Claude pin"
-  assert_eq "" "$(resolved build)" "build does not fall back to the Claude pin"
-  assert_eq "claude-bridge/claude-opus-5-5#high" "$(resolved judge)" "no gpt or fable model: the judge takes claude"
-  set_bstack fable '"claude-bridge/claude-fable-5-2#high"'
-  assert_eq "claude-bridge/claude-fable-5-2#high" "$(resolved judge)" "no gpt model: the judge takes fable before claude"
-  set_bstack build '"fable"'
-  assert_eq "claude-bridge/claude-fable-5-2#high" "$(resolved build)" "a role set to fable runs on it"
-  set_bstack build '"claude"'
-  set_bstack claude '""'
-  set_bstack gpt '"openai/gpt-6.1-sol"'
-  assert_eq "" "$(resolved build)" "no claude model: build has no other family, so Pi's default model"
-}
-
-@test "an old grok or fallback in config is ignored with a warning, not refused" {
-  reset_home
-  write_pi_config
-  set_bstack grok '"xai/grok-4.7"'
-  set_bstack fallback '["claude", "gpt", "grok"]'
-  set_bstack build '"grok"'
-  set_bstack judge '"grok"'
-  local err="$BATS_TEST_TMPDIR/deploy.err"
-  FAKE_PI_READY="claude-bridge openai xai" deploy_bstack >/dev/null 2>"$err" || fail "deploy refused an old config: $(cat "$err")"
-  grep -q 'grok is ignored: bstack no longer uses xAI' "$err" || fail "grok warning: $(cat "$err")"
-  grep -q 'fallback is ignored: a limited role now pauses' "$err" || fail "fallback warning: $(cat "$err")"
-  grep -q 'build = "grok" is ignored: build uses gpt' "$err" || fail "build warning: $(cat "$err")"
-  grep -q 'judge = "grok" is ignored: judge uses gpt' "$err" || fail "judge warning: $(cat "$err")"
-  assert_eq "openai/gpt-6.3-astra#high" "$(FAKE_PI_READY="claude-bridge openai xai" resolved build)" "build = grok takes build's default"
-  assert_eq "openai/gpt-6.3-astra#high" "$(FAKE_PI_READY="claude-bridge openai xai" resolved judge)" "judge = grok takes judge's default"
-  [[ ! -e "$(PI_DIR)/fallback" ]] || fail "no fallback list is deployed"
-  local out
-  out="$(FAKE_PI_READY="claude-bridge openai xai" bstack_status 2>&1)"
-  grep -q 'fallback is ignored' <<<"$out" || fail "status warns too: $out"
-  if names_xai <<<"$(cat "$(PI_DIR)/models" "$(PI_TEMPLATES)"/*)"; then fail "a pinned grok reaches no model or seat"; fi
-}
-
 @test "handoff stages bstack and autopilot run Pi on the lead and resume by its uuid" {
   need node
   reset_home
@@ -275,101 +198,6 @@ EOF
   fi
 }
 
-@test "auto adds the [bstack] effort variant each model offers" {
-  reset_home
-  write_pi_config
-  export FAKE_PI_READY='claude-bridge openai'
-  _bstack_install_pi >/dev/null
-  assert_eq 'openai/gpt-6.1-sol#high' "$(resolved sol)" 'high by default'
-  set_bstack effort '"max"'
-  # Pi only reports yes/no. Exercise a partial offer at the level selector.
-  assert_eq xhigh "$(node --input-type=module -e '
-    const { bestEffort } = await import(process.argv[1]);
-    console.log(bestEffort("low,medium,high,xhigh", "max"));' "$ROOT/src/bstack.ts")" 'no max offered: the next level down'
-  assert_eq 'claude-bridge/claude-opus-5-5#max' "$(resolved claude)" 'claude at max'
-  set_bstack effort '"none"'
-  assert_eq 'openai/gpt-6.1-sol' "$(resolved sol)" 'none: the provider default'
-}
-
-# Inspect the model passed to Pi, not the desk model written by deploy_bstack.
-shep_launch_model() {
-  local log="$BATS_TEST_TMPDIR/shep-argv"
-  : >"$log"
-  FAKE_PI_LAUNCH_LOG="$log" "$ROOT/bin/bercail" shep run </dev/null >/dev/null 2>&1 || return 1
-  awk '$0 == "--model" { getline; print; exit }' "$log"
-}
-
-@test "a new release reaches Shep without a bercail change; a pin stays" {
-  reset_home
-  tool_path "$FAKE_BIN" hc mise
-  local tool
-  for tool in bd entire gh; do
-    printf '#!/bin/sh\nexit 1\n' >"$FAKE_BIN/$tool"
-    chmod +x "$FAKE_BIN/$tool"
-  done
-  write_pi_config
-  export FAKE_PI_READY="claude-bridge openai"
-  export FAKE_NEW_MODELS="claude-bridge/claude-opus-5-6 claude-bridge/claude-opus-5-7-fast"
-  deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
-  assert_eq claude-bridge/claude-opus-5-6:high "$(shep_launch_model)" "Shep's default"
-  printf '[shep]\nmodel = "sol:low"\n' >>"$BERCAIL_USER_CONFIG"
-  assert_eq openai/gpt-6.1-sol:low "$(shep_launch_model)" "[shep] model takes a family too"
-  sed -i 's|sol:low|claude-bridge/claude-opus-5-5|' "$BERCAIL_USER_CONFIG"
-  assert_eq claude-bridge/claude-opus-5-5 "$(shep_launch_model)" "an exact pin"
-}
-
-@test "a new release reaches the judge's chain and the Kimi step at a deploy, never a variant" {
-  reset_home
-  write_pi_config
-  export FAKE_PI_READY="claude-bridge openai"
-  export FAKE_NEW_MODELS="claude-bridge/claude-sonnet-5-6 claude-bridge/claude-sonnet-5-7-fast
-    opencode-go/kimi-k3.1-pro opencode-go/kimi-k3.10-pro opencode-go/kimi-k4-free opencode-go/kimi-k4-pro-free
-    opencode-go/glm-5.3 opencode-go/glm-5.4 opencode-go/glm-5.10 opencode-go/glm-6-flash"
-  deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
-  assert_eq $'opencode=opencode-go/kimi-k3.10-pro\nsonnet=claude-bridge/claude-sonnet-5-6\nglm=opencode-go/glm-5.10' \
-    "$(grep -E '^(opencode|sonnet|glm)=' "$(PI_DIR)/models")" "the chain steps"
-  assert_eq 'blocked_review=opencode-go/glm-5.3' "$(grep '^blocked_review=' "$(PI_DIR)/models")" "blocked review pin"
-  export FAKE_NEW_MODELS='opencode-go/glm-5.4 opencode-go/glm-5.3-free opencode/glm-5.3'
-  local profile
-  profile="$(resolved models)"
-  [[ "$profile" == *glm=opencode-go/glm-5.4 ]] || fail "missing chain: $profile"
-  [[ "$profile" != *blocked_review=* ]] || fail "missing pin got a substitute: $profile"
-}
-
-@test "[bstack] judge takes a family and a level" {
-  reset_home
-  write_pi_config
-  export FAKE_PI_READY="claude-bridge openai" FAKE_NEW_MODELS="claude-bridge/claude-sonnet-5-6"
-  set_bstack judge '"sonnet:medium"'
-  deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1 || fail "deploy: $(cat "$BATS_TEST_TMPDIR/pi.log")"
-  assert_eq 'claude-bridge/claude-sonnet-5-6#medium' "$(resolved judge)"
-}
-
-@test "a deploy that stops after the extensions leaves the judge its fallback steps" {
-  reset_home
-  write_pi_config
-  export FAKE_PI_READY="claude-bridge openai"
-  fail_copy config/pi/extensions/bercail-desk.ts
-  if deploy_bstack >"$BATS_TEST_TMPDIR/pi.log" 2>&1; then fail "the deploy went through"; fi
-  [[ -f "$(PI_DIR)/extensions/fallback.ts" ]] || fail "it stopped before the extensions"
-  assert_eq $'sonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4' \
-    "$(grep -E '^(sonnet|glm)=' "$(PI_DIR)/models")"
-}
-
-@test "GPT-only takes the newest Astra and Sol of one login, and needs both" {
-  need_compiled
-  reset_home
-  export FAKE_PI_READY=openai FAKE_GPT_MODELS="gpt-6.3-astra gpt-6.10-astra gpt-7-astra-fast gpt-6.2-sol gpt-6.4-sol"
-  write_config <<<$'[bstack]\ngpt_only = true'
-  deploy_bstack
-  assert_eq $'gpt_only=true\ngpt=openai/gpt-6.10-astra#high\njudge=openai/gpt-6.4-sol#high' "$(<"$(PI_DIR)/models")"
-  source "$ROOT/lib/pi-log.sh"
-  pi_profile_ready "$(PI_DIR)" || fail "launchers take the pair"
-  printf 'gpt_only=true\ngpt=openai/gpt-6.10-astra\njudge=openai-codex/gpt-6.4-sol\n' >"$(PI_DIR)/models"
-  if pi_profile_ready "$(PI_DIR)" 2>/dev/null; then fail "a pair across two logins"; fi
-  if FAKE_GPT_MODELS=gpt-6.10-astra deploy_bstack >/dev/null 2>&1; then fail "Astra alone"; fi
-}
-
 @test "the installed CLI reads files from the tree it was installed from" {
   reset_home
   local clone="$BATS_TEST_TMPDIR/clone"
@@ -382,42 +210,6 @@ shep_launch_model() {
   rm -f "$BERCAIL_SOURCE_PATH_FILE"
   assert_eq "$BERCAIL_SHARE_DIR/release" "$(script_dir() { printf '%s' "$BATS_TEST_TMPDIR/nowhere/lib"; }; INSTALL_SRC='' install_src_dir)" \
     "no recorded source: the release a curl install unpacked"
-}
-
-@test "Pi families resolve from the catalog and auth check; variants map to :level" {
-  reset_home
-  write_pi_config
-  export FAKE_PI_READY="claude-bridge openai xai"
-  _bstack_install_pi >/dev/null
-  assert_eq "claude-bridge/claude-opus-5-5#high" "$(resolved claude)" "newest plain opus"
-  assert_eq "openai/gpt-6.1-astra#high" "$(resolved gpt)" "newest astra, before sol"
-  assert_eq "claude-bridge/claude-fable-5-2#high" "$(resolved fable)" "newest fable"
-  cp -R "$ROOT/bstack" "$TMPDIR/src"
-  run_compiled bstack resolve-models >"$TMPDIR/resolved.json"
-  run_compiled bstack publish-profile "$TMPDIR" "$ROOT" >/dev/null
-  assert_eq "openai/gpt-6.1-astra:high" "$(jq -r '.[2]' "$(PI_DIR)/lead.json")" "lead defaults to gpt and #high maps to :high"
-  assert_eq "openai/gpt-6.1-astra#high" "$(resolved build)" "build defaults to gpt"
-  assert_eq "openai/gpt-6.1-astra#high" "$(resolved judge)" "judge defaults to gpt"
-
-  assert_eq "openai-codex/gpt-6.1#high" "$(FAKE_PI_READY="claude-bridge openai-codex" resolved gpt)" "openai-codex stands in for openai"
-  assert_eq "claude-bridge/claude-fable-5-2#high" "$(FAKE_PI_READY="claude-bridge" resolved judge)" "no ChatGPT login: the judge resolves to Fable"
-  assert_eq "openai/gpt-6.1-astra#high" "$(FAKE_PI_READY="openai" resolved build)" "build needs no Claude login"
-  assert_eq "" "$(FAKE_PI_READY="openai" resolved fable)" "no Claude login: no Fable"
-
-  assert_eq "" "$(FAKE_PI_READY="" resolved lead)" "no login at all: Pi's default"
-
-  set_bstack gpt '"openai/gpt-6.1-sol:xhigh"'
-  run_compiled bstack resolve-models >"$TMPDIR/resolved.json"
-  run_compiled bstack publish-profile "$TMPDIR" "$ROOT" >/dev/null
-  assert_eq "openai/gpt-6.1-sol:xhigh" "$(jq -r '.[2]' "$(PI_DIR)/lead.json")" "a pin written :level reaches Pi as written"
-  set_bstack gpt '""'
-
-  set_bstack effort '"none"'
-  assert_eq "claude-bridge/claude-opus-5-5" "$(FAKE_PI_READY="claude-bridge" resolved claude)" "effort none: no suffix"
-  set_bstack effort '"max"'
-  assert_eq "claude-bridge/claude-opus-5-5#max" "$(FAKE_PI_READY="claude-bridge" resolved claude)" "effort max"
-  assert_eq 'openai/gpt-8-astra' "$(FAKE_PI_LAST_ROW='openai gpt-8-astra 1M 128K no yes' resolved gpt)" 'a model that does not think gets no level'
-  unset FAKE_PI_READY
 }
 
 @test "deploy renders /validate and removes the /ready an older release installed, with no alias" {
@@ -1437,19 +1229,6 @@ gpt_only = true'
   grep -q '^claude=claude-bridge/' "$(PI_DIR)/models"
   if "$ROOT/bin/bercail-desk-agent"; then fail 'started the old mixed lead'; fi
   [[ ! -e "$FAKE_PI_LAUNCH_LOG" ]]
-}
-
-# Fail a publish copy and, optionally, every copy during rollback too.
-fail_copy() {
-  export FAIL_SOURCE="$1" FAIL_AGAIN="${2:-}"
-  cat >"$FAKE_BIN/cp" <<'SH'
-#!/usr/bin/env bash
-[[ $1 != -- ]] || shift
-[[ $1 == */"$FAIL_SOURCE" || ( -n $FAIL_AGAIN && -f $HOME/failed ) ]] || exec /bin/cp "$@"
-touch "$HOME/failed"
-exit 1
-SH
-  chmod +x "$FAKE_BIN/cp"
 }
 
 @test "a linked mixed lead or reviewer that cannot be removed keeps the old roles and extensions" {
