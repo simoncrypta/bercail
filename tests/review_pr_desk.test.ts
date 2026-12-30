@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { expect, it, type TestContext, vi } from "vite-plus/test";
 import { absent, cli, gather, launcher, noRun, size, text } from "./review_pr_launcher.ts";
-import { json, ROOT } from "./shell.ts";
+import { json, ROOT, writeJson } from "./shell.ts";
 
 const sol = "openai/gpt-6.2-sol";
 const clear = (path: string) => writeFileSync(path, "");
@@ -420,4 +420,100 @@ it("desk preflight preserves cards, busy gathers wait, a quit desk comes back on
   absent(`${card}/pass.lock`, `${stack}/desk-pass.lock`);
   await settle();
   await interrupted(true);
+});
+
+function openDesk(ctx: TestContext) {
+  const f = desk(ctx);
+  const { log } = f;
+  // The first list sees only an inactive session. A draft outside the diff needs a second, unanchored add.
+  f.bash(
+    "tuicr",
+    `case "$1 $2" in
+      "review list")
+        n=0; [[ ! -f $LOG/tuicr.lists ]] || read -r n <"$LOG/tuicr.lists"
+        echo $((n+1)) >"$LOG/tuicr.lists"
+        if [[ $n -ge 1 && -f $LOG/tuicr.active ]]; then
+          jq -n --arg n "$(cat "$LOG/tuicr.active")" '[{slug:("gh:acme/widgets/pr/" + $n),kind:"pr",active:true}]'
+        else echo '[{"slug":"gh:acme/widgets/pr/7","kind":"pr","active":false}]'; fi ;;
+      "review add")
+        [[ $* == *"--session gh:acme/widgets/pr/$(cat "$LOG/tuicr.active") --input -"* ]] || { echo "bad args: $*" >&2; exit 2; }
+        payload=$(cat)
+        [[ $(jq -r .file <<<"$payload") != outside.txt ]] || { echo "not in diff" >&2; exit 1; }
+        printf '%s\\n' "$payload" >>"$LOG/tuicr.add"
+        if [[ -n $FAKE_TUICR_HOLD ]]; then
+          touch "$LOG/tuicr.held"
+          while [[ -d $LOG && ! -f $LOG/tuicr.release ]]; do sleep .05; done
+        fi
+        jq -c --arg id "c$(wc -l <"$LOG/tuicr.add" | tr -d ' ')" '{id:$id} + .' <<<"$payload" ;;
+      *) echo "fake tuicr: $*" >&2; exit 2 ;;
+    esac`,
+  );
+  f.space();
+  return { ...f, app: `${log}/herdr`, added: `${log}/tuicr.add`, seeded: `${f.card}/seeded.json` };
+}
+
+it("open: a broken review leaves seeding open for a retry, even with a draft larger than an argument", (ctx) => {
+  const { added, call, command, invoke, review, seeded } = openDesk(ctx);
+  writeFileSync(review, "{");
+  const broken = invoke(command("open"), ROOT);
+  expect(broken.status, broken.output).toBe(1);
+  expect(broken.output).toContain(review);
+  absent(seeded, added);
+  const question = "retry?".repeat(30000);
+  writeJson(review, { questions: [question] });
+  call("open");
+  expect(json(seeded).comments[0].content).toBe(`[AI Agent] ${question}`);
+});
+
+it("open: waits for tuicr, seeds [AI Agent] notes once and replaces any Review tab in the space", async (ctx) => {
+  const { added, app, call, edit, env, log, ok, refused, seeded, state, succeeds, work } = openDesk(ctx);
+  env.FAKE_PI = "ok";
+  call("run");
+  delete env.FAKE_PI;
+  clear(app);
+  const folder = `${work}.review-7`;
+  const open = [cli, "review-pr", "open"];
+  const vars = { FAKE_TUICR_HOLD: "1", HC_TERMINAL_ID: "t-elsewhere", BERCAIL_REVIEW_OPEN_WAIT: "5" };
+  const opener = spawn("timeout", ["-k", "2", "65", ...open], { cwd: folder, env: { ...env, ...vars } });
+  const done = once(opener, "close");
+  let out = "";
+  let err = "";
+  opener.stdout.on("data", (s) => (out += s));
+  opener.stderr.on("data", (s) => (err += s));
+  try {
+    await vi.waitUntil(() => existsSync(`${log}/tuicr.held`), { timeout: 30_000 });
+    expect(refused("open")).toContain("already being opened");
+  } finally {
+    clear(`${log}/tuicr.release`);
+    await done;
+  }
+  expect(opener.exitCode, out + err).toBe(0);
+  const tab = { space: "s1", name: "Review #7", folder, argv: ["tuicr", "pr", "7", "--no-update-check"] };
+  expect(text(app).match(/^do tab.new .*"Review #7".*$/gm)).toEqual([`do tab.new ${JSON.stringify(tab)}`]);
+  expect(text(app)).not.toContain("bercail-desk");
+  expect(Number(text(`${log}/tuicr.lists`))).toBeGreaterThanOrEqual(2);
+  expect(JSON.parse(out).session).toBe("gh:acme/widgets/pr/7");
+  expect(json(seeded).comments).toMatchObject([
+    { id: "c1", file: "lib/upload.sh", line: 12 },
+    { id: "c2" },
+    { id: "c3" },
+  ]);
+  expect(text(added).split("\n")[1]).toBe(
+    '{"content":"[AI Agent] (outside.txt:40) Was dropping the timeout intended?","type":"note","username":"bstack"}',
+  );
+
+  const tabs = '.spaces[] | select(.id == "s1") | .tabs[]';
+  const reviews = () => ok("jq", "-r", `${tabs} | .name | select(startswith("Review"))`, state);
+  env.BERCAIL_REVIEW_OPEN_WAIT = "5";
+  clear(app);
+  succeeds(open, folder);
+  expect(reviews()).toBe("Review #7");
+  expect(text(app)).toContain("do tab.close");
+  expect(records(added)).toHaveLength(3);
+  edit(state, `(${tabs} | select(.name == "Review #7") | .name) = "Review #9"`);
+  clear(app);
+  succeeds(open, folder);
+  expect(text(app)).toContain("do tab.close");
+  expect(text(app)).toContain('"name":"Review #7"');
+  expect(reviews()).toBe("Review #7");
 });

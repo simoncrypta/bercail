@@ -218,7 +218,15 @@ export function fixture(ctx: TestContext, app: "up" | "down" = "down") {
         else
           printf '%s\\n' "$3" >"$LOG/stack.argv"
         fi
-        printf '{"space":"s1","tab":"%s"}\\n' "$id" ;;
+        if printf '%s\\n' "$3" | jq -e '.argv[:2] == ["tuicr","pr"]' >/dev/null; then
+          printf '%s\\n' "$3" | jq -r '.argv[2]' >"$LOG/tuicr.active"
+        fi
+        printf '%s\\n' "$3" | jq -c --arg tab "$id" '{space,tab:$tab}' ;;
+      "do tab.close")
+        if jq -e --arg id "$4" 'any(.spaces[].tabs[]; .id==$id and (.name | startswith("Review")))' "$st" >/dev/null; then
+          rm -f "$LOG/tuicr.active"
+        fi
+        jq --arg id "$4" '.spaces[].tabs |= map(select(.id != $id))' "$st" >"$st.tmp" && mv "$st.tmp" "$st" ;;
     esac`,
   );
   for (const tool of ["tuicr", "mise"]) stub(tool, `echo "$*" >>"$LOG/${tool}"; exit 1`);

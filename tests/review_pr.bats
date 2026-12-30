@@ -33,8 +33,6 @@ vanishes() {
   return 1
 }
 
-wait_for() { appears "$1" || fail "timed out waiting for $1"; }
-
 # A background job's exit status. One still running at WAIT_S fails the test.
 wait_exit() {
   local i
@@ -71,12 +69,6 @@ herdr_up() {
   jq -n --arg f "$WORK" '{spaces: [{id: "s0", name: "Main_Widgets", folder: $f, tabs: []}]}' >"$HERDR_STATE"
 }
 
-# PR #7 gathered into its Review-7_Widgets space and desk; no pass yet.
-space_7() {
-  herdr_up
-  (cd / && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 --no-run) >/dev/null
-}
-
 # A passing test leaves no detached work running. Then every desk and pass the
 # CLI started is stopped, so none outlives the test or holds bats' pipe.
 teardown() {
@@ -111,7 +103,6 @@ setup() {
     >"$PI_PROFILE/review.json"
   export BERCAIL_DESK_AGENT="$ROOT/bin/bercail-desk-agent"
   BERCAIL="$ROOT/bin/bercail"
-  REVIEWS="$XDG_STATE_HOME/bercail/reviews/github.com/acme/widgets"
 
   # --- a repo with one PR head: refs/pull/7/head --------------------------------
   REMOTE="$BATS_TEST_TMPDIR/remotes/acme/widgets.git"
@@ -263,10 +254,6 @@ case "$1 $2" in
     # A line outside the PR diff: tuicr can't anchor it.
     [[ "$(jq -r '.file // ""' <<<"$payload")" == outside.txt ]] && { echo "not in diff" >&2; exit 1; }
     printf '%s\n' "$payload" >>"$LOG/tuicr.add"
-    if [[ -n "${FAKE_TUICR_HOLD:-}" ]]; then
-      touch "$LOG/tuicr.held"
-      while [[ -d "$LOG" && ! -f "$LOG/tuicr.release" ]]; do sleep 0.05; done
-    fi
     jq -c --arg id "c$(wc -l <"$LOG/tuicr.add" | tr -d ' ')" '{id: $id} + .' <<<"$payload" ;;
   *) echo "fake tuicr: $*" >&2; exit 2 ;;
 esac
@@ -372,59 +359,6 @@ SH
   export HERDR_APP_CONFIG_DIR="$HOME/.config/herdr-app"
   MOD="$HERDR_APP_CONFIG_DIR/mods/bercail-review"
   mkdir -p "$MOD" && : >"$MOD/main.js"
-}
-
-# --- open: tuicr pr N directly, seeded with [AI Agent] questions ------------------
-@test "open: a broken review leaves seeding open for a retry, even with a draft larger than an argument" {
-  local dir="$REVIEWS/stack-7/pr-7/$SHA7"
-  space_7
-  printf '{' >"$dir/review.json"
-  run "$BERCAIL" review-pr open --stack "$REVIEWS/stack-7"
-  assert_eq 1 "$status" "cannot read the review"
-  assert_has "$output" "$dir/review.json" "open names the broken file"
-  [[ ! -e "$dir/seeded.json" && ! -e "$LOG/tuicr.add" ]] || fail "a broken card must not seed"
-
-  jq -n '{questions: ["retry?" * 30000]}' >"$dir/review.json"
-  "$BERCAIL" review-pr open --stack "$REVIEWS/stack-7" >/dev/null
-  jq -e '.comments[0].content == ("[AI Agent] " + ("retry?" * 30000))' "$dir/seeded.json" >/dev/null
-}
-
-@test "open: a Review #N tab on tuicr pr N (no desk mod), waits for tuicr, seeds [AI Agent] notes once, made fresh, one tuicr per space" {
-  local out dir="$REVIEWS/stack-7/pr-7/$SHA7"
-  space_7
-  FAKE_PI=ok "$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" >/dev/null
-  : >"$LOG/herdr"
-  (cd "$BATS_TEST_TMPDIR/work/widgets.review-7" && FAKE_TUICR_HOLD=1 HC_TERMINAL_ID=t-elsewhere BERCAIL_REVIEW_OPEN_WAIT=5 "$BERCAIL" review-pr open) >"$LOG/open-result" &
-  local opener=$!
-  wait_for "$LOG/tuicr.held"
-  assert_has "$("$BERCAIL" review-pr open --stack "$REVIEWS/stack-7" 2>&1 || true)" "already being opened" "a second open cannot duplicate drafts"
-  touch "$LOG/tuicr.release"
-  wait_exit "$opener" "the held open"
-  out="$(cat "$LOG/open-result")"
-  assert_eq '{"space":"s1","name":"Review #7","folder":"'"$BATS_TEST_TMPDIR/work/widgets.review-7"'","argv":["tuicr","pr","7","--no-update-check"]}' \
-    "$(sed -n 's/^do tab.new //p' "$LOG/herdr" | grep '"Review #7"')" "a Review #7 tab on tuicr pr 7, in the review space"
-  grep -q "bercail-desk" "$LOG/herdr" && fail "open needs no desk mod"
-  [[ "$(cat "$LOG/tuicr.lists")" -ge 2 ]] || fail "open waits for the active session"
-  assert_eq gh:acme/widgets/pr/7 "$(jq -r .session <<<"$out")" "session slug"
-  assert_eq 3 "$(jq '.comments | length' "$dir/seeded.json")" "three questions seeded"
-  assert_eq 'c1 c2 c3' "$(jq -r '[.comments[].id] | join(" ")' "$dir/seeded.json")" "tuicr ids saved"
-  assert_eq 'c1 lib/upload.sh 12' "$(jq -r '.comments[0] | "\(.id) \(.file) \(.line)"' "$dir/seeded.json")" "saved anchor"
-  assert_eq '{"content":"[AI Agent] (outside.txt:40) Was dropping the timeout intended?","type":"note","username":"bstack"}' \
-    "$(sed -n 2p "$LOG/tuicr.add")" "a line tuicr can't anchor becomes a review comment"
-  # Again: the Review tab is made fresh (its tuicr may be gone), and nothing is seeded twice.
-  : >"$LOG/herdr"
-  (cd "$BATS_TEST_TMPDIR/work/widgets.review-7" && BERCAIL_REVIEW_OPEN_WAIT=5 "$BERCAIL" review-pr open) >/dev/null 2>&1
-  assert_eq 1 "$(jq '[.spaces[] | select(.id == "s1") | .tabs[] | select(.name | startswith("Review"))] | length' "$HERDR_STATE")" \
-    "one Review tab"
-  assert_has "$(<"$LOG/herdr")" "do tab.close" "the old Review #7 tab goes"
-  assert_eq 3 "$(wc -l <"$LOG/tuicr.add" | tr -d ' ')" "opening again does not seed twice"
-  # Another PR's Review tab goes first: one tuicr per space.
-  jq '(.spaces[] | select(.id == "s1") | .tabs[] | select(.name == "Review #7") | .name) = "Review #9"' "$HERDR_STATE" >"$HERDR_STATE.tmp" \
-    && mv "$HERDR_STATE.tmp" "$HERDR_STATE"
-  : >"$LOG/herdr"
-  (cd "$BATS_TEST_TMPDIR/work/widgets.review-7" && BERCAIL_REVIEW_OPEN_WAIT=5 "$BERCAIL" review-pr open) >/dev/null 2>&1
-  assert_has "$(<"$LOG/herdr")" "do tab.close" "another PR's Review tab is closed"
-  assert_has "$(<"$LOG/herdr")" '"name":"Review #7"' "and #7's is made"
 }
 
 # --- stacks ----------------------------------------------------------------------
