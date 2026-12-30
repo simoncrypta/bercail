@@ -114,6 +114,19 @@ export function fixture(ctx: TestContext, app: "up" | "down" = "down") {
       ) + "\n",
     );
   }
+  function docsPr() {
+    const head = ok(
+      "bash",
+      "-ec",
+      `cd seed
+      git switch -q main && git switch -qc docs && echo more >>README && git commit -qam docs
+      git push -q "$REMOTE" HEAD:refs/pull/8/head
+      git rev-parse docs`,
+    );
+    pr("Docs", "", [], 8, head);
+    writeFileSync(`${fix}/pr-8.diff`, "diff --git a/README b/README\n+more\n");
+    return head;
+  }
   const issue = { number: 12, url: "https://github.com/acme/widgets/issues/12" };
   pr("Retry flaky uploads", "Adds a retry helper so uploads stop failing.\n\nCloses #12.", [issue]);
   writeFileSync(`${fix}/pr-7.diff`, "diff --git a/lib/retry.sh b/lib/retry.sh\n+retry() { :; }\n");
@@ -144,6 +157,10 @@ export function fixture(ctx: TestContext, app: "up" | "down" = "down") {
       "pr view") cat "$FIX/pr-$3.json" ;;
       "pr diff") cat "$FIX/pr-$3.diff" ;;
       "pr checks")
+        if [ -n "$FAKE_GH_HOLD" ]; then
+          : >"$LOG/gh.held"
+          while [ -d "$LOG" ] && [ ! -f "$LOG/gh.release" ]; do sleep .05; done
+        fi
         if [ -n "$FAKE_NO_CHECKS" ]; then echo "no checks reported" >&2; exit 1; fi
         if [ -n "$STOP_READER" ] && [ "$(readlink "$STOP_READER")" = "$PPID" ]; then kill -HUP "$PPID"; fi
         cat "$FIX/checks.json"; exit 8 ;;
@@ -227,7 +244,7 @@ export function fixture(ctx: TestContext, app: "up" | "down" = "down") {
     expect(status, output).toBe(0);
     return `${stack}/pr-7/${sha}`;
   }
-  return { ...shell, work, log, fix, stack, file, lock, sha, ok, pr, bash, wrap, invoke, saved };
+  return { ...shell, work, log, fix, stack, file, lock, sha, ok, pr, docsPr, bash, wrap, invoke, saved };
 }
 
 export function launcher(ctx: TestContext, app: "up" | "down" = "down") {
@@ -268,7 +285,23 @@ export function launcher(ctx: TestContext, app: "up" | "down" = "down") {
       printf '%s\\n' "$PWD" >"$LOG/pi.pwd"
       printf '%s\\n' "$@" >"$LOG/pi.argv"
       printf '%s\\n' "\${*: -1}" >>"$LOG/pi.runs"
-      cat "$FIX/pass.jsonl"`,
+      head -1 "$FIX/pass.jsonl"
+      if [[ -n $FAKE_HOLD ]]; then
+        trap 'exit 143' TERM
+        echo "$BASHPID" >>"$LOG/pi.child"
+        while [[ -d $LOG && ! -f $LOG/pi.release ]]; do sleep .05; done
+      fi
+      case $FAKE_PI in
+        noblock) echo '${end("I looked at it and it seems fine.")}' ;;
+        crash) echo 'provider error' >&2; exit 3 ;;
+        large_error) jq -nr '"x" * 180000' >&2; exit 3 ;;
+        provider) echo '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"429 rate limited"}}' ;;
+        blocked) printf '%s\\n' '${end('```json\n{"blocked": "diff.patch is empty"}\n```')}' ;;
+        long)
+          for ((i = 0; i < 3000; i++)); do echo '{"type":"tool_execution_start","toolName":"read"}'; done
+          tail -1 "$FIX/pass.jsonl" ;;
+        *) tail -n +2 "$FIX/pass.jsonl" ;;
+      esac`,
     );
   }
   return { ...f, settle, respond };

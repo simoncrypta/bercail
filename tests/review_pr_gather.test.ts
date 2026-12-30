@@ -740,17 +740,8 @@ it("a stack cycle is an error", (ctx) => {
 });
 
 it("no checkout around: fallback sibling, rollup CI and a queued head left behind", (ctx) => {
-  const { dir, env, fix, home, invoke, ok, pr, succeeds } = closeFixture(ctx, "up");
-  const old = ok(
-    "bash",
-    "-ec",
-    `cd seed
-    git switch -q main && git switch -qc docs && echo more >>README && git commit -qam docs
-    git push -q "$REMOTE" HEAD:refs/pull/8/head
-    git rev-parse docs`,
-  );
-  pr("Docs", "", [], 8, old);
-  writeFileSync(`${fix}/pr-8.diff`, "diff --git a/README b/README\n+more\n");
+  const { dir, docsPr, env, home, invoke, ok, pr, succeeds } = closeFixture(ctx, "up");
+  const old = docsPr();
 
   const reviews = `${env.XDG_STATE_HOME}/bercail/reviews/github.com/acme/remote-only`;
   const stack = `${reviews}/stack-8`;

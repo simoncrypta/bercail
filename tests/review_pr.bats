@@ -16,9 +16,6 @@ pr_json() { # n sha title body closing
     statusCheckRollup: [{__typename: "CheckRun", name: "lint", workflowName: "CI", conclusion: "FAILURE", status: "COMPLETED", detailsUrl: "https://ci/lint"}]}'
 }
 
-# A PR's pass status as the Stack tab gets it.
-status_of() { "$BERCAIL" review-pr state --stack "$1" | jq -r --argjson n "$2" '.prs[] | select(.number == $n) | .status'; }
-
 # Every wait below ends by WAIT_S: generous under load, short of the CI limit.
 WAIT_S=30
 
@@ -73,12 +70,6 @@ settle() {
 }
 
 # --- arrange: each @test builds the state it needs -------------------------------
-
-# PR #7 gathered with the Herdr app down; the pass it started has ended.
-reviewed_7() {
-  (cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7/files) >/dev/null
-  settle
-}
 
 # The Herdr app up, with one space on the source checkout.
 herdr_up() {
@@ -136,7 +127,7 @@ setup() {
   BERCAIL="$ROOT/bin/bercail"
   REVIEWS="$XDG_STATE_HOME/bercail/reviews/github.com/acme/widgets"
 
-  # --- a repo with two PR heads: refs/pull/7/head and refs/pull/8/head -----------
+  # --- a repo with one PR head: refs/pull/7/head --------------------------------
   REMOTE="$BATS_TEST_TMPDIR/remotes/acme/widgets.git"
   git init -q --bare -b main "$REMOTE"
   git init -q -b main "$BATS_TEST_TMPDIR/seed"
@@ -147,11 +138,8 @@ setup() {
     git switch -qc retry && mkdir lib && echo 'retry() { :; }' >lib/retry.sh
     ln -s /etc/hostname lib/host-link && git add lib && git commit -qm retry -m 'Use a retry helper to isolate upload retries.'
     git push -q "$REMOTE" HEAD:refs/pull/7/head
-    git switch -q main && git switch -qc docs && echo more >>README && git commit -qam docs
-    git push -q "$REMOTE" HEAD:refs/pull/8/head
   )
   SHA7="$(git -C "$BATS_TEST_TMPDIR/seed" rev-parse retry)"
-  SHA8="$(git -C "$BATS_TEST_TMPDIR/seed" rev-parse docs)"
   export REMOTE
   git clone -q "$REMOTE" "$BATS_TEST_TMPDIR/work/widgets"
   WORK="$BATS_TEST_TMPDIR/work/widgets"
@@ -162,9 +150,7 @@ setup() {
   # --- fixtures -------------------------------------------------------------------
   pr_json 7 "$SHA7" "Retry flaky uploads" $'Adds a retry helper so uploads stop failing.\n\nCloses #12.' \
     '[{"number": 12, "url": "https://github.com/acme/widgets/issues/12"}]' >"$FIX/pr-7.json"
-  pr_json 8 "$SHA8" "Docs" '' '[]' >"$FIX/pr-8.json"
   printf 'diff --git a/lib/retry.sh b/lib/retry.sh\n+retry() { :; }\n' >"$FIX/pr-7.diff"
-  printf 'diff --git a/README b/README\n+more\n' >"$FIX/pr-8.diff"
   cat >"$FIX/checks.json" <<'EOF'
 [{"name":"test","bucket":"pass","state":"SUCCESS","workflow":"CI","link":"https://ci/test"},
  {"name":"e2e","bucket":"pending","state":"IN_PROGRESS","workflow":"CI","link":"https://ci/e2e"},
@@ -181,12 +167,7 @@ case "$1 $2" in
   "pr view") [[ " $* " == *" --web "* ]] && exit 0; cat "$FIX/pr-$3.json" ;;
   "pr diff") cat "$FIX/pr-$3.diff" ;;
   # Pending and failing checks: gh prints the JSON and exits 8.
-  "pr checks")
-    if [[ -n "${FAKE_GH_HOLD:-}" ]]; then
-      touch "$LOG/gh.held"
-      while [[ -d "$LOG" && ! -f "$LOG/gh.release" ]]; do sleep 0.05; done
-    fi
-    cat "$FIX/checks.json"; exit 8 ;;
+  "pr checks") cat "$FIX/checks.json"; exit 8 ;;
   "issue view") cat "$FIX/issue-12.json" ;;
   "repo clone")
     if [[ " $* " == *" --bare "* ]]; then git clone -q --bare "$REMOTE" "$4"
@@ -226,7 +207,7 @@ done
 prompt="${*: -1}"
 ev() { jq -cn --arg text "$1" '{type: "message_end", message: {role: "assistant", content: [{type: "text", text: $text}], stopReason: "stop"}}'; }
 turn() { # mode hold prompt
-  local mode="$1" hold="$2" prompt="$3" i
+  local mode="$1" hold="$2" prompt="$3"
   jq -cn --arg id "$sid" '{type: "session", id: $id}'
   if [[ -n "$hold" ]]; then
     trap 'exit 143' TERM
@@ -242,12 +223,6 @@ turn() { # mode hold prompt
         ev "Read intent.md and diff.patch."
         ev "$(printf 'Three decisions.\n\n```json\n%s\n```' "$(cat "$FIX/reply.json")")" ;;
     noblock) ev "I looked at it and it seems fine." ;;
-    long) for ((i = 0; i < 3000; i++)); do printf '%s\n' '{"type":"tool_execution_start","toolName":"read"}'; done
-          ev "$(printf '```json\n%s\n```' "$(cat "$FIX/reply.json")")" ;;
-    blocked) ev "$(printf '```json\n{"blocked": "diff.patch is empty"}\n```')" ;;
-    provider) jq -cn '{type: "message_end", message: {role: "assistant", content: [], stopReason: "error", errorMessage: "429 rate limited"}}' ;;
-    large_error) jq -nr '"x" * 180000' >&2; return 3 ;;
-    crash) echo "provider error" >&2; return 3 ;;
   esac
 }
 if [[ "$print" -eq 1 ]]; then
@@ -411,137 +386,6 @@ SH
   export HERDR_APP_CONFIG_DIR="$HOME/.config/herdr-app"
   MOD="$HERDR_APP_CONFIG_DIR/mods/bercail-review"
   mkdir -p "$MOD" && : >"$MOD/main.js"
-}
-
-# --- review-pr <url>: a thin PR stops at the JSON --------------------------------
-@test "a thin PR: run dir, detached worktree, CI kept from a failing gh pr checks, JSON stops with thin flags; ui needs the Herdr app; run by name, code-inferred intent without linked issues" {
-  local out dir
-  out="$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/8)"
-  assert_eq 'true waiting' "$(jq -r '"\(.thin) \(.pass)"' <<<"$out")" "a thin PR waits"
-  [[ ! -e "$LOG/pi.argv" ]] || fail "a thin PR must not start the pass"
-  dir="$REVIEWS/stack-8/pr-8/$SHA8"
-  for f in intent.md diff.patch ci.json pr.json; do [[ -s "$dir/$f" ]] || fail "missing $dir/$f"; done
-  [[ -s "$REVIEWS/stack-8/stack.json" ]] || fail "missing stack.json"
-  local sib="$BATS_TEST_TMPDIR/work/widgets.review-8"
-  assert_eq "$sib" "$(jq -r .worktree "$REVIEWS/stack-8/stack.json")" "sibling of the source checkout"
-  assert_eq "$SHA8" "$(git -C "$sib" rev-parse HEAD)" "worktree at the PR head"
-  git -C "$sib" symbolic-ref -q HEAD >/dev/null && fail "the review worktree must be detached"
-  [[ "$(git -C "$WORK" worktree list --porcelain)" == *"$sib"* ]] || fail "worktree registered to the source git"
-  # gh pr checks exited 8 (pending, failing): its JSON is kept.
-  assert_eq 3 "$(jq length "$dir/ci.json")" "ci.json from gh pr checks"
-  assert_has "$(<"$dir/intent.md")" "- thin: empty_body, no_linked_issue" "intent.md thin"
-  assert_has "$(<"$dir/intent.md")" "package-lock.json (+40 -2, modified) [lock or generated: name only]" "lock files by name"
-  assert_has "$("$BERCAIL" review-pr card --stack "$REVIEWS/stack-8")" "Decisions pass: waiting: thin (empty_body, no_linked_issue)" "card before the pass"
-  out="$("$BERCAIL" review-pr ui --stack "$REVIEWS/stack-8" 2>&1)" && fail "ui without the Herdr app must fail"
-  assert_has "$out" "the Herdr app is not running" "ui says why"
-  # Run by name, a PR with no linked issue still gets code-inferred intent.
-  jq -n --arg sha "$SHA8" '{
-    why: "Best guess: clarify the README with another note.", why_source: "diff",
-    intent_analysis: {confidence:"medium", evidence:[{file:"README",line:2,side:"new"}],
-      clues:[{source:"linked issues",alignment:"unavailable",detail:"No linked issue clues to compare."},
-        {source:("commit " + $sha),alignment:"agrees",detail:"The commit describes a docs update."}],
-      assessment:"A small documentation update looks reasonable; its value depends on the note."},
-    decisions:[], unmet_intent:[], questions:[],
-    description:{grade:"thin", missing:["intent","why","how","validation","risks"], template:"none", contradictions:[], questions:[]}}' >"$FIX/reply.json"
-  "$BERCAIL" review-pr run 8 --stack "$REVIEWS/stack-8" >/dev/null
-  assert_eq 'Best guess: clarify the README with another note.' "$("$BERCAIL" review-pr state --stack "$REVIEWS/stack-8" | jq -r '.prs[0].intent')" "no linked issue still yields inferred intent"
-  out="$("$BERCAIL" review-pr card 8 --stack "$REVIEWS/stack-8")"
-  assert_has "$out" 'Evidence: README:2' "no-issue inference keeps evidence"
-  assert_has "$out" 'unavailable · linked issues: No linked issue clues to compare.' "missing clue is not missing intent"
-  if grep -qF 'Intent unknown' <<<"$out"; then fail "missing issue hid inferred intent"; fi
-}
-
-@test "run: failed (no block, crash), blocked (drops the old review), a long pass, one pass at a time, a dead pass" {
-  local dir="$REVIEWS/stack-7/pr-7/$SHA7"
-  reviewed_7
-  FAKE_PI=noblock "$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" >/dev/null && fail "no JSON block must fail"
-  assert_eq 'failed the reply is not a valid decisions JSON block' "$(jq -r '"\(.status) \(.reason)"' "$dir/run.json")" "failed"
-  FAKE_PI=crash "$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" >/dev/null && fail "a crash must fail"
-  assert_eq 'failed pi exited 3: provider error' "$(jq -r '"\(.status) \(.reason)"' "$dir/run.json")" "crash"
-  # Too big for a single argv entry on Linux. Keep the whole reason in run.json.
-  FAKE_PI=large_error "$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" >/dev/null && fail "a crash must fail"
-  jq -e '.status == "failed" and .reason == ("pi exited 3: " + ("x" * 180000))' "$dir/run.json" >/dev/null || fail "large error lost"
-  # Pi exits 0 when the provider fails; its last message says so.
-  FAKE_PI=provider "$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" >/dev/null && fail "a provider error must fail"
-  assert_eq 'failed pi failed: 429 rate limited' "$(jq -r '"\(.status) \(.reason)"' "$dir/run.json")" "provider error"
-  cp "$FIX/reply.json" "$FIX/good-reply.json"
-  jq 'del(.intent_analysis)' "$FIX/good-reply.json" >"$FIX/reply.json"
-  "$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" >/dev/null && fail "malformed review must fail"
-  assert_eq 'failed ses_fake' "$(jq -r '"\(.status) \(.session_id)"' "$dir/run.json")" "invalid shape keeps its session id"
-  [[ ! -e "$dir/review.json" ]] || fail "an invalid review must never reach the card or seeding"
-  assert_has "$("$BERCAIL" review-pr card --stack "$REVIEWS/stack-7")" "not a valid decisions JSON block" "card after invalid reply"
-  jq '.description.questions = [{text: "Which retry count is meant?"}]' "$FIX/good-reply.json" >"$FIX/reply.json"
-  "$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" >/dev/null || fail "a pass with a description question"
-  mv "$FIX/good-reply.json" "$FIX/reply.json"
-  FAKE_PI=blocked "$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" >/dev/null || fail "blocked is not a failure"
-  assert_eq 'blocked diff.patch is empty ses_fake' "$(jq -r '"\(.status) \(.reason) \(.session_id)"' "$dir/run.json")" "blocked"
-  assert_has "$(status_of "$REVIEWS/stack-7" 7)" "blocked: diff.patch is empty" "a blocked row"
-  [[ ! -e "$dir/review.json" ]] || fail "a rerun that blocks drops the last review"
-  assert_has "$("$BERCAIL" review-pr card --stack "$REVIEWS/stack-7")" "Decisions pass: blocked: diff.patch is empty" "card after a blocked rerun"
-
-  # A long pass (thousands of events) still gets its session id and review.
-  FAKE_PI=long "$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" >/dev/null || fail "a long pass"
-  assert_eq 'ready ses_fake' "$(jq -r '"\(.status) \(.session_id)"' "$dir/run.json")" "a long pass is ready"
-
-  # One pass at a time. A lock whose process is gone reads as a pass that died.
-  ln -s "$$" "$dir/pass.lock"
-  assert_has "$("$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" 2>&1 || true)" "already running" "a second pass is refused"
-  assert_has "$(status_of "$REVIEWS/stack-7" 7)" "running" "a live pass is running"
-  rm -f "$dir/run.json"
-  ln -sfn 999999 "$dir/pass.lock"
-  assert_has "$(status_of "$REVIEWS/stack-7" 7)" "failed: the pass stopped before it finished" "a dead pass"
-  "$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" >/dev/null || fail "a dead pass's lock is taken over"
-  [[ ! -e "$dir/pass.lock" ]] || fail "the lock goes when the pass ends"
-
-  "$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" >/dev/null
-  assert_eq ready "$(jq -r .status "$dir/run.json")" "rerun is ready again"
-}
-
-@test "concurrent passes and gathers refused, termination kills pi, dead locks have one successor" {
-  local dir="$REVIEWS/stack-7/pr-7/$SHA7" runner child
-  reviewed_7
-  rm -f "$LOG/pi.child" "$LOG/pi.release"
-  FAKE_HOLD=1 "$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" >"$LOG/held-run" &
-  runner=$!
-  wait_for "$LOG/pi.child"
-  child="$(cat "$LOG/pi.child")"
-  assert_has "$("$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" 2>&1 || true)" "already running" "overlapping passes"
-  assert_has "$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 2>&1 || true)" \
-    "review stack is busy" "gather cannot change a running pass's inputs"
-  kill -TERM "$runner"
-  wait_exit "$runner" "the terminated pass" && fail "a terminated pass succeeds"
-  kill -0 "$child" 2>/dev/null && fail "pi outlived its wrapper"
-  assert_eq failed "$(jq -r .status "$dir/run.json")" "termination records failure"
-  [[ ! -L "$dir/pass.lock" && ! -L "$REVIEWS/stack-7/context.lock" ]] || fail "termination kept locks"
-
-  # A fresh acquisition must not bypass a recoverer between its stale-owner
-  # check and link replacement, even when no lock link exists at that instant.
-  : >"$dir/pass.lock.reap"
-  assert_has "$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 2>&1 || true)" "busy running a pass" "gather respects recovery"
-  assert_has "$("$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" 2>&1 || true)" "already running" "fresh acquisitions respect recovery"
-  [[ ! -L "$dir/pass.lock" ]] || fail "fresh acquisition bypassed recovery"
-  rm "$dir/pass.lock.reap"
-
-  # Many callers reclaiming one dead lock must still start only one pass.
-  ln -s 999999 "$dir/pass.lock"
-  rm -f "$LOG/pi.child"
-  local i pid winners=0
-  local -a pids=()
-  for ((i = 0; i < 8; i++)); do
-    FAKE_HOLD=1 "$BERCAIL" review-pr run --stack "$REVIEWS/stack-7" >"$LOG/race-$i" 2>&1 &
-    pids+=("$!")
-  done
-  wait_for "$LOG/pi.child"
-  # Keep the winner, whose job has the lock, running until all contenders have attempted it.
-  runner="$(ps -o ppid= -p "$(readlink "$dir/pass.lock")" | tr -d ' ')"
-  for pid in "${pids[@]}"; do
-    [[ "$runner" == "$pid" ]] || wait_exit "$pid" "a stale-lock contender" || true
-  done
-  touch "$LOG/pi.release"
-  for pid in "${pids[@]}"; do
-    if wait_exit "$pid" "a stale-lock contender"; then winners=$((winners + 1)); fi
-  done
-  assert_eq 1 "$winners" "only one stale-lock contender ran"
 }
 
 # --- a Herdr space: Review-<n>_<Repo>, its desk, a Stack tab -----------------------
@@ -1051,37 +895,4 @@ three_prs_gathered() {
   cp "$LOG/middle-open-spaces.json" "$HERDR_STATE"
   "$BERCAIL" review-pr select "$current" --stack "$stack"
   assert_source_untouched
-}
-
-@test "review-pr prints its JSON on one line; a rerun under a pass or a gather is refused, prints the stack and names its dir" {
-  local out holder
-  rm -f "$LOG/pi.child" "$LOG/pi.release"
-  export FAKE_HOLD=1
-  out="$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 2>"$LOG/start.err" | tail -1)"
-  assert_eq "$REVIEWS/stack-7 started" "$(jq -r '"\(.stack) \(.pass)"' <<<"$out")" "the last line is all of the JSON"
-  assert_has "$(<"$LOG/start.err")" "the stack is $REVIEWS/stack-7" "the start names the stack dir before it gathers"
-  wait_for "$LOG/pi.child"
-  out="$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 2>"$LOG/busy.err")" \
-    && fail "a gather ran under a live pass"
-  assert_eq "$REVIEWS/stack-7 running" "$(jq -r '"\(.stack) \(.pass)"' <<<"$out")" "the busy rerun prints the stack"
-  assert_has "$(<"$LOG/busy.err")" "the review stack is busy running a pass; try again when it ends ($REVIEWS/stack-7)" "the error names the stack dir"
-  touch "$LOG/pi.release"
-  settle
-  # A saved summary can exceed the limit for a single command argument.
-  local card="$REVIEWS/stack-7/pr-7/$SHA7/review.json"
-  jq '.why = ("x" * 180000)' "$card" >"$card.new" && mv -f "$card.new" "$card"
-  # A gather holds the stack's context lock, so a second gather waits.
-  rm -f "$LOG/gh.held" "$LOG/gh.release"
-  (cd "$WORK" && FAKE_GH_HOLD=1 "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 --no-run) >"$LOG/gather-hold" &
-  holder=$!
-  wait_for "$LOG/gh.held"
-  [[ -L "$REVIEWS/stack-7/context.lock" ]] || fail "gather did not take the context lock"
-  out="$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 --no-run 2>"$LOG/busy.err")" \
-    && fail "a second gather ran"
-  assert_has "$(<"$LOG/busy.err")" "review stack is busy gathering; try again when it ends ($REVIEWS/stack-7)" "a second gather waits"
-  touch "$LOG/gh.release"
-  wait_exit "$holder" "the held gather"
-  assert_eq "$REVIEWS/stack-7" "$(jq -r .stack <<<"$out")" "and prints the last gather's stack"
-  assert_eq 180000 "$(jq '.prs[0].summary | length' <<<"$out")" "busy report keeps the full summary"
-  assert_eq 180000 "$(jq '.prs[0].summary | length' "$LOG/gather-hold")" "gather keeps the full summary"
 }
