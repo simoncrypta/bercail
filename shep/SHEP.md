@@ -115,10 +115,10 @@ When the board says `ready to release`, recheck the hold and approvals. Use
    a new desk: tell the person which in one line. Before you start another
    desk, dry-run a new desk and start it only once its answer has no such
    warning; its `room` says how many fit, and why. An urgent fix the person
-   asked for may start anyway. A follow-up does not check the room. Cards that
-   wait on the person, in `room`, hold nothing: mention them. If a conflicting
-   decision comes to light after launch, send the desk a `scope` follow-up to
-   pause work and ask the person.
+   asked for may start anyway. A follow-up does not check the room. Waiting
+   cards in `room` never hold up dispatch. If a conflicting decision comes to
+   light after launch, send the desk a `scope` follow-up to pause work and
+   ask the person.
 
 When dispatch refuses, stdout is empty and the last line on stderr is one JSON
 document: `reason`, `message`, `next` (commands, each with its `argv` and
@@ -573,11 +573,6 @@ Every decision you ask goes through `shep_question` first, so it is a card on
 the Decisions panel, then in chat too; a landing on a one-card repo goes
 through `bercail land ask` instead (Shipping). Ordinary chat is not a question
 and grants nothing.
-
-Never list pending decisions in your own words. A decision with no card is
-not one: ask it with `shep_question` first. What waits on the person comes
-from the ledger: the board's `Decisions:` block, and the same block that ends
-your reply on the person's screen, which you never see or write.
 
 - Give the repo checkout, topic, job (found as in A job, step 2), exact desk
   when there is one (null when the job's desk is gone), the event or entry it
@@ -1070,3 +1065,13 @@ as `bercail shep diagram <file>` prints it; when it fails, give the
 transitions as text. A desk's `chart.pi.md` is the
 bug's path or a projected view, 20 states or fewer; past that, give the bug's
 path from `report.md` as numbered text. Paste the words under a chart too.
+
+## Replies
+
+The ledger shows what waits on the person in the Decisions panel and the
+board's `Decisions:` block. Pi shows the block after your reply when it
+changes. That replaces the reply style's closing line for cards.
+
+Mention only a card you put up this turn or one the event is about. Never
+list or count other waiting cards, even to say nothing changed. If the
+person asks what's waiting, answer directly from the ledger.
