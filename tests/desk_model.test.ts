@@ -21,6 +21,7 @@ import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
 import { ConfigProvider, Effect, Fiber, Layer, Runtime } from "effect";
 import { TestClock, TestConsole } from "effect/testing";
 import { platformLayer } from "../src/platform/layer.ts";
+import type { Platform } from "../src/platform/Platform.ts";
 import { runCli } from "../src/usage.ts";
 
 // The stand-ins are sh scripts.
@@ -89,7 +90,8 @@ afterEach(() => {
 });
 
 // The command in this process and the lines this run printed.
-const model = (...words: Array<string>) =>
+const model = (...words: Array<string>) => modelOn({ os: "linux", target: "linux-x64" }, ...words);
+const modelOn = (platform: Platform["Service"], ...words: Array<string>) =>
   Effect.gen(function* () {
     const out = (yield* TestConsole.logLines).length;
     const err = (yield* TestConsole.errorLines).length;
@@ -103,7 +105,7 @@ const model = (...words: Array<string>) =>
     };
   }).pipe(
     Effect.provide(
-      platformLayer({ os: "linux", target: "linux-x64" }).pipe(
+      platformLayer(platform).pipe(
         Layer.provideMerge(NodeServices.layer),
         Layer.provideMerge(
           ConfigProvider.layer(ConfigProvider.fromEnv({ env: { ...process.env } as Record<string, string> })),
@@ -169,6 +171,88 @@ posixOnly("a desk by name gets a request for its own Pi, and says what it switch
     expect(log("pi.log"), "listed with the lead's extensions").toBe(
       "--offline --list-models --no-extensions -e npm:bridge -e /x/guard.ts\n",
     );
+  }),
+);
+
+// A background Shep has no space or desk session. Its Pi publishes runtime/PID.json.
+const background = (os: "linux" | "macos" = "linux", pid = process.pid) => {
+  terminal("t9", "t9", "agent", { pid, labels: { "bercail.role": "agent", "bercail.shep": "bg" } });
+  const folder = join(dir, "state/bercail/runtime");
+  mkdirSync(folder);
+  let start_ticks: string | undefined;
+  if (os === "linux") {
+    const stat = readFileSync("/proc/self/stat", "utf8");
+    start_ticks = stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/)[19];
+  }
+  const runtime = { desk: "t9", pid, session: "worker", start_ticks };
+  const publish = (patch = {}) => writeFileSync(join(folder, `${pid}.json`), JSON.stringify({ ...runtime, ...patch }));
+  return { publish, start_ticks };
+};
+
+it.effect.skipIf(process.platform !== "linux")("a background Shep that exited gets no switch request", () =>
+  Effect.gen(function* () {
+    background("linux", 2_147_483_647).publish();
+    const result = yield* model("t9", "fake/fable");
+    expect(result.stderr).toEqual(["error: cannot verify t9 as a running background Shep; nothing asked"]);
+    expect(existsSync(request())).toBe(false);
+  }),
+);
+
+posixOnly("on macOS a background Shep switch binds to the session without start ticks", () =>
+  Effect.gen(function* () {
+    background("macos").publish();
+    const result = yield* modelOn({ os: "macos", target: "darwin-arm64" }, "t9", "fake/fable");
+    expect(existsSync(request()), result.stderr.join("\n")).toBe(true);
+    expectUnconfirmed(result, "t9");
+    expect(JSON.parse(readFileSync(request(), "utf8"))).toEqual({
+      id: expect.any(String),
+      pid: process.pid,
+      model: "fake/fable",
+      session: "worker",
+    });
+  }),
+);
+
+it.effect.skipIf(process.platform !== "linux")("a background Shep switches model without a desk session", () =>
+  Effect.gen(function* () {
+    rmSync(join(records(), "t9.json"));
+    background().publish();
+    const result = yield* withAnswer(
+      (id) => ({ id, status: "switched", model: "fake/fable", from: "fake/opus" }),
+      "t9",
+      "fake/fable",
+    );
+    expect(result).toEqual({ exit: 0, stdout: ["t9 switched to fake/fable (was fake/opus)"], stderr: [] });
+  }),
+);
+
+it.effect.skipIf(process.platform !== "linux")("a background Shep switch binds only to its live Pi runtime", () =>
+  Effect.gen(function* () {
+    const { publish, start_ticks } = background();
+    const ask = () => model("t9", "fake/fable");
+    // Even with a leftover desk session the command must refuse an unverifiable worker.
+    for (const patch of [
+      { desk: "t8" },
+      { pid: process.pid + 1 },
+      { start_ticks: "0" },
+      { start_ticks: "" },
+      { start_ticks: undefined },
+      { session: "" },
+    ]) {
+      publish(patch);
+      expect((yield* ask()).exit).toBe(1);
+      expect(existsSync(request())).toBe(false);
+    }
+    expect(log("pi.log")).toBe("");
+    publish();
+    expectUnconfirmed(yield* ask(), "t9");
+    expect(JSON.parse(readFileSync(request(), "utf8"))).toEqual({
+      id: expect.any(String),
+      pid: process.pid,
+      model: "fake/fable",
+      session: "worker",
+      start_ticks,
+    });
   }),
 );
 

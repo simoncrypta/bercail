@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
-import { isolateCli, ROOT } from "./shell.ts";
+import { isolateCli, ROOT, writeJson } from "./shell.ts";
 import { read, shep } from "./shep.ts";
 
 // bd knows bc-1 only in repo. hc logs run's argv and answers get/ls from the env.
@@ -128,6 +128,88 @@ it("shep bg runs on the GPT model deploy resolved, else Fable, else the lead's",
   expect(model("openai/gpt-6.3-astra#high", fable)).toContain("\npi\n--model\nopenai/gpt-6.3-astra:high\n-e\n");
   expect(model("", fable)).toContain("\npi\n--model\nclaude-bridge/claude-fable-5-2:high\n-e\n");
   expect(model("", "")).toContain("\npi\n--model\nfake/lead:high\n-e\n");
+});
+
+function planUsage(ctx: TestContext) {
+  const { home, lead, bg, calls } = background(ctx);
+  const dir = join(home, ".local/state/omarchy/agents/usage");
+  mkdirSync(dir, { recursive: true });
+  const now = Date.now();
+  const usage = (plan: string, limits: object[], more: object = {}) =>
+    writeJson(join(dir, `${plan}.json`), { limits, limitsStale: false, limitsFetchedAt: now, ...more });
+  const pin = (line: string) => writeFileSync(join(dirname(lead), "models"), `${line}\n`);
+  return { bg, calls, pin, usage, now };
+}
+
+it("shep bg starts on GPT even when limited and reports the last reset of its full plan windows", (ctx) => {
+  const { bg, calls, pin, usage, now } = planUsage(ctx);
+  const resetsAt = new Date(now + 86_400_000).toISOString();
+  usage("codex", [
+    { label: "Weekly", percent: 1, resetsAt },
+    { label: "Session", percent: 1, resetsAt: new Date(now + 3_600_000).toISOString() },
+    { label: "Monthly", percent: 0.999, resetsAt: new Date(now + 172_800_000).toISOString() },
+  ]);
+  for (const provider of ["openai", "openai-codex"]) {
+    const model = `${provider}/gpt-6.3-astra:high`;
+    pin(`gpt=${provider}/gpt-6.3-astra#high`);
+    expect(bg()).toMatchObject({ address: "t20", limited: { model, resetsAt } });
+    expect(read(calls)).toContain(`\npi\n--model\n${model}\n`);
+  }
+});
+
+it("shep bg counts Fable Weekly only for Fable", (ctx) => {
+  const { bg, pin, usage, now } = planUsage(ctx);
+  const resetsAt = new Date(now + 60_000).toISOString();
+  usage("claude", [{ label: "Fable Weekly", title: "Fable Weekly", percent: 1, resetsAt }]);
+  pin("fable=claude-bridge/claude-opus-5-5#high");
+  expect(bg()).not.toHaveProperty("limited");
+  pin("fable=claude-bridge/claude-fable-5-2#high");
+  expect(bg().limited).toEqual({ model: "claude-bridge/claude-fable-5-2:high", resetsAt });
+});
+
+it("shep bg counts an Astra title or exact model id alongside the plan, not a different version", (ctx) => {
+  const { bg, pin, usage, now } = planUsage(ctx);
+  const titled = (title: string) => ({ label: title, title, percent: 1 });
+  const plan = { label: "Session", percent: 1, resetsAt: new Date(now + 60_000).toISOString() };
+  pin("gpt=openai/gpt-6.3-astra#high");
+  usage("codex", [titled("GPT 6.2 Astra Session"), titled("Sol")]);
+  expect(bg()).not.toHaveProperty("limited");
+  for (const title of ["Astra Monthly", "gpt-6.3-astra", "GPT 6.3 Astra Session"]) {
+    usage("codex", [plan, titled(title)]);
+    expect(bg().limited, title).toEqual({ model: "openai/gpt-6.3-astra:high", resetsAt: null });
+  }
+});
+
+it("shep bg warns only for the worker's fresh, full plan and leaves an unknown reset null", (ctx) => {
+  const { bg, pin, usage, now } = planUsage(ctx);
+  const full = { label: "Session", percent: 1 };
+  pin("gpt=openai/gpt-6.3-astra#high");
+  usage("claude", [
+    { ...full, resetsAt: null },
+    { label: "Weekly", percent: 1, resetsAt: new Date(now + 60_000).toISOString() },
+  ]);
+  expect(bg()).not.toHaveProperty("limited");
+  for (const more of [
+    { limitsStale: true },
+    { limitsFetchedAt: now - 36 * 60_000 },
+    { limitsFetchedAt: now + 60_000 },
+    { limitsFetchedAt: "unknown" },
+  ]) {
+    usage("codex", [full], more);
+    expect(bg(), JSON.stringify(more)).not.toHaveProperty("limited");
+  }
+  usage("codex", [
+    { ...full, percent: 0.999 },
+    { ...full, percent: 2 },
+    { ...full, resetsAt: new Date(now - 1).toISOString() },
+    { ...full, title: "One model only" },
+  ]);
+  expect(bg()).not.toHaveProperty("limited");
+  for (const provider of ["claude-bridge", "pi-claude-cli"]) {
+    const model = `${provider}/claude-fable-5-2`;
+    pin(`fable=${model}`);
+    expect(bg().limited).toEqual({ model, resetsAt: null });
+  }
 });
 
 it("shep bg refuses a live duplicate, an issue bd does not know there, and no issue", (ctx) => {

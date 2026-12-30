@@ -194,6 +194,14 @@ function siblingRole() {
   return process.env.BERCAIL_SIBLING === "1" && (role === "builder" || role === "judge") ? role : undefined;
 }
 
+function selfTicks() {
+  try {
+    return startTicks(readFileSync("/proc/self/stat", "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
 function publish(ctx: ExtensionContext): void {
   try {
     const file = ctx.sessionManager.getSessionFile();
@@ -201,10 +209,7 @@ function publish(ctx: ExtensionContext): void {
     const fields = deskFields(file, id, ctx.cwd);
     // No /proc (macOS): the record still gets what --resume needs, but no
     // claim or follow-up, since those trust the start ticks for PID identity.
-    let ticks: string | null = null;
-    try {
-      ticks = startTicks(readFileSync("/proc/self/stat", "utf8"));
-    } catch {}
+    const ticks = selfTicks();
     const claim = claimPath(process.env, process.pid, process.platform);
     if (claim && ticks && (file === undefined || fields)) {
       applyClaim(claim, { pid: process.pid, start_ticks: ticks, sessions: sessionIDs(file, id) });
@@ -473,11 +478,13 @@ function publishRuntime(ctx: ExtensionContext): void {
   const root = process.env.XDG_STATE_HOME || (process.env.HOME && join(process.env.HOME, ".local/state"));
   if (!root) return;
   try {
+    const ticks = selfTicks();
+    if (ticks === undefined && process.env.BERCAIL_ROLE !== "shep-bg") return;
     writeAtomic(
       join(root, "bercail/runtime", `${process.pid}.json`),
       JSON.stringify({
         pid: process.pid,
-        start_ticks: startTicks(readFileSync("/proc/self/stat", "utf8")),
+        start_ticks: ticks,
         desk: process.env.HC_TERMINAL_ID || null,
         session: ctx.sessionManager.getSessionId(),
         session_file: ctx.sessionManager.getSessionFile(),

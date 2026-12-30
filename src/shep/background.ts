@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { basename, isAbsolute } from "node:path";
 import { Console, Effect, FileSystem, Option } from "effect";
 import { ExitWith } from "../commands/failed.ts";
+import { modelLimit } from "../deskRoom.ts";
 import { hc, hcQuiet } from "../herdr.ts";
 import { isTrail, mainOf as jobMain } from "../jobs/trails.ts";
 import { at, jsonOf } from "../json.ts";
@@ -220,5 +221,6 @@ export const startBackground = (args: ReadonlyArray<string>) =>
       return yield* problem(`hc started ${name} but did not answer in JSON; see it with: hc read ${name}`);
     }
     const [address, named, folder] = ["address", "name", "cwd"].map((key) => at(said, key) ?? null);
-    yield* Console.log(JSON.stringify({ address, name: named, cwd: folder, issue, issue_title: title }));
+    const limited = yield* modelLimit(model);
+    yield* Console.log(JSON.stringify({ address, name: named, cwd: folder, issue, issue_title: title, limited }));
   });

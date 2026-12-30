@@ -149,7 +149,8 @@ const live = (desk: string, action: "model" | "guard") =>
     const address = raw(at(terminal, "address"));
     const paths = yield* Paths;
     const state = paths.bstackState ?? paths.state;
-    const role = at(at(terminal, "labels"), "bercail.role");
+    const labels = at(terminal, "labels");
+    const role = at(labels, "bercail.role");
     const runningTerminal = at(terminal, "state") === "live" && ADDRESS.test(address);
     if (runningTerminal && action === "model" && typeof role === "string") {
       const sibling = /^bstack-(?:builder(?:-gpt|-fable)?|judge(?:-fable|-sol|-claude)?)$/.test(role)
@@ -164,22 +165,47 @@ const live = (desk: string, action: "model" | "guard") =>
       const what = action === "model" ? "switches model" : "has a guard prompt";
       return yield* die(`${desk} is not a live desk; only a desk (label bercail.role=agent) ${what}`);
     }
-    const record = `${state}/desk-sessions/${address}.json`;
+    // Background Shep has no desk session. The launcher execs Pi, so hc's
+    // terminal pid names the runtime report published by the desk extension.
+    const background = action === "model" && at(labels, "bercail.shep") === "bg";
+    const terminalPid = at(terminal, "pid");
+    let record = `${state}/desk-sessions/${address}.json`;
+    if (background) {
+      if (typeof terminalPid !== "number" || !Number.isSafeInteger(terminalPid) || terminalPid <= 0) {
+        return yield* die(`${desk} has no valid background Shep pid; nothing asked`);
+      }
+      record = `${state}/runtime/${terminalPid}.json`;
+    }
     const entry = yield* parsed(yield* fileText(record));
-    const pid = at(entry, "harness") === "pi" ? at(entry, "pid") : undefined;
+    const pid = background || at(entry, "harness") === "pi" ? at(entry, "pid") : undefined;
+    const ticks = at(entry, "start_ticks");
+    const session = at(entry, "session");
     const digits = typeof pid === "number" || typeof pid === "string" ? String(pid) : "";
     const running =
       /^[0-9]+$/.test(digits) &&
       (yield* (yield* Processes).alive(Number(digits)).pipe(Effect.orElseSucceed(() => false)));
+    if (
+      background &&
+      (!running || pid !== terminalPid || at(entry, "desk") !== address || typeof session !== "string" || !session)
+    ) {
+      return yield* die(`cannot verify ${desk} as a running background Shep; nothing asked`);
+    }
     if (!running) {
       return yield* die(`${desk} has no running Pi desk agent (${record}); start it with bercail-desk-agent`);
     }
-    const ticks = at(entry, "start_ticks");
-    const session = at(entry, "session");
+    if (background && !ticks) {
+      // Bind by session alone only where start ticks are unsupported, not on a failed read.
+      const unsupported = yield* (yield* Processes)
+        .startTicks(Number(digits))
+        .pipe(Effect.match({ onSuccess: () => false, onFailure: (error) => error._tag === "Unsupported" }));
+      if (!unsupported || ticks !== undefined) {
+        return yield* die(`cannot verify ${desk} as a running background Shep; nothing asked`);
+      }
+    }
     if (action === "model" && ticks && (yield* startTicks(digits)) !== ticks) {
       return yield* die(`${desk} has a stale Pi record; nothing asked`);
     }
-    const binding = ticks ? { start_ticks: ticks, session } : {};
+    const binding = ticks || background ? { start_ticks: ticks, session } : {};
     return { address, pid: Number(digits), state, entry, binding };
   });
 
@@ -286,7 +312,7 @@ const model = Command.make("model", { desk: deskArg, model: modelArg }, ({ desk,
       return yield* die(`${address} refused ${model}: ${raw(at(answer, "reason"))}`);
     }
   }),
-).pipe(Command.withDescription("Switch a Pi desk or native Linux Pi builder or judge to another model"));
+).pipe(Command.withDescription("Switch models for a Pi desk, background Shep or native Linux Pi builder or judge"));
 
 const ANSWER_USAGE =
   "usage: bercail desk prompt DESK | desk answer DESK yes|no --prompt ID [--reason TEXT] [--dry-run]";

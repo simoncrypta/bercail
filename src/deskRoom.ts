@@ -3,6 +3,7 @@
 // (src/routineReady.ts) and Shep's board all say this number and why.
 import { dirname } from "node:path";
 import { Clock, Effect, FileSystem, Option, Schema } from "effect";
+import { modelId } from "./bstack.ts";
 import { readDirectory, readJson, sourceExists } from "./files.ts";
 import { waiting } from "./heavy.ts";
 import { at } from "./json.ts";
@@ -52,8 +53,8 @@ const LONGER = { land: 0.5, desk: 1.5 };
 // would show room these shares do not have, and new desks would spend what
 // landing needs on Claude first.
 const PLANS = [
-  ["codex", "GPT"],
-  ["claude", "Claude"],
+  ["codex", "GPT", /^openai(?:-codex)?\/gpt-/],
+  ["claude", "Claude", /^(?:claude-bridge|pi-claude-cli)\//],
 ] as const;
 // Omarchy reads the limits every 15 minutes: past this, two reads failed.
 const STALE = 35 * 60_000;
@@ -72,12 +73,55 @@ const Usage = Schema.Struct({
   limitsFetchedAt: Schema.Number,
 });
 
+const usageDir = Effect.map(Paths, ({ state }) => `${dirname(state)}/omarchy/agents/usage`);
+const readUsage = (dir: string, file: string) =>
+  Effect.flatMap(readJson(`${dir}/${file}.json`), Schema.decodeUnknownEffect(Usage));
+
+const freshWindows = (read: typeof Usage.Type | undefined, now: number) =>
+  read === undefined || read.limitsStale || now - read.limitsFetchedAt > STALE ? [] : read.limits;
+
+// A bare family matches any version, but a versioned title must match the whole id.
+const modelName = (name: string) => name.toLowerCase().replaceAll(/[ ._]/g, "-");
+const matchesTitle = (model: string, title: string) => {
+  const id = modelName(modelId(model).slice(model.indexOf("/") + 1));
+  const name = modelName(title.trim().replace(/ (?:Session|Weekly|Monthly)$/i, ""));
+  const family = /^claude-(fable|opus|sonnet|haiku)(?:-\d+)*$/.exec(id) ?? /^gpt-(?:\d+-)+(astra|sol)$/.exec(id);
+  return name === id || name === family?.[1];
+};
+
+// A plan can lack room for a desk and still run a worker. Warn only for full
+// windows. The worker is free only when every applicable full window has reset.
+export const modelLimit = (model: string) =>
+  Effect.gen(function* () {
+    const plan = PLANS.find(([, , match]) => match.test(model));
+    if (!plan) {
+      return undefined;
+    }
+    const read = yield* readUsage(yield* usageDir, plan[0]);
+    const now = yield* Clock.currentTimeMillis;
+    if (read.limitsFetchedAt > now) {
+      return undefined;
+    }
+    let latest = 0;
+    for (const { percent, resetsAt, title } of freshWindows(read, now)) {
+      const reset = Date.parse(resetsAt ?? "");
+      if (percent !== 1 || reset <= now || (title !== undefined && !matchesTitle(model, title))) {
+        continue;
+      }
+      if (Number.isNaN(reset)) {
+        return { model, resetsAt: null };
+      }
+      latest = Math.max(latest, reset);
+    }
+    return latest ? { model, resetsAt: new Date(latest).toISOString() } : undefined;
+  }).pipe(Effect.orElseSucceed(() => undefined));
+
 // One plan's room, its tightest window's: what is left of it, less what landing
 // JOBS takes. No clock but the reset's: a window's first minutes count like any
 // others, and one past its reset is unused.
 export const planRoom = (name: string, read: typeof Usage.Type | undefined, jobs: number, now: number): Room => {
-  const windows = read?.limits.filter((window) => window.title === undefined) ?? [];
-  if (read === undefined || read.limitsStale || now - read.limitsFetchedAt > STALE || windows.length === 0) {
+  const windows = freshWindows(read, now).filter((window) => window.title === undefined);
+  if (windows.length === 0) {
     return { by: "tokens", desks: 0, why: `${name} has no fresh usage reading` };
   }
   return tightest(
@@ -109,7 +153,7 @@ const tightest = (rooms: ReadonlyArray<Room>): Room => {
 // plan says why. No room to count where Omarchy keeps no usage.
 const tokenRoom = (jobs: number) =>
   Effect.gen(function* () {
-    const dir = `${dirname((yield* Paths).state)}/omarchy/agents/usage`;
+    const dir = yield* usageDir;
     if (!(yield* sourceExists(dir))) {
       return [];
     }
@@ -118,9 +162,7 @@ const tokenRoom = (jobs: number) =>
     const gptOnly = (yield* UserConfig).config.bstack?.gpt_only === true;
     const rooms = yield* Effect.forEach(gptOnly ? PLANS.slice(0, 1) : PLANS, ([file, name]) =>
       Effect.gen(function* () {
-        const usage = files.includes(`${file}.json`)
-          ? yield* Schema.decodeUnknownEffect(Usage)(yield* readJson(`${dir}/${file}.json`))
-          : undefined;
+        const usage = files.includes(`${file}.json`) ? yield* readUsage(dir, file) : undefined;
         return planRoom(name, usage, jobs, now);
       }),
     );

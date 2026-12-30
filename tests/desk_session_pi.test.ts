@@ -273,6 +273,17 @@ describe("the extension's events", () => {
     expect(stored).not.toHaveProperty("start_ticks");
     expect(stored).not.toHaveProperty("follow_up");
     expect(existsSync(claimFile)).toBe(false);
+    expect(existsSync(runtimeFile)).toBe(false);
+  });
+
+  test("a background Shep without /proc still publishes its runtime session for desk model", () => {
+    proc.missing = true;
+    vi.stubEnv("BERCAIL_ROLE", "shep-bg");
+    handlers.session_start!({}, ctx);
+    expect(existsSync(runtimeFile)).toBe(true);
+    const report = readJSON(runtimeFile);
+    expect(report).toMatchObject({ desk: "t9", pid: process.pid, session: "uuid-1" });
+    expect(report).not.toHaveProperty("start_ticks");
   });
 
   test("with start ticks the record carries them and enables follow-up, matching the claim", () => {
