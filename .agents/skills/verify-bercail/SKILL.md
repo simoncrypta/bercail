@@ -42,6 +42,21 @@ with the diff applied. Not a `cp -a`: a worktree's `.git` is a pointer to the
 real repo. Not with `GIT_DIR` pointed at another checkout: the suite drops
 every `GIT_*` variable it inherits, but what you run beside it does not.
 
+## Pi extensions
+
+Changes to Pi extensions, the bstack profile, the desk launcher or the
+files that call `deploy_bstack` keep these offline checks in the local
+plan even when CI needs the full suite:
+
+- Standalone `bstack setup`, `reconfigure` and partial installs, including
+  failures on the first invalidation and during rollback.
+- Custom and resumed desks: compare launch flags with runtime parsing. Keep
+  extension discovery off. The only project extension allowed alongside
+  bercail's own is a trusted repo's Entire extension.
+- Model pins on reload, reviewer reuse, compaction and branch summaries.
+  Queued reviews and summaries must stop when the profile changes or its
+  first invalidation fails. They still run with unchanged mixed defaults.
+
 ## The whole suite on GitHub
 
 Use this when the job requires a full result or `tests.out` calls for one.

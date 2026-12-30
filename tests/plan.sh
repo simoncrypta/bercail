@@ -66,7 +66,7 @@ readers() {
 # tests/suite.bats always. Everything, when the base or the table is missing.
 # CI runs this on a branch and a land candidate; the nightly run runs it all.
 affected() {
-  local base="$1" since diff new picked
+  local base="$1" since diff new changes path file picked
   if ! since="$(git merge-base "$base" HEAD 2>/dev/null)"; then
     printf 'tests/plan.sh: no merge base with %s; fetch the base to select affected tests\n' "$base" >&2
     all_items
@@ -78,10 +78,24 @@ affected() {
     all_items
     return
   fi
+  # Offline launch checks can inspect Pi arguments without opening an extension.
+  # Treat them like changed tests so the local weight limit cannot drop them.
+  changes="$diff"$'\n'"$new"
+  while IFS= read -r path; do
+    case "$path" in
+      bstack/pi/extensions/*|config/pi/extensions/*|lib/bstack.sh|lib/bstack-profile.json|lib/config.sh|\
+      src/bstack.ts|src/bstackProfile.ts|src/commands/bstack.ts|src/entireExtension.ts|src/desk/resume.ts|\
+      bin/bercail|bin/bercail-desk-agent)
+        for file in tests/bstack.bats tests/bstack_*.test.ts tests/{desk_agent,pi_entire,fallback,model_pin,review_pi,review_pr_desk}.test.ts; do
+          [[ ! -f "$file" ]] || changes+=$'\n'"$file"
+        done
+        break ;;
+    esac
+  done <<<"$changes"
   [[ -f tests/weights.tsv ]] && readers ||
-    { printf 'tests/plan.sh: no tests/readers table (bash tests/trace.sh) or tests/weights.tsv\n' >&2; all_items "$diff" "$new"; return; }
-  picked="$(printf '%s\n%s\n' "$diff" "$new" | { grep . || true; } | sort -u | traced)"
-  if [[ "$picked" == "*" ]]; then all_items "$diff" "$new"; else printf '%s\n' "$picked"; fi
+    { printf 'tests/plan.sh: no tests/readers table (bash tests/trace.sh) or tests/weights.tsv\n' >&2; all_items "$changes"; return; }
+  picked="$(printf '%s\n' "$changes" | { grep . || true; } | sort -u | traced)"
+  if [[ "$picked" == "*" ]]; then all_items "$changes"; else printf '%s\n' "$picked"; fi
 }
 
 # The test files the changed paths on stdin need, sorted, or `*` for

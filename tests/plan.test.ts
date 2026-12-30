@@ -161,6 +161,42 @@ it("a changed path runs the test files that opened it, the whole-tree copiers an
     || fail "$(plan --affected base)"`);
 });
 
+it("Pi extension and profile changes run the offline install and launch checks even over the local limit", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  traced
+  mkdir -p "$tree"/{bstack,config}/pi/extensions "$tree/src"/{desk,commands} "$tree/bin"
+  local file path required
+  set -- bstack.bats {bstack_profile,bstack_setup,desk_agent,fallback,model_pin,pi_entire,review_pi,review_pr_desk}.test.ts
+  required="$(printf 'tests/%s\n' "$@" suite.bats)"
+  for file in "$@" pi_fallback.bats review_pi.bats; do
+    touch "$tree/tests/$file"
+    printf 'tests/%s\n' "$file" >"$tree/tests/readers/$file.reads"
+    printf 'tests/%s\t10\n' "$file" >>"$tree/tests/weights.tsv"
+  done
+  # Only fallback reads the extension and profile files directly.
+  set -- bstack/pi/extensions/fallback.ts config/pi/extensions/bercail-desk.ts src/{bstack,bstackProfile,entireExtension}.ts \
+    src/desk/resume.ts src/commands/bstack.ts lib/bstack.sh lib/bstack-profile.json lib/config.sh bin/bercail bin/bercail-desk-agent
+  printf '%s\n' "$*" >"$tree/tests/readers/fallback.test.ts.reads"
+  git -C "$tree" add -A
+  git -C "$tree" commit -qm pi
+  for path; do
+    touch "$tree/$path"
+    run plan --affected HEAD
+    [[ "$status" == 0 && "$output" == "$(printf '%s\n' "$required" tests/c.bats | sort)" ]] || fail "$path: $output"
+    rm "$tree/$path"
+  done
+  printf 'more\n' >>"$tree/lib/land.sh"
+  [[ "$(plan --affected HEAD)" == $'tests/a.bats\ntests/b.bats\ntests/c.bats\ntests/suite.bats' ]] || fail "unrelated change"
+  printf 'tests/bstack.bats\t3000\n' >"$tree/tests/weights.tsv"
+  touch "$tree/lib/config.sh"
+  run --separate-stderr plan --affected HEAD --local
+  [[ "$status" == 0 && "$output" == "$required" && "$stderr" == *'over a quarter'* ]] || fail "$output $stderr"
+  rm "$tree/tests/weights.tsv"
+  run --separate-stderr plan --affected HEAD --local
+  [[ "$status" == 0 && "$output" == "$required" ]] || fail "without weights: $output $stderr"`);
+});
+
 it.for([
   ["routineEntireDispatch", "routine_entire_dispatch"],
   ["routineMistakes", "routine_mistakes"],
