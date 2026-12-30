@@ -163,14 +163,19 @@ handoff_issue_title() {
   printf '%s' "$title"
 }
 
+# The summary and stack hint must come from the same successful policy read.
+handoff_policy_json() {
+  local bercail="${BERCAIL_BIN:-bercail}" policy
+  policy="$("$bercail" policy show --json "$1" 2>/dev/null </dev/null)" || return 0
+  printf '%s' "$policy"
+}
+
 # How the agent commits, pushes, and releases, for the handoff comment: only
 # when asked, then as the repo's git policy says. Its prompt carries the whole
 # policy; the comment names it in one line. No bercail: no summary.
 handoff_policy_line() {
-  local bercail="${BERCAIL_BIN:-bercail}" brief=""
-  if command -v "$bercail" >/dev/null 2>&1; then
-    brief="$("$bercail" policy show --json "$1" 2>/dev/null </dev/null | jq -r '.brief // empty' 2>/dev/null || true)"
-  fi
+  local brief
+  brief="$(jq -r '.brief // empty' <<<"$1" 2>/dev/null)" || brief=""
   printf "Commit, push, or release only when asked, and then the way this repo's git policy says (bercail policy show%s)." "${brief:+: $brief}"
 }
 
@@ -450,7 +455,7 @@ handoff_headless_comment_text() {
     session_line="Re-handoff of the same session. ${session_line}"
   fi
   printf 'bercail handoff: stage %s, headless %s, worktree %s.\nWork only in that checkout. Do not open a terminal UI or start another agent. %s\nWhen you stop, write %s as JSON: status ready|blocked|failed, summary, session_id, and post the same summary on this issue as a bd comment. %s If this issue is too thin to act on, write status blocked and say what is missing.' \
-    "$stage" "$binary" "$worktree" "$(handoff_policy_line "$worktree")" "$result" "$session_line"
+    "$stage" "$binary" "$worktree" "$(handoff_policy_line "$(handoff_policy_json "$worktree")")" "$result" "$session_line"
 }
 
 # want: --model, or empty for the lead's.

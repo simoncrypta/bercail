@@ -303,10 +303,10 @@ it("the handoff text follows the repo git policy", async () => {
 [ "$1 $2 $3 $4" = "policy show --json /repo" ] && printf '{"brief":"commit allow, push main"}\n'
 EOF
   chmod +x "$bin/bercail"
-  line="$(BERCAIL_BIN="$bin/bercail" handoff_policy_line /repo)"
+  line="$(handoff_policy_line "$(BERCAIL_BIN="$bin/bercail" handoff_policy_json /repo)")"
   [[ "$line" == "Commit, push, or release only when asked, and then the way this repo's git policy says (bercail policy show: commit allow, push main)." ]] \
     || fail "policy line: $line"
-  line="$(BERCAIL_BIN="$BATS_TEST_TMPDIR/no-bercail" handoff_policy_line /repo)"
+  line="$(handoff_policy_line "$(BERCAIL_BIN="$BATS_TEST_TMPDIR/no-bercail" handoff_policy_json /repo)")"
   [[ "$line" == *"(bercail policy show)." ]] || fail "policy line without bercail: $line"
   [[ "$(BERCAIL_BIN="$BATS_TEST_TMPDIR/no-bercail" handoff_headless_comment_text bstack pi /w /w/r.json s1 0)" == *"git policy says"* ]] \
     || fail "the headless comment does not name the policy"`);
@@ -990,6 +990,46 @@ it("a gh --base spawn uses gh stack, not gt", async () => {
   grep -q 'Use gt' "$BD_COMMENTS" && fail "no gt intro on gh: $(cat "$BD_COMMENTS")"
   grep -q 'gh stack' "$BD_COMMENTS" || fail "the desk is told to use gh stack: $(cat "$BD_COMMENTS")"`);
 });
+
+for (const [backend, publish] of [
+  ["gh", "gh stack init or gh stack add, then gh stack submit"],
+  ["origin", "origin stack track --onto and origin pr create --stack-on"],
+]) {
+  it.each(["direct", "pr", "missing", "failed"])(`${backend} stack hint with %s policy`, async (policy) => {
+    await handoff(String.raw`
+  local repo="$BATS_TEST_TMPDIR/repo" bin="$BATS_TEST_TMPDIR/tools" comment
+  git_init "$repo"
+  git -C "$repo" branch parent-branch
+  export BERCAIL_CONFIG="$BATS_TEST_TMPDIR/config.toml"
+  printf '[git]\n"%s" = "%s"\n' "$repo" "${backend}" >"$BERCAIL_CONFIG"
+  _fake_logger "$bin" "${backend}" "$BATS_TEST_TMPDIR/stack.log"
+  if [[ "${policy}" != missing ]]; then
+    cat >"$bin/bercail" <<'STUB'
+#!/bin/sh
+[ "$1 $2 $3" = "policy show --json" ] && [ "$4" -ef "$BATS_TEST_TMPDIR/repo.feat" ] || exit 2
+# Even a valid PR policy on stdout must not count if the command failed.
+printf '%s\n' '{"brief":"push main","policy":{"integrate":"${policy === "failed" ? "pr" : policy}"}}'
+[ "${policy}" != failed ]
+STUB
+    chmod +x "$bin/bercail"
+  fi
+
+  _spawn_branch stack "$repo" "$bin" "$BATS_TEST_TMPDIR/stack-home" parent-branch
+  comment="$(cat "$BD_COMMENTS")"
+  [[ "$comment" == *"Git backend is ${backend}."* ]] || fail "$comment"
+  case "${policy}" in
+    pr)
+      [[ "$comment" == *"Stack feat on parent-branch with ${publish}. Do not open a PR that only targets parent-branch."* ]] || fail "$comment" ;;
+    *)
+      [[ ! "$comment" =~ " submit"|" pr create"|" PR" ]] || fail "unexpected publication hint: $comment"
+      if [[ "${policy}" == direct ]]; then
+        [[ "$comment" == *"feat is stacked on parent-branch and lands after it."* ]] || fail "$comment"
+      else
+        [[ "$comment" == *"${backend} stack"* ]] || fail "$comment"
+      fi ;;
+  esac`);
+  });
+}
 
 it("a gh --base that is a commit, a remote branch or a tag is a plain base, not a stack parent", async () => {
   await handoff(String.raw`

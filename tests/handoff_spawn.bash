@@ -379,7 +379,7 @@ HELPER
   (
     cd "$repo"
     HOME="$home" PATH="$bin:$PATH" HERDR_APP_BIN="$bin/herdr-app" HANDOFF_GT_TIMEOUT=1 \
-      XDG_STATE_HOME="$BATS_TEST_TMPDIR/$name-state" BERCAIL_BIN="$BATS_TEST_TMPDIR/no-bercail" \
+      XDG_STATE_HOME="$BATS_TEST_TMPDIR/$name-state" BERCAIL_BIN="$bin/bercail" \
       HANDOFF_PI_PROFILE="$HANDOFF_PI_PROFILE" \
       "$ROOT/skills/handoff/scripts/handoff-spawn" \
       --branch feat --stage bstack --issue "$ISSUE" --clean ${base:+--base "$base"}

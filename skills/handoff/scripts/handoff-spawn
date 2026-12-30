@@ -849,22 +849,29 @@ handoff_spawn_main() {
   handoff_is_trail "$issue" || handoff_share_main_beads "$sibling"
 
   # The checkout facts used to be a prompt preamble. They go on the issue now.
+  local policy policy_line integrate
+  policy="$(handoff_policy_json "$sibling")"
+  policy_line="$(handoff_policy_line "$policy")"
   if [[ "$stage" == autopilot ]]; then
     role=autopilot
     intro="$(printf 'bercail handoff: stage autopilot, desk agent pi, linked worktree %s (branch %s, the head of %s). Stay in this checkout. Drive the PR to green with the autopilot skill: you may commit and push its fixes to %s, never force-push, merge, or release. %s When you stop, post your final report on %s: what changed, what you ran to prove it, and what is left or blocked.' \
-      "$sibling" "$branch" "$target" "$branch" "$(handoff_policy_line "$sibling")" "$(handoff_report_cmd "$issue")")"
+      "$sibling" "$branch" "$target" "$branch" "$policy_line" "$(handoff_report_cmd "$issue")")"
   else
     intro="$(printf 'bercail handoff: stage %s, desk agent %s, linked worktree %s (branch %s). Stay in this checkout. Stage your changes with git add and leave them uncommitted for human review in tuicr. %s Do not open Review; when the desk agent finishes, Review opens itself in this space once the user looks at it. When you stop, post your final report on %s: what changed, what you ran to prove it, and what is left or blocked.' \
-      "$stage" pi "$sibling" "$branch" "$(handoff_policy_line "$sibling")" "$(handoff_report_cmd "$issue")")"
+      "$stage" pi "$sibling" "$branch" "$policy_line" "$(handoff_report_cmd "$issue")")"
   fi
   if [[ "$backend" == gt ]]; then
     intro="$(printf '%s\nUse gt, not raw git commit/push, unless asked.' "$intro")"
   else
     intro="$(printf '%s\nGit backend is %s. Do not run gt.' "$intro" "$backend")"
-    if [[ -n "$parent" && "$backend" == gh ]]; then
-      intro="$(printf '%s Stack %s on %s with gh stack init or gh stack add, then gh stack submit. Do not open a PR that only targets %s.' "$intro" "$branch" "$parent" "$parent")"
-    elif [[ -n "$parent" && "$backend" == origin ]]; then
-      intro="$(printf '%s Stack %s on %s with origin stack track --onto and origin pr create --stack-on. Do not open a PR that only targets %s.' "$intro" "$branch" "$parent" "$parent")"
+    if [[ -n "$parent" && ( "$backend" == gh || "$backend" == origin ) ]]; then
+      integrate="$(jq -r '.policy.integrate // empty' <<<"$policy" 2>/dev/null)" || integrate=""
+      case "$integrate:$backend" in
+        direct:*) intro+=" $branch is stacked on $parent and lands after it." ;;
+        pr:gh) intro+=" Stack $branch on $parent with gh stack init or gh stack add, then gh stack submit. Do not open a PR that only targets $parent." ;;
+        pr:origin) intro+=" Stack $branch on $parent with origin stack track --onto and origin pr create --stack-on. Do not open a PR that only targets $parent." ;;
+        *) intro+=" Stack $branch on $parent locally with $backend stack." ;;
+      esac
     elif [[ -n "$base" && "$backend" == entire ]] && handoff_is_trail "$issue"; then
       intro="$(printf '%s This job is already %s: do not create another trail. Shep links this branch to it, on %s, once it is pushed.' "$intro" "$issue" "$base")"
     elif [[ -n "$base" && "$backend" == entire ]]; then
