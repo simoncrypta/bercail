@@ -586,6 +586,27 @@ it("a switch stopped by Ctrl-C keeps the previous stack without reporting a fail
   expect(ok("git", "-C", sib, "rev-parse", "HEAD")).toBe(sha22);
 });
 
+it("gather prints a command that saves the detached commit without switching or blocking the next review", (ctx) => {
+  const { invoke, ok, saved, sha, work } = fixture(ctx);
+  saved();
+  const wt = `${work}.review-7`;
+  const git = (...args: string[]) => ok("git", "-C", wt, ...args);
+  git("commit", "-q", "--allow-empty", "-m", "mine");
+  const mine = git("rev-parse", "HEAD");
+  const result = invoke();
+  expect(result.status, result.output).toBe(0);
+  expect(JSON.parse(result.stdout).worktree).toBe(wt);
+  expect(git("rev-parse", "HEAD")).toBe(sha);
+  const path = ok("bash", "-c", 'printf %q "$1"', "bash", wt);
+  const command = `git -C ${path} branch review-save-${mine} ${mine}`;
+  expect(result.stderr.split("\n")).toContain(command);
+  ok("bash", "-c", command);
+  expect(git("rev-parse", `review-save-${mine}`)).toBe(mine);
+  expect(git("branch", "--show-current")).toBe("");
+  expect(git("rev-parse", "HEAD")).toBe(sha);
+  saved();
+});
+
 it("a stop transferring the second snapshot names what was published and keeps the old stack files", (ctx) => {
   const { invoke, log, need, ok, succeeds, threePrs, wrap } = stackSource(ctx);
   need(ctx, "diff");

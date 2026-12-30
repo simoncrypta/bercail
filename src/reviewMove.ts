@@ -79,7 +79,7 @@ export const placeWorktree = (stack: string, main: string, wt: string, sha: stri
       if ((yield* commonDir(main, false)).out !== theirs.out) {
         return yield* die(`refusing to overwrite ${wt}: not a worktree of ${main}`);
       }
-      yield* checkWorktree(stack, wt);
+      yield* checkWorktree(stack, wt, sha);
     }
     if (!(yield* there ? move(wt, sha, "--detach", sha) : make(stack, main, wt, sha))) {
       return yield* die(`could not put the review worktree ${wt} at ${sha}`);
@@ -139,7 +139,7 @@ export const moveWorktree = (stack: string, n: number, wt: string, dir?: string)
       if (!wt) {
         return yield* die(`no review worktree in ${file}; run review-pr <url> again`);
       }
-      yield* checkWorktree(stack, wt);
+      yield* checkWorktree(stack, wt, sha);
       const { on, note } = dir === undefined ? { on: false, note: "" } : yield* toBranch(wt, branch, sha, dir);
       if (!on && !(yield* move(wt, sha, "--detach", sha))) {
         return yield* die(`could not detach ${wt} at ${sha}`);

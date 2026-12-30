@@ -6,6 +6,7 @@ import { die } from "./commands/config.ts";
 import { ExitWith, Failed } from "./commands/failed.ts";
 import { readText, realPath } from "./files.ts";
 import { git, gitOut } from "./git.ts";
+import { quoted } from "./quoted.ts";
 import { saved } from "./reviewCard.ts";
 
 // The run dir review-pr wrote in a worktree's git dir, outside the checkout. A
@@ -40,9 +41,24 @@ const localChanges = (wt: string, refuse: typeof die) =>
     return true;
   });
 
+// Git's quiet switch won't say how to keep a detached commit. Name it by SHA
+// so the command still works after the switch, without moving the worktree.
+const warnDetached = (stack: string, wt: string, target: string) =>
+  Effect.gen(function* () {
+    const { ok, out: sha } = yield* gitOut(["-C", wt, "rev-parse", "HEAD"]);
+    if (!ok || sha === target || (yield* listed(stack, "head_sha", sha))) {
+      return;
+    }
+    const branches = yield* gitOut(["-C", wt, "for-each-ref", `--contains=${sha}`, "--count=1", "refs/heads"]);
+    if (branches.ok && !branches.out) {
+      const keep = `git -C ${quoted(wt)} branch review-save-${sha} ${sha}`;
+      yield* Console.error(`warning: detached commit ${sha} is on no local branch. To keep it:\n${keep}`);
+    }
+  });
+
 // Before a switch: clean, and detached or on a PR's branch, where review-pr
 // checkout put it.
-export const checkWorktree = (stack: string, wt: string) =>
+export const checkWorktree = (stack: string, wt: string, target: string) =>
   Effect.gen(function* () {
     const refuse = (why: string) => die(`refusing to switch ${wt}: ${why}`);
     const gitDir = yield* gitOut(["-C", wt, "rev-parse", "--absolute-git-dir"]);
@@ -59,6 +75,9 @@ export const checkWorktree = (stack: string, wt: string) =>
     }
     if (yield* localChanges(wt, refuse)) {
       return yield* refuse("it has local changes");
+    }
+    if (!head.ok) {
+      yield* warnDetached(stack, wt, target);
     }
   });
 

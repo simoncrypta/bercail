@@ -32,6 +32,10 @@ savedStack(() => {
   });
   const mark = (dir: string) =>
     writeFileSync(join(git(wt, "rev-parse", "--absolute-git-dir"), "bercail-review-stack"), `${dir}\n`);
+  const commit = () => {
+    git(wt, "commit", "-q", "--allow-empty", "-m", "mine");
+    return git(wt, "rev-parse", "HEAD");
+  };
 
   // A marked review worktree, detached at #7's head.
   beforeEach(() => {
@@ -53,6 +57,7 @@ savedStack(() => {
     it("passes this stack's clean worktree, detached or on a PR's branch", () => {
       expect(check()).toEqual(silent(0));
       git(wt, "switch", "-qc", "retry");
+      commit();
       expect(check()).toEqual(silent(0));
     });
 
@@ -77,7 +82,8 @@ savedStack(() => {
       expect(check()).toEqual(refused("it is on retry, not detached or on a PR's branch"));
     });
 
-    it("refuses local changes, an untracked file included", () => {
+    it("refuses local changes, an untracked file included, before checking the detached commit", () => {
+      commit();
       writeFileSync(join(wt, "note"), "mine");
       expect(check()).toEqual(withStatus("?? note", refused("it has local changes")));
     });
@@ -161,6 +167,37 @@ savedStack(() => {
       expect([now(), all().person]).toEqual([[next, "", ""], person]);
     });
 
+    it.each(["place-worktree", "select", "checkout"])("%s warns but moves off a detached commit", (sub) => {
+      const path = join(home, "main with spaces.review-7");
+      git(main, "worktree", "move", wt, path);
+      wt = path;
+      save(text(7));
+      const mine = commit();
+      const branch = sub === "checkout" ? "docs" : "";
+      const stdout = branch ? `${JSON.stringify({ worktree: wt, branch, note: null }, null, 2)}\n` : "";
+      const command = `git -C ${wt.replaceAll(" ", "\\ ")} branch review-save-${mine} ${mine}`;
+      const stderr = `warning: detached commit ${mine} is on no local branch. To keep it:\n${command}\n`;
+      expect(sub === "place-worktree" ? place(wt) : move(sub)).toEqual({ status: 0, stdout, stderr });
+      expect(now()).toEqual([next, branch, ""]);
+      expect(move("select", "7")).toEqual(silent(0));
+      expect(now()).toEqual([head, "", ""]);
+    });
+
+    it("gather stays quiet at the same target and when leaving an earlier saved PR head", () => {
+      const old = commit();
+      expect(place(wt, old)).toEqual(silent(0));
+      saveStack(7, [row(7, "retry", old)]);
+      expect(place(wt)).toEqual(silent(0));
+      expect(now()).toEqual([next, "", ""]);
+    });
+
+    it("stays quiet when a local branch contains the detached commit below its tip", () => {
+      const mine = commit();
+      git(wt, "branch", "saved", commit());
+      git(wt, "switch", "-q", "--detach", mine);
+      expect(move("select")).toEqual(silent(0));
+    });
+
     const inTheWay = "refusing to switch .*: it would replace your added; move it out of the worktree, then try again";
     const refusals: ReadonlyArray<[string, string, () => unknown]> = [
       ["an edited file", "it has local changes", () => put("file", "my edit")],
@@ -210,7 +247,7 @@ savedStack(() => {
       expect(all()).toEqual(before);
     });
 
-    // The gather reads no stack.json, so the last three do not concern it.
+    // The gather gets its worktree and target from the new PR data, not the saved stack.
     it.each(refusals.slice(0, -3))("place-worktree refuses %s, and leaves everything as it was", (_, why, arrange) => {
       arrange();
       const before = all();
@@ -370,10 +407,6 @@ savedStack(() => {
   describe("close-check", () => {
     const check = (force = 0, path = wt) => run(["close-check", stack, path, String(force)], home);
     const refused = (why: string, path = wt) => failed(`refusing to remove ${path}: ${why}`);
-    const commit = () => {
-      git(wt, "commit", "-q", "--allow-empty", "-m", "mine");
-      return git(wt, "rev-parse", "HEAD");
-    };
 
     it("passes a clean worktree at a PR's head, by a marker that reaches the stack through a link", () => {
       symlinkSync(stack, join(home, "linked"));
