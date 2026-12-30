@@ -1,0 +1,474 @@
+// Drive the launcher with a local PR head and the installed layout. No case should start a real desk or pass.
+import { spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  closeSync,
+  constants,
+  copyFileSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { constants as os } from "node:os";
+import { expect, it, type TestContext, vi } from "vite-plus/test";
+import { isolate, json, ROOT } from "./shell.ts";
+
+const cli = `${ROOT}/bin/bercail`;
+const url = "https://github.com/acme/widgets/pull/7";
+const gather = [cli, "review-pr", url];
+const noRun = [...gather, "--no-run"];
+const text = (path: string) => readFileSync(path, "utf8");
+const size = (path: string) => statSync(path, { throwIfNoEntry: false })?.size ?? 0;
+// A lock is a link to a PID, normally dangling.
+function absent(...paths: string[]) {
+  for (const path of paths) expect(lstatSync(path, { throwIfNoEntry: false }), path).toBeUndefined();
+}
+
+function fixture(ctx: TestContext, app: "up" | "down" = "down") {
+  const shell = isolate();
+  shell.need(ctx, "git", "jq");
+  shell.needCompiled(ctx);
+  const { dir, home, env, stub, run } = shell;
+  const work = `${dir}/work/widgets`;
+  const log = `${dir}/log`;
+  const fix = `${dir}/fix`;
+  const stack = `${env.XDG_STATE_HOME}/bercail/reviews/github.com/acme/widgets/stack-7`;
+  const lock = `${stack}/context.lock`;
+  const file = `${stack}/stack.json`;
+  Object.assign(env, {
+    GIT_ALLOW_PROTOCOL: "file",
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@t",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@t",
+    WORK: work,
+    REMOTE: `${dir}/remotes/acme/widgets.git`,
+    LOG: log,
+    FIX: fix,
+    BERCAIL_DESK_AGENT: `${ROOT}/bin/bercail-desk-agent`,
+    BERCAIL_HERDR_LAYOUT: `${ROOT}/config/worktrunk/herdr-layout.sh`,
+    HERDR_APP_BIN: `${dir}/bin/herdr-app`,
+    HC_BIN: `${dir}/bin/hc`,
+    HERDR_APP_CONFIG_DIR: `${home}/.config/herdr-app`,
+    HERDR_STATE: `${dir}/herdr.json`,
+    FAKE_HERDR_UP: app === "up" ? "1" : "",
+  });
+  function ok(...args: string[]) {
+    const { status, output } = run(args);
+    expect(status, output).toBe(0);
+    return output.trimEnd();
+  }
+  const sha = ok(
+    "bash",
+    "-ec",
+    `profile="$HOME/.local/share/bercail/pi"
+    mod="$HERDR_APP_CONFIG_DIR/mods/bercail-review"
+    mkdir -p "$FIX" "$LOG" "$profile/extensions" "$mod"
+    : >"$mod/main.js"
+    : >"$profile/extensions/review.ts"
+    jq -n --arg d "$profile" '["pi","--model","fake/model","-e","\\($d)/extensions/review.ts","--tools","read,grep,find,ls"]' >"$profile/review.json"
+    git init -q --bare -b main "$REMOTE"
+    git init -q -b main seed
+    cd seed
+    echo base >README && git add README && git commit -qm base
+    git push -q "$REMOTE" main
+    git switch -qc retry
+    mkdir lib && echo 'retry() { :; }' >lib/retry.sh
+    ln -s /etc/hostname lib/host-link
+    git add lib && git commit -qm retry -m 'Use a retry helper to isolate upload retries.'
+    git push -q "$REMOTE" HEAD:refs/pull/7/head
+    git clone -q "$REMOTE" "$WORK"
+    mkdir "$WORK/.pi" && echo '{"defaultProvider":"author"}' >"$WORK/.pi/settings.json"
+    if [[ -n $FAKE_HERDR_UP ]]; then
+      jq -n --arg f "$WORK" '{spaces:[{id:"s0",name:"Main_Widgets",folder:$f,tabs:[]}]}' >"$HERDR_STATE"
+    fi
+    git rev-parse retry`,
+  );
+  function pr(title: string, body: string, closing: object[]) {
+    writeFileSync(
+      `${fix}/pr-7.json`,
+      JSON.stringify(
+        {
+          number: 7,
+          title,
+          body,
+          url,
+          author: { login: "dana" },
+          isDraft: false,
+          baseRefName: "main",
+          headRefName: "retry",
+          headRefOid: sha,
+          closingIssuesReferences: closing,
+          files: [
+            { path: "lib/retry.sh", additions: 1, deletions: 0, changeType: "ADDED" },
+            { path: "package-lock.json", additions: 40, deletions: 2, changeType: "MODIFIED" },
+          ],
+          statusCheckRollup: [
+            {
+              __typename: "CheckRun",
+              name: "lint",
+              workflowName: "CI",
+              conclusion: "FAILURE",
+              status: "COMPLETED",
+              detailsUrl: "https://ci/lint",
+            },
+          ],
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+  }
+  const issue = { number: 12, url: "https://github.com/acme/widgets/issues/12" };
+  pr("Retry flaky uploads", "Adds a retry helper so uploads stop failing.\n\nCloses #12.", [issue]);
+  writeFileSync(`${fix}/pr-7.diff`, "diff --git a/lib/retry.sh b/lib/retry.sh\n+retry() { :; }\n");
+  writeFileSync(
+    `${fix}/checks.json`,
+    `[{"name":"test","bucket":"pass","state":"SUCCESS","workflow":"CI","link":"https://ci/test"},
+ {"name":"e2e","bucket":"pending","state":"IN_PROGRESS","workflow":"CI","link":"https://ci/e2e"},
+ {"name":"lint","bucket":"fail","state":"FAILURE","workflow":"CI","link":"https://ci/lint"}]
+`,
+  );
+  writeFileSync(
+    `${fix}/issue-12.json`,
+    JSON.stringify(
+      {
+        number: 12,
+        title: "Uploads fail on flaky networks",
+        body: "Retry with backoff, and log each retry.",
+        url: issue.url,
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+  stub(
+    "gh",
+    `echo "$*" >>"$LOG/gh"
+    case "$1 $2" in
+      "pr view") cat "$FIX/pr-$3.json" ;;
+      "pr diff") cat "$FIX/pr-$3.diff" ;;
+      "pr checks")
+        if [ -n "$STOP_READER" ] && [ "$(readlink "$STOP_READER")" = "$PPID" ]; then kill -HUP "$PPID"; fi
+        cat "$FIX/checks.json"; exit 8 ;;
+      "issue view") cat "$FIX/issue-12.json" ;;
+      "repo clone") git clone -q "$REMOTE" "$4" ;;
+      "repo view") echo '{"defaultBranchRef":{"name":"main"}}' ;;
+      "api --hostname"|"pr list") echo '[]' ;;
+      *) echo "fake gh: $*" >&2; exit 2 ;;
+    esac`,
+  );
+  stub(
+    "herdr-app",
+    `echo "$*" >>"$LOG/herdr"
+    [ -n "$FAKE_HERDR_UP" ] || exit 1
+    st="$HERDR_STATE"
+    case "$1 $2" in
+      "status ") echo '{"space":"s0"}' ;;
+      "ls ") cat "$st" ;;
+      "do space.new")
+        if [ "$STOP" = owner ]; then kill -TERM "$(readlink "$LOCK")"; fi
+        jq --arg n "$4" --arg f "$6" '.spaces += [{id:"s1",name:$n,folder:$f,tabs:[{name:"Shell",terminals:[{terminal:"t-sh"}]}]}]' "$st" >"$st.tmp" && mv "$st.tmp" "$st"
+        echo '{"space":"s1"}' ;;
+      "do tab.new")
+        jq --argjson tab "$3" '(.spaces[] | select(.id==$tab.space) | .tabs) += [{id:"tb1",name:$tab.name,terminals:[]}]' "$st" >"$st.tmp" && mv "$st.tmp" "$st"
+        echo '{"space":"s1","tab":"tb1"}' ;;
+    esac`,
+  );
+  for (const tool of ["tuicr", "mise"]) stub(tool, `echo "$*" >>"$LOG/${tool}"; exit 1`);
+  stub(
+    "hc",
+    `echo "$*" >>"$LOG/hc"
+    [ "$1" = ls ] || exit 1
+    echo '{"terminals":[]}'`,
+  );
+  stub("pi", 'echo "$*" >>"$LOG/pi.runs"; exit 1');
+  stub("setsid", 'echo "$*" >>"$LOG/spawned"; exit 1');
+
+  function bash(name: string, body: string) {
+    writeFileSync(`${dir}/bin/${name}`, `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+  }
+  function wrap(tool: string, body: string) {
+    const key = `REAL_${tool.toUpperCase()}`;
+    env[key] = ok("bash", "-c", `type -P ${tool}`);
+    bash(tool, `${body}\nexec "$${key}" "$@"`);
+  }
+  // Bash run reports 128 + signal; direct callers can distinguish a signal from an ordinary exit 130.
+  function invoke([program, ...args] = noRun) {
+    const out = spawnSync(program!, args, { cwd: work, env, encoding: "utf8", timeout: 90_000 });
+    if (out.error) throw out.error;
+    const { status, signal, stdout, stderr } = out;
+    const code = signal ? 128 + os.signals[signal] : status;
+    return { status, signal, code, stdout, output: stdout + stderr };
+  }
+  function saved() {
+    const { status, output } = invoke();
+    expect(status, output).toBe(0);
+    return `${stack}/pr-7/${sha}`;
+  }
+  return { ...shell, work, log, fix, stack, file, lock, ok, pr, bash, wrap, invoke, saved };
+}
+
+it("Ctrl-C before the gather program runs stops it without opening a desk", (ctx) => {
+  const { dir, bash, log, stack, invoke } = fixture(ctx, "up");
+  renameSync(`${dir}/bin/node`, `${dir}/bin/real-node`);
+  bash(
+    "node",
+    `if [[ $2 == review-pr && $3 == ${url} ]]; then : >"$LOG/reached"; kill -INT "$$"; fi
+    exec "\${0%/*}/real-node" "$@"`,
+  );
+  expect(invoke(gather).signal).toBe("SIGINT");
+  expect(statSync(`${log}/reached`).isFile()).toBe(true);
+  expect(size(`${log}/hc`)).toBe(0);
+  absent(`${log}/spawned`, stack);
+});
+
+it("the gather measures elapsed time even when Bash uses a decimal comma", (ctx) => {
+  const { file, invoke } = fixture(ctx);
+  const out = invoke(["bash", "-c", 'unset EPOCHREALTIME; EPOCHREALTIME=1,25; source "$0"', ...noRun]);
+  expect(out.status, out.output).toBe(0);
+  for (const report of [JSON.parse(out.stdout), json(file)]) expect(typeof report.gather_s).toBe("number");
+});
+
+it("HUP to the input reader that owns context.lock releases it without a desk or pass", (ctx) => {
+  const { env, file, lock, log, invoke } = fixture(ctx, "up");
+  env.STOP_READER = lock;
+  const out = invoke(gather);
+  expect(out.code, out.output).toBe(129);
+  absent(lock, `${lock}.reap`, `${log}/spawned`, file);
+  expect(size(`${log}/hc`)).toBe(0);
+});
+
+it("TERM to the lock owner during layout waits for the space under the lock and never launches", (ctx) => {
+  const { work, env, file, lock, log, invoke } = fixture(ctx, "up");
+  env.LOCK = lock;
+  env.BERCAIL_HERDR_LAYOUT = `${log}/layout helper`;
+  writeFileSync(
+    env.BERCAIL_HERDR_LAYOUT,
+    `_wt_herdr_app_running() { return 0; }
+    _wt_generate_session_name() { printf 'custom %s' "$1"; }
+    wt_herdr_layout_create() {
+      kill -TERM "$(readlink "$LOCK")"
+      printf '%s %s %s\\n' "$WT_HERDR_NO_DESK" "$1" "$2" >"$LOG/layout"
+      return 1
+    }`,
+  );
+  const out = invoke(gather);
+  expect(out.code, out.output).toBe(143);
+  expect(out.output).toContain(`warning: the Herdr space for ${work}.review-7 did not open; passes not started`);
+  expect(text(`${log}/layout`)).toBe(`1 custom ${work}.review-7 ${work}.review-7\n`);
+  expect(json(file)).toMatchObject({ space: null, gather_s: expect.any(Number) });
+  absent(lock, `${log}/spawned`);
+});
+
+function stopSpaceWrite(ctx: TestContext, stop: string, status: number | null, signal: string | null) {
+  const { env, file, stack, lock, log, wrap, invoke } = fixture(ctx, "up");
+  env.LOCK = lock;
+  env.STOP = stop;
+  wrap(
+    "jq",
+    `if [[ $* == *'stack.json' && $* == *'.space'* ]]; then
+      if [[ $STOP == owner ]]; then
+        "$REAL_JQ" "$@" || exit $?
+        [[ ! -L $LOCK ]] || touch "$LOG/held"
+        exit 0
+      fi
+      [[ $STOP != plain ]] || exit 130
+      kill -INT "$$"
+    fi`,
+  );
+  const out = invoke(gather);
+  expect(out, out.output).toMatchObject({ status, signal });
+  expect(json(file).root).toBe(7);
+  if (stop === "owner") {
+    expect(statSync(`${log}/held`).isFile()).toBe(true);
+    expect(size(`${log}/hc`)).toBe(0);
+    expect(json(file).space).toBe("s1");
+  }
+  expect(out.output).not.toContain("error:");
+  absent(lock, `${stack}/desk.json`, `${log}/spawned`);
+}
+
+it("TERM to the lock owner lets the space write finish but starts no desk", (ctx) => {
+  stopSpaceWrite(ctx, "owner", null, "SIGTERM");
+});
+
+it("Ctrl-C while saving the review space keeps the published stack and starts no desk", (ctx) => {
+  stopSpaceWrite(ctx, "interrupt", null, "SIGINT");
+});
+
+it("a plain jq exit 130 while saving the review space is not a signal and keeps the stack", (ctx) => {
+  stopSpaceWrite(ctx, "plain", 130, null);
+});
+
+it("a zero-padded PR URL uses the same full view for discovery and gather", (ctx) => {
+  const { fix, log, invoke } = fixture(ctx);
+  copyFileSync(`${fix}/pr-7.json`, `${fix}/pr-007.json`);
+  const padded = `${url.slice(0, -1)}007`;
+  const out = invoke([cli, "review-pr", padded, "--no-run"]);
+  expect(out.status, out.output).toBe(0);
+  const report = JSON.parse(out.stdout);
+  expect([report.url, report.prs[0].number]).toEqual([padded, 7]);
+  expect(text(`${log}/gh`).match(/^pr view .*closingIssuesReferences/gm)).toHaveLength(1);
+});
+
+function failedListing(ctx: TestContext, listing: string) {
+  const { saved, log, lock, env, wrap, invoke } = fixture(ctx);
+  const dir = saved();
+  const source = `${dir}/source/lib/retry.sh`;
+  copyFileSync(source, `${log}/before`);
+  writeFileSync(`${dir}/template.md`, "previous template\n");
+  writeFileSync(`${dir}/pr.json`, "previous PR\n");
+  env.LISTING = listing;
+  wrap("git", `if [[ " $* " == *" $LISTING "* ]]; then echo 'path listing failed' >&2; exit 1; fi`);
+  const out = invoke();
+  expect(out.status, out.output).toBe(1);
+  expect(out.output).toContain("path listing failed");
+  expect(readFileSync(source)).toEqual(readFileSync(`${log}/before`));
+  expect(text(`${dir}/template.md`)).toBe("previous template\n");
+  expect(text(`${dir}/pr.json`)).toBe("previous PR\n");
+  absent(lock);
+}
+
+it("a failed path listing refuses the gather before replacing the previous source snapshot", (ctx) => {
+  failedListing(ctx, "diff-tree");
+});
+
+it("a failed template listing refuses the gather rather than reporting no template", (ctx) => {
+  failedListing(ctx, "ls-tree -r --name-only");
+});
+
+it("Ctrl-C during preparation is not a failed gather and leaves saved files alone", async (ctx) => {
+  const { stack, log, saved, ok, wrap, start, need } = fixture(ctx);
+  need(ctx, "mkfifo", "diff");
+  saved();
+  ok("cp", "-R", stack, `${log}/before`);
+  wrap(
+    "git",
+    `if [[ $1 == diff-tree ]]; then
+      files=("$TMPDIR"/*/base-7)
+      base="\${files[0]}"
+      mv "$base" "$LOG/base" && mkfifo "$base" && ln "$base" "$LOG/pipe" || exit 1
+    fi`,
+  );
+  const child = start(["bash", "-ec", 'cd "$WORK"; exec "$@" >"$LOG/output" 2>&1', "caller", ...noRun]);
+  const ended = once(child, "exit");
+  // Only an open reader lets a nonblocking writer in. Signal before sending any bytes, without a background writer.
+  const fd = await vi.waitFor(() => openSync(`${log}/pipe`, constants.O_WRONLY | constants.O_NONBLOCK), {
+    timeout: 30_000,
+  });
+  try {
+    const base = readFileSync(`${log}/base`);
+    child.kill("SIGINT");
+    try {
+      writeFileSync(fd, base);
+    } catch (error) {
+      // The reader may already have handled Ctrl-C and closed the pipe.
+      if ((error as NodeJS.ErrnoException).code !== "EPIPE") throw error;
+    }
+  } finally {
+    closeSync(fd);
+  }
+  expect(await ended).toEqual([null, "SIGINT"]);
+  expect(text(`${log}/output`)).not.toContain("error:");
+  ok("diff", "-r", `${log}/before`, stack);
+});
+
+it("Ctrl-C looking up the marker of a new worktree is not a failed marker write", (ctx) => {
+  const { work, file, wrap, invoke } = fixture(ctx);
+  wrap("git", `if [[ $2 == *.review-7 && $4 == --absolute-git-dir ]]; then kill -INT "$$"; fi`);
+  const out = invoke();
+  expect(out.code, out.output).toBe(130);
+  expect(out.output).toContain("stack files unchanged");
+  expect(out.output).not.toContain("error:");
+  expect(statSync(`${work}.review-7`).isDirectory()).toBe(true);
+  absent(file);
+});
+
+it("TERM to the lock owner waits for the publisher before removing scratch and unlocking", (ctx) => {
+  const { saved, pr, file, log, lock, env, wrap, invoke } = fixture(ctx);
+  saved();
+  pr("Updated", "body", []);
+  env.LOCK = lock;
+  wrap(
+    "mv",
+    `"$REAL_MV" "$@" || exit $?
+    if [[ $* == */snapshot-7* ]]; then kill -TERM "$(readlink "$LOCK")"; fi
+    if [[ $* == */stack.json* && -L $LOCK ]]; then echo held >"$LOG/locked"; fi
+    exit 0`,
+  );
+  const out = invoke();
+  expect(out.code, out.output).toBe(143);
+  expect(json(file).prs[0].title).toBe("Updated");
+  expect(size(`${log}/locked`)).toBeGreaterThan(0);
+  absent(lock);
+});
+
+it("a HUP to a background gather reaches what it runs as a HUP", async (ctx) => {
+  const { log, lock, start, wrap } = fixture(ctx, "up");
+  wrap(
+    "jq",
+    `if [[ $* == *'stack.json' && $* == *'.space = '* ]]; then
+      trap '' TERM
+      trap 'echo HUP >"$LOG/received"; exit 129' HUP
+      kill -HUP -- "-$CALLER"
+      for ((i = 0; i < 150; i++)); do sleep .02; done
+    fi`,
+  );
+  const caller = 'cd "$WORK" || exit 1; export CALLER=$$; "$@" & trap : HUP; wait $! || wait $!';
+  const child = start(["bash", "-c", caller, "caller", ...noRun]);
+  // The gather has its own process group but holds the caller's pipe until it ends.
+  child.stdout.resume();
+  expect(await once(child, "close")).toEqual([129, null]);
+  expect(statSync(`${log}/received`).isFile()).toBe(true);
+  absent(lock);
+});
+
+it("Ctrl-C while a command looks for its stack ends its git, then the command", async (ctx) => {
+  const { log, start, bash } = fixture(ctx);
+  bash(
+    "git",
+    `trap '' INT; trap 'exit 1' TERM; echo "$$" >"$LOG/git"
+    kill -INT -- "-$PPID"; for ((i = 0; i < 100; i++)); do sleep .1; done`,
+  );
+  for (const sub of ["run", "ui", "summarize", "rereview"]) {
+    writeFileSync(`${log}/git`, "");
+    const child = start(["bash", "-c", 'exec "$@" 2>"$LOG/err"', "caller", cli, "review-pr", sub]);
+    expect(await once(child, "exit"), sub).toEqual([null, "SIGINT"]);
+    expect(text(`${log}/err`), sub).toBe("");
+    const pid = Number(text(`${log}/git`));
+    expect(() => process.kill(pid, 0), sub).toThrowError(expect.objectContaining({ code: "ESRCH" }));
+  }
+});
+
+it("without a review worktree, ui and run leave the caller's space and desk alone", (ctx) => {
+  const { stack, file, log, invoke } = fixture(ctx, "up");
+  mkdirSync(`${stack}/pr-7/first`, { recursive: true });
+  writeFileSync(file, '{"current":7,"prs":[{"number":7,"head_sha":"first"}]}\n');
+  writeFileSync(`${log}/hc`, "");
+  writeFileSync(`${log}/herdr`, "");
+  for (const sub of ["ui", "run"]) {
+    const out = invoke([cli, "review-pr", sub, "--stack", stack]);
+    expect(out.status, out.output).toBe(1);
+    expect(out.output).toContain("stack.json");
+  }
+  expect(text(`${log}/hc`)).not.toMatch(/^(kill|rm|run)( |$)/m);
+  expect(text(`${log}/herdr`)).not.toMatch(/^do tab\.new( |$)/m);
+  absent(`${stack}/desk.json`, `${log}/spawned`);
+  expect(size(`${log}/pi.runs`)).toBe(0);
+});
+
+it("no-source fallback is ~/Work/<repo>, or ~/Work/<owner>-<repo> if that path is taken", (ctx) => {
+  const { home, ok } = fixture(ctx);
+  const clone = (name: string) =>
+    ok("node", `${ROOT}/tests/review_source_probe.ts`, "clone-source", "github.com", "acme", name, "gh", "60");
+  expect(clone("fresh")).toBe(`${home}/Work/fresh`);
+  writeFileSync(`${home}/Work/occupied`, "occupied\n");
+  expect(clone("occupied")).toBe(`${home}/Work/acme-occupied`);
+  expect(text(`${home}/Work/occupied`)).toBe("occupied\n");
+  expect(clone("occupied")).toBe(`${home}/Work/acme-occupied`);
+});

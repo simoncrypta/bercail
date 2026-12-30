@@ -207,7 +207,6 @@ case "$1 $2" in
   "pr diff") cat "$FIX/pr-$3.diff" ;;
   # Pending and failing checks: gh prints the JSON and exits 8.
   "pr checks") [[ -n "${FAKE_NO_CHECKS:-}" ]] && { echo "no checks reported" >&2; exit 1; }
-    if [[ -n ${STOP_READER:-} && $(readlink "$STOP_READER") == "$PPID" ]]; then kill -HUP "$PPID"; fi
     if [[ -n "${FAKE_GH_HOLD:-}" ]]; then
       touch "$LOG/gh.held"
       while [[ -d "$LOG" && ! -f "$LOG/gh.release" ]]; do sleep 0.05; done
@@ -664,43 +663,12 @@ SH
   assert_eq 1 "$winners" "only one stale-lock contender ran"
 }
 
-@test "Ctrl-C before the gather's program runs stops it without opening a desk" {
-  herdr_up
-  cd "$WORK"
-  mv -f "$FAKE_BIN/node" "$FAKE_BIN/real-node"
-  cat >"$FAKE_BIN/node" <<'SH'
-#!/usr/bin/env bash
-if [[ $2 == review-pr && $3 == https://github.com/acme/widgets/pull/7 ]]; then : >"$LOG/reached"; kill -INT "$$"; fi
-exec "${0%/*}/real-node" "$@"
-SH
-  chmod +x "$FAKE_BIN/node"
-  run "$NODE" -e 'console.log(require("node:child_process").spawnSync(process.argv[1], process.argv.slice(2)).signal)' \
-    "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7
-  assert_eq SIGINT "$output" 'Ctrl-C'
-  [[ -f $LOG/reached && ! -s $LOG/hc && ! -e $LOG/spawned && ! -d $REVIEWS/stack-7 ]] || fail "$output"
-}
-
 @test "foreground Ctrl-C does not reach a background gather opening its space" {
   herdr_up
   cd "$WORK"
   command -p setsid -w bash -c 'export INT_GROUP=$$; "$@" & job=$!; trap : INT; wait "$job" || wait "$job"' \
     caller "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 --no-run
   jq -e '.space == "s1"' "$REVIEWS/stack-7/stack.json"
-}
-
-@test "the gather measures elapsed time even when Bash uses a decimal comma" {
-  cd "$WORK"
-  bash -c 'unset EPOCHREALTIME; EPOCHREALTIME=1,25; source "$0"' "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 --no-run >"$LOG/report"
-  jq -se 'all(.[]; .gather_s | type == "number")' "$LOG/report" "$REVIEWS/stack-7/stack.json"
-}
-
-@test "HUP to the input reader that owns context.lock releases it without a desk or pass" {
-  herdr_up
-  cd "$WORK"
-  export STOP_READER="$REVIEWS/stack-7/context.lock"
-  run "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7
-  assert_eq 129 "$status" 'HUP'
-  [[ ! -L $STOP_READER && ! -e $STOP_READER.reap && ! -s $LOG/hc && ! -e $LOG/spawned && ! -e $REVIEWS/stack-7/stack.json ]] || fail "$output"
 }
 
 # --- a Herdr space: Review-<n>_<Repo>, its desk, a Stack tab -----------------------
@@ -764,83 +732,6 @@ SH
   jq '.spaces |= map(select(.id != "s1"))' "$saved" >"$HERDR_STATE"
   assert_has "$(cd / && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 --no-run 2>&1 >/dev/null)" \
     "no bercail-review mod" "gather without the mod warns"
-}
-
-@test "TERM to the lock owner during layout waits for the space under the lock and never launches" {
-  herdr_up
-  cd "$WORK"
-  export LOCK="$REVIEWS/stack-7/context.lock" BERCAIL_HERDR_LAYOUT="$LOG/layout helper"
-  cat >"$BERCAIL_HERDR_LAYOUT" <<'SH'
-_wt_herdr_app_running() { return 0; }
-_wt_generate_session_name() { printf 'custom %s' "$1"; }
-wt_herdr_layout_create() {
-  kill -TERM "$(readlink "$LOCK")"
-  printf '%s %s %s\n' "$WT_HERDR_NO_DESK" "$1" "$2" >"$LOG/layout"
-  return 1
-}
-SH
-  run "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7
-  assert_eq 143 "$status" 'TERM'
-  assert_has "$output" "warning: the Herdr space for $WORK.review-7 did not open; passes not started" 'failed space'
-  assert_eq "1 custom $WORK.review-7 $WORK.review-7" "$(<"$LOG/layout")" 'space only, helper names it'
-  jq -e '.space == null and (.gather_s | type == "number")' "$REVIEWS/stack-7/stack.json"
-  [[ ! -L $LOCK && ! -e $LOG/spawned ]] || fail "$output"
-}
-
-stop_space_write() {
-  herdr_up
-  cd "$WORK" || return 1
-  export REAL_JQ STOP="$1"
-  REAL_JQ="$(command -v jq)"
-  cat >"$FAKE_BIN/jq" <<'SH'
-#!/usr/bin/env bash
-if [[ $* == *'stack.json' && $* == *'.space'* ]]; then
-  if [[ $STOP == owner ]]; then
-    "$REAL_JQ" "$@" || exit $?
-    [[ ! -L $LOCK ]] || touch "$LOG/held"
-    exit 0
-  fi
-  [[ $STOP != plain ]] || exit 130
-  kill -INT "$$"
-fi
-exec "$REAL_JQ" "$@"
-SH
-  chmod +x "$FAKE_BIN/jq"
-  # Bash reports 130 for both. Check the wait status seen by a direct caller.
-  run node - "$BERCAIL" <<'JS'
-const {status, signal, stderr} = require('node:child_process').spawnSync(process.argv[2],
-  ['review-pr', 'https://github.com/acme/widgets/pull/7']);
-process.stderr.write(stderr);
-console.log(JSON.stringify({status, signal}));
-JS
-  assert_has "$output" "$2" 'interrupted space write'
-  local stack="$REVIEWS/stack-7"
-  assert_eq 7 "$(jq -r .root "$stack/stack.json")" 'stack still readable'
-  if [[ $STOP == owner ]]; then
-    [[ -e $LOG/held && ! -s $LOG/hc ]] || fail 'unlocked during the write or contacted the desk after TERM'
-    assert_eq s1 "$(jq -r .space "$stack/stack.json")" 'space saved before unlocking'
-  fi
-  [[ $output != *'error:'* && ! -L $stack/context.lock && ! -e $stack/desk.json && ! -e $LOG/spawned ]] || fail "$output"
-}
-
-@test "TERM to the lock owner lets the space write finish but starts no desk" {
-  export LOCK="$REVIEWS/stack-7/context.lock"
-  mv -f "$FAKE_BIN/herdr-app" "$FAKE_BIN/app"
-  cat >"$FAKE_BIN/herdr-app" <<'SH'
-#!/usr/bin/env bash
-if [[ $2 == space.new ]]; then kill -TERM "$(readlink "$LOCK")"; fi
-exec "${0%/*}/app" "$@"
-SH
-  chmod +x "$FAKE_BIN/herdr-app"
-  stop_space_write owner '{"status":null,"signal":"SIGTERM"}'
-}
-
-@test "Ctrl-C while saving the review space keeps the published stack and starts no desk" {
-  stop_space_write interrupt '{"status":null,"signal":"SIGINT"}'
-}
-
-@test "a plain jq exit 130 while saving the review space is not a signal and keeps the stack" {
-  stop_space_write plain '{"status":130,"signal":null}'
 }
 
 # --- checkout: the PR's branch in the review worktree; rereview: gather, then pass ----
@@ -1259,15 +1150,6 @@ cross_repo_prs() {
   jq '.isCrossRepository = false' "$FIX/pr-73.json" >"$FIX/pr-73.json.new" && mv "$FIX/pr-73.json.new" "$FIX/pr-73.json"
 }
 
-@test "a zero-padded PR URL uses the same full view for discovery and gather" {
-  cp -f "$FIX/pr-7.json" "$FIX/pr-007.json"
-  cd "$WORK"
-  local url=https://github.com/acme/widgets/pull/007 out
-  out="$("$BERCAIL" review-pr "$url" --no-run)"
-  assert_eq "$url 7" "$(jq -r '"\(.url) \(.prs[0].number)"' <<<"$out")" 'original URL, numeric PR'
-  assert_eq 1 "$(grep -c '^pr view .*closingIssuesReferences' "$LOG/gh")" 'one full view'
-}
-
 @test "a mismatched forge response stops the gather before replacing any saved PR" {
   stack_source
   three_prs
@@ -1309,86 +1191,6 @@ SH
     "only the unchanged head is reported started"
 }
 
-failed_listing() {
-  cd "$WORK" || return 1
-  local url=https://github.com/acme/widgets/pull/7
-  "$BERCAIL" review-pr "$url" --no-run >/dev/null
-  local dir="$REVIEWS/stack-7/pr-7/$SHA7"
-  cp "$dir/source/lib/retry.sh" "$LOG/before"
-  printf 'previous template\n' >"$dir/template.md"
-  printf 'previous PR\n' >"$dir/pr.json"
-  export REAL_GIT LISTING="$1"
-  REAL_GIT="$(command -v git)"
-  cat >"$FAKE_BIN/git" <<'SH'
-#!/usr/bin/env bash
-if [[ " $* " == *" $LISTING "* ]]; then echo 'path listing failed' >&2; exit 1; fi
-exec "$REAL_GIT" "$@"
-SH
-  chmod +x "$FAKE_BIN/git"
-  run "$BERCAIL" review-pr "$url" --no-run
-  assert_eq 1 "$status" 'gather refused'
-  assert_has "$output" 'path listing failed' 'git diagnostic'
-  cmp "$LOG/before" "$dir/source/lib/retry.sh"
-  assert_eq 'previous template' "$(<"$dir/template.md")" 'previous template'
-  assert_eq 'previous PR' "$(<"$dir/pr.json")" 'previous PR'
-  [[ ! -L "$REVIEWS/stack-7/context.lock" ]] || fail 'gather kept its lock'
-}
-
-@test "a failed path listing refuses the gather before replacing the previous source snapshot" {
-  failed_listing diff-tree
-}
-
-@test "a failed template listing refuses the gather rather than reporting no template" {
-  failed_listing 'ls-tree -r --name-only'
-}
-
-@test "Ctrl-C during preparation is not a failed gather and leaves saved files alone" {
-  cd "$WORK"
-  local url=https://github.com/acme/widgets/pull/7 stack="$REVIEWS/stack-7"
-  "$BERCAIL" review-pr "$url" --no-run >/dev/null
-  cp -R "$stack" "$LOG/before"
-  export REAL_GIT
-  REAL_GIT="$(command -v git)"
-  cat >"$FAKE_BIN/git" <<'SH'
-#!/usr/bin/env bash
-if [[ $1 == diff-tree ]]; then
-  files=("$TMPDIR"/*/base-7)
-  base="$(<"${files[0]}")"
-  rm -f "${files[0]}" && mkfifo "${files[0]}"
-  # An open writer means prepare is reading the base. Stop it before sending any bytes.
-  timeout --foreground 30 bash -c 'exec 3>"$1" && kill -INT "$2" && echo "$3" >&3' writer "${files[0]}" "$PPID" "$base" </dev/null >/dev/null 2>&1 &
-fi
-exec "$REAL_GIT" "$@"
-SH
-  chmod +x "$FAKE_BIN/git"
-  run "$BERCAIL" review-pr "$url" --no-run
-  assert_eq 130 "$status" 'interrupted preparation'
-  [[ "$output" != *'error:'* ]] || fail "$output"
-  diff -r "$LOG/before" "$stack"
-}
-
-stop_placement() {
-  export REAL_GIT
-  REAL_GIT="$(command -v git)"
-  cat >"$FAKE_BIN/git" <<'SH'
-#!/usr/bin/env bash
-if [[ $2 == *.review-7 && $4 == --absolute-git-dir ]]; then kill -INT "$$"; fi
-if [[ " $* " == *' switch '* ]]; then printf '\tfile-in-the-way\n' >&2; kill -INT "$$"; fi
-exec "$REAL_GIT" "$@"
-SH
-  chmod +x "$FAKE_BIN/git"
-  cd "$WORK" || return 1
-  run "$BERCAIL" review-pr "https://github.com/acme/widgets/pull/$1" --no-run
-  assert_eq 130 "$status" 'interrupted placement'
-  assert_has "$output" 'stack files unchanged' 'worktree left for inspection'
-  [[ "$output" != *'error:'* ]] || fail "$output"
-}
-
-@test "Ctrl-C looking up the marker of a new worktree is not a failed marker write" {
-  stop_placement 7
-  [[ -d $WORK.review-7 && ! -e $REVIEWS/stack-7/stack.json ]] || fail "$output"
-}
-
 @test "a switch stopped by Ctrl-C keeps the previous stack without reporting a failed step" {
   stack_source
   three_prs_gathered
@@ -1396,30 +1198,21 @@ SH
   "$BERCAIL" review-pr select 22 --stack "$stack"
   printf 'previous notes\n' >"$stack/pr-21/$sha21/intent.md"
   cp -R "$stack" "$LOG/before"
-  stop_placement 22
+  export REAL_GIT
+  REAL_GIT="$(command -v git)"
+  cat >"$FAKE_BIN/git" <<'SH'
+#!/usr/bin/env bash
+if [[ " $* " == *' switch '* ]]; then printf '\tfile-in-the-way\n' >&2; kill -INT "$$"; fi
+exec "$REAL_GIT" "$@"
+SH
+  chmod +x "$FAKE_BIN/git"
+  run "$BERCAIL" review-pr https://github.com/acme/widgets/pull/22 --no-run
+  assert_eq 130 "$status" 'interrupted placement'
+  assert_has "$output" 'stack files unchanged' 'worktree left for inspection'
+  [[ "$output" != *'error:'* ]] || fail "$output"
   assert_has "$output" 'file-in-the-way' 'keeps Git stderr'
   diff -r "$LOG/before" "$stack"
   assert_eq "$sha22" "$(git -C "$sib" rev-parse HEAD)" 'still on the middle PR'
-}
-
-@test "TERM to the lock owner waits for the publisher before removing scratch and unlocking" {
-  cd "$WORK"
-  local url=https://github.com/acme/widgets/pull/7 stack="$REVIEWS/stack-7"
-  "$BERCAIL" review-pr "$url" --no-run >/dev/null
-  pr_json 7 "$SHA7" Updated body '[]' >"$FIX/pr-7.json"
-  export REAL_MV LOCK="$stack/context.lock"
-  REAL_MV="$(command -v mv)"
-  cat >"$FAKE_BIN/mv" <<'SH'
-#!/usr/bin/env bash
-"$REAL_MV" "$@" || exit $?
-if [[ $* == */snapshot-7* ]]; then kill -TERM "$(readlink "$LOCK")"; fi
-if [[ $* == */stack.json* && -L $LOCK ]]; then echo held >"$LOG/locked"; fi
-SH
-  chmod +x "$FAKE_BIN/mv"
-  run "$BERCAIL" review-pr "$url" --no-run
-  assert_eq 143 "$status" 'TERM'
-  assert_eq Updated "$(jq -r '.prs[0].title' "$stack/stack.json")" 'new stack published'
-  [[ -s $LOG/locked && ! -L $LOCK ]] || fail "$output"
 }
 
 @test "a stop transferring the second snapshot names what was published and keeps the old stack files" {
@@ -1477,43 +1270,6 @@ SH
   run "$BERCAIL" review-pr https://github.com/acme/widgets/pull/22
   assert_eq 42 "$status" "$output"
   assert_eq 1 "$(wc -l <"$LOG/launched")" launches
-}
-
-@test "a HUP to a background gather reaches what it runs as a HUP" {
-  herdr_up
-  cd "$WORK"
-  REAL_JQ="$(command -v jq)"
-  export REAL_JQ
-  cat >"$FAKE_BIN/jq" <<'SH'
-#!/usr/bin/env bash
-if [[ $* == *'stack.json' && $* == *'.space = '* ]]; then
-  trap '' TERM
-  trap 'echo HUP >"$LOG/received"; exit 129' HUP
-  kill -HUP -- "-$CALLER"
-  for ((i = 0; i < 150; i++)); do sleep .02; done
-fi
-exec "$REAL_JQ" "$@"
-SH
-  chmod +x "$FAKE_BIN/jq"
-  run "$NODE" -e 'console.log(require("node:child_process").spawnSync("bash", process.argv.slice(1), { detached: true }).status)' \
-    -- -c 'export CALLER=$$; "$@" & trap : HUP; wait $! || wait $!' caller "$BERCAIL" review-pr https://github.com/acme/widgets/pull/7 --no-run
-  assert_eq 129 "$output" status
-  [[ -f $LOG/received && ! -L $REVIEWS/stack-7/context.lock ]] || fail 'the writer got no HUP'
-}
-
-@test "Ctrl-C while a command looks for its stack ends its git, then the command" {
-  cd "$BATS_TEST_TMPDIR"
-  # Its group gets the signal, but this git heeds only a TERM.
-  printf '%s\n' '#!/usr/bin/env bash' 'trap "" INT; trap "exit 1" TERM; echo "$$" >"$LOG/git"' \
-    'kill -INT -- "-$PPID"; for ((i = 0; i < 100; i++)); do sleep .1; done' >"$FAKE_BIN/git"
-  chmod +x "$FAKE_BIN/git"
-  local sub
-  for sub in run ui summarize rereview; do
-    run "$NODE" -e 'const { signal, stderr } = require("node:child_process").spawnSync(process.argv[1], process.argv.slice(2), { detached: true }); console.log(signal + stderr)' \
-      "$BERCAIL" review-pr "$sub"
-    assert_eq SIGINT "$output" "$sub"
-    if kill -0 "$(<"$LOG/git")" 2>/dev/null; then fail "$sub left its git running"; fi
-  done
 }
 
 @test "a failed stack.md write leaves the previous stack, CI, notes and diff in place" {
@@ -1612,29 +1368,6 @@ SH
   assert_eq "$body" "$(jq -r .body "$stack/pr-22/$sha22/pr.json")" "retry saves the edited body"
   assert_has "$(<"$stack/pr-22/$sha22/intent.md")" "Detected, not fetched: ENG-22" "retry updates the notes"
   assert_source_untouched
-}
-
-# Enough for a headless pass, but no worktree or repository metadata.
-sparse_stack() {
-  stack="$REVIEWS/stack-7"
-  mkdir -p "$stack/pr-7/first"
-  printf '%s\n' '{"current":7,"prs":[{"number":7,"head_sha":"first"}]}' >"$stack/stack.json"
-}
-
-@test "without a review worktree, ui and run leave the caller's space and desk alone" {
-  local sub
-  sparse_stack
-  herdr_up
-  cd "$WORK"
-  : >"$LOG/hc"
-  for sub in ui run; do
-    run "$BERCAIL" review-pr "$sub" --stack "$stack"
-    assert_eq 1 "$status" "$sub refused"
-    assert_has "$output" 'stack.json' "$sub identifies the missing worktree"
-  done
-  if grep -qE '^(kill|rm|run) ' "$LOG/hc"; then fail 'changed a desk'; fi
-  if grep -q '^do tab.new ' "$LOG/herdr"; then fail 'opened a tab'; fi
-  [[ ! -e "$stack/desk.json" && ! -s "$LOG/pi.runs" ]] || fail 'started a reviewer'
 }
 
 @test "a stack: non-thin PRs pass in parallel, a thin PR only when named, all on the desk session; a middle PR re-reviewed alone and opened in tuicr directly" {
@@ -1917,16 +1650,6 @@ EOF
   [[ "$(git -C "$sync" rev-parse --path-format=absolute --git-common-dir)" != "$(git -C "$WORK" rev-parse --path-format=absolute --git-common-dir)" ]] \
     || fail "private clone must not share the source git dir"
   assert_source_untouched
-}
-
-@test "no-source fallback is ~/Work/<repo>, or ~/Work/<owner>-<repo> if that path is taken" {
-  clone_source() { node "$ROOT/tests/review_source_probe.ts" clone-source github.com acme "$1" gh 60; }
-  assert_eq "$HOME/Work/fresh" "$(clone_source fresh)" "Work/<repo> when it is free"
-  mkdir -p "$HOME/Work"
-  printf 'occupied\n' >"$HOME/Work/occupied"
-  assert_eq "$HOME/Work/acme-occupied" "$(clone_source occupied)" "Work/<owner>-<repo> when Work/<repo> is taken"
-  assert_eq occupied "$(cat "$HOME/Work/occupied")" "fallback must not overwrite"
-  assert_eq "$HOME/Work/acme-occupied" "$(clone_source occupied)" "the alternate checkout is reused"
 }
 
 # --- close: the worktree, the run dir, and the space ---------------------------------
