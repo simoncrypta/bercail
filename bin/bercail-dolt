@@ -5,8 +5,10 @@
 # and without it every backup and push of the server fails: so no server gets it.
 # Then the next dolt on PATH runs with the same pid. sh, so no BASH_ENV is read.
 if [ "${1:-}" = sql-server ]; then
+  # For a judge or builder, the run's TMPDIR is itself the root for nested runs.
+  root="${BERCAIL_SCRATCH_ROOT:-/var/tmp/bercail-$(id -u)}"
   case "${TMPDIR:-}" in
-    "${BERCAIL_SCRATCH_ROOT:-/var/tmp/bercail-$(id -u)}"/*) unset TMPDIR ;;
+    "$root" | "$root"/*) unset TMPDIR ;;
   esac
 fi
 

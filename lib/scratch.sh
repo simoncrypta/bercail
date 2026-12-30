@@ -239,6 +239,10 @@ _scratch_leave_desk() {
 
 scratch_sweep() {
   local dry=0 days="$SCRATCH_TMP_DAYS" rc=0
+  # Keep locks and the doctor record with the lease even if a probe moves its scan roots.
+  if [[ -n "${BERCAIL_PROOF_DIR:-}" ]]; then
+    export XDG_RUNTIME_DIR="$BERCAIL_PROOF_DIR" XDG_STATE_HOME="$BERCAIL_PROOF_DIR/state"
+  fi
   [[ "${BERCAIL_DESK_SWEEP:-}" != 1 ]] || _scratch_leave_desk
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -255,10 +259,10 @@ scratch_sweep() {
 }
 
 # Runs in the foreground, so a TUI keeps the terminal. A signal's trap waits for
-# CMD to end, so the folder outlives CMD's last write. Without a folder CMD
-# still runs, on the TMPDIR it was given.
+# CMD to end, so the folder outlives CMD's last write. Only proof roles require
+# a lease: their nested scratch commands must not use the person's roots.
 scratch_run() {
-  local dir="" rc=0
+  local dir="" rc=0 problem=""
   [[ "${1:-}" != -- ]] || shift
   [[ $# -gt 0 ]] || usage "error: $SCRATCH_USAGE"
   if dir="$(scratch_dir "$$")"; then
@@ -270,12 +274,18 @@ scratch_run() {
       trap 'exit 130' INT
       trap 'exit 143' TERM
     else
-      warn "no safely locked scratch folder under $(scratch_root); $1 runs on TMPDIR=${TMPDIR:-/tmp}"
+      problem="no safely locked scratch folder under $(scratch_root)"
     fi
   else
-    warn "no scratch folder under $(scratch_root); $1 runs on TMPDIR=${TMPDIR:-/tmp}"
+    problem="no scratch folder under $(scratch_root)"
   fi
-  "$@" || rc=$?
+  if [[ "${BERCAIL_ROLE:-}" == judge || "${BERCAIL_ROLE:-}" == builder ]]; then
+    [[ -z "$problem" ]] || die "$problem; check permissions and flock before starting the $BERCAIL_ROLE"
+    BERCAIL_PROOF_DIR="$dir" BERCAIL_SCRATCH_ROOT="$dir" BERCAIL_TMP_ROOT="$dir/tmp" "$@" || rc=$?
+  else
+    [[ -z "$problem" ]] || warn "$problem; $1 runs on TMPDIR=${TMPDIR:-/tmp}"
+    "$@" || rc=$?
+  fi
   exit "$rc"
 }
 

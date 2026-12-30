@@ -80,11 +80,17 @@ resolved() {
     [[ "$args" == *$'\n'"$run"$'\n'* ]] || fail "$who starts pi without '$*': $args"
   }
   launched() { # who argv...
+    local root="$BERCAIL_SCRATCH_ROOT" tmp="$BERCAIL_TMP_ROOT"
     rm -f "$FAKE_PI_LAUNCH_LOG" "$FAKE_PI_LAUNCH_LOG.env"
     "${@:2}"
     scratch="$(sed -n 's/^TMPDIR=//p' "$FAKE_PI_LAUNCH_LOG.env")"
     [[ "$scratch" == "$BERCAIL_SCRATCH_ROOT/"* && ! -e "$scratch" ]] \
       || fail "$1 runs Pi on a scratch TMPDIR it removes after: $scratch"
+    case "$1" in
+      bstack-builder* | bstack-judge*) root="$scratch" tmp="$scratch/tmp" ;;
+    esac
+    assert_eq "$root" "$(sed -n 's/^BERCAIL_SCRATCH_ROOT=//p' "$FAKE_PI_LAUNCH_LOG.env")" "$1 scratch root"
+    assert_eq "$tmp" "$(sed -n 's/^BERCAIL_TMP_ROOT=//p' "$FAKE_PI_LAUNCH_LOG.env")" "$1 temp sweep root"
     args=$'\n'"$(<"$FAKE_PI_LAUNCH_LOG")"$'\n'
     has_run "$1" -e npm:pi-claude-bridge@0.13.4
     has_run "$1" -e "$p/extensions/fallback.ts" -e "$p/extensions/web-search.ts" -e "$p/extensions/guard.ts"
@@ -104,6 +110,14 @@ resolved() {
   done
   launched lead bercail scratch run -- "$ROOT/bin/bercail-desk-agent"
   assert_eq 'claude-bridge/claude-opus-5-5#high' "$(resolved claude)" 'Claude auth probe also sanitizes env'
+  # Without a lease neither proof role may start Pi on the inherited roots.
+  printf '#!/bin/sh\nexit 1\n' >"$FAKE_BIN/flock"
+  chmod +x "$FAKE_BIN/flock"
+  rm -f "$FAKE_PI_LAUNCH_LOG"
+  for name in builder judge; do
+    if BERCAIL_ROLE="$name" bercail scratch run -- pi; then fail "$name accepted a failed lease"; fi
+    [[ ! -e "$FAKE_PI_LAUNCH_LOG" ]] || fail "$name ran Pi without a lease"
+  done
   unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN FAKE_PI_LAUNCH_LOG FAKE_PI_READY
 }
 

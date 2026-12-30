@@ -210,6 +210,19 @@ it("a copy made in scratch run goes under the scratch root, not the temp dir, an
   await check('[[ ! -e "${seen%/*}/.${seen##*/}" ]] || fail "its lease outlived the run"');
 });
 
+it("a judge's scratch probe creates its folders and records its sweep inside the run", async (ctx) => {
+  const { direct, check } = await fixture(ctx);
+  await direct(`BERCAIL_ROLE=judge scratch run -- bash -ec '
+    [[ "$("$ROOT/bin/bercail" scratch dir "$$")" == "$TMPDIR/$$" ]]
+    mkdir "$TMPDIR/tool-tmp"
+    TMPDIR="$TMPDIR/tool-tmp" "$ROOT/bin/bercail" scratch sweep
+    [[ -f "$TMPDIR/state/bercail/tmp-sweep.json" ]]
+    BERCAIL_TMP_ROOT="$TMPDIR/tool-tmp" "$ROOT/bin/bercail" scratch sweep'`);
+  await check('[[ ! -e "$XDG_RUNTIME_DIR/bercail-tmp-sweep.gate" ]] || fail "the probe took the desk sweep lock"');
+  await check('[[ ! -e "$XDG_STATE_HOME/bercail/tmp-sweep.json" ]] || fail "the probe replaced the desk sweep record"');
+  await check('[[ -z "$(ls -A "$ROOT_DIR")" ]] || fail "probe left folders in the shared root"');
+});
+
 it("scratch run removes its folder and lease with Bash job control on", async (ctx) => {
   const { check, direct, run } = await fixture(ctx);
   await direct('echo "set -m" >"$BATS_TEST_TMPDIR/monitor"');

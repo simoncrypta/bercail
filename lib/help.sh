@@ -377,6 +377,9 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   No role loads your own Pi extensions, only bercail's and a repo's Entire one.
   A commit runs in every repo with a "bercail guard warning:" line in its result
   (the judge, Discuss and background Shep are refused); a push follows the policy.
+  For a judge or builder, the guard refuses paths into your bercail state.
+  Use a scratch fixture under \$TMPDIR or bercail sandbox. Nested scratch commands
+  use the role's own folder. Without a locked folder these roles do not start.
   Direct, unquoted sole --help on recognized
   git builtins and gt create/modify/submit/merge is a read, not a write approval. Graphite help
   needs a known, unmodified alias configuration with no override of that command.

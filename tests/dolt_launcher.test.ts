@@ -63,10 +63,13 @@ it("scratch run puts the launcher before a dolt that was first on PATH", (ctx) =
   const { local, real, run, env, need } = launcher();
   need(ctx, "flock");
   const PATH = `${real}:${local}:/usr/bin:/bin`;
-  const scratch = () => run([join(ROOT, "bin/bercail"), "scratch", "run", "--", "dolt", ...SERVE], { env: { PATH } });
-  const { status, output } = scratch();
-  expect(status, output).toBe(0);
-  expect(output).toContain("tmp=unset sql-server");
+  const scratch = (role = "") =>
+    run([join(ROOT, "bin/bercail"), "scratch", "run", "--", "dolt", ...SERVE], { env: { PATH, BERCAIL_ROLE: role } });
+  for (const role of ["", "judge", "builder"]) {
+    const { status, output } = scratch(role);
+    expect(status, output).toBe(0);
+    expect(output, role).toContain("tmp=unset sql-server");
+  }
   // A dolt of the user's own in ~/.local/bin does not move.
   writeFileSync(join(local, "dolt"), "#!/bin/sh\necho mine\n", { mode: 0o755 });
   expect(scratch().output).toContain(`tmp=${env.BERCAIL_SCRATCH_ROOT}/`);

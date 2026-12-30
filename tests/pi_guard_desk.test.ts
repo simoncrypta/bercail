@@ -489,6 +489,66 @@ test("the extension publishes a desk's prompt and takes an answer: a No refuses 
   expect(approvals).toContain("answered Yes from outside the desk");
 });
 
+test.each(["judge", "builder"])("a %s must use a fixture instead of reading or copying bercail state", async (role) => {
+  const home = mkdtempSync(join(process.env.HOME!, "proof-"));
+  const state = join(home, ".local/state/bercail");
+  const custom = join(home, "custom/bercail");
+  const scratch = join(home, "scratch/123");
+  for (const dir of [state, custom, scratch]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(state, "review-pr"), "stand-in");
+  symlinkSync(state, join(scratch, "alias"));
+  symlinkSync(join(state, "review-pr"), join(scratch, "saved"));
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("XDG_STATE_HOME", join(home, "custom"));
+  vi.stubEnv("TMPDIR", scratch);
+  vi.stubEnv("BERCAIL_PROOF_DIR", scratch);
+  vi.stubEnv("BERCAIL_SCRATCH_ROOT", scratch);
+  vi.stubEnv("BERCAIL_TMP_ROOT", join(scratch, "tmp"));
+  vi.stubEnv("BERCAIL_ROLE", role);
+  const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+  const exec = vi.fn(async () => ({ code: 0, stdout: "{}", stderr: "" }));
+  guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+  const call = (toolName: string, input: object) =>
+    handlers.tool_call({ toolName, toolCallId: "proof", input }, { hasUI: false, cwd: "/work" });
+  const refused = { block: true, reason: expect.stringMatching(/scratch fixture/) };
+  for (const command of [
+    'cp ~/.local/state/bercail/review-pr "$TMPDIR/copy"',
+    'cat "$HOME/.local/state/bercail/review-pr"',
+    'wc -c < "${XDG_STATE_HOME}/bercail/review-pr"',
+    'cat "${XDG_STATE_HOME:-$HOME/.local/state}/bercail/review-pr"',
+    'cat "$TMPDIR/alias/review-pr"',
+    'cd "$TMPDIR" && cat saved',
+    'cd "$HOME/.local/state" && cat bercail/review-pr',
+    'cd -- "$HOME/.local/state" && cat bercail/review-pr',
+    `env -C "$XDG_STATE_HOME" bash -c 'cat bercail/review-pr'`,
+    'env -C "$XDG_STATE_HOME" cat bercail/review-pr',
+    'cp -a "$XDG_STATE_HOME" "$TMPDIR/parent"',
+    `mkdir ${home}/scratch/456`,
+    'mkdir "$TMPDIR/../probe"',
+    `cp -a ${custom} "$TMPDIR/copy"`,
+    `src=${state}/review-pr; cp "$src" "$TMPDIR/copy"`,
+    'bercail sandbox "$TMPDIR/b" -- cp "$HOME/.local/state/bercail/review-pr" copy',
+    `bercail sandbox "$TMPDIR/b" -- bash -c 'cat ${state}/review-pr'`,
+  ])
+    expect(await call("bash", { command }), command).toMatchObject(refused);
+  for (const path of ["~/.local/state/bercail/review-pr", custom, join(scratch, "alias/review-pr")])
+    expect(await call("read", { path }), path).toMatchObject(refused);
+  for (const path of [
+    "~/.local/share/bercail/pi/roles.json",
+    `${state}-backup`,
+    `${scratch}/home/.local/state/bercail`,
+  ])
+    expect(await call("read", { path }), path).toBeUndefined();
+  for (const command of [
+    'cp "$TMPDIR/home/.local/state/bercail/x" "$TMPDIR/copy"',
+    'cd "$HOME/.local/state" && cat other/log',
+    `bercail sandbox "$TMPDIR/b" -- bash -c 'cat ~/.local/state/bercail/review-pr'`,
+  ])
+    expect(await call("bash", { command }), command).toBeUndefined();
+  vi.stubEnv("BERCAIL_ROLE", "");
+  expect(await call("read", { path: state })).toBeUndefined();
+});
+
 test("no agent writes a desk's prompts, handoff records, retired checkouts or web refusal marker", async () => {
   vi.stubEnv("BERCAIL_ROLE", "shep");
   const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};

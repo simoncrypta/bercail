@@ -3135,6 +3135,49 @@ function relativeTarget(target: string): boolean {
   return !/^[/~]/.test(target) && !/[$`]/.test(target);
 }
 
+const proofFixture =
+  "Judges and builders must not use your bercail state. Make a scratch fixture under $TMPDIR instead, or run the proof in bercail sandbox.";
+
+const proofRole = (role: string) => role === "judge" || role === "builder";
+
+// The outer shell expands these even when it starts a sandbox. A shell inside
+// the box has its own HOME, so check only the paths we can still place.
+function proofPath(path: string, input: GuardInput): string {
+  if (input.boxed) return path;
+  return expandDirs(path, input.home)
+    .replace(/^\$\{XDG_STATE_HOME:-([^}]*)\}/, (_, fallback) => process.env.XDG_STATE_HOME || fallback)
+    .replace(/^\$(?:TMPDIR\b|\{TMPDIR\})/, (name) => input.tmpdir ?? name);
+}
+
+// Check operands, not command text: a fixture may itself end in .local/state/bercail.
+function usesPersonalState(paths: string[], input: GuardInput, source: "tool" | "shell" | "cp"): boolean {
+  if (!proofRole(input.role)) return false;
+  const literal = source === "tool";
+  const home = input.home ?? process.env.HOME;
+  const state = stateDir();
+  const standard = home && join(home, ".local/state/bercail");
+  // scratch run makes this role's leased folder the root for its own probes.
+  const own = process.env.BERCAIL_PROOF_DIR;
+  const inside = (path: string) => {
+    const under = (root: string) => path === root || path.startsWith(`${root}/`);
+    const includesState = (root: string) => under(root) || (source === "cp" && path === dirname(root));
+    return includesState(state) || (standard && includesState(standard)) || (own && under(dirname(own)) && !under(own));
+  };
+  return paths.some((word) => {
+    const path = literal ? word : proofPath(word.replace(/^[\w-]+=/, ""), input);
+    return (input.cwds ?? [input.cwd]).some((cwd) => {
+      if (!cwd && !isAbsolute(path)) return false;
+      const full = isAbsolute(path) ? path : `${cwd}/${path}`;
+      if (inside(resolve(full))) return true;
+      try {
+        return inside(realpathSync.native(full));
+      } catch {
+        return false; // No existing file to read through a link.
+      }
+    });
+  });
+}
+
 // The guard's own files and Shep's state. A literal path is a file tool's: Pi
 // expands no $VAR in it, and toolPaths has already expanded its ~.
 function writesGuardFiles(targets: string[], input: GuardInput, literal = false): boolean {
@@ -4722,8 +4765,24 @@ export function decideBash(
     const dropped: Dropped = { names: [] };
     const words = program(raw, dropped);
     if (dropped.names.includes("xargs") || dropped.splitArgv) here.wrapperArgs = true;
+    // env -C moves the command and any child shell, not the outer redirects.
+    let scriptDirs = cwds;
+    if (proofRole(input.role)) {
+      const dir = dropped.dir && proofPath(dropped.dir, here);
+      const at = dir ? cwds.map((cwd) => placeIn(cwd, dir)) : cwds;
+      if (dir) scriptDirs = [...cwds, ...at]; // Never grant git a new trusted cwd.
+      if (
+        usesPersonalState(raw, { ...here, cwds: at }, basename(words[0] ?? "") === "cp" ? "cp" : "shell") ||
+        usesPersonalState(
+          redirects.flatMap(({ target }) => target ?? []),
+          here,
+          "shell",
+        )
+      )
+        decision = worse(decision, block(proofFixture));
+    }
     // A redirect on the sandbox's own line is outside the box.
-    if (dropped.names.includes("sandbox") && readOnlyRole(input.role) && !input.boxed) {
+    if (dropped.names.includes("sandbox") && (readOnlyRole(input.role) || input.role === "builder") && !input.boxed) {
       decision = worse(decision, decideWrites([], [], redirects, here));
       here.boxed = true;
     }
@@ -4863,14 +4922,20 @@ export function decideBash(
       place(
         cwds.flatMap((cwd) => {
           const to = unseen ? undefined : cdTarget(words, cwd, input.home);
-          return redirects.length || defined ? [cwd, to] : [to];
+          const dirs = redirects.length || defined ? [cwd, to] : [to];
+          // Keep the unknown cwd for git. A known expansion can only add a path to check.
+          if ((!to || words.includes("--")) && !unseen && proofRole(input.role) && !input.boxed) {
+            const expanded = words.filter((word) => word !== "--").map((word) => proofPath(word, input));
+            dirs.push(cdTarget(expanded, cwd, input.home));
+          }
+          return dirs;
         }),
       );
     else if (moves === "popd") place(defined ? [...cwds, undefined] : [undefined]);
     for (const script of shellScripts(words))
       decision = worse(
         decision,
-        decideBash(script, { ...here, hiddenArgs: true, unreadPush: unread || undefined }, depth + 1),
+        decideBash(script, { ...here, cwds: scriptDirs, hiddenArgs: true, unreadPush: unread || undefined }, depth + 1),
       );
     // What eval or source sets stays set, and the guard cannot see what that is.
     if (words[0] === "eval" || words[0] === "source" || words[0] === ".") {
@@ -5072,6 +5137,7 @@ export function decideTool(
   }
   // read, edit, write, grep, find and ls all take a path; another tool's may not be a string.
   const paths = typeof given === "string" && given ? toolPaths(tool, given, input.home) : [];
+  if (usesPersonalState(paths, input, "tool")) return block(proofFixture);
   // Before the write rules: a warning there would let a write to the secret through.
   for (const path of input.deskSecret || input.searchFiles?.length ? paths : []) {
     const target = resolve(input.cwd ?? "/", path);
