@@ -19,6 +19,7 @@ tests/bstack_models.test.ts	9.941
 tests/bstack_pi.test.ts	19.521
 tests/bstack_prepare.test.ts	7.632
 tests/bstack_profile.test.ts	13.247
+tests/bstack_remove.test.ts	15.087
 tests/ci_plan.test.ts	0.179
 tests/cleanup.test.ts	165.414
 tests/client_install.bats	194.553
