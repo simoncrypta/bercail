@@ -206,7 +206,7 @@ case "$1 $2" in
   "pr view") [[ " $* " == *" --web "* ]] && exit 0; cat "$FIX/pr-$3.json" ;;
   "pr diff") cat "$FIX/pr-$3.diff" ;;
   # Pending and failing checks: gh prints the JSON and exits 8.
-  "pr checks") [[ -n "${FAKE_NO_CHECKS:-}" ]] && { echo "no checks reported" >&2; exit 1; }
+  "pr checks")
     if [[ -n "${FAKE_GH_HOLD:-}" ]]; then
       touch "$LOG/gh.held"
       while [[ -d "$LOG" && ! -f "$LOG/gh.release" ]]; do sleep 0.05; done
@@ -417,28 +417,8 @@ SH
   cat >"$FAKE_BIN/gt" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$LOG/gt"
-cwd="" branch="" prev=""
-for a in "$@"; do
-  [[ "$prev" == --cwd ]] && cwd="$a"
-  [[ "$prev" == --branch ]] && branch="$a"
-  prev="$a"
-done
-[[ "$1" == get ]] && branch="$2"
-if [[ -n "$WORK" && ( "$cwd" == "$WORK" || "$cwd" == "$WORK/"* ) ]]; then
-  echo "gt must not run against the source checkout" >&2
-  exit 3
-fi
-case "$1" in
-  get) git -C "$cwd" branch -f "$branch" HEAD ;;
-  log)
-    cur="$(git -C "$cwd" branch --show-current 2>/dev/null || true)"
-    if [[ -n "$cur" && -f "$FIX/gt-log-$cur" ]]; then cat "$FIX/gt-log-$cur"
-    else cat "$FIX/gt-log"; fi ;;
-  branch)
-    [[ -f "$FIX/gt-info-$branch" ]] || { echo "no gt info for $branch" >&2; exit 2; }
-    cat "$FIX/gt-info-$branch" ;;
-  *) echo "fake gt: $*" >&2; exit 2 ;;
-esac
+echo "unexpected gt: $*" >&2
+exit 2
 SH
   # setsid -f: the passes and summaries the CLI detaches. Logged, so the test
   # can wait for them (settle) and none races the next step.
@@ -1004,40 +984,6 @@ publish_sol() {
   assert_has "$(<"$LOG/herdr")" '"name":"Review #7"' "and #7's is made"
 }
 
-# --- the blobless clone when no checkout is around; no checks at all ---------------
-@test "no checkout around, ~/Work/<repo> taken: ~/Work/<owner>-<repo> plus a sibling; no gh pr checks JSON: the rollup; a queued head does not review a newer one" {
-  # Another repo name forces the no-local-checkout path.
-  local out
-  herdr_up
-  REVIEWS="$XDG_STATE_HOME/bercail/reviews/github.com/acme/remote-only"
-  mkdir -p "$REVIEWS" "$HOME/Work"
-  printf 'occupied\n' >"$HOME/Work/remote-only"
-  out="$(cd / && FAKE_NO_CHECKS=1 "$BERCAIL" review-pr https://github.com/acme/remote-only/pull/8)"
-  [[ -d "$HOME/Work/acme-remote-only" ]] || fail "no fallback checkout at ~/Work/acme-remote-only"
-  assert_eq "$SHA8" "$(git -C "$HOME/Work/acme-remote-only.review-8" rev-parse HEAD)" "sibling of the fallback checkout"
-  # No JSON from gh pr checks: the rollup from gh pr view stands in.
-  assert_eq '{"fail":1}' "$(jq -c '.prs[0].ci' <<<"$out")" "rollup CI counts"
-  # A push to the PR, then review-pr from the local checkout: the new head is
-  # fetched into the private clone the worktree came from.
-  local sha
-  sha="$(cd "$BATS_TEST_TMPDIR/seed" && git switch -q docs && echo again >>README && git commit -qam again && git rev-parse HEAD)"
-  git -C "$BATS_TEST_TMPDIR/seed" push -q "$REMOTE" HEAD:refs/pull/8/head
-  jq --arg s "$sha" '.headRefOid = $s' "$FIX/pr-8.json" >"$FIX/pr-8.json.new" && mv "$FIX/pr-8.json.new" "$FIX/pr-8.json"
-  # Not while a pass on the old head runs: the stack has one worktree.
-  ln -s "$$" "$REVIEWS/stack-8/context.lock"
-  assert_has "$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/remote-only/pull/8 2>&1 || true)" \
-    "the review stack is busy" "the worktree does not move under a live pass"
-  assert_eq "$SHA8" "$(git -C "$HOME/Work/acme-remote-only.review-8" rev-parse HEAD)" "the worktree stays"
-  rm -f "$REVIEWS/stack-8/context.lock"
-  (cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/remote-only/pull/8) >/dev/null
-  assert_eq "$sha" "$(git -C "$HOME/Work/acme-remote-only.review-8" rev-parse HEAD)" "the worktree moves to the new head"
-  [[ -s "$REVIEWS/stack-8/pr-8/$sha/intent.md" ]] || fail "a run dir for the new head"
-  # A pass queued for the old head does not review the new one.
-  "$BERCAIL" review-pr run 8 --head "$SHA8" --stack "$REVIEWS/stack-8" >/dev/null && fail "a pass for a head the worktree left"
-  assert_has "$(jq -r .reason "$REVIEWS/stack-8/pr-8/$SHA8/run.json")" "not the gathered head" "the old head's pass fails"
-  [[ ! -e "$REVIEWS/stack-8/pr-8/$sha/run.json" ]] || fail "the new head gets no run.json from it"
-}
-
 # --- stacks ----------------------------------------------------------------------
 
 pr_stack() { # n sha title body base head base_sha
@@ -1114,19 +1060,6 @@ three_prs() {
 three_prs_gathered() {
   three_prs
   (cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/22 --no-run) >/dev/null
-}
-
-# #71 and #73 on main, and #72, a cross-repo PR whose head is also named main.
-cross_repo_prs() {
-  jq -n --arg sha "$main_sha" '[{number:99, baseRefName:"main", headRefName:"other", isCrossRepository:false, url:"https://github.com/acme/widgets/pull/99"},
-    {number:71, baseRefName:"main", headRefName:"feat", isCrossRepository:false, url:"https://github.com/acme/widgets/pull/71"}]' >"$FIX/list-base-main.json"
-  jq -n --arg sha "$main_sha" '[{number:72, baseRefName:"main", headRefName:"main", isCrossRepository:true, url:"https://github.com/acme/widgets/pull/72"}]' >"$FIX/list-head-main.json"
-  pr_stack 71 "$main_sha" "Internal feat" "An internal PR." main feat "$main_sha"
-  pr_stack 72 "$main_sha" "Cross fork" "From a fork." main main "$main_sha"
-  pr_stack 73 "$main_sha" "Develop" "Based on develop." main develop "$main_sha"
-  jq '.isCrossRepository = false' "$FIX/pr-71.json" >"$FIX/pr-71.json.new" && mv "$FIX/pr-71.json.new" "$FIX/pr-71.json"
-  jq '.isCrossRepository = true' "$FIX/pr-72.json" >"$FIX/pr-72.json.new" && mv "$FIX/pr-72.json.new" "$FIX/pr-72.json"
-  jq '.isCrossRepository = false' "$FIX/pr-73.json" >"$FIX/pr-73.json.new" && mv "$FIX/pr-73.json.new" "$FIX/pr-73.json"
 }
 
 @test "a stack: non-thin PRs pass in parallel, a thin PR only when named, all on the desk session; a middle PR re-reviewed alone and opened in tuicr directly" {
@@ -1211,66 +1144,6 @@ cross_repo_prs() {
   assert_source_untouched
 }
 
-# Stack discovery as the gather calls it: the source checkout, gh, a private clone path.
-discover() { # n
-  node "$ROOT/tests/review_source_probe.ts" discover github.com/acme/widgets "$FIX/pr-$1.json" "$WORK" "$BATS_TEST_TMPDIR/sync" gh 2>"$LOG/discover.err"
-}
-stack_numbers() { discover "$1" | jq -r '.numbers | join(" ")'; }
-
-@test "a branched stack, entered from its root, middle or leaf, or two PRs on one head, is the entry PR alone" {
-  main_sha="$(git -C "$BATS_TEST_TMPDIR/seed" rev-parse main)"
-  pr_stack 41 "$main_sha" "Fork root" "Root of a fork." main fork-a "$main_sha"
-  pr_stack 42 "$main_sha" "Fork mid" "Middle of a fork." fork-a up-b "$main_sha"
-  pr_stack 44 "$main_sha" "Fork leaf" "Leaf of a fork." up-b up-b2 "$main_sha"
-  jq -n '[{number:42, baseRefName:"fork-a", headRefName:"up-b", isCrossRepository:false, url:"https://github.com/acme/widgets/pull/42"},
-          {number:43, baseRefName:"fork-a", headRefName:"up-c", isCrossRepository:false, url:"https://github.com/acme/widgets/pull/43"}]' >"$FIX/list-base-fork-a.json"
-  jq -n '[{number:41, baseRefName:"main", headRefName:"fork-a", isCrossRepository:false, url:"https://github.com/acme/widgets/pull/41"}]' >"$FIX/list-head-fork-a.json"
-  jq -n '[{number:42, baseRefName:"fork-a", headRefName:"up-b", isCrossRepository:false, url:"https://github.com/acme/widgets/pull/42"}]' >"$FIX/list-head-up-b.json"
-  jq -n '[{number:44, baseRefName:"up-b", headRefName:"up-b2", isCrossRepository:false, url:"https://github.com/acme/widgets/pull/44"}]' >"$FIX/list-base-up-b.json"
-  local n out
-  for n in 42 44 41; do
-    assert_eq "$n" "$(stack_numbers "$n")" "a fork entered from #$n is only itself"
-    assert_has "$(<"$LOG/discover.err")" "branched stack; reviewing PR #$n alone" "and says so"
-  done
-  # Two open PRs with the same head: same standalone fallback, not a hard error.
-  pr_stack 47 "$main_sha" "Twin" "Two parents." twin-head feat47 "$main_sha"
-  jq -n '[{number:48, baseRefName:"main", headRefName:"twin-head", isCrossRepository:false, url:"https://github.com/acme/widgets/pull/48"},
-          {number:49, baseRefName:"main", headRefName:"twin-head", isCrossRepository:false, url:"https://github.com/acme/widgets/pull/49"}]' >"$FIX/list-head-twin-head.json"
-  assert_eq 47 "$(stack_numbers 47)" "duplicate heads review only the entry"
-  assert_has "$(<"$LOG/discover.err")" "branched stack; reviewing PR #47 alone" "duplicate heads fall back to the entry"
-  # The gather puts a middle fork in its own run dir, not the root's.
-  out="$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/42 --no-run 2>/dev/null)"
-  assert_eq "$REVIEWS/stack-42" "$(jq -r .stack <<<"$out")" "a middle fork's run dir is its own"
-  [[ ! -e "$REVIEWS/stack-41" ]] || fail "a middle fork must not write the root stack"
-}
-
-@test "trunk is origin/HEAD: a cross-repo head is not a parent, other trunk PRs are not children, a develop root keeps its trunk" {
-  main_sha="$(git -C "$BATS_TEST_TMPDIR/seed" rev-parse main)"
-  # A cross-repo PR whose head is also named main is not a parent and is not
-  # walked up from. Other PRs based on main are not children of develop.
-  cross_repo_prs
-  : >"$LOG/gh"
-  assert_eq 71 "$(stack_numbers 71)" "internal feat→main is its own stack"
-  if grep -q -- '--head main' "$LOG/gh"; then fail "down walk must not probe --head trunk"; fi
-  assert_eq 72 "$(stack_numbers 72)" "a cross-repo PR is a stack of one"
-  assert_eq 73 "$(stack_numbers 73)" "develop→main does not collect other main PRs"
-  # A unique cross-repo child of a same-repo branch stays in the stack.
-  pr_stack 81 "$main_sha" "Feat parent" "Parent." main feat81 "$main_sha"
-  pr_stack 82 "$main_sha" "Fork child" "Child." feat81 forkfeat "$main_sha"
-  jq '.isCrossRepository = true' "$FIX/pr-82.json" >"$FIX/pr-82.json.new" && mv "$FIX/pr-82.json.new" "$FIX/pr-82.json"
-  jq -n '[{number:81, baseRefName:"main", headRefName:"feat81", isCrossRepository:false, url:"https://github.com/acme/widgets/pull/81"}]' >"$FIX/list-head-feat81.json"
-  jq -n '[{number:82, baseRefName:"feat81", headRefName:"forkfeat", isCrossRepository:true, url:"https://github.com/acme/widgets/pull/82"}]' >"$FIX/list-base-feat81.json"
-  assert_eq '81 82' "$(stack_numbers 82)" "unique cross-repo child stays, entered from the child"
-  assert_eq '81 82' "$(stack_numbers 81)" "unique cross-repo child stays, entered from the parent"
-  # Root base is develop, not the default main. No open PR has head develop.
-  pr_stack 91 "$main_sha" "Release" "Release train." develop rel91 "$main_sha"
-  pr_stack 92 "$main_sha" "On release" "Child of the release." rel91 rel92 "$main_sha"
-  jq -n '[{number:91, baseRefName:"develop", headRefName:"rel91", isCrossRepository:false, url:"https://github.com/acme/widgets/pull/91"}]' >"$FIX/list-head-rel91.json"
-  jq -n '[{number:92, baseRefName:"rel91", headRefName:"rel92", isCrossRepository:false, url:"https://github.com/acme/widgets/pull/92"}]' >"$FIX/list-base-rel91.json"
-  assert_eq '91 92 develop' "$(discover 91 | jq -r '"\(.numbers | join(" ")) \(.trunk)"')" "develop root entered from the root"
-  assert_eq '91 92 develop' "$(discover 92 | jq -r '"\(.numbers | join(" ")) \(.trunk)"')" "develop root entered from the child keeps trunk develop"
-}
-
 @test "review-pr prints its JSON on one line; a rerun under a pass or a gather is refused, prints the stack and names its dir" {
   local out holder
   rm -f "$LOG/pi.child" "$LOG/pi.release"
@@ -1302,91 +1175,4 @@ stack_numbers() { discover "$1" | jq -r '.numbers | join(" ")'; }
   assert_eq "$REVIEWS/stack-7" "$(jq -r .stack <<<"$out")" "and prints the last gather's stack"
   assert_eq 180000 "$(jq '.prs[0].summary | length' <<<"$out")" "busy report keeps the full summary"
   assert_eq 180000 "$(jq '.prs[0].summary | length' "$LOG/gather-hold")" "gather keeps the full summary"
-}
-
-@test "graphite: a 5-PR stack entered from the middle syncs with gt only in a private clone; a fork entry reviews alone" {
-  local i gsha prev base_name name parent n gcfg out gt_before cross_out fork_out sync
-  stack_source
-  cross_repo_prs
-  # Graphite: five PRs, entered from the middle. gt runs only in a private clone.
-  prev="$main_sha"
-  git -C "$seed" switch -q main
-  for i in 1 2 3 4 5; do
-    git -C "$seed" switch -qc "g$i"
-    printf 'G%s\n' "$i" >"$seed/g$i.txt"
-    git -C "$seed" add "g$i.txt" && git -C "$seed" commit -qm "g$i"
-    gsha="$(git -C "$seed" rev-parse HEAD)"
-    git -C "$seed" push -q "$REMOTE" "HEAD:refs/pull/$((30 + i))/head"
-    base_name=main
-    [[ "$i" -gt 1 ]] && base_name="g$((i - 1))"
-    pr_stack $((30 + i)) "$gsha" "Graphite $i" "Graphite slice $i." \
-      "$base_name" "g$i" "$prev"
-    prev="$gsha"
-  done
-  jq '.body = ""' "$FIX/pr-32.json" >"$FIX/pr-32.json.new" && mv "$FIX/pr-32.json.new" "$FIX/pr-32.json"
-  for n in 31 33 34 35; do
-    jq --argjson c "$linked" '.closingIssuesReferences = $c' "$FIX/pr-$n.json" >"$FIX/pr-$n.json.new"
-    mv "$FIX/pr-$n.json.new" "$FIX/pr-$n.json"
-  done
-  cat >"$FIX/gt-log" <<'EOF'
-◯                        g5
-◯                        g4
-◉                        g3
-◯                        g2
-◯                        g1
-◯                        main
-EOF
-  # gt 1.8.6 leaves Children: empty even for a parent. The log drawing is the fork check.
-  for i in 1 2 3 4 5; do
-    name="g$i"
-    n=$((30 + i))
-    if [[ "$i" -eq 1 ]]; then parent=main; else parent="g$((i - 1))"; fi
-    printf '%s\n\nPR #%s graphite\n\nParent: %s\nChildren:\n\ncommit abc\n' "$name" "$n" "$parent" >"$FIX/gt-info-$name"
-  done
-  gcfg="$(git -C "$WORK" rev-parse --path-format=absolute --git-common-dir)/.graphite_repo_config"
-  git -C "$WORK" update-ref refs/branch-metadata/g1 HEAD
-  printf '%s\n' '{"trunk":"main"}' >"$gcfg"
-  : >"$LOG/gt"
-  out="$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/33 --no-run)"
-  rm -f "$gcfg"
-  assert_eq "$wreviews/stack-31" "$(jq -r .stack <<<"$out")" "graphite middle PR uses the root"
-  assert_eq '31 32 33 34 35' "$(jq -r '[.prs[].number] | join(" ")' "$wreviews/stack-31/stack.json")" "five-PR graphite stack"
-  assert_eq 'graphite main' "$(jq -r '"\(.via) \(.trunk)"' "$wreviews/stack-31/stack.json")" "via and trunk"
-  assert_eq '["empty_body","no_linked_issue"]' "$(jq -c '.prs[1].thin' <<<"$out")" "one thin PR in the stack"
-  grep -q -- '--no-checkout' "$LOG/gt" || fail "gt get --no-checkout"
-  grep -q -- '--remote-upstack' "$LOG/gt" || fail "gt get --remote-upstack"
-  grep -q -- '--no-restack' "$LOG/gt" || fail "gt get --no-restack"
-  grep -q 'get g1 ' "$LOG/gt" || fail "gt get of the stack root when the entry is not the root"
-  grep -q 'gt-sync' "$LOG/gt" || fail "gt runs in the private clone"
-  grep -q "$WORK" "$LOG/gt" && fail "gt must not run against the source"
-  # A log from a leaf omits a sibling below it. The second log, from the root, shows the fork.
-  printf '%s\n' '{"trunk":"main"}' >"$gcfg"
-  gt_before="$(wc -l <"$LOG/gt")"
-  cross_out="$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/72 --no-run)"
-  assert_eq '72' "$(jq -r '[.prs[].number] | join(" ")' <<<"$cross_out")" "fork entry in a Graphite repo uses the GitHub walk"
-  assert_eq "$gt_before" "$(wc -l <"$LOG/gt")" "gt must not sync a foreign head branch"
-  pr_stack 61 "$main_sha" "gt leaf" "Leaf of a graphite fork." groot gleaf "$main_sha"
-  cat >"$FIX/gt-log-gleaf" <<'EOF'
-◯                        gleaf
-◯                        groot
-◯                        main
-EOF
-  cat >"$FIX/gt-log-groot" <<'EOF'
-◯                        gleaf
-│ ◯                      gsib
-◯─┘                      groot
-◯                        main
-EOF
-  fork_out="$(cd "$WORK" && "$BERCAIL" review-pr https://github.com/acme/widgets/pull/61 --no-run 2>"$LOG/gtfork.err")"
-  assert_has "$(<"$LOG/gtfork.err")" "branched stack; reviewing PR #61 alone" "graphite fork entered from a leaf"
-  assert_eq '61' "$(jq -r '[.prs[].number] | join(" ")' <<<"$fork_out")" "graphite fork is only the entry"
-  assert_eq "$wreviews/stack-61" "$(jq -r .stack <<<"$fork_out")" "graphite fork run dir is the entry"
-  assert_eq 'github' "$(jq -r .via "$wreviews/stack-61/stack.json")" "a fork alone is github"
-  grep -q 'get groot ' "$LOG/gt" || fail "gt get of the graphite root after a leaf entry"
-  rm -f "$gcfg"
-  git -C "$WORK" update-ref -d refs/branch-metadata/g1
-  sync="$XDG_STATE_HOME/bercail/reviews/github.com/acme/widgets/gt-sync"
-  [[ "$(git -C "$sync" rev-parse --path-format=absolute --git-common-dir)" != "$(git -C "$WORK" rev-parse --path-format=absolute --git-common-dir)" ]] \
-    || fail "private clone must not share the source git dir"
-  assert_source_untouched
 }

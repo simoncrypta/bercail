@@ -94,20 +94,20 @@ function fixture(ctx: TestContext, app: "up" | "down" = "down") {
     fi
     git rev-parse retry`,
   );
-  function pr(title: string, body: string, closing: object[]) {
+  function pr(title: string, body: string, closing: object[], number = 7, headRefOid = sha) {
     writeFileSync(
-      `${fix}/pr-7.json`,
+      `${fix}/pr-${number}.json`,
       JSON.stringify(
         {
-          number: 7,
+          number,
           title,
           body,
-          url,
+          url: `${pulls}${number}`,
           author: { login: "dana" },
           isDraft: false,
           baseRefName: "main",
           headRefName: "retry",
-          headRefOid: sha,
+          headRefOid,
           closingIssuesReferences: closing,
           files: [
             { path: "lib/retry.sh", additions: 1, deletions: 0, changeType: "ADDED" },
@@ -159,10 +159,15 @@ function fixture(ctx: TestContext, app: "up" | "down" = "down") {
       "pr view") cat "$FIX/pr-$3.json" ;;
       "pr diff") cat "$FIX/pr-$3.diff" ;;
       "pr checks")
+        if [ -n "$FAKE_NO_CHECKS" ]; then echo "no checks reported" >&2; exit 1; fi
         if [ -n "$STOP_READER" ] && [ "$(readlink "$STOP_READER")" = "$PPID" ]; then kill -HUP "$PPID"; fi
         cat "$FIX/checks.json"; exit 8 ;;
       "issue view") cat "$FIX/issue-12.json" ;;
-      "repo clone") git clone -q "$REMOTE" "$4" ;;
+      "repo clone")
+        case " $* " in
+          *" --bare "*) git clone -q --bare "$REMOTE" "$4" ;;
+          *) git clone -q "$REMOTE" "$4" ;;
+        esac ;;
       "repo view") echo '{"defaultBranchRef":{"name":"main"}}' ;;
       "api --hostname") echo '[]' ;;
       "pr list")
@@ -230,7 +235,7 @@ function fixture(ctx: TestContext, app: "up" | "down" = "down") {
     if (out.error) throw out.error;
     const { status, signal, stdout, stderr } = out;
     const code = signal ? 128 + os.signals[signal] : status;
-    return { status, signal, code, stdout, output: stdout + stderr };
+    return { status, signal, code, stdout, stderr, output: stdout + stderr };
   }
   function saved() {
     const { status, output } = invoke();
@@ -993,6 +998,296 @@ it("a stack cycle is an error", (ctx) => {
   expect(out.status, out.output).toBeGreaterThan(0);
   expect(out.output).toContain("cycle");
   expect(readdirSync(env.TMPDIR!).filter((name) => !before.has(name))).toEqual([]);
+  untouched();
+});
+
+it("no checkout around: fallback sibling, rollup CI and a queued head left behind", (ctx) => {
+  const { dir, env, fix, home, invoke, ok, pr, succeeds } = closeFixture(ctx, "up");
+  const old = ok(
+    "bash",
+    "-ec",
+    `cd seed
+    git switch -q main && git switch -qc docs && echo more >>README && git commit -qam docs
+    git push -q "$REMOTE" HEAD:refs/pull/8/head
+    git rev-parse docs`,
+  );
+  pr("Docs", "", [], 8, old);
+  writeFileSync(`${fix}/pr-8.diff`, "diff --git a/README b/README\n+more\n");
+
+  const reviews = `${env.XDG_STATE_HOME}/bercail/reviews/github.com/acme/remote-only`;
+  const stack = `${reviews}/stack-8`;
+  const checkout = `${home}/Work/acme-remote-only`;
+  const head = () => ok("git", "-C", `${checkout}.review-8`, "rev-parse", "HEAD");
+  const args = [cli, "review-pr", "https://github.com/acme/remote-only/pull/8"];
+  mkdirSync(reviews, { recursive: true });
+  mkdirSync(`${home}/Work`, { recursive: true });
+  writeFileSync(`${home}/Work/remote-only`, "occupied\n");
+  env.FAKE_NO_CHECKS = "1";
+  const first = invoke(args, "/");
+  delete env.FAKE_NO_CHECKS;
+  expect(first.status, first.output).toBe(0);
+  expect(statSync(checkout).isDirectory()).toBe(true);
+  expect(head()).toBe(old);
+  expect(JSON.parse(first.stdout).prs[0].ci).toEqual({ fail: 1 });
+
+  // A pass on the old head holds the stack's only worktree in place.
+  const next = ok(
+    "bash",
+    "-ec",
+    "cd seed && git switch -q docs && echo again >>README && git commit -qam again && git rev-parse HEAD",
+  );
+  ok("git", "-C", `${dir}/seed`, "push", "-q", env.REMOTE!, "HEAD:refs/pull/8/head");
+  pr("Docs", "", [], 8, next);
+  symlinkSync(String(process.pid), `${stack}/context.lock`);
+  const busy = invoke(args);
+  expect(busy.status, busy.output).toBeGreaterThan(0);
+  expect(busy.stderr).toContain("the review stack is busy");
+  expect(head()).toBe(old);
+  rmSync(`${stack}/context.lock`);
+  succeeds(args);
+  expect(head()).toBe(next);
+  expect(size(`${stack}/pr-8/${next}/intent.md`)).toBeGreaterThan(0);
+
+  const queued = invoke([cli, "review-pr", "run", "8", "--head", old, "--stack", stack], ROOT);
+  expect(queued.status, queued.output).toBeGreaterThan(0);
+  expect(json(`${stack}/pr-8/${old}/run.json`).reason).toContain("not the gathered head");
+  absent(`${stack}/pr-8/${next}/run.json`);
+});
+
+function listed(number: number, baseRefName: string, headRefName: string, isCrossRepository = false) {
+  return { number, baseRefName, headRefName, isCrossRepository, url: `${pulls}${number}` };
+}
+
+function discovery({ dir, env, fix, invoke, ok, work }: ReturnType<typeof fixture>) {
+  const seed = (...args: string[]) => ok("git", "-C", `${dir}/seed`, ...args);
+  const main = seed("rev-parse", "main");
+  const reviews = `${env.XDG_STATE_HOME}/bercail/reviews/github.com/acme/widgets`;
+  function pr(
+    number: number,
+    baseRefName: string,
+    headRefName: string,
+    title: string,
+    body: string,
+    fields: {
+      isCrossRepository?: boolean;
+      baseRefOid?: string;
+      headRefOid?: string;
+      closingIssuesReferences?: object[];
+    } = {},
+  ) {
+    writeJson(`${fix}/pr-${number}.json`, {
+      number,
+      title,
+      body,
+      url: `${pulls}${number}`,
+      author: { login: "dana" },
+      isDraft: false,
+      baseRefName,
+      headRefName,
+      headRefOid: main,
+      baseRefOid: main,
+      closingIssuesReferences: [],
+      files: [{ path: `lib/${headRefName}.sh`, additions: 1, deletions: 0, changeType: "ADDED" }],
+      statusCheckRollup: [],
+      ...fields,
+    });
+    return listed(number, baseRefName, headRefName, fields.isCrossRepository);
+  }
+  function crossRepoPrs() {
+    const feat = pr(71, "main", "feat", "Internal feat", "An internal PR.", { isCrossRepository: false });
+    const fork = pr(72, "main", "main", "Cross fork", "From a fork.", { isCrossRepository: true });
+    pr(73, "main", "develop", "Develop", "Based on develop.", { isCrossRepository: false });
+    writeJson(`${fix}/list-base-main.json`, [listed(99, "main", "other"), feat]);
+    writeJson(`${fix}/list-head-main.json`, [fork]);
+  }
+  function discover(number: number) {
+    const out = invoke(
+      [
+        "node",
+        `${ROOT}/tests/review_source_probe.ts`,
+        "discover",
+        "github.com/acme/widgets",
+        `${fix}/pr-${number}.json`,
+        work,
+        `${dir}/sync`,
+        "gh",
+      ],
+      ROOT,
+    );
+    expect(out.status, out.output).toBe(0);
+    return { order: JSON.parse(out.stdout), stderr: out.stderr };
+  }
+  return { main, reviews, seed, pr, crossRepoPrs, discover };
+}
+
+it("a branched stack or duplicate heads review only the entry PR", (ctx) => {
+  const f = fixture(ctx);
+  const { fix, invoke } = f;
+  const { discover, pr, reviews } = discovery(f);
+  const root = pr(41, "main", "fork-a", "Fork root", "Root of a fork.");
+  const mid = pr(42, "fork-a", "up-b", "Fork mid", "Middle of a fork.");
+  const leaf = pr(44, "up-b", "up-b2", "Fork leaf", "Leaf of a fork.");
+  writeJson(`${fix}/list-base-fork-a.json`, [mid, listed(43, "fork-a", "up-c")]);
+  writeJson(`${fix}/list-head-fork-a.json`, [root]);
+  writeJson(`${fix}/list-head-up-b.json`, [mid]);
+  writeJson(`${fix}/list-base-up-b.json`, [leaf]);
+  function alone(number: number) {
+    const { order, stderr } = discover(number);
+    expect(order.numbers).toEqual([number]);
+    expect(stderr).toContain(`branched stack; reviewing PR #${number} alone`);
+  }
+  for (const number of [42, 44, 41]) alone(number);
+
+  pr(47, "twin-head", "feat47", "Twin", "Two parents.");
+  writeJson(`${fix}/list-head-twin-head.json`, [listed(48, "main", "twin-head"), listed(49, "main", "twin-head")]);
+  alone(47);
+
+  const out = invoke([cli, "review-pr", `${pulls}42`, "--no-run"]);
+  expect(out.status, out.output).toBe(0);
+  expect(JSON.parse(out.stdout).stack).toBe(`${reviews}/stack-42`);
+  absent(`${reviews}/stack-41`);
+});
+
+it("trunk is origin/HEAD: cross-repo children stay and a develop root keeps its trunk", (ctx) => {
+  const f = fixture(ctx);
+  const { fix, log } = f;
+  const { crossRepoPrs, discover, pr } = discovery(f);
+  crossRepoPrs();
+  writeFileSync(`${log}/gh`, "");
+  expect(discover(71).order.numbers).toEqual([71]);
+  expect(text(`${log}/gh`)).not.toContain("--head main");
+  expect(discover(72).order.numbers).toEqual([72]);
+  expect(discover(73).order.numbers).toEqual([73]);
+
+  const parent = pr(81, "main", "feat81", "Feat parent", "Parent.");
+  const child = pr(82, "feat81", "forkfeat", "Fork child", "Child.", { isCrossRepository: true });
+  writeJson(`${fix}/list-head-feat81.json`, [parent]);
+  writeJson(`${fix}/list-base-feat81.json`, [child]);
+  for (const number of [82, 81]) expect(discover(number).order.numbers).toEqual([81, 82]);
+
+  const release = pr(91, "develop", "rel91", "Release", "Release train.");
+  const next = pr(92, "rel91", "rel92", "On release", "Child of the release.");
+  writeJson(`${fix}/list-head-rel91.json`, [release]);
+  writeJson(`${fix}/list-base-rel91.json`, [next]);
+  for (const number of [91, 92]) expect(discover(number).order).toMatchObject({ numbers: [91, 92], trunk: "develop" });
+});
+
+it("graphite: a 5-PR stack syncs only in a private clone and a fork entry reviews alone", (ctx) => {
+  const f = stackSource(ctx);
+  const { bash, dir, env, fix, git, invoke, log, ok, untouched, work } = f;
+  const { crossRepoPrs, main, pr, reviews, seed } = discovery(f);
+  crossRepoPrs();
+  seed("switch", "-q", "main");
+  let prev = main;
+  for (let i = 1; i <= 5; i++) {
+    const name = `g${i}`;
+    const number = 30 + i;
+    const parent = i === 1 ? "main" : `g${i - 1}`;
+    seed("switch", "-qc", name);
+    writeFileSync(`${dir}/seed/${name}.txt`, `G${i}\n`);
+    seed("add", `${name}.txt`);
+    seed("commit", "-qm", name);
+    const head = seed("rev-parse", "HEAD");
+    seed("push", "-q", env.REMOTE!, `HEAD:refs/pull/${number}/head`);
+    pr(number, parent, name, `Graphite ${i}`, i === 2 ? "" : `Graphite slice ${i}.`, {
+      headRefOid: head,
+      baseRefOid: prev,
+      closingIssuesReferences: i === 2 ? [] : json(`${fix}/pr-7.json`).closingIssuesReferences,
+    });
+    prev = head;
+    // gt 1.8.6 leaves Children: empty even for a parent. Only the drawing shows a fork.
+    writeFileSync(
+      `${fix}/gt-info-${name}`,
+      `${name}\n\nPR #${number} graphite\n\nParent: ${parent}\nChildren:\n\ncommit abc\n`,
+    );
+  }
+  writeFileSync(
+    `${fix}/gt-log`,
+    `◯                        g5
+◯                        g4
+◉                        g3
+◯                        g2
+◯                        g1
+◯                        main
+`,
+  );
+  bash(
+    "gt",
+    `printf '%s\\n' "$*" >>"$LOG/gt"
+    cwd="" branch="" prev=""
+    for a in "$@"; do
+      [[ $prev == --cwd ]] && cwd="$a"
+      [[ $prev == --branch ]] && branch="$a"
+      prev="$a"
+    done
+    if [[ $cwd == "$WORK" || $cwd == "$WORK/"* ]]; then
+      echo "gt must not run against the source checkout" >&2
+      exit 3
+    fi
+    case "$1" in
+      get) git -C "$cwd" branch -f "$2" HEAD ;;
+      log)
+        cur="$(git -C "$cwd" branch --show-current)" || exit 1
+        if [[ -n $cur && -f $FIX/gt-log-$cur ]]; then cat "$FIX/gt-log-$cur"
+        else cat "$FIX/gt-log"; fi ;;
+      branch)
+        [[ -f $FIX/gt-info-$branch ]] || { echo "no gt info for $branch" >&2; exit 2; }
+        cat "$FIX/gt-info-$branch" ;;
+      *) echo "fake gt: $*" >&2; exit 2 ;;
+    esac`,
+  );
+  function review(number: number) {
+    const out = invoke([cli, "review-pr", `${pulls}${number}`, "--no-run"]);
+    expect(out.status, out.output).toBe(0);
+    return { report: JSON.parse(out.stdout), stderr: out.stderr };
+  }
+  const common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+  const config = `${git(...common)}/.graphite_repo_config`;
+  git("update-ref", "refs/branch-metadata/g1", "HEAD");
+  writeFileSync(config, '{"trunk":"main"}\n');
+  writeFileSync(`${log}/gt`, "");
+  const { report } = review(33);
+  rmSync(config);
+  expect(report.stack).toBe(`${reviews}/stack-31`);
+  const stack = json(`${reviews}/stack-31/stack.json`);
+  expect(stack.prs.map((pr: { number: number }) => pr.number)).toEqual([31, 32, 33, 34, 35]);
+  expect(stack).toMatchObject({ via: "graphite", trunk: "main" });
+  expect(report.prs[1].thin).toEqual(["empty_body", "no_linked_issue"]);
+  const calls = text(`${log}/gt`);
+  for (const arg of ["--no-checkout", "--remote-upstack", "--no-restack", "get g1 ", "gt-sync"])
+    expect(calls).toContain(arg);
+  expect(calls).not.toContain(work);
+
+  writeFileSync(config, '{"trunk":"main"}\n');
+  expect(review(72).report.prs).toMatchObject([{ number: 72 }]);
+  expect(text(`${log}/gt`)).toBe(calls);
+
+  // The leaf's log omits the sibling. The second log, from the root, shows the fork.
+  pr(61, "groot", "gleaf", "gt leaf", "Leaf of a graphite fork.");
+  writeFileSync(
+    `${fix}/gt-log-gleaf`,
+    `◯                        gleaf
+◯                        groot
+◯                        main
+`,
+  );
+  writeFileSync(
+    `${fix}/gt-log-groot`,
+    `◯                        gleaf
+│ ◯                      gsib
+◯─┘                      groot
+◯                        main
+`,
+  );
+  const fork = review(61);
+  expect(fork.stderr).toContain("branched stack; reviewing PR #61 alone");
+  expect(fork.report.prs).toMatchObject([{ number: 61 }]);
+  expect(fork.report.stack).toBe(`${reviews}/stack-61`);
+  expect(json(`${reviews}/stack-61/stack.json`).via).toBe("github");
+  expect(text(`${log}/gt`)).toContain("get groot ");
+  rmSync(config);
+  git("update-ref", "-d", "refs/branch-metadata/g1");
+  expect(ok("git", "-C", `${reviews}/gt-sync`, ...common)).not.toBe(git(...common));
   untouched();
 });
 
