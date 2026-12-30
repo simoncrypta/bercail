@@ -1,10 +1,10 @@
 // The real review-pr launcher with a local PR head and the installed layout.
 import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants as os } from "node:os";
 import { expect, onTestFinished, type TestContext, vi } from "vite-plus/test";
 import { end, session } from "./review_pr_fixture.ts";
-import { isolate, ROOT } from "./shell.ts";
+import { isolate, json, ROOT, writeJson } from "./shell.ts";
 
 export const cli = `${ROOT}/bin/bercail`;
 export const pulls = "https://github.com/acme/widgets/pull/";
@@ -267,13 +267,81 @@ export function launcher(ctx: TestContext, app: "up" | "down" = "down") {
   const f = fixture(ctx, app);
   f.need(ctx, "timeout");
   const { bash, log } = f;
+
+  // Save the source before gathering, with another worktree that must not move.
+  function stackSource() {
+    const { dir, fix, ok, stack, work } = f;
+    const git = (...args: string[]) => ok("git", "-C", work, ...args);
+    const other = `${work}.other`;
+    const source = () => ({
+      head: git("rev-parse", "HEAD"),
+      branch: git("branch", "--show-current"),
+      status: git("status", "--porcelain"),
+      config: git("config", "--local", "--null", "--list").split("\0").sort(),
+    });
+    const before = source();
+    writeFileSync(`${work}/.git/FETCH_HEAD`, "sentinel\n");
+    git("worktree", "add", "--detach", "-q", other, "HEAD");
+    const otherHead = () => ok("git", "-C", other, "rev-parse", "HEAD");
+    const otherSha = otherHead();
+    function untouched() {
+      expect(source()).toEqual(before);
+      expect(otherHead()).toBe(otherSha);
+      expect(text(`${work}/.git/FETCH_HEAD`)).toBe("sentinel\n");
+    }
+
+    // Pull heads #21 <- #22 <- #23. Only the middle PR is thin.
+    function threePrs() {
+      const seed = `${dir}/seed`;
+      const commit = (...args: string[]) => ok("git", "-C", seed, ...args);
+      commit("switch", "-q", "main");
+      mkdirSync(`${seed}/lib`, { recursive: true });
+      function push(number: number, title: string, body: string, baseRefName: string, headRefName: string) {
+        const baseRefOid = commit("rev-parse", "HEAD");
+        commit("switch", "-qc", headRefName);
+        const path = `lib/${headRefName}.sh`;
+        writeFileSync(`${seed}/${path}`, `${headRefName.toUpperCase()}ONLY\n`);
+        if (number === 22) symlinkSync("/etc/hostname", `${seed}/lib/s2-link`);
+        if (number === 23) writeFileSync(`${seed}/package-lock.json`, "{}\n");
+        commit("add", ".");
+        commit("commit", "-qm", headRefName);
+        const headRefOid = commit("rev-parse", "HEAD");
+        commit("push", "-q", f.env.REMOTE!, `HEAD:refs/pull/${number}/head`);
+        const listed = { number, baseRefName, headRefName, url: `${pulls}${number}` };
+        writeJson(`${fix}/pr-${number}.json`, {
+          ...listed,
+          title,
+          body,
+          author: { login: "dana" },
+          isDraft: false,
+          headRefOid,
+          baseRefOid,
+          closingIssuesReferences: number === 21 ? json(`${fix}/pr-7.json`).closingIssuesReferences : [],
+          files: [{ path, additions: 1, deletions: 0, changeType: "ADDED" }],
+          statusCheckRollup: [],
+        });
+        if (number !== 23) writeJson(`${fix}/list-head-${headRefName}.json`, [listed]);
+        if (number !== 21) writeJson(`${fix}/list-base-${baseRefName}.json`, [listed]);
+        return headRefOid;
+      }
+      const sha21 = push(21, "Stack one", "Adds the first slice.", "main", "s1");
+      const sha22 = push(22, "Stack two", "", "s1", "s2");
+      const sha23 = push(23, "Stack three", "Adds the third slice for ENG-23.", "s2", "s3");
+      return { stack: stack.replace(/stack-7$/, "stack-21"), sib: `${work}.review-21`, sha21, sha22, sha23 };
+    }
+    return { other, srcHead: before.head, untouched, threePrs };
+  }
+
   // Wait for the actual children, but never send a signal to a PID saved by a previous command.
   async function waitForExit(file: string) {
     if (!size(file)) return;
     await vi.waitFor(
       () => {
-        for (const pid of text(file).trim().split("\n").map(Number))
+        const pids = text(file);
+        for (const pid of pids.trim().split("\n").map(Number))
           expect(() => process.kill(pid, 0), `pid ${pid}`).toThrowError(expect.objectContaining({ code: "ESRCH" }));
+        // A pass can register a summary just before it exits.
+        expect(text(file)).toBe(pids);
       },
       { timeout: 35_000 },
     );
@@ -359,5 +427,5 @@ export function launcher(ctx: TestContext, app: "up" | "down" = "down") {
       esac`,
     );
   }
-  return { ...f, settle, respond };
+  return { ...f, stackSource, settle, respond };
 }

@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { expect, it, type TestContext, vi } from "vite-plus/test";
-import { absent, cli, gather, launcher, noRun, size, text } from "./review_pr_launcher.ts";
+import { absent, cli, gather, launcher, noRun, pulls, size, text } from "./review_pr_launcher.ts";
 import { json, ROOT, writeJson } from "./shell.ts";
 
 const sol = "openai/gpt-6.2-sol";
@@ -106,9 +106,10 @@ function desk(ctx: TestContext) {
           jq -cn --arg id "$sid" '{type:"session",id:$id}'
           if grep -qx FAKE_HOLD=1 <<<"$env"; then
             echo "$caller" >"$LOG/pi.caller"
-            while live && [[ ! -f $out.cancel ]]; do sleep .05; done
-            exit
-          elif grep -qx FAKE_PI=noblock <<<"$env"; then
+            while live && [[ ! -f $out.cancel && ! -f $LOG/pi.release ]]; do sleep .05; done
+            live && [[ ! -f $out.cancel ]] || exit
+          fi
+          if grep -qx FAKE_PI=noblock <<<"$env"; then
             ev "I looked at it and it seems fine."
           elif [[ $prompt == *"Stack summary mode"* ]]; then
             reply=$(jq -c '{overview:"The stack improves uploads.",order:[.prs[] | "#\\(.number) \\(.review.why)"],risks:["No backoff"],start_here:["Read retry.sh"]}' summary-input.json)
@@ -448,12 +449,28 @@ function openDesk(ctx: TestContext) {
       *) echo "fake tuicr: $*" >&2; exit 2 ;;
     esac`,
   );
-  f.space();
-  return { ...f, app: `${log}/herdr`, added: `${log}/tuicr.add`, seeded: `${f.card}/seeded.json` };
+  async function held(args: string[], cwd: string, vars: typeof f.env, release: string, check: () => Promise<void>) {
+    const child = spawn("timeout", ["-k", "2", "65", ...args], { cwd, env: { ...f.env, ...vars } });
+    const done = once(child, "close");
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (s) => (out += s));
+    child.stderr.on("data", (s) => (err += s));
+    try {
+      await check();
+    } finally {
+      clear(`${log}/${release}`);
+      await done;
+    }
+    expect(child.exitCode, out + err).toBe(0);
+    return out;
+  }
+  return { ...f, held, app: `${log}/herdr`, added: `${log}/tuicr.add`, seeded: `${f.card}/seeded.json` };
 }
 
 it("open: a broken review leaves seeding open for a retry, even with a draft larger than an argument", (ctx) => {
-  const { added, call, command, invoke, review, seeded } = openDesk(ctx);
+  const { added, call, command, invoke, review, seeded, space } = openDesk(ctx);
+  space();
   writeFileSync(review, "{");
   const broken = invoke(command("open"), ROOT);
   expect(broken.status, broken.output).toBe(1);
@@ -466,7 +483,8 @@ it("open: a broken review leaves seeding open for a retry, even with a draft lar
 });
 
 it("open: waits for tuicr, seeds [AI Agent] notes once and replaces any Review tab in the space", async (ctx) => {
-  const { added, app, call, edit, env, log, ok, refused, seeded, state, succeeds, work } = openDesk(ctx);
+  const { added, app, call, edit, env, held, log, ok, refused, seeded, space, state, succeeds, work } = openDesk(ctx);
+  space();
   env.FAKE_PI = "ok";
   call("run");
   delete env.FAKE_PI;
@@ -474,20 +492,10 @@ it("open: waits for tuicr, seeds [AI Agent] notes once and replaces any Review t
   const folder = `${work}.review-7`;
   const open = [cli, "review-pr", "open"];
   const vars = { FAKE_TUICR_HOLD: "1", HC_TERMINAL_ID: "t-elsewhere", BERCAIL_REVIEW_OPEN_WAIT: "5" };
-  const opener = spawn("timeout", ["-k", "2", "65", ...open], { cwd: folder, env: { ...env, ...vars } });
-  const done = once(opener, "close");
-  let out = "";
-  let err = "";
-  opener.stdout.on("data", (s) => (out += s));
-  opener.stderr.on("data", (s) => (err += s));
-  try {
+  const out = await held(open, folder, vars, "tuicr.release", async () => {
     await vi.waitUntil(() => existsSync(`${log}/tuicr.held`), { timeout: 30_000 });
     expect(refused("open")).toContain("already being opened");
-  } finally {
-    clear(`${log}/tuicr.release`);
-    await done;
-  }
-  expect(opener.exitCode, out + err).toBe(0);
+  });
   const tab = { space: "s1", name: "Review #7", folder, argv: ["tuicr", "pr", "7", "--no-update-check"] };
   expect(text(app).match(/^do tab.new .*"Review #7".*$/gm)).toEqual([`do tab.new ${JSON.stringify(tab)}`]);
   expect(text(app)).not.toContain("bercail-desk");
@@ -516,4 +524,91 @@ it("open: waits for tuicr, seeds [AI Agent] notes once and replaces any Review t
   expect(text(app)).toContain("do tab.close");
   expect(text(app)).toContain('"name":"Review #7"');
   expect(reviews()).toBe("Review #7");
+});
+
+it("a stack: parallel passes share the desk, a thin PR runs only when named, rereview and direct open target the middle PR", async (ctx) => {
+  const { app, dir, edit, env, held, invoke, log, ok, settle, stackSource, state, stub, succeeds, work } =
+    openDesk(ctx);
+  const { threePrs, untouched } = stackSource();
+  const { stack, sib, sha21, sha22, sha23 } = threePrs();
+  const command = (...args: string[]) => [cli, "review-pr", ...args, "--stack", stack];
+  const call = (...args: string[]) => succeeds(command(...args)).stdout;
+  const file = `${stack}/stack.json`;
+  const head = () => ok("git", "-C", sib, "rev-parse", "HEAD");
+  const first = `${stack}/pr-21/${sha21}`;
+  const middle = `${stack}/pr-22/${sha22}`;
+  const last = `${stack}/pr-23/${sha23}`;
+  succeeds([cli, "review-pr", `${pulls}22`, "--no-run"], work);
+  await held(command("run"), ROOT, { FAKE_HOLD: "1" }, "pi.release", async () => {
+    await vi.waitFor(
+      () => {
+        expect(size(`${log}/pi.caller`)).toBeGreaterThan(0);
+        expect(lstatSync(`${first}/pass.lock`).isSymbolicLink()).toBe(true);
+        expect(lstatSync(`${last}/pass.lock`).isSymbolicLink()).toBe(true);
+        absent(`${stack}/context.lock`);
+      },
+      { timeout: 30_000 },
+    );
+    absent(`${middle}/pass.lock`);
+  });
+  for (const card of [first, last]) expect(json(`${card}/run.json`).status).toBe("ready");
+  const run = `${middle}/run.json`;
+  absent(run);
+  call("run", "22");
+  expect(json(run).status).toBe("ready");
+  const session = json(`${stack}/desk.json`).session_id;
+  expect(session).toMatch(/\S/);
+  for (const n of [21, 22, 23]) {
+    const sha = ok("jq", "-r", `.prs[] | select(.number == ${n}) | .head_sha`, file);
+    expect(json(`${stack}/pr-${n}/${sha}/run.json`).session_id).toBe(session);
+  }
+  expect(JSON.parse(call("state")).header).toContain("Stack one");
+
+  // Refresh the whole stack, but rerun only the middle pass.
+  const siblings = () => [first, last].map((card) => text(`${card}/run.json`));
+  const before = siblings();
+  edit(run, '.finished_at = "old"');
+  clear(`${log}/gh`);
+  call("rereview", "22");
+  for (const n of [21, 22, 23]) expect(text(`${log}/gh`)).toContain(`pr view ${n}`);
+  expect(json(run).finished_at).not.toBe("old");
+  expect(json(run).status).toBe("ready");
+  expect(siblings()).toEqual(before);
+  expect([json(file).current, head()]).toEqual([22, sha22]);
+
+  await settle();
+  const current = json(file).current;
+  call("select", "21");
+  const selected = head();
+  const spaces = text(state);
+  const tabs = [
+    { id: "middle-shell", name: "Shell", terminals: [{ terminal: "t-middle" }] },
+    { id: "old-review", name: "Review #7", terminals: [{ terminal: "t-old-review" }] },
+  ];
+  writeJson(state, { spaces: [{ id: "s-middle", folder: sib, tabs }] });
+  writeFileSync(`${log}/tuicr.active`, "7\n");
+  // The app accepts the command but never starts tuicr. PR #7 must not count as #22.
+  const appBin = env.HERDR_APP_BIN;
+  stub("idle-app", `[ "$1" = "do" ] || exec "${appBin}" "$@"`);
+  env.HERDR_APP_BIN = `${dir}/bin/idle-app`;
+  env.BERCAIL_REVIEW_OPEN_WAIT = "1";
+  const idle = invoke(command("open", "22"), ROOT);
+  expect(idle.status, idle.output).toBeGreaterThan(0);
+  expect(idle.output).toContain("did not open PR #22 within 1s");
+  expect(text(`${log}/tuicr.active`)).toBe("7\n");
+  clear(app);
+  env.HERDR_APP_BIN = appBin;
+  env.BERCAIL_REVIEW_OPEN_WAIT = "2";
+  expect(JSON.parse(call("open", "22")).session).toBe("gh:acme/widgets/pr/22");
+  expect(text(app)).toContain('"name":"Review #22"');
+  expect(json(`${log}/stack.argv`)).toMatchObject({
+    space: "s-middle",
+    argv: ["tuicr", "pr", "22", "--no-update-check"],
+  });
+  expect(text(app)).not.toContain("bercail-desk");
+  expect([json(file).current, head()]).toEqual([21, selected]);
+  writeFileSync(state, spaces);
+  delete env.BERCAIL_REVIEW_OPEN_WAIT;
+  call("select", String(current));
+  untouched();
 });

@@ -348,68 +348,9 @@ function space7(ctx: TestContext) {
   return f;
 }
 
-// Save the source before gathering, with another worktree that must not move.
 function stackSource(ctx: TestContext) {
   const f = closeFixture(ctx, "up");
-  const { dir, fix, git, ok, stack, work } = f;
-  const other = `${work}.other`;
-  const source = () => ({
-    head: git("rev-parse", "HEAD"),
-    branch: git("branch", "--show-current"),
-    status: git("status", "--porcelain"),
-    config: git("config", "--local", "--null", "--list").split("\0").sort(),
-  });
-  const before = source();
-  writeFileSync(`${work}/.git/FETCH_HEAD`, "sentinel\n");
-  git("worktree", "add", "--detach", "-q", other, "HEAD");
-  const otherHead = () => ok("git", "-C", other, "rev-parse", "HEAD");
-  const otherSha = otherHead();
-  function untouched() {
-    expect(source()).toEqual(before);
-    expect(otherHead()).toBe(otherSha);
-    expect(text(`${work}/.git/FETCH_HEAD`)).toBe("sentinel\n");
-  }
-
-  // Pull heads #21 <- #22 <- #23. Only the middle PR is thin.
-  function threePrs() {
-    const seed = `${dir}/seed`;
-    const commit = (...args: string[]) => ok("git", "-C", seed, ...args);
-    commit("switch", "-q", "main");
-    mkdirSync(`${seed}/lib`, { recursive: true });
-    function push(number: number, title: string, body: string, baseRefName: string, headRefName: string) {
-      const baseRefOid = commit("rev-parse", "HEAD");
-      commit("switch", "-qc", headRefName);
-      const path = `lib/${headRefName}.sh`;
-      writeFileSync(`${seed}/${path}`, `${headRefName.toUpperCase()}ONLY\n`);
-      if (number === 22) symlinkSync("/etc/hostname", `${seed}/lib/s2-link`);
-      if (number === 23) writeFileSync(`${seed}/package-lock.json`, "{}\n");
-      commit("add", ".");
-      commit("commit", "-qm", headRefName);
-      const headRefOid = commit("rev-parse", "HEAD");
-      commit("push", "-q", f.env.REMOTE!, `HEAD:refs/pull/${number}/head`);
-      const listed = { number, baseRefName, headRefName, url: `${pulls}${number}` };
-      writeJson(`${fix}/pr-${number}.json`, {
-        ...listed,
-        title,
-        body,
-        author: { login: "dana" },
-        isDraft: false,
-        headRefOid,
-        baseRefOid,
-        closingIssuesReferences: number === 21 ? json(`${fix}/pr-7.json`).closingIssuesReferences : [],
-        files: [{ path, additions: 1, deletions: 0, changeType: "ADDED" }],
-        statusCheckRollup: [],
-      });
-      if (number !== 23) writeJson(`${fix}/list-head-${headRefName}.json`, [listed]);
-      if (number !== 21) writeJson(`${fix}/list-base-${baseRefName}.json`, [listed]);
-      return headRefOid;
-    }
-    const sha21 = push(21, "Stack one", "Adds the first slice.", "main", "s1");
-    const sha22 = push(22, "Stack two", "", "s1", "s2");
-    const sha23 = push(23, "Stack three", "Adds the third slice for ENG-23.", "s2", "s3");
-    return { stack: stack.replace(/stack-7$/, "stack-21"), sib: `${work}.review-21`, sha21, sha22, sha23 };
-  }
-  return { ...f, other, srcHead: before.head, untouched, threePrs };
+  return { ...f, ...f.stackSource() };
 }
 
 it("foreground Ctrl-C does not reach a background gather opening its space", async (ctx) => {
