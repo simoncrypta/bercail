@@ -1,0 +1,382 @@
+import {
+  accessSync,
+  appendFileSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { expect, it } from "vite-plus/test";
+import { bstack, configured } from "./bstack_fixture.ts";
+import { json, ROOT } from "./shell.ts";
+
+const read = (path: string) => readFileSync(path, "utf8");
+const astra = "openai/gpt-6.3-astra:high";
+const fable = "claude-bridge/claude-fable-5-2:high";
+const opus = "claude-bridge/claude-opus-5-5:high";
+const bridge = "npm:pi-claude-bridge@0.13.4";
+const templates = (home: string) => join(home, ".config/herdr-core/templates");
+
+// Check whole, consecutive argv entries, including repeated flags such as -e.
+function hasArgs(argv: string[], ...words: string[]) {
+  const found = argv.some((_, start) => words.every((word, i) => argv[start + i] === word));
+  expect(found, `missing ${JSON.stringify(words)} in ${JSON.stringify(argv)}`).toBe(true);
+}
+
+it("handoff stages bstack and autopilot run Pi on the lead and resume by its uuid", (ctx) => {
+  const { dir, env, config, deploy, run, profile } = configured(ctx, "");
+  config(`claude = "claude-bridge/claude-opus-5-5#high"
+gpt = "openai/gpt-6.1-sol#high"
+lead = "gpt"
+`);
+  deploy({ FAKE_PI_READY: "claude-bridge openai" });
+  env.HANDOFF_BD_BIN = join(dir, "missing-bd");
+  env.WORKTREE = join(dir, "wt");
+  mkdirSync(env.WORKTREE);
+  const spawn = 'cd "$WORKTREE"; "$ROOT/skills/handoff/scripts/handoff-spawn" --issue bc-1x --stage';
+  const dry = '--worktree "$WORKTREE" --dry-run';
+  const lead = JSON.parse(run(`${spawn} bstack ${dry}`).stdout);
+  expect(lead.binary).toBe("pi");
+  expect(lead.command).toContain("-p");
+  hasArgs(lead.command, "--model", "openai/gpt-6.1-sol:high");
+  hasArgs(lead.command, "-e", join(profile, "extensions/guard.ts"));
+  expect(lead.command).not.toContain("BERCAIL_ROLE=autopilot");
+  expect(lead.command.at(-1)).toMatch(/^Your job is beads issue bc-1x\./);
+  const pilot = JSON.parse(run(`${spawn} autopilot ${dry}`).stdout);
+  expect(pilot.command).toContain("BERCAIL_ROLE=autopilot");
+  hasArgs(pilot.command, "--model", "openai/gpt-6.1-sol:high");
+  expect(run(`${spawn} autopilot --branch x`, {}, 1).stderr).toMatch(/--target pr:N.*--existing-branch/);
+  const uuid = "0199aaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const resumed = JSON.parse(run(`${spawn} bstack ${dry} --resume ${uuid}`).stdout);
+  expect(resumed.resume).toBe(true);
+  hasArgs(resumed.command, "--session-id", uuid);
+  expect(run(`${spawn} bstack ${dry} --resume ses_9zX`, {}, 1).stderr).toMatch(/uuid/);
+});
+
+it("deploy renders /validate and removes the /ready an older release installed, with no alias", (ctx) => {
+  const { profile, deploy } = configured(ctx, "claude-bridge");
+  const prompts = join(profile, "prompts");
+  mkdirSync(prompts, { recursive: true });
+  writeFileSync(join(prompts, "ready.md"), "---\ndescription: old\n---\nGet the current work ready.\n");
+  deploy();
+  expect(statSync(join(prompts, "validate.md")).isFile()).toBe(true);
+  expect(readdirSync(prompts)).not.toContain("ready.md");
+});
+
+it("a redeploy leaves a Pi file whose content did not change in place, with its time", (ctx) => {
+  const { profile, deploy, stub } = configured(ctx, "claude-bridge");
+  deploy();
+  // Stock macOS mv has no GNU -T option.
+  stub(
+    "mv",
+    `case "$1" in -*T*) echo "mv: illegal option -- T" >&2; exit 1;; esac
+exec /bin/mv "$@"`,
+  );
+  const lead = join(profile, "lead.json");
+  const guard = join(profile, "extensions/guard.ts");
+  const fallback = join(profile, "extensions/fallback.ts");
+  for (const file of [lead, guard, fallback]) {
+    expect(lstatSync(file).isFile(), file).toBe(true);
+    if (file === fallback) appendFileSync(file, "// changed\n");
+    utimesSync(file, 1500, 1500);
+  }
+  deploy();
+  const time = (file: string) => Math.floor(statSync(file).mtimeMs / 1000);
+  expect(time(lead)).toBe(1500);
+  expect(time(guard)).toBe(1500);
+  expect(time(fallback)).not.toBe(1500);
+  expect(read(fallback)).toBe(read(join(ROOT, "bstack/pi/extensions/fallback.ts")));
+});
+
+function checkRendered(profile: string) {
+  const source = join(ROOT, "bstack/pi");
+  for (const entry of readdirSync(source, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || entry.name === "UPSTREAM.md" || entry.name.endsWith(".d.mts")) continue;
+    const path = join(entry.parentPath, entry.name);
+    const file = relative(source, path);
+    const out = join(profile, file);
+    if (file.endsWith(".md")) {
+      const mixed = read(path)
+        .replace(/^@gpt_only@\n[\s\S]*?^@(?:mixed|end)@\n/gm, "")
+        .replace(/^@end@\n/gm, "")
+        .replaceAll("@pi_dir@", () => profile);
+      expect(read(out), file).toBe(mixed);
+    } else {
+      expect(readFileSync(out).equals(readFileSync(path)), file).toBe(true);
+    }
+  }
+  for (const entry of readdirSync(profile, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    const text = read(path);
+    expect(text.replaceAll(profile, ""), path).not.toMatch(/@[a-z_]*@/);
+    if (entry.parentPath === join(profile, "prompts") && entry.name.endsWith(".md")) {
+      expect(text.split("\n")[0], path).toBe("---");
+      expect(text, path).not.toMatch(/!`|^agent:/m);
+    }
+  }
+  expect(read(join(profile, "agents/bstack-pr-review.md")).split("\n")[0]).not.toBe("---");
+  expect(statSync(join(profile, "agents/bstack-headless.md")).isFile()).toBe(true);
+  accessSync(join(profile, "op-shim/op"), constants.X_OK);
+}
+
+function roleIs(profile: string, name: string, model: string) {
+  const role = name.split("-")[1];
+  const argv: string[] = json(join(profile, "roles.json"))[name];
+  expect(argv, name).toBeDefined();
+  expect(argv.slice(0, 19), name).toEqual([
+    "env",
+    "-u",
+    "ANTHROPIC_API_KEY",
+    "-u",
+    "ANTHROPIC_BASE_URL",
+    "-u",
+    "ANTHROPIC_AUTH_TOKEN",
+    "GIT_EDITOR=true",
+    "GIT_SEQUENCE_EDITOR=true",
+    "GIT_MERGE_AUTOEDIT=no",
+    `BERCAIL_ROLE=${role}`,
+    "BERCAIL_SIBLING=1",
+    "bercail",
+    "scratch",
+    "run",
+    "--",
+    "pi",
+    "--model",
+    model,
+  ]);
+  expect(argv).toContain("--no-extensions");
+  hasArgs(argv, "--append-system-prompt", join(profile, `agents/bstack-${role}.md`));
+  if (role === "builder" || role === "judge") {
+    const listener = join(profile, "../pi-extensions/bercail-desk.ts");
+    expect(read(listener)).toBe(read(join(ROOT, "config/pi/extensions/bercail-desk.ts")));
+    hasArgs(argv, "-e", listener);
+  }
+}
+
+function checkLaunchers(profile: string) {
+  const review: string[] = json(join(profile, "review.json"));
+  expect(review.slice(0, 3)).toEqual(["pi", "--model", astra]);
+  hasArgs(review, "-e", join(profile, "extensions/review.ts"));
+  hasArgs(review, "--tools", "read,grep,find,ls");
+  hasArgs(review, "--append-system-prompt", join(profile, "agents/bstack-pr-review.md"));
+  expect(review).not.toContain("--skill");
+  expect(review).not.toContain(join(profile, "extensions/guard.ts"));
+  expect(review).not.toContain(join(profile, "extensions/pi-emphasis/index.ts"));
+  expect(review).toContain("--no-approve");
+  expect(review).toContain("--no-extensions");
+
+  const reader: string[] = json(join(profile, "web-reader.json"));
+  expect(reader.slice(0, 3)).toEqual(["pi", "--model", "openai/gpt-6.3-astra:low"]);
+  hasArgs(
+    reader,
+    "-e",
+    join(profile, "extensions/fallback.ts"),
+    "-e",
+    join(profile, "extensions/guard.ts"),
+    "-e",
+    join(profile, "extensions/web-fetch.ts"),
+    "-e",
+    join(profile, "extensions/web-reader.ts"),
+    "--tools",
+    "web_search,web_fetch,answer",
+  );
+  hasArgs(reader, "--system-prompt", join(profile, "agents/bstack-web-reader.md"), "--append-system-prompt", "");
+  expect(reader).toEqual(
+    expect.arrayContaining([
+      "--no-extensions",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--no-approve",
+      "--no-session",
+    ]),
+  );
+
+  const lead: string[] = json(join(profile, "lead.json"));
+  expect(lead.slice(0, 3)).toEqual(["pi", "--model", astra]);
+  hasArgs(lead, "-e", bridge);
+  hasArgs(
+    lead,
+    "-e",
+    join(profile, "extensions/fallback.ts"),
+    "-e",
+    join(profile, "extensions/web-search.ts"),
+    "-e",
+    join(profile, "extensions/guard.ts"),
+  );
+  hasArgs(lead, "-e", join(profile, "extensions/pi-emphasis/index.ts"));
+  hasArgs(lead, "--prompt-template", join(profile, "prompts"));
+  hasArgs(lead, "--append-system-prompt", join(profile, "instructions.md"));
+  expect(lead).toContain("--no-extensions");
+  expect(lead).toContain("--skill");
+  expect(lead).not.toContain("env");
+  expect(existsSync(join(profile, "fallback"))).toBe(false);
+}
+
+it("deploy installs the bridge and renders the Pi profile and the roles bercail sibling starts, preserving unrelated settings", (ctx) => {
+  const { profile, agent, home, deploy } = configured(ctx, "claude-bridge openai xai");
+  mkdirSync(agent, { recursive: true });
+  const settings = join(agent, "settings.json");
+  const auth = join(agent, "auth.json");
+  writeFileSync(settings, '{"defaultModel":"mine"}\n');
+  writeFileSync(auth, '{"token":"secret"}\n');
+  deploy();
+  checkRendered(profile);
+  checkLaunchers(profile);
+  roleIs(profile, "bstack-builder", astra);
+  roleIs(profile, "bstack-judge", astra);
+  roleIs(profile, "bstack-autopilot", astra);
+  roleIs(profile, "bstack-builder-fable", fable);
+  roleIs(profile, "bstack-builder-gpt", astra);
+  roleIs(profile, "bstack-judge-fable", fable);
+  roleIs(profile, "bstack-judge-sol", "openai/gpt-6.1-sol:high");
+  roleIs(profile, "bstack-judge-claude", opus);
+  expect(existsSync(templates(home))).toBe(false);
+  expect(json(settings).defaultModel).toBe("mine");
+  expect(json(settings).packages).toEqual([bridge]);
+  expect(read(auth)).toBe('{"token":"secret"}\n');
+  expect(read(join(profile, "models"))).toBe(`claude=claude-bridge/claude-opus-5-5#high
+fable=claude-bridge/claude-fable-5-2#high
+gpt=openai/gpt-6.3-astra#high
+opencode=opencode-go/kimi-k3.1-pro
+sonnet=claude-bridge/claude-sonnet-5-5
+glm=opencode-go/glm-5.4
+`);
+
+  // Without GPT, the lead and builder use Pi's default. The judge and reviewer take Fable.
+  const old = join(profile, "extensions/bercail-guard");
+  mkdirSync(old);
+  writeFileSync(join(old, "index.ts"), "old guard\n");
+  deploy({ FAKE_PI_READY: "claude-bridge" });
+  expect(existsSync(old)).toBe(false);
+  const roles = join(profile, "roles.json");
+  expect(json(join(profile, "lead.json"))).not.toContain("--model");
+  expect(json(roles)["bstack-builder"]).not.toContain("--model");
+  expect(json(join(profile, "web-reader.json")).slice(0, 3)).toEqual([
+    "pi",
+    "--model",
+    "opencode-go/kimi-k3.1-pro:low",
+  ]);
+  roleIs(profile, "bstack-judge", fable);
+  expect(json(join(profile, "review.json")).slice(0, 3)).toEqual(["pi", "--model", fable]);
+  expect(json(roles)).not.toHaveProperty("bstack-judge-sol");
+  deploy({ FAKE_PI_READY: "openai" });
+  for (const name of ["bstack-builder-fable", "bstack-judge-fable", "bstack-judge-claude"]) {
+    expect(json(roles)).not.toHaveProperty(name);
+  }
+});
+
+it("an update removes the herdr-core templates older releases rendered, and keeps the person's bstack templates", (ctx) => {
+  const { home, profile, deploy } = configured(ctx);
+  const folder = templates(home);
+  mkdirSync(folder, { recursive: true });
+  for (const name of [
+    "bstack-builder",
+    "bstack-judge",
+    "bstack-autopilot",
+    "bstack-builder-fable",
+    "bstack-builder-gpt",
+    "bstack-judge-fable",
+    "bstack-council-claude",
+    "bstack-council-gpt",
+    "bstack-council-grok",
+  ]) {
+    writeFileSync(
+      join(folder, `${name}.md`),
+      `---\nname: ${name}\ndescription: x (managed by bercail (bstack))\n---\n`,
+    );
+  }
+  const mine =
+    "---\nname: bstack-my-review\ndescription: My reviewer\n---\nKeep the managed by bercail (bstack) line.\n";
+  writeFileSync(join(folder, "bstack-my-review.md"), mine);
+  deploy();
+  expect(readdirSync(folder)).toEqual(["bstack-my-review.md"]);
+  expect(read(join(folder, "bstack-my-review.md"))).toBe(mine);
+  for (const name of Object.keys(json(join(profile, "roles.json")))) expect(name).not.toMatch(/^bstack-council/);
+});
+
+it("the lead trial's low-stakes builder runs on gpt-6.3-astra and its judge on Fable; high-stakes roles stay", (ctx) => {
+  const { config, profile, deploy } = configured(ctx);
+  const build = 'build = "claude"\n';
+  config(build);
+  deploy();
+  roleIs(profile, "bstack-builder-gpt", astra);
+  roleIs(profile, "bstack-judge-fable", fable);
+  roleIs(profile, "bstack-builder", opus);
+  roleIs(profile, "bstack-judge", astra);
+  const noPair = () => {
+    const roles = json(join(profile, "roles.json"));
+    expect(roles).not.toHaveProperty("bstack-builder-gpt");
+    expect(roles).not.toHaveProperty("bstack-judge-fable");
+  };
+  for (const pin of [
+    'gpt = "openai/gpt-6.1-astra"',
+    'gpt = "claude-bridge/claude-fable-5-2"',
+    'fable = "openai/gpt-6.3-astra"',
+  ]) {
+    config(`${build}${pin}\n`);
+    deploy();
+    noPair();
+  }
+  config(build);
+  deploy();
+  roleIs(profile, "bstack-builder-gpt", astra);
+  roleIs(profile, "bstack-judge-fable", fable);
+  deploy({ FAKE_PI_READY: "claude-bridge" });
+  noPair();
+});
+
+it("Pi deploy leaves a template without the marker alone", (ctx) => {
+  const { home, deploy } = configured(ctx, "claude-bridge");
+  const folder = templates(home);
+  mkdirSync(folder, { recursive: true });
+  const file = join(folder, "bstack-builder.md");
+  writeFileSync(file, "my own builder\n");
+  deploy();
+  expect(read(file)).toBe("my own builder\n");
+});
+
+it("git in a role's Pi opens no editor: a commit with no -m returns at once", (ctx) => {
+  const scratchTools = process.platform === "linux" ? ["flock", "setsid"] : [];
+  const { dir, env, run, stub } = bstack(ctx, "git", "true", ...scratchTools);
+  stub("bercail", 'exec "$ROOT/bin/bercail" "$@"');
+  run("deploy_bstack");
+  env.BATS_TEST_DIRNAME = join(ROOT, "tests");
+  env.BATS_TEST_TMPDIR = dir;
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  env.GIT_ALLOW_PROTOCOL = "file";
+  run(`source "$ROOT/tests/test_helper.bash"
+    cd "$BATS_TEST_TMPDIR"
+    pi_runs_git_editors
+    cat >>"$FAKE_BIN/pi" <<'SH'
+[[ $? == 0 && -d "$TMPDIR" ]] || exit 1
+printf '%s' "$TMPDIR" >"$BATS_TEST_TMPDIR/seen"
+SH
+    mapfile -t argv < <(jq -r '.["bstack-builder"][]' "$BSTACK_PI_DIR/roles.json")
+    out="$(GIT_MERGE_AUTOEDIT=yes "\${argv[@]}")"
+    no_git_editor_opened "$out"`);
+  if (process.platform === "linux") {
+    expect(dirname(read(join(dir, "seen")))).toBe(env.BERCAIL_SCRATCH_ROOT);
+    expect(readdirSync(env.BERCAIL_SCRATCH_ROOT!)).toEqual([]);
+  }
+});
+
+it("a role starts through ~/.local/bin/bercail, or the bercail on PATH when bercail is packaged", (ctx) => {
+  const { home, run } = bstack(ctx);
+  const local = join(home, ".local/bin/bercail");
+  mkdirSync(dirname(local), { recursive: true });
+  writeFileSync(local, "#!/bin/sh\n", { mode: 0o755 });
+  const judge = () => json(join(home, ".local/share/bercail/pi/roles.json"))["bstack-judge"];
+  run("deploy_bstack");
+  hasArgs(judge(), "BERCAIL_ROLE=judge", "BERCAIL_SIBLING=1", local, "scratch", "run", "--", "pi");
+  run("deploy_bstack", { BERCAIL_PACKAGED: "1" });
+  hasArgs(judge(), "BERCAIL_ROLE=judge", "BERCAIL_SIBLING=1", "bercail", "scratch", "run", "--", "pi");
+});
