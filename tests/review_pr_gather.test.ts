@@ -9,6 +9,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   statSync,
@@ -691,11 +692,11 @@ function stackSource(ctx: TestContext) {
       return headRefOid;
     }
     const sha21 = push(21, "Stack one", "Adds the first slice.", "main", "s1");
-    push(22, "Stack two", "", "s1", "s2");
+    const sha22 = push(22, "Stack two", "", "s1", "s2");
     const sha23 = push(23, "Stack three", "Adds the third slice for ENG-23.", "s2", "s3");
-    return { stack: stack.replace(/stack-7$/, "stack-21"), sib: `${work}.review-21`, sha21, sha23 };
+    return { stack: stack.replace(/stack-7$/, "stack-21"), sib: `${work}.review-21`, sha21, sha22, sha23 };
   }
-  return { ...f, other, untouched, threePrs };
+  return { ...f, other, srcHead: before.head, untouched, threePrs };
 }
 
 it("foreground Ctrl-C does not reach a background gather opening its space", async (ctx) => {
@@ -718,7 +719,8 @@ it("a gather with no ready card starts no stack summary, so none holds the stack
   absent(`${stack}/summary.log`);
 });
 
-const middle = [cli, "review-pr", `${pulls}22`, "--no-run"];
+const queue = [cli, "review-pr", `${pulls}22`];
+const middle = [...queue, "--no-run"];
 
 it("a mismatched forge response stops the gather before replacing any saved PR", (ctx) => {
   const { fix, invoke, threePrs } = stackSource(ctx);
@@ -733,6 +735,265 @@ it("a mismatched forge response stops the gather before replacing any saved PR",
   expect(text(`${saved}/pr.json`)).toBe("previous PR\n");
   expect(out.output).toContain("invalid PR data for #23");
   absent(`${stack}/context.lock`, `${stack}/stack.json`);
+});
+
+it("a gather queues only its own heads even if the stack changes between launches", (ctx) => {
+  const { bash, invoke, log, threePrs } = stackSource(ctx);
+  const { stack, sha21, sha23 } = threePrs();
+  // A second gather replaces the tip once the first has released the lock.
+  bash(
+    "setsid",
+    `set -eu
+    [[ $3 == review-pr && $4 == run && $6 == --head && $8 == --stack ]]
+    [[ ! -L "$9/context.lock" ]]
+    echo "$5 $7" >>"$LOG/queued"
+    echo "launched $5"
+    if [[ $5 == 21 ]]; then
+      mkdir -p "$9/pr-23/replacement"
+      jq '.prs[2].head_sha = "replacement"' "$9/stack.json" >"$9/new"
+      mv -f "$9/new" "$9/stack.json"
+    fi`,
+  );
+  const out = invoke(queue);
+  expect(out.status, out.output).toBe(0);
+  expect(json(`${stack}/stack.json`).prs[2].head_sha).toBe("replacement");
+  expect(text(`${log}/queued`)).toBe(`21 ${sha21}\n23 ${sha23}\n`);
+  expect(text(`${stack}/pr-23/${sha23}/pass.log`)).toBe("launched 23\n");
+  const { prs } = JSON.parse(out.stdout);
+  expect([prs[0].pass, prs[2].head_sha, prs[2].pass]).toEqual(["started", "replacement", "waiting"]);
+});
+
+it("a switch stopped by Ctrl-C keeps the previous stack without reporting a failed step", (ctx) => {
+  const { invoke, log, need, ok, succeeds, threePrs, wrap } = stackSource(ctx);
+  need(ctx, "diff");
+  const { stack, sib, sha21, sha22 } = threePrs();
+  succeeds(middle);
+  succeeds([cli, "review-pr", "select", "22", "--stack", stack]);
+  writeFileSync(`${stack}/pr-21/${sha21}/intent.md`, "previous notes\n");
+  ok("cp", "-R", stack, `${log}/before`);
+  wrap("git", `if [[ " $* " == *' switch '* ]]; then printf '\\tfile-in-the-way\\n' >&2; kill -INT "$$"; fi`);
+  const out = invoke(middle);
+  expect(out.code, out.output).toBe(130);
+  expect(out.output).toContain("stack files unchanged");
+  expect(out.output).not.toContain("error:");
+  expect(out.output).toContain("file-in-the-way");
+  ok("diff", "-r", `${log}/before`, stack);
+  expect(ok("git", "-C", sib, "rev-parse", "HEAD")).toBe(sha22);
+});
+
+it("a stop transferring the second snapshot names what was published and keeps the old stack files", (ctx) => {
+  const { invoke, log, need, ok, succeeds, threePrs, wrap } = stackSource(ctx);
+  need(ctx, "diff");
+  const { stack, sha21, sha22 } = threePrs();
+  succeeds(middle);
+  const first = `${stack}/pr-21/${sha21}`;
+  writeFileSync(`${first}/template.md`, "stale\n");
+  writeFileSync(`${first}/intent.md`, "old\n");
+  writeFileSync(`${stack}/pr-22/${sha22}/source/previous`, "old\n");
+  ok("cp", "-R", stack, `${log}/before`);
+  wrap("mv", `if [[ $* == */snapshot-22* ]]; then kill -INT "$$"; fi`);
+  const out = invoke(middle);
+  expect(out.code, out.output).toBe(130);
+  expect(out.output).toContain("published through PR #21");
+  expect(out.output).toContain("PR #22");
+  expect(out.output).not.toContain("error:");
+  absent(`${stack}/context.lock`, `${first}/template.md`);
+  expect(text(`${first}/intent.md`).replace(/\n+$/, "")).not.toBe("old");
+  for (const pr of ["pr-22", "pr-23"]) ok("diff", "-r", `${log}/before/${pr}`, `${stack}/${pr}`);
+  for (const file of ["stack.json", "stack.md"])
+    expect(readFileSync(`${stack}/${file}`)).toEqual(readFileSync(`${log}/before/${file}`));
+});
+
+it("Ctrl-C between two launches ends the launcher, starts no other pass and prints no report", async (ctx) => {
+  const { bash, log, need, start, threePrs } = stackSource(ctx);
+  need(ctx, "setsid");
+  const { stack, sha21 } = threePrs();
+  // Both wait for release. Only the detached pass should still be there to see it.
+  bash(
+    "setsid",
+    `echo "$*" >>"$LOG/launched"
+    echo "$$" >"$LOG/launcher"
+    echo "$$" >>"$LOG/spawned"
+    command -p setsid -f bash -c '
+      echo "$$" >>"$LOG/spawned"
+      : >"$LOG/ready"
+      while [[ ! -f $LOG/release && $SECONDS -lt 30 ]]; do sleep .05; done
+      [[ -f $LOG/release ]] && : >"$LOG/passed"'
+    while [[ ! -f $LOG/release && $SECONDS -lt 30 ]]; do sleep .05; done`,
+  );
+  const child = start(["bash", "-ec", 'cd "$WORK"; exec "$@" >"$LOG/report" 2>"$LOG/err"', "owner", ...queue]);
+  child.stdout.resume();
+  const ended = once(child, "close");
+  try {
+    await vi.waitFor(() => statSync(`${log}/ready`), { timeout: 30_000 });
+    child.kill("SIGINT");
+    expect(await ended, text(`${log}/err`)).toEqual([null, "SIGINT"]);
+    expect(text(`${log}/report`)).toBe("");
+    expect(text(`${log}/launched`)).toBe(`-f ${cli} review-pr run 21 --head ${sha21} --stack ${stack}\n`);
+    absent(`${stack}/context.lock`);
+    const pid = Number(text(`${log}/launcher`));
+    expect(() => process.kill(pid, 0)).toThrowError(expect.objectContaining({ code: "ESRCH" }));
+  } finally {
+    writeFileSync(`${log}/release`, "");
+  }
+  await vi.waitFor(() => statSync(`${log}/passed`), { timeout: 30_000 });
+});
+
+it("a gather whose first pass does not start exits with the launcher's status", (ctx) => {
+  const { bash, invoke, log, threePrs } = stackSource(ctx);
+  threePrs();
+  // Refuse the launch itself. A worker exiting 42 after detaching would not fail the gather.
+  bash("setsid", 'echo "$*" >>"$LOG/launched"; exit 42');
+  const out = invoke(queue);
+  expect(out.status, out.output).toBe(42);
+  expect(text(`${log}/launched`).match(/\n/g)).toHaveLength(1);
+});
+
+it("a failed stack.md write leaves the previous stack, CI, notes and diff in place", (ctx) => {
+  const { bash, dir, invoke, log, succeeds, threePrs } = stackSource(ctx);
+  const { stack, sha21 } = threePrs();
+  succeeds(middle);
+  for (const ext of ["json", "md"]) copyFileSync(`${stack}/stack.${ext}`, `${log}/before.${ext}`);
+  const first = `${stack}/pr-21/${sha21}`;
+  const saved = {
+    "pr.json": "saved PR\n",
+    "intent.md": "saved notes\n",
+    "source/previous": "saved source\n",
+    "template.md": "saved template\n",
+    "diff.patch": "saved diff\n",
+    "ci.json": "[]\n",
+  };
+  for (const [name, value] of Object.entries(saved)) writeFileSync(`${first}/${name}`, value);
+  // Block the last scratch write after preparing all three notes.
+  renameSync(`${dir}/bin/gh`, `${dir}/bin/real-gh`);
+  bash(
+    "gh",
+    `if [[ $2 == checks ]]; then for order in "$TMPDIR"/*/order.json; do mkdir -p "\${order%/*}/stack.md"; done; fi
+    exec "\${0%/*}/real-gh" "$@"`,
+  );
+  const out = invoke(middle);
+  expect(out.status, out.output).toBe(1);
+  expect(out.output).toContain("could not prepare the review notes and checks for stack #21");
+  for (const [name, value] of Object.entries(saved)) expect(text(`${first}/${name}`), name).toBe(value);
+  for (const ext of ["md", "json"])
+    expect(readFileSync(`${stack}/stack.${ext}`)).toEqual(readFileSync(`${log}/before.${ext}`));
+  absent(`${stack}/context.lock`);
+});
+
+it("a middle PR gathers its 3-PR stack root to tip, diffs each PR against its parent, and a dirty worktree refuses a regather", (ctx) => {
+  const { dir, fix, git, invoke, log, need, ok, srcHead, succeeds, threePrs, untouched } = stackSource(ctx);
+  need(ctx, "diff");
+  const { stack, sib, sha21, sha22, sha23 } = threePrs();
+  const file = `${stack}/stack.json`;
+  const second = `${stack}/pr-22/${sha22}`;
+  const tip = `${stack}/pr-23/${sha23}`;
+  const head = () => ok("git", "-C", sib, "rev-parse", "HEAD");
+  function report(args: string[], cwd?: string) {
+    const out = invoke(args, cwd);
+    expect(out.status, out.output).toBe(0);
+    return JSON.parse(out.stdout);
+  }
+  const main = ok("git", "-C", `${dir}/seed`, "rev-parse", "main");
+  const out = report(middle);
+  expect(out).toMatchObject({ stack, worktree: sib });
+  expect(json(file).prs).toMatchObject([
+    { number: 21, base_sha: main },
+    { number: 22, base_sha: sha21 },
+    { number: 23, base_sha: sha22 },
+  ]);
+  expect(head()).toBe(sha21);
+  expect(text(`${stack}/stack.md`)).toContain("1. #21");
+  expect(out.prs).toMatchObject([
+    { thin: [], linear: [], pass: "waiting" },
+    { thin: ["empty_body", "no_linked_issue"], linear: [], pass: "waiting" },
+    { thin: [], linear: ["ENG-23"], pass: "waiting" },
+  ]);
+  expect(text(`${tip}/intent.md`)).toContain("Detected, not fetched: ENG-23");
+  expect(report([cli, "review-pr", `${pulls}23`, "--no-run"])).toMatchObject({ stack, worktree: sib });
+  expect(report([cli, "review-pr", "s2", "--no-run"]).stack).toBe(stack);
+  const diff = text(`${second}/diff.patch`);
+  expect(diff).toContain("S2ONLY");
+  expect(diff).not.toContain("S1ONLY");
+  const notes = text(`${second}/intent.md`);
+  expect(notes).toContain(`commit ${sha22}`);
+  expect(notes).not.toContain(`commit ${sha21}`);
+  expect(notes).not.toContain(`commit ${sha23}`);
+  absent(`${tip}/source/package-lock.json`);
+  expect(size(`${second}/source/lib/s2.sh`)).toBeGreaterThan(0);
+
+  succeeds([cli, "review-pr", "select", "23", "--stack", stack], ROOT);
+  expect(head()).toBe(sha23);
+  expect(json(file).current).toBe(23);
+  expect(git("rev-parse", "HEAD")).toBe(srcHead);
+  const state = report([cli, "review-pr", "state", "--stack", stack], ROOT);
+  expect(state.current).toBe(23);
+  expect(state.prs.map((pr: { number: number }) => pr.number)).toEqual([21, 22, 23]);
+  expect(state.prs.map((pr: { thin: string[]; pass: string }) => (pr.thin.length ? "thin" : pr.pass))).toEqual([
+    "waiting",
+    "thin",
+    "waiting",
+  ]);
+  expect(state.header).toContain("1. #21");
+  succeeds([cli, "review-pr", "select", "22", "--stack", stack], ROOT);
+  expect(head()).toBe(sha22);
+
+  // Editing the body at the same head would overwrite the selected PR's notes.
+  const body = "Adds the second slice for ENG-22.";
+  const pr = `${fix}/pr-22.json`;
+  writeJson(pr, { ...json(pr), body });
+  function snapshot(name: string) {
+    mkdirSync(`${log}/${name}`);
+    ok("bash", "-ec", 'cp -Rf "$1"/stack.{json,md} "$1"/pr-* "$2/"', "snapshot", stack, `${log}/${name}`);
+  }
+  snapshot("before");
+  const edit = `${sib}/review-pr-dirty-note`;
+  writeFileSync(edit, "note\n");
+  const refused = invoke(middle);
+  expect(refused.status, refused.output).toBe(1);
+  expect(refused.output).toContain("local changes");
+  expect(text(edit)).toBe("note\n");
+  expect(json(file).current).toBe(22);
+  expect(head()).toBe(sha22);
+  absent(`${stack}/context.lock`);
+  snapshot("after");
+  ok("diff", "-r", `${log}/before`, `${log}/after`);
+
+  rmSync(edit);
+  succeeds(middle);
+  expect(json(file).current).toBe(21);
+  expect(head()).toBe(sha21);
+  expect(json(`${second}/pr.json`).body).toBe(body);
+  expect(text(`${second}/intent.md`)).toContain("Detected, not fetched: ENG-22");
+  untouched();
+});
+
+it("a stack cycle is an error", (ctx) => {
+  const { env, fix, invoke, threePrs, untouched } = stackSource(ctx);
+  const { sha21, sha22 } = threePrs();
+  function cycle(number: number, sha: string, head: string, base: string) {
+    const listed = { number, baseRefName: `cycle-${base}`, headRefName: `cycle-${head}`, url: `${pulls}${number}` };
+    writeJson(`${fix}/pr-${number}.json`, {
+      ...listed,
+      title: `cycle ${head}`,
+      body: head,
+      author: { login: "dana" },
+      isDraft: false,
+      headRefOid: sha,
+      baseRefOid: sha,
+      closingIssuesReferences: [],
+      files: [],
+      statusCheckRollup: [],
+    });
+    writeJson(`${fix}/list-head-cycle-${head}.json`, [listed]);
+  }
+  cycle(51, sha21, "a", "b");
+  cycle(52, sha22, "b", "a");
+  const before = new Set(readdirSync(env.TMPDIR!));
+  const out = invoke([cli, "review-pr", `${pulls}51`]);
+  expect(out.status, out.output).toBeGreaterThan(0);
+  expect(out.output).toContain("cycle");
+  expect(readdirSync(env.TMPDIR!).filter((name) => !before.has(name))).toEqual([]);
+  untouched();
 });
 
 it("close from the review worktree removes it, the desk, the run dir and the space, and nothing of yours; again is a no-op", (ctx) => {
