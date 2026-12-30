@@ -216,15 +216,13 @@ class World {
     throw new Error(`no adapter for the model's action ${action}`);
   }
 
-  // The wait files, slot holders and folder lock. The kernel's
-  // list says so by inode, without the program a probe starts. It comes in pages,
-  // and leaves a held lock out when others change between two: where the model
-  // has one that it does not list, flock itself says.
-  async observe(want: ReturnType<typeof expected>) {
+  // Inodes repeat across devices, and on btrfs /proc/locks and stat can disagree
+  // on the device. Probe every candidate. Also probe locks the model expects:
+  // the list can miss one when other locks change between pages.
+  async observe(want: ReturnType<typeof expected>, locks = readFileSync("/proc/locks", "utf8")) {
     const names = readdirSync(this.q.dir);
-    const locks = readFileSync("/proc/locks", "utf8");
-    const locked = async (file: string, held: boolean) =>
-      new RegExp(`FLOCK .*:${statSync(file).ino} `).test(locks) || (held && (await this.probe(file)));
+    const locked = (file: string, wanted: boolean) =>
+      (wanted || new RegExp(`FLOCK .*:${statSync(file).ino} `).test(locks)) && this.probe(file);
     const files: Of<boolean> = {};
     const slots: Of<string> = {};
     for (const name of names) {
@@ -237,10 +235,11 @@ class World {
     return { files, slots, folder: await locked(this.q.dir, want.folder) };
   }
   probe = (file: string) =>
-    this.run(
+    Effect.runPromise(
       openLock(file, "r").pipe(
-        Effect.flatMap((fd) => lockFd(flock, fd, file, ["-n", "-s"])),
-        Effect.isFailure,
+        Effect.flatMap((fd) => lockFd(this.q.flock, fd, file, ["-n", "-s"])),
+        Effect.as(false),
+        Effect.catchTag("FlockFailed", (error) => (error.busy ? Effect.succeed(true) : Effect.fail(error))),
         Effect.scoped,
       ),
     );
@@ -278,6 +277,27 @@ const expected = ({ pc, ticket, slot, folder }: Vars) => ({
       .map(([id, holder]) => [`slot.${id}`, line(pidOf(holder))]),
   ),
   folder: folder.length > 0,
+});
+
+test.skipIf(!flock && !process.env.CI)("the same inode on another device does not lock the folder", async () => {
+  const dir = mkdtempSync(path(root, "queue-"));
+  const world = new World(dir, 1);
+  const { dev, ino } = statSync(dir);
+  const other = dev === 0x802 ? "08:01" : "08:02";
+  const locks = `1: FLOCK  ADVISORY  WRITE 123 ${other}:${ino} 0 EOF\n`;
+  const want = { files: {}, slots: {}, folder: false };
+  expect(await world.observe(want, locks)).toEqual(want);
+});
+
+test("a failed open is not lock contention", async () => {
+  const world = new World(root, 1);
+  await expect(world.probe(path(root, "missing"))).rejects.toMatchObject({ _tag: "FlockOpen" });
+});
+
+test("a failed flock probe is not lock contention", async () => {
+  const world = new World(root, 1);
+  world.q = { dir: root, flock: path(root, "missing-flock") };
+  await expect(world.probe(root)).rejects.toMatchObject({ _tag: "FlockFailed", busy: false });
 });
 
 test("the chart, graphs and proof come from the spec, configs and views as they are now", () => {
