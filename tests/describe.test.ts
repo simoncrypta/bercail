@@ -364,6 +364,25 @@ posixOnly(
   },
 );
 
+posixOnly("describe check keeps BEADS_ACTOR but drops inherited BD_* for bd list", async () => {
+  mkdirSync(join(repo, ".beads"));
+  writeFileSync(
+    join(dir, "bin/bd"),
+    `#!/usr/bin/env bash
+    echo "$1 $BEADS_ACTOR $COLUMNS $BEADS_GATE_WAIT_TIMEOUT [\${!BD_*}]" >"$HOME/bd.env"
+    echo '[]'`,
+    { mode: 0o755 },
+  );
+  await described();
+  vi.stubEnv("BEADS_ACTOR", "desk");
+  vi.stubEnv("BD_ALLOW_MIGRATE", "1");
+  vi.stubEnv("BD_ALLOW_REMOTE_MIGRATE", "1");
+  vi.stubEnv("BD_OTHER", "sentinel");
+  const result = await describe("check");
+  expect(result.status, result.stderr).toBe(0);
+  expect(readFileSync(join(dir, "home/bd.env"), "utf8")).toBe("list desk 32768 500ms []\n");
+});
+
 posixOnly("check: an unreadable beads list cannot clear the description", async () => {
   mkdirSync(join(repo, ".beads"));
   writeFileSync(join(dir, "bin/bd"), `#!/bin/sh\necho '{"error":"store offline"}'\nexit 1\n`, { mode: 0o755 });

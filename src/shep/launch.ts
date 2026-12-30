@@ -3,7 +3,7 @@ import { Console, Effect, Option } from "effect";
 import { isPlatformError } from "effect/PlatformError";
 import { BRIDGE, catalog, shepFamily, shepModel } from "../bstack.ts";
 import { ExitWith } from "../commands/failed.ts";
-import { Paths, Proc } from "../platform/capabilities.ts";
+import { Env, Paths, Proc } from "../platform/capabilities.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
 import { directory, leadProfile, problem, self } from "./context.ts";
 
@@ -74,9 +74,10 @@ export const prepareRun = (state: string, theme: string) =>
     const records = Option.getOrElse((yield* UserConfig).records, () => []);
     const rollover = configValue(records, ["shep"], "rollover") === "true";
     const timeout = configValue(records, ["shep"], "decision_timeout") ?? "";
+    const bdKeys = Object.keys(yield* (yield* Env).vars).filter((key) => key.startsWith("BD_"));
     const argv = [
       "env",
-      ...["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"].flatMap((key) => ["-u", key]),
+      ...["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", ...bdKeys].flatMap((key) => ["-u", key]),
       "GIT_EDITOR=true",
       "GIT_SEQUENCE_EDITOR=true",
       "GIT_MERGE_AUTOEDIT=no",

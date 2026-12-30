@@ -7,7 +7,7 @@ import { Buffer } from "node:buffer";
 import { statSync } from "node:fs";
 import type { Schema } from "effect";
 import { Console, Effect, FileSystem, Option } from "effect";
-import { bdProblem, readEnv, repeatBdRead } from "./bd.ts";
+import { bdChildEnv, bdProblem, readEnv, repeatBdRead } from "./bd.ts";
 import { bin, run } from "./dispatch/host.ts";
 import { childEnv, git, gitOk, gitOut } from "./git.ts";
 import { at, isJsonObject, jsonOf, parseJson } from "./json.ts";
@@ -743,7 +743,7 @@ const beadsIds = (root: string) =>
       .run(bd, ["list", "--all", "--json", "--limit", "0"], {
         cwd: root,
         timeout: yield* boundMs,
-        env: { ...(yield* childEnv), ...readEnv },
+        env: bdChildEnv(yield* childEnv, readEnv),
         keepOutputOnSignal: true,
         keepOutputOnTimeout: true,
       })

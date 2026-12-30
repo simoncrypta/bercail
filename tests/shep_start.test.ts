@@ -165,6 +165,19 @@ it("a terminated workspace mkdir ends Shep with the signal status, without Pi or
   expect(read(log)).toBe("");
 });
 
+it("shep run keeps BEADS_ACTOR but drops inherited BD_* for bd run by Pi", (ctx) => {
+  const { env, pi, stub, checked } = shep(ctx);
+  Object.assign(env, {
+    BEADS_ACTOR: "shep",
+    BD_ALLOW_MIGRATE: "1",
+    BD_ALLOW_REMOTE_MIGRATE: "1",
+    BD_OTHER: "sentinel",
+  });
+  pi("git init -q && bd list");
+  stub("bd", 'echo "$1"; env | grep -E "^(BEADS_ACTOR=|BD_)"');
+  expect(checked("run")).toBe("list\nBEADS_ACTOR=shep");
+});
+
 it("Shep starts Pi with PI_CLIPBOARD_OSC52=1", (ctx) => {
   const { env, launch } = shep(ctx);
   env.PI_CLIPBOARD_OSC52 = "";
