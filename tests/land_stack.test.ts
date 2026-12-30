@@ -385,7 +385,8 @@ const pick = (n: number, choice = "LGTM, ship it", action = "land") =>
   sh(`cd ../d${n}; q() { "$ROOT/bin/bercail" shep question "$@"; }
 printf '[{"id":"app-${n}"}]' >"$BD/app-${n}.json"
 token=$(jq -nc --arg dir "$PWD" '{requestId: "ask-${n}-${choice}", kind: "review", prompt: "Land it?",
-  options: ["LGTM, ship it", "LGTM, commit it", "Not yet"], origin: {event:"chat", session:"s", entry:null},
+  options: ["LGTM, ship it", "LGTM, commit it", "LGTM, merge to main", "LGTM, merge to master", "Not yet"],
+  origin: {event:"chat", session:"s", entry:null},
   repo:$dir, issue:"app-${n}", topic:"d${n}-${choice}", desk:null, base:"origin/main", action:"${action}"}' |
   q create | jq -er '"\\(.id)@\\(.revision)"')
 jq -nc --arg t "$token" '{requestId:("pick-"+$t),token:$t,choice:"${choice}",source:"panel picker"}' |
@@ -401,6 +402,34 @@ posixOnly("stack review names the reviewer on both low and high stakes, includin
     expect(sh(`git log -1 --format=%B ${ref}`)).toContain("; reviewed by test");
   }
   expect(built(all)).toEqual(chain);
+});
+
+posixOnly("stack review uses the primary checkout's trunk when the desk defaults to another branch", () => {
+  const all = desks(["high.txt"]);
+  sh(`git remote set-head origin -d
+    git branch master
+    git config extensions.worktreeConfig true
+    git config --worktree init.defaultBranch main
+    git -C ../d1 config --worktree init.defaultBranch master`);
+  pick(1, "LGTM, merge to main", "merge");
+  const [top] = built(all);
+  expect(sh(`git log -1 --format=%B ${top}`)).toContain("; reviewed by test");
+});
+
+posixOnly("stack review refuses a merge to master when only a tag mimics refs/heads/master", () => {
+  const all = desks(["high.txt"]);
+  sh(`git remote set-head origin -d
+    git config init.defaultBranch master
+    git tag refs/heads/master`);
+  pick(1, "LGTM, merge to master", "merge");
+  const before = sh("git rev-parse d1");
+  const ran = land("stack", ...all);
+  expect(ran.status).toBe(1);
+  expect(ran.stderr).toContain(
+    'is "LGTM, merge to master", not one of "LGTM", "LGTM, commit it", "LGTM, merge to main", "LGTM, ship it"',
+  );
+  expect(sh("git rev-parse d1")).toBe(before);
+  expect(hcCalls()).toEqual([]);
 });
 
 posixOnly("stack review credits a low-stakes LGTM that came after the desk committed, keeping hook trailers", () => {

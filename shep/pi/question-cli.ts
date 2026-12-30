@@ -8,6 +8,7 @@ import {
   GUARD_CHOICES,
   LAND_CHOICES,
   LGTM_LAND_CHOICES,
+  mergeLGTM,
   mergesIn,
   QuestionStore,
   projection,
@@ -131,10 +132,10 @@ async function main() {
     if (!dir || !remote || !refspecs.length) throw new Error("push-approval requires DIR REMOTE REFSPEC...");
     result = await approvePush(state, { dir, remote, refspecs });
   } else if (op === "review-approval" || op === "stack-approval") {
-    const [dir, tree] = args;
-    if (args.length !== 2 || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(tree!))
-      throw new Error(`${op} requires DIR and the full tree id it commits`);
-    const worktree = realpathSync(dir!);
+    const [dir, tree, trunk] = args;
+    if (args.length !== 3 || !dir || !tree || !trunk || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(tree))
+      throw new Error(`${op} requires DIR TREE TRUNK with the full tree id`);
+    const worktree = realpathSync(dir);
     const questions = store.snapshot().questions;
     // A card on this worktree whose check reads fresh, rebased onto TREE with the same patch:
     // the policy's rebase_keeps_pick carried the person's word on it there.
@@ -144,7 +145,7 @@ async function main() {
         const check: { fresh: boolean; rebased?: { tree: string } } = await checkQuestion(q);
         if (check.fresh && check.rebased?.tree === tree) carried.add(tokenOf(q));
       }
-    const review = reviewOf(questions, repoOf(dir!), worktree, tree!, carried);
+    const review = reviewOf(questions, repoOf(dir), worktree, tree, trunk, carried);
     result = review;
     // Check the winning card, never fall back to an older fresh answer. A stack
     // also needs the patch as answered, and distinguishes a local commit from a land.
@@ -155,7 +156,7 @@ async function main() {
       const check = await checkQuestion(q);
       const ships =
         (q.target.action === "land" || q.target.action === "merge") &&
-        (word.choice === LGTM_LAND_CHOICES[0] || word.choice === "LGTM, merge to master");
+        (word.choice === LGTM_LAND_CHOICES[0] || word.choice === mergeLGTM(trunk));
       result =
         !check.fresh || check.current?.worktree !== worktree || check.current.stagedTree !== tree
           ? { approved: null, reason: `${review.approved}: ${check.reasons.join(", ") || "another desk or tree"}` }

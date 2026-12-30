@@ -175,7 +175,7 @@ Post-install CLI (bercail); a --help or -h before -- prints the command's usage 
                 it is refused before any commit, naming the filter to widen.
                 --reviewed-by NAME needs the person's LGTM of the staged tree on record:
                 their newest answer on that tree, on a review or action card that commits,
-                merges or lands, is "LGTM", "LGTM, commit it", "LGTM, merge to master" or
+                merges or lands, is "LGTM", "LGTM, commit it", "LGTM, merge to <trunk>" or
                 "LGTM, ship it" (a planning pick is not one). An LGTM on the tree before an
                 exact replay counts where rebase_keeps_pick carried its card (its check
                 fresh, rebased, the same patch), and a later Not yet on the worktree or

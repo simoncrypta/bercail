@@ -24,21 +24,21 @@ function setup(ctx: TestContext) {
   };
   bash(`TEST_REAL_HOME=$HOME TEST_REAL_PATH=$PATH
     land_setup
-    declare -p BERCAIL_ROLE BERCAIL_LAND_POLL BERCAIL_LAND_TIMEOUT FAKE STATE LOG HERDR_APP_BIN HC_BIN BERCAIL_HERDR_LAYOUT MAIN WT BERCAIL >desk`);
+    declare -p BERCAIL_ROLE BERCAIL_LAND_POLL BERCAIL_LAND_TIMEOUT FAKE STATE LOG HERDR_APP_BIN HC_BIN BERCAIL_HERDR_LAYOUT MAIN WT ORIGIN BERCAIL >desk`);
   const sh = (script: string, code = 0) => bash(`source ./desk; ${script}`, code);
   const git = (args: string) => sh(`git -C "$WT" ${args}`);
   const tree = () => git("write-tree");
   const short = () => tree().slice(0, 12);
-  const ask = (kind: "review" | "planning" | "land" = "review", push?: "merge" | "release") => {
+  const ask = (kind: "review" | "planning" | "land" = "review", push?: "merge" | "release", branch = "master") => {
     const token =
       kind === "land"
         ? sh("ask")
-        : sh(String.raw`jq -nc --arg wt "$WT" --arg k ${kind} --arg push "${push ?? ""}" '{
-      requestId: "r-\($k)-\(now)", kind: $k, prompt: "Merge it?", options: ["LGTM, merge to master", "Not yet"],
+        : sh(String.raw`jq -nc --arg wt "$WT" --arg k ${kind} --arg push "${push ?? ""}" --arg branch "${branch}" '{
+      requestId: "r-\($k)-\(now)", kind: $k, prompt: "Merge it?", options: ["LGTM, merge to \($branch)", "Not yet"],
       origin: {event: "chat", session: "shep", entry: null}, repo: $wt, issue: "app-1", topic: "app-1-\($k)-\(now)",
-      desk: "t9", base: "origin/master", action: (if $k == "planning" then null else "merge" end)}
+      desk: "t9", base: "origin/\($branch)", action: (if $k == "planning" then null else "merge" end)}
       | if $push == "" then . else .action = $push
-        | .push = {approves: .options[0], remote: "origin", refs: ["refs/heads/master"]} end' |
+        | .push = {approves: .options[0], remote: "origin", refs: ["refs/heads/\($branch)"]} end' |
       question create | jq -r '"\(.id)@\(.revision)"'`);
     expect(token).toMatch(/^Q\d+@\d+$/);
     return token;
@@ -114,6 +114,31 @@ it("credits the reviewer after an LGTM on the staged tree", (ctx) => {
   commit();
 });
 
+function mainDesk(ctx: TestContext) {
+  const desk = setup(ctx);
+  desk.sh(`git -C "$MAIN" switch -qc main
+    git -C "$MAIN" push -qu origin main
+    git -C "$ORIGIN" symbolic-ref HEAD refs/heads/main
+    git -C "$MAIN" remote set-head origin main`);
+  const stack = () => JSON.parse(desk.sh(`question stack-approval "$WT" ${desk.tree()} main`));
+  return { ...desk, stack };
+}
+
+it("credits the reviewer and approves a stack for LGTM, merge to main when main is trunk", (ctx) => {
+  const { ask, pick, stack, commit } = mainDesk(ctx);
+  const token = pick(ask("review", "merge", "main"), "LGTM, merge to main");
+  const approval = stack();
+  commit();
+  expect(approval).toMatchObject({ approved: token, ships: true });
+});
+
+it("refuses a card naming master as both base and merge choice when main is trunk", (ctx) => {
+  const { ask, pick, stack, denied } = mainDesk(ctx);
+  pick(ask("review", "merge"));
+  denied('is "LGTM, merge to master", not one of "LGTM", "LGTM, commit it", "LGTM, merge to main", "LGTM, ship it"');
+  expect(stack().approved).toBeNull();
+});
+
 it("carries an LGTM only for the same patch under a still trusted policy", (ctx) => {
   const { sh, keepsPick, pick, replay, tree, short, check, stale, commit } = setup(ctx);
   keepsPick();
@@ -178,7 +203,7 @@ it("drops a policy push behind a trunk edit and revert, even after an exact repl
     git -C "$MAIN" push -q origin master`);
   expect(check(token).status).toBe("stale");
   // Identical trees alone must not credit this LGTM after a policy edit and revert.
-  expect(JSON.parse(sh(`question review-approval "$WT" ${tree()}`)).approved).toBeNull();
+  expect(JSON.parse(sh(`question review-approval "$WT" ${tree()} master`)).approved).toBeNull();
   git("commit -qm 'policy: Keep picks'");
   expect(check(token).status).toBe("stale");
   git("rebase master");

@@ -873,7 +873,7 @@ describe("durable targeted questions", () => {
         target: { ...fields(topic).target, action: "commit" },
       });
     const at = { status: "fresh", reasons: [], current: { head: "a".repeat(40), stagedTree: tree } };
-    const of = () => reviewOf(store.snapshot().questions, "/canonical/main", "/canonical/main.topic", tree);
+    const of = () => reviewOf(store.snapshot().questions, "/canonical/main", "/canonical/main.topic", tree, "master");
     const token = tokenOf(store.create("q", {}, () => lgtm("alpha")));
     vi.setSystemTime("2026-11-14T12:30:00.000Z");
     expect(store.expire(token, at).accepted).toBe(true);
@@ -1507,7 +1507,13 @@ describe("reviewOf: the person's LGTM of a tree, for bercail land --reviewed-by"
       answer: { requestId: "r", choice, source: "panel picker", at: "x", head: null, stagedTree: tree },
       ...extra,
     }) as unknown as Question;
-  const of = (q: Question) => reviewOf([q], "/canonical/main", "/canonical/main.topic", tree).approved;
+  const of = (q: Question, trunk = "master") =>
+    reviewOf([q], "/canonical/main", "/canonical/main.topic", tree, trunk).approved;
+
+  test("the merge choice must name the exact trunk", () => {
+    expect(of(card("review", "merge", "LGTM, merge to release/v2"), "release/v2")).toBe("Q1@1");
+    expect(of(card("review", "merge", "LGTM, merge to release/v20"), "release/v2")).toBeNull();
+  });
 
   test("only a card that commits, merges or lands the reviewed tree, or a land card that asked for an LGTM, is one", () => {
     expect(of(card("review", "merge", "LGTM, merge to master"))).toBe("Q1@1");
@@ -1529,7 +1535,7 @@ describe("reviewOf: the person's LGTM of a tree, for bercail land --reviewed-by"
       answer: { requestId: `r${n}`, choice, source: "panel picker", at, stagedTree: "a".repeat(40) },
     });
   const carried = (qs: Question[], ...tokens: string[]) =>
-    reviewOf(qs, "/canonical/main", "/canonical/main.topic", tree, new Set(tokens));
+    reviewOf(qs, "/canonical/main", "/canonical/main.topic", tree, "master", new Set(tokens));
 
   test("a word on another tree counts only on a card whose check carried it onto this one", () => {
     expect(carried([old(1, "LGTM, merge to master")]).approved).toBeNull();

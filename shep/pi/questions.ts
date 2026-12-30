@@ -807,12 +807,11 @@ export const landTerminal = (q: Pick<Question, "id" | "revision">) => `land-${q.
 // The person's positive pick on a land card's panel: the only answer its chain acts on.
 export const shipped = (q: Question) =>
   q.kind === "land" && q.status === "answered" && q.answer?.choice === q.options[0] && q.answer.source === PUSH_SOURCE;
-/** The choices that are the person's LGTM of a card's staged tree, word for word. */
-export const LGTM_CHOICES = ["LGTM", "LGTM, commit it", "LGTM, merge to master", LGTM_LAND_CHOICES[0]];
+export const mergeLGTM = (trunk: string) => `LGTM, merge to ${trunk}`;
 // `bercail land --reviewed-by`'s record of the person's LGTM of TREE in REPO. It counts their
 // word on a review or action card that commits, merges or lands, or on a land card that asked
 // for an LGTM: a pick, or an OK or Reverse of a default. Their newest word on exactly that tree
-// decides, by when they said it, and it is an LGTM only as one of LGTM_CHOICES, so a later
+// decides, by when they said it, and it is an LGTM only as one of the exact choices below, so a later
 // "Not yet" takes an LGTM back. A card in CARRIED (on WORKTREE, its check reads it rebased onto
 // TREE, the same patch) approves too. Then every word on WORKTREE, on a carried card's job, and
 // on the tree a carried card was answered on counts as well, so no replay drops a later
@@ -824,6 +823,7 @@ export function reviewOf(
   repo: string,
   worktree: string,
   tree: string,
+  trunk: string,
   carried: ReadonlySet<string> = new Set(),
 ): { approved: string } | { approved: null; reason: string } {
   const wordOf = (q: Question) => (q.answer!.source !== DEFAULT_SOURCE ? q.answer! : (q.settled ?? null));
@@ -856,14 +856,15 @@ export function reviewOf(
     })
     .sort((x, y) => (x.at < y.at ? 1 : x.at > y.at ? -1 : 0));
   const on = said.filter((d) => !d.reason);
-  const lgtm = (d: (typeof on)[number]) => LGTM_CHOICES.includes(d.choice ?? "");
+  const choices = ["LGTM", "LGTM, commit it", mergeLGTM(trunk), LGTM_LAND_CHOICES[0]];
+  const lgtm = (d: (typeof on)[number]) => choices.includes(d.choice ?? "");
   // The newest LGTM that approves; any other word at the same moment or after takes it back.
   const yes = on.find((d) => lgtm(d) && (d.staged === tree || carried.has(tokenOf(d.q))));
   const no = on.find((d) => !lgtm(d) && (!yes || d.at >= yes.at));
   if (no && (yes || no === on[0]))
     return {
       approved: null,
-      reason: `${tokenOf(no.q)}, ${no === on[0] ? "the newest answer" : "an answer"} on the staged tree ${(no.staged ?? "none").slice(0, 12)}${no.staged === tree ? "" : `, before the replay onto ${tree.slice(0, 12)}`}, is ${no.choice === null ? "a Reverse" : `"${no.choice}"`}, not one of ${LGTM_CHOICES.map((c) => `"${c}"`).join(", ")}`,
+      reason: `${tokenOf(no.q)}, ${no === on[0] ? "the newest answer" : "an answer"} on the staged tree ${(no.staged ?? "none").slice(0, 12)}${no.staged === tree ? "" : `, before the replay onto ${tree.slice(0, 12)}`}, is ${no.choice === null ? "a Reverse" : `"${no.choice}"`}, not one of ${choices.map((c) => `"${c}"`).join(", ")}`,
     };
   if (yes) return { approved: tokenOf(yes.q) };
   const none = `no answered review, action or land card in this repo is the person's LGTM of the staged tree ${tree.slice(0, 12)}`;

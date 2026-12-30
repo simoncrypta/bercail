@@ -951,7 +951,7 @@ and `--issue` when there is one, and say so in one line with its link:
   names each ref it keeps: never delete one of those another way.
   For idle desks in a direct repo without required_ci cards, fetch, then run
   `bercail land stack <worktree>...` bottom first. Include high stakes only
-  with a fresh `LGTM, ship it` or `LGTM, merge to master` to land or merge
+  with a fresh `LGTM, ship it` or `LGTM, merge to <trunk>` to land or merge
   that patch. Land policy edits alone. On refusal, leave out the desks it
   names and retry. On success, run the printed CI push.
   One stack at a time per repo. Resolve pending pushes and cards before a
@@ -1000,9 +1000,10 @@ and `--issue` when there is one, and say so in one line with its link:
 - `--reviewed-by "<name>"` only when the person reviewed this change and asked
   you to ship it. `bercail land` checks it: their newest answer on the staged
   tree, on a review or action card that commits, merges or lands, is one of
-  `LGTM`, `LGTM, commit it`, `LGTM, merge to master` or `LGTM, ship it`, so
-  word a review card's approving choice exactly so. A planning pick
-  approves a plan, never a diff. No beads ids in a commit or PR.
+  `LGTM`, `LGTM, commit it`, `LGTM, merge to <trunk>` or `LGTM, ship it`.
+  Use those exact words, replacing `<trunk>` with the repo's trunk name,
+  e.g. `LGTM, merge to main`. A planning pick approves a plan, never a diff.
+  No beads ids in a commit or PR.
 - When `describe check --json` says `review: required`, tell the person why
   (the `high_stakes` paths it touches, or the policy's `review = "always"`)
   and its stakes, and wait for their LGTM before you commit or merge (a

@@ -835,10 +835,10 @@ export const descriptionBytes = (root: string) =>
     Effect.orElseSucceed(() => ""),
   );
 
-// shep_question review-approval ROOT TREE: the question ledger's JSON answer;
+// shep_question review-approval ROOT TREE TRUNK: the question ledger's JSON answer;
 // none once it failed, its error on stderr.
-const reviewApproval = (root: string, tree: string) =>
-  Effect.map(shepQuestion(["review-approval", root, tree]), (ran) =>
+const reviewApproval = (root: string, tree: string, trunk: string) =>
+  Effect.map(shepQuestion(["review-approval", root, tree, trunk]), (ran) =>
     ran.code === 0 ? captured(ran.stdout) : undefined,
   );
 
@@ -1031,7 +1031,7 @@ export const landRun = (dir: string, reviewer: string, given: string, newBranch:
     const described = captured(meta(yield* descriptionBytes(root), "tree"));
     // A reviewer is the person's LGTM of this tree, on record: a planning pick approves a plan, not a diff.
     if (reviewer !== "") {
-      const answer = yield* reviewApproval(root, described);
+      const answer = yield* reviewApproval(root, described, trunk);
       if (answer === undefined) {
         return yield* new Failed();
       }

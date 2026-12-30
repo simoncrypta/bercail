@@ -376,7 +376,9 @@ test("a past terminal picker answer still loads, checks, and counts as the perso
   });
   expect(ok("check", undefined, ["Q1@1"])).toMatchObject({ status: "fresh", reasons: [] });
   expect(call("list").stdout).toMatch(/Q1@1 Review this candidate\? -> LGTM, commit it \(terminal picker, /);
-  expect(ok("review-approval", undefined, [repo, git("write-tree")])).toEqual({ approved: "Q1@1" });
+  expect(ok("review-approval", undefined, [repo, git("write-tree"), git("branch", "--show-current")])).toEqual({
+    approved: "Q1@1",
+  });
 });
 
 test("a past terminal picker OK on a default still loads as the person's confirmed default", () => {

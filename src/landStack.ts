@@ -67,9 +67,9 @@ const changedFiles = (root: string, base: string, tree: string, below: string, c
   });
 
 const oid = (s: unknown): s is string => typeof s === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(s);
-const approval = (root: string, tree: string) =>
+const approval = (root: string, tree: string, trunk: string) =>
   Effect.gen(function* () {
-    const ran = yield* shepQuestion(["stack-approval", root, tree]);
+    const ran = yield* shepQuestion(["stack-approval", root, tree, trunk]);
     const read = yield* jsonOf(ran.stdout);
     const token = field(read, "approved");
     const reason = field(read, "reason");
@@ -120,7 +120,7 @@ const prepare = (dirs: ReadonlyArray<string>, main: string, trunk: string, tip: 
         }
         const bytes = yield* descriptionBytes(root);
         const tree = meta(bytes, "tree");
-        const pick = tree ? yield* approval(root, tree) : undefined;
+        const pick = tree ? yield* approval(root, tree, trunk) : undefined;
         const print = yield* printed("commit", root, pick?.reviewer ?? "", "");
         for (const line of "report" in print ? print.report : []) {
           yield* line.startsWith("warn: the base moved") ? Effect.void : Console.error(line);
@@ -232,10 +232,10 @@ const commitOwn = ({ root, branch, head, base, tree, text }: Change) =>
     return own;
   }).pipe(Effect.uninterruptible);
 
-const recheck = ({ root, tree, proof }: Change) =>
+const recheck = ({ root, tree, proof }: Change, trunk: string) =>
   Effect.gen(function* () {
     if (proof) {
-      const now = yield* shepQuestion(["stack-approval", root, tree]);
+      const now = yield* shepQuestion(["stack-approval", root, tree, trunk]);
       if (now.code || now.stdout !== proof) {
         return yield* stop(`${root}: review changed during land; check the card before retrying`);
       }
@@ -352,7 +352,7 @@ export const landStack = (dirs: ReadonlyArray<string>) =>
     let top = tip;
     for (const change of changes) {
       // Earlier commits can run hooks while the later desks wait.
-      yield* recheck(change);
+      yield* recheck(change, trunk);
       const own = yield* commitOwn(change);
       top = yield* copyOf(main, own, change, top);
       const issue = field(yield* handoffFor(change.root), "issue") ?? null;
@@ -360,7 +360,7 @@ export const landStack = (dirs: ReadonlyArray<string>) =>
       yield* Console.log(`${short(top)} ${change.branch}`);
     }
     // The last hook can invalidate even the first desk's pick.
-    yield* Effect.forEach(changes, recheck, { discard: true });
+    yield* Effect.forEach(changes, (change) => recheck(change, trunk), { discard: true });
     yield* record(main, trunk, tip, jobs, top);
     const ends = [...new Set([jobs[0]?.commit ?? top, top])];
     for (const sha of ends) {
