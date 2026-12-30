@@ -287,8 +287,8 @@ longer wait, or a step the person approved for after it:
    worker reads, checks and comments with guarded bash, and waits with
    `shep_wait`. It writes only scratch files and its report, and does not
    commit, push, tag or run the follow-up.
-3. Tell the person `<id>: <title>` and the worker's name in one line, and go
-   on.
+3. Tell the person `<id>: <title>`, the worker's name and any limit or reset in one line, then go on.
+   Switch with `bercail desk model <worker> <provider/model>` only when the person names a model.
 
 Its result is a desk event saying `Background Shep`. Report it from the brief.
 Once it finished, `hc kill <name>`; a blocked one stays until its step is
