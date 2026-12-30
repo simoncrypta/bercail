@@ -1,4 +1,4 @@
-# Herdr layout decisions, 22–27 December 2026
+# Herdr layout decisions, 22–30 December 2026
 
 **Build alongside the installer migration** (`Q2526@1`). Simon’s 22 December
 tuicr notes (**Review:**) amend the earlier answers. His 27 December picks
@@ -203,9 +203,10 @@ Ship the designer’s dark theme with cyan and amber as bercail’s default.
 bercail only: idle, dispatching, needs you or landed. Show a still frame if
 motion is off or Shep is offline.
 
-**What opens from Settings?** `Q2353@1` Herdr’s settings with a bercail
-section for configuration, routing and standing rules. Every edit goes
-through a guard card.
+**What opens from Settings?** `Q2616@1` replaces the placement in `Q2353@1`:
+bercail owns the window, rather than adding a page to Herdr’s Settings list.
+The rest of `Q2353@1` stands: show configuration, routing and standing rules.
+Every bercail edit goes through a guard card.
 
 **When does Review show screenshots?** `Q2354@1` When the change touches
 a screen the desk can render. The desk captures before and after during

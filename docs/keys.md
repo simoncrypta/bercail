@@ -4,7 +4,9 @@ Keyboard and mouse both work: `Ctrl+Shift` keys like the rest of the Herdr app, 
 
 The window opens on **Home**. Press `/` to find a desk by name, job ID or title, or to find another space by name. Use `Up` and `Down` to choose a result, then `Enter` to open it. `Esc` closes search and leaves you on Home.
 
-Click **Routines** to open the panel beside Shep or **Settings** for Herdr’s settings. The bottom line shows whether Shep is running. Press `c` or click the compose line to type in Shep’s terminal. Opening it sends nothing.
+Click **Settings** for bercail’s read-only page. Herdr’s settings appear beside it when there’s room. Click **Open Herdr Settings** or press `Ctrl+,` to open Herdr’s settings separately.
+
+Click **Routines** to open the panel beside Shep. The bottom line shows whether Shep is running. Press `c` or click the compose line to type in Shep’s terminal. Opening it sends nothing.
 
 If `/` or `c` stops working after you close Settings or Herdr’s command palette, click **Find a desk or job** and press `Esc` to give Home the keyboard again.
 

@@ -31,6 +31,7 @@ export interface HerdrState {
   hc?: (...args: any[]) => Result | Promise<Result>;
   readTextFile?: (path: string) => any;
   nextCommand?: () => Promise<any>;
+  openOverlay?: (spec: any) => string;
   // What the mod did.
   calls: [string, any][]; // run, openOverlay, closeOverlay
   execs: any[]; // argv; .on: the machine it ran on (null: here)
@@ -107,7 +108,7 @@ export const setAgentOrder = (order: string[]) => {
 };
 export const openOverlay = (spec: any) => {
   h().calls.push(["openOverlay", spec]);
-  return "o1";
+  return h().openOverlay?.(spec) ?? "o1";
 };
 export const closeOverlay = (id: string) => {
   h().calls.push(["closeOverlay", id]);

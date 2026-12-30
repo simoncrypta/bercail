@@ -121,6 +121,7 @@ function setup(state: Partial<HerdrState> = {}) {
   });
 }
 const cx: any = {
+  bind_keys: () => {},
   spawn: (f: any) => f(cx),
   notify: () => {},
   stop_propagation: () => {},
@@ -838,12 +839,151 @@ it("resizing an open Home redraws the cards and footer only when crossing the br
   expect(notify).toHaveBeenCalledTimes(2);
 });
 
-it("Settings opens Herdr's settings without leaving Home", () => {
-  setup({ layout: structuredClone(shipped) });
+async function openSettings() {
+  herdr.layout = structuredClone(shipped);
+  herdr.shared = { layout: "bercail" };
+  v = nav();
+  v.render(cx);
+  await tick();
   const button = homeControl("settings");
   expect(text(button)).toContain("Settings");
   button.on.on_click();
+  herdr.send(shepCommand(herdr.calls.at(-1)![0]));
+  await tick();
+  return calls("openOverlay").at(-1)?.[1];
+}
+
+const settingsHost = { mod: "bercail-shep", props: { role: "settings" } };
+
+it("Home Settings embeds Herdr's own frame beside bercail without leaving Home", async () => {
+  expect(await openSettings()).toMatchObject({
+    kind: "dialog",
+    layout: {
+      type: "row",
+      children: [
+        { type: "block", content: settingsHost },
+        { type: "block", content: { mod: "frame-settings" } },
+      ],
+    },
+  });
+  expect(columns()).toEqual(["home"]);
+  expect(calls("app.settings")).toEqual([]);
+});
+
+it("Home Settings on another layout still opens Herdr's settings directly", () => {
+  setup({ layout: structuredClone(shipped), shared: { layout: "personal" } });
+  homeControl("settings").on.on_click();
   expect(herdr.calls).toEqual([["app.settings", undefined]]);
+});
+
+it.each([
+  [510, 1],
+  [1280, 1.5],
+])("Settings shows just bercail at width %i and zoom %s", async (width, zoom) => {
+  windowWidth = width;
+  herdr.settings = { zoom };
+  expect(await openSettings()).toMatchObject({ kind: "dialog", ...settingsHost });
+});
+
+it("Settings keeps the host when Herdr rejects the embedded frame", async () => {
+  herdr.openOverlay = (spec) => {
+    if (spec.layout) throw new Error("Unknown frame");
+    return "o1";
+  };
+  expect(await openSettings()).toMatchObject({ kind: "dialog", ...settingsHost });
+});
+
+it("Settings falls back to Herdr if the dialog itself fails to open", async () => {
+  herdr.openOverlay = () => {
+    throw new Error("Cannot open dialog");
+  };
+  await openSettings();
+  expect(calls("app.settings")).toHaveLength(1);
+});
+
+function settingsPanel() {
+  herdr.shared = { layout: "bercail" };
+  herdr.props = { ...settingsHost.props, overlay: "o1" };
+  return nav();
+}
+
+it.each(["click", "enter"])(
+  "Settings denies a requested edit by %s without reading config or starting Shep",
+  async (how) => {
+    const read = (herdr.readTextFile = vi.fn());
+    const panel = settingsPanel();
+    await tick();
+    draw(panel);
+    expect(texts()).toEqual(expect.arrayContaining(["Configuration", "Routing", "Standing rules", "Request edit"]));
+    expect(texts().join(" ")).not.toMatch(/denied/i);
+    if (how === "click") el("settings-edit").on.on_click({}, cx);
+    else stroke(panel, "enter");
+    expect(text(panel.render(cx)).join(" ")).toMatch(/denied/i);
+    expect(read).not.toHaveBeenCalled();
+    expect(herdr.execs).toEqual([]);
+    expect(herdr.calls).toEqual([]);
+  },
+);
+
+it("Tab in Settings reaches the native command even if the other block never loads", async () => {
+  const bind = vi.spyOn(cx, "bind_keys");
+  const panel = settingsPanel();
+  await tick();
+  draw(panel);
+  expect(texts()).toContain("Open Herdr Settings");
+  const host = el("settings-host");
+  const context = host.styles.key_context?.[0];
+  expect(context).toBeTruthy();
+  const bindings = bind.mock.calls[0][0] as { keystroke: string; context: string; action: string }[];
+  const tab = bindings.find((b) => b.keystroke === "tab" && b.context === context)!;
+  host.on[`on_action:${tab.action}`]({}, cx);
+  stroke(panel, "enter");
+  expect(herdr.calls).toEqual([
+    ["closeOverlay", "o1"],
+    ["app.settings", undefined],
+  ]);
+});
+
+it("Settings drops the embedded page when a resize leaves too little room", async () => {
+  const dialog = await openSettings();
+  herdr.props = { ...dialog.layout.children[0].content.props, overlay: "o1" };
+  const panel = nav();
+  draw(panel);
+  windowWidth = 510;
+  el("settings-host").on.on_size_change?.({ width: 144, height: 620 }, cx);
+  expect(calls("closeOverlay")).toEqual([["closeOverlay", "o1"]]);
+  await panel.close();
+  herdr.send(shepCommand(herdr.calls.at(-1)![0]));
+  await tick();
+  expect(calls("openOverlay").at(-1)?.[1]).toMatchObject({ kind: "dialog", ...settingsHost });
+});
+
+it("Settings closes on a layout switch without taking the new layout's keyboard", async () => {
+  const panel = settingsPanel();
+  panel.render(cx);
+  expect(herdr.calls).toEqual([]);
+  herdr.shared.layout = "main";
+  expect(text(panel.render(cx))).toEqual([]);
+  await panel.close();
+  expect(herdr.calls).toEqual([["closeOverlay", "o1"]]);
+});
+
+it.each(["escape", "click"])("closing Settings with %s gives / search back to Home", async (how) => {
+  await openSettings();
+  leave();
+  const panel = settingsPanel();
+  await tick();
+  draw(panel);
+  expect(herdr.panelFocused).toBe(true);
+  if (how === "click") el("settings-close").on.on_click({}, cx);
+  else stroke(panel, "escape");
+  expect(calls("closeOverlay")).toEqual([["closeOverlay", "o1"]]);
+  leave();
+  await panel.close();
+  herdr.send(shepCommand(herdr.calls.at(-1)![0]));
+  await tick();
+  stroke(v, "/");
+  expect(calls("openOverlay").at(-1)?.[1].props).toEqual({ role: "search" });
 });
 
 it("Home waits for Shep before showing Routines and reads them afresh even when already open", async () => {

@@ -13,6 +13,7 @@
 // - "nav" (default): always mounted for launch, Shep's block, focus and key commands.
 // - "home": launch cards. "button": the sidebar's Home button.
 // - "search": the desk, job and space dialog opened by bercail-shep.search.
+// - "settings": the bercail side of Home's Settings dialog.
 // - "header": the bar above Shep's terminal.
 // - "empty": the placeholder in `shep-stack` while Shep isn't running.
 // - "decisions": the Decisions panel left of Shep's terminal (`shep-decisions`, hidden
@@ -48,6 +49,7 @@ import {
   readTextFile,
   run,
   settings,
+  shared,
   spaces,
   terminals,
   theme,
@@ -1037,9 +1039,64 @@ function searchRows(query) {
   return rows;
 }
 
+// Herdr's frame measures the whole window, not its block. Leave it at least 700px.
+const SETTINGS_WIDTH = 0.94;
+const fitsSettings = () => (window.viewport_size().width * SETTINGS_WIDTH) / zoom() >= 1000;
+const SETTINGS_CONTEXT = "BercailSettings";
+
+function openSettings() {
+  const host = { mod: NAME, props: { role: "settings" } };
+  if (fitsSettings()) {
+    try {
+      return openOverlay({
+        kind: "dialog",
+        width: SETTINGS_WIDTH,
+        height: 0.86,
+        layout: {
+          type: "row",
+          children: [
+            {
+              type: "block",
+              size: { weight: 3 },
+              max: 340,
+              content: { mod: NAME, props: { role: "settings", embedded: true } },
+            },
+            { type: "block", size: { weight: 7 }, content: { mod: "frame-settings" } },
+          ],
+        },
+      });
+    } catch {
+      // An update may remove the frame. The host still offers the native command.
+    }
+  }
+  try {
+    return openOverlay({ kind: "dialog", width: 340, height: 420, ...host });
+  } catch {
+    return run("app.settings");
+  }
+}
+
 export default class BercailShep extends View {
   init(_props, cx) {
     this.role = props()?.role ?? "nav";
+    if (this.role === "settings") {
+      this.h = cx.focus_handle();
+      this.sel = 0;
+      // GPUI handles Tab before on_key_down. Bind it once, only inside this panel.
+      const app = (globalThis.bercailShep ??= {});
+      if (!app.settingsKeys) {
+        cx.bind_keys([
+          { context: SETTINGS_CONTEXT, keystroke: "tab", action: "settings-next" },
+          { context: SETTINGS_CONTEXT, keystroke: "shift-tab", action: "settings-prev" },
+        ]);
+        app.settingsKeys = true;
+      }
+      // Herdr's frame takes focus in init. Wait until both blocks have mounted.
+      cx.timer.after(0, () => {
+        if (shared("layout") === "bercail") this.h.focus();
+      });
+      return;
+    }
     if (this.role === "search") {
       this.h = cx.focus_handle();
       this.scroll = ScrollHandle.new();
@@ -1165,6 +1222,14 @@ export default class BercailShep extends View {
         break;
       case "start":
         await startShep();
+        break;
+      case "settings":
+        if (shared("layout") === "bercail" && view === "home" && !this.pending) this.settingsOverlay ??= openSettings();
+        break;
+      case "settings-closed":
+        this.settingsOverlay = null;
+        if (arg === "compact") return this.command("settings");
+        if (!arg && !this.pending && !this.searchOverlay && view === "home") this.h.focus();
         break;
       case "search":
         this.searchOverlay ??= openOverlay({
@@ -1315,18 +1380,27 @@ export default class BercailShep extends View {
         if (restored) this.hadSpace = true;
         if (!this.pending && this.view === "home" && (was !== "home" || restored)) {
           cx.timer.after(0, () => {
-            if (!this.searchOverlay && viewOf(layout()) === "home") this.h.focus();
+            if (!this.searchOverlay && !this.settingsOverlay && viewOf(layout()) === "home") this.h.focus();
           });
         }
         return div()
           .track_focus(this.h)
           .on_key_down((e, cx) => {
             if (e.keystroke !== "/" && e.keystroke !== "c") return;
-            if (!this.h.is_focused() || this.pending || this.searchOverlay || viewOf(layout()) !== "home") return;
+            if (
+              !this.h.is_focused() ||
+              this.pending ||
+              this.searchOverlay ||
+              this.settingsOverlay ||
+              viewOf(layout()) !== "home"
+            )
+              return;
             cx.stop_propagation();
             this.command(e.keystroke === "/" ? "search" : "show");
           });
       }
+      case "settings":
+        return this.settings(t);
       case "search":
         return this.search(t);
       case "home":
@@ -1451,7 +1525,13 @@ export default class BercailShep extends View {
             .text_size(12)
             .child(div().pl(8).flex_grow(1).text_size(14).font_semibold().child("bercail"))
             .child(link("home-routines", "Routines", "bercail-shep.routines"))
-            .child(link("home-settings", "Settings", "app.settings")),
+            .child(
+              link(
+                "home-settings",
+                "Settings",
+                shared("layout") === "bercail" ? "bercail-shep.settings" : "app.settings",
+              ),
+            ),
         )
         .child(
           (narrow ? v_flex() : h_flex().flex_wrap().items_start().content_start())
@@ -1484,6 +1564,95 @@ export default class BercailShep extends View {
             .when(!narrow, (el) => el.child(status).child(compose.flex_1().max_w(680)).child(hints)),
         )
     );
+  }
+
+  settings(t) {
+    const close = () => closeOverlay(props().overlay);
+    // A dialog, unlike a floating window, survives a layout switch.
+    if (shared("layout") !== "bercail") {
+      close();
+      return div();
+    }
+    const actions = [
+      [
+        "edit",
+        "Request edit",
+        (cx) => {
+          this.denied = true;
+          cx.notify();
+        },
+      ],
+      [
+        "herdr",
+        "Open Herdr Settings",
+        () => {
+          this.afterSettings = ":herdr";
+          close();
+          run("app.settings");
+        },
+      ],
+      ["close", "Close", close],
+    ];
+    const move = (step, cx) => {
+      this.sel = (this.sel + step + actions.length) % actions.length;
+      cx.stop_propagation();
+      cx.notify();
+    };
+    return v_flex()
+      .id("settings-host")
+      .when(props().embedded, (el) =>
+        el.on_size_change(() => {
+          if (!fitsSettings()) {
+            this.afterSettings = ":compact";
+            close();
+          }
+        }),
+      )
+      .size_full()
+      .overflow_y_scrollbar()
+      .p(16)
+      .gap(12)
+      .bg(t.chrome)
+      .text_color(t.foreground)
+      .text_size(13)
+      .track_focus(this.h)
+      .on_mouse_down("left", () => this.h.focus())
+      .key_context(SETTINGS_CONTEXT)
+      .on_action("settings-next", (_e, cx) => move(1, cx))
+      .on_action("settings-prev", (_e, cx) => move(-1, cx))
+      .on_key_down(({ keystroke: key }, cx) => {
+        if (key === "down" || key === "up") return move(key === "down" ? 1 : -1, cx);
+        if (key === "escape") close();
+        else if (key === "enter" || key === "space") actions[this.sel][2](cx);
+        else return;
+        cx.stop_propagation();
+      })
+      .child(div().text_size(16).font_semibold().child("bercail"))
+      .children(["Configuration", "Routing", "Standing rules"].map((label) => div().font_medium().child(label)))
+      .child(
+        div()
+          .text_color(this.denied ? t.ansi3 : t.muted)
+          .child(this.denied ? "Edit denied. Nothing changed." : "Read-only"),
+      )
+      .children(
+        actions.map(([id, label, act], i) =>
+          div()
+            .id(`settings-${id}`)
+            .flex_none()
+            .p(8)
+            .rounded(6)
+            .border(1)
+            .border_color(i === this.sel ? t.accent : t.border)
+            .bg(t.raised)
+            .hover((s) => s.bg(t.hover))
+            .cursor_pointer()
+            .on_click((_e, cx) => {
+              this.sel = i;
+              act(cx);
+            })
+            .child(label),
+        ),
+      );
   }
 
   pick(row) {
@@ -2753,6 +2922,10 @@ export default class BercailShep extends View {
   // The dialog closed (✕, a click beside it, its terminal ended): the keyboard goes
   // back where it was, unless "Show in space" took it elsewhere.
   async close() {
+    if (this.role === "settings") {
+      if (shared("layout") === "bercail") run(`bercail-shep.settings-closed${this.afterSettings ?? ""}`);
+      return;
+    }
     if (this.role === "search") {
       this.input.release();
       if (!this.left) run("bercail-shep.search-closed");

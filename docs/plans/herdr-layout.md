@@ -4,7 +4,7 @@ Launch on Home. Answer a decision right on its card, or open it beside the
 work. Click Home or press Ctrl+Shift+H to leave the desk running.
 
 Simon’s [decisions](herdr-layout-decisions.md) include his 22 December review
-and the 27 December answers. Build alongside the installer migration (Q2526).
+and his answers through 30 December. Build alongside the installer migration (Q2526).
 Use only visible [Polish](https://www.figma.com/design/eoClTLVKALSAof3ozE4EVq?node-id=215-2565)
 frames for appearance. Node IDs refer to snapshot `2435664224574053887`.
 The decisions take precedence over example content, clicks and timers.
@@ -212,8 +212,14 @@ cleanup, deps, issues, rules, mistakes and entire-dispatch have their own
 details. Findings stay here unless Simon needs to answer, in which case
 Shep opens a thread (Q2342, Q2343).
 
-**Settings** opens Herdr’s settings. Its bercail section shows configuration,
-routing and standing rules. Every edit goes through a guard card (Q2353).
+**Settings** on Home opens bercail’s own window (Q2616@1). Show Herdr’s
+unmodified `frame-settings` beside the bercail page. Keep a button to open
+Herdr Settings separately for narrow windows or if an update breaks the
+embedded page. Ctrl+, still opens Herdr Settings directly.
+
+The bercail page shows configuration, routing and standing rules. Every
+bercail edit goes through a guard card (Q2353@1). Until B17, show empty
+sections and turn down edit requests without writing anything.
 
 ## Shep’s terminal and mark
 
@@ -247,7 +253,7 @@ Proposed file boundaries: **Layout** = `bercail/layouts/bercail.json`,
 **keys** = `bercail/keys.json`.
 **Shep**, **Desk**, **Spaces**, **Agents** and **Pane** in the files column
 mean `bercail/mods/bercail-<name>/main.js` (lowercase). `pi/` below means
-`shep/pi/`. B slices belong to bercail. H paths are in `herdrdev/herdr-app`.
+`shep/pi/`. H1 and the B slices belong to bercail. H2 paths are in `herdrdev/herdr-app`.
 Decisions already made are listed as inputs, not outstanding work.
 
 | Slice | Work | Main files | Waits for |
@@ -269,12 +275,12 @@ Decisions already made are listed as inputs, not outstanding work.
 | B14 | Landing visibility and desk loss | Shep, `pi/inbox.ts`, `src/shep/views.ts` | B13, D2 |
 | B15 | Live Morning count | Shep, `src/routineNight.ts`, `src/shep/store.ts` | B14, B7, D8 |
 | B16 | Routines page and decision routing | Shep, `src/routineList.ts`, `src/routineShow.ts`, `pi/inbox.ts` | B6, D9 |
-| H1 | Host a bercail section in Settings | `defaults/frame/settings/main.js`, `api/herdr.d.ts` | No slice |
-| B17 | Settings data and guarded edits | Shep, `src/commands/config.ts`, `bstack/pi/extensions/guard.ts` | H1, B10 |
+| H1 | Open bercail’s Settings window from Home and deny edits | Shep, `tests/shep_mod.test.ts` | B4 |
+| B17 | Populate configuration, routing and standing rules and send edits to Guard | Shep, `src/commands/config.ts`, `bstack/pi/extensions/guard.ts` | H1, B10 |
 | H2 | Reveal a retained terminal event | `api/herdr.d.ts`, `crates/herdr-shell/src/action.rs`, `src/terminal.rs` | D11 |
 | B18 | Shep status, mark and terminal destinations | Shep, `src/shep/status.ts`, `pi/inbox.ts` | B6, H2 |
 
-Check existing Herdr UI support before changing H1 or H2. For H2, prove the
+Check existing Herdr UI support before changing H2. Prove the
 right occurrence survives reflow and report pruned history as unavailable.
 A saved row number won’t do (`herdr.d.ts:272–284`). Request a Herdr core
 change only with a failing case. Before implementing a changed flow, confirm
