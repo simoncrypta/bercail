@@ -75,6 +75,11 @@ const DESK = (address: string, space: string) => ({
   state: "live",
   labels: { "bercail.role": "agent", "bercail.space": space },
 });
+function showDesk(terminal: string) {
+  const stack = find(herdr.layout, "agent-stack");
+  stack.active = `desk-${terminal}`;
+  stack.children.push({ id: stack.active, type: "block", content: { terminal } });
+}
 const SPACES = [
   { id: "s1", tabs: [{ id: "tab1", active: true }] },
   { id: "s2", tabs: [{ id: "tab2", active: true }] },
@@ -579,6 +584,7 @@ it("a desk on the backend: the keyboard comes back to it, and Show in space find
     terminals: [shep, DESKBOX],
     focused: f({ space: "box/sp1", terminal: "box/t5" }),
   });
+  showDesk("box/t5");
   herdr.layout = withView(herdr.layout, "space");
   v = nav();
   v.sync();
@@ -709,6 +715,7 @@ it.each(["agent", "explore"])("a round trip through Shep puts the keyboard back 
   // space view stays.
   setup({ terminals: [shep, DESK("t5", "s1")], focused: f({ terminal: "t5" }) });
   herdr.terminals[1].labels["bercail.role"] = role;
+  showDesk("t5");
   herdr.layout = withView(herdr.layout, "space");
   v = nav();
   v.sync();
@@ -764,6 +771,7 @@ async function clickCommand(block: string, id: string) {
 
 it.each(["shep", "spaces"])("the sidebar button goes Home and the %s card opens its destination", async (card) => {
   setup({ terminals: [shep, DESK("t5", "s1")], focused: f({ terminal: "t5" }) });
+  showDesk("t5");
   herdr.layout = withView(herdr.layout, "space");
   v = nav();
   v.sync();
@@ -1219,8 +1227,42 @@ it.each(["home", "space"])("a picker request from %s waits for the earlier toggl
   ]);
 });
 
+it.each(["shown", "exited", "hidden", "removed"])(
+  "a Home pick restores the visible block or a pane when the last sibling is %s, then visits the desk",
+  async (state) => {
+    const builder = { ...DESK("t6", "s1"), parent: "t5" };
+    builder.labels["bercail.role"] = "bstack-builder-gpt";
+    const terminals = [shep, DESK("t5", "s1"), builder, { ...builder, address: "t7" }];
+    setup({ terminals, focused: f({ terminal: "t5" }), layout: withView(herdr.layout, "space") });
+    showDesk("t5");
+    v = nav();
+    v.render(cx);
+    v.render(cx);
+    showDesk("t6");
+    herdr.focused = f({ terminal: "t6" });
+    v.render(cx);
+    herdr.focused = f({ terminal: "t7" }); // an overlay, not the selected desk block
+    v.render(cx);
+    await v.command("toggle");
+    v.render(cx);
+    const stack = find(herdr.layout, "agent-stack");
+    if (state === "exited") builder.state = "finished";
+    if (state === "hidden") stack.active = "desk-t5";
+    if (state === "removed") stack.children.pop();
+    await v.command("pick:s1:t5");
+    v.render(cx);
+    const target = state === "shown" ? { terminal: "t6" } : { pane: "p1" };
+    const visit = ["bercail-desk.visit:s1:t5", undefined];
+    expect(herdr.calls.slice(-2)).toEqual([["pane.focus", target], visit]);
+    herdr.focused = f({ terminal: "t9" }); // focus still on Shep a frame later
+    v.render(cx);
+    expect(calls("pane.focus").at(-1)?.[1]).toEqual(target);
+  },
+);
+
 it("a desk that closed while Home was open gives way to the active pane before the picker", async () => {
   setup({ terminals: [shep, DESK("t5", "s1")], focused: f({ terminal: "t5" }) });
+  showDesk("t5");
   herdr.layout = withView(herdr.layout, "space");
   v = nav();
   v.sync();

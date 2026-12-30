@@ -235,6 +235,16 @@ export function stackPlan(tree, shep, added) {
   return {};
 }
 
+// The strip can hide a live lead, and an overlay can focus a sibling outside the stack.
+function deskShown(tree, address, space) {
+  const stack = find(tree, "agent-stack");
+  if (stack?.active !== `desk-${address}`) return false;
+  const block = stack.children?.find((c) => c.id === stack.active);
+  if (block?.content?.terminal !== address) return false;
+  const t = terminals().find((t) => t.address === address);
+  return t?.state === "live" && qualify(t.labels?.["bercail.space"], machineOf(address)) === space;
+}
+
 // Where the keyboard must go so it never types into a hidden terminal: in the Shep
 // view, out of a (hidden) pane into Shep; coming back to the space view (`was`: the
 // view at the last render), or still on Shep there, to where it was in the space
@@ -1258,16 +1268,8 @@ export default class BercailShep extends View {
     // Where the keyboard is in the space, kept while the space view stays: hiding the
     // Shep view moves it on its own first.
     if (view === "space" && was === "space" && f?.space) {
-      const desk =
-        f.terminal &&
-        terminals().find(
-          (t) =>
-            t.address === f.terminal &&
-            ["agent", "explore"].includes(t.labels?.["bercail.role"]) &&
-            qualify(t.labels?.["bercail.space"], machineOf(t.address)) === f.space,
-        );
       if (f.pane) this.back[f.space] = { pane: f.pane };
-      else if (desk) this.back[f.space] = { terminal: f.terminal };
+      else if (f.terminal && deskShown(tree, f.terminal, f.space)) this.back[f.space] = { terminal: f.terminal };
     }
     const ready =
       Boolean(shep) &&
@@ -1277,11 +1279,8 @@ export default class BercailShep extends View {
     if (was !== "home" || view !== "shep" || ready) this.view = view;
     const space = spaces().find((s) => s.id === f?.space);
     const back = this.back[f?.space];
-    const gone =
-      view === "space" &&
-      was !== "space" &&
-      back?.terminal &&
-      !terminals().some((t) => t.address === back.terminal && t.state === "live");
+    const returning = was !== "space" || f?.terminal === shep?.address;
+    const gone = view === "space" && returning && back?.terminal && !deskShown(tree, back.terminal, f.space);
     const to = focusPlan(view, was, f, shep, ready, gone ? null : back, ps, space);
     if (to) run("pane.focus", to);
     after?.();

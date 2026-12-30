@@ -6,6 +6,8 @@
 // bercail-desk-agent: bstack's Pi lead. Each desk shows in a terminal block of
 // its own in the layout's `agent-stack`, `desk-<address>` (an agent block can't
 // take the keyboard from a command, and agent.focus moves it to the parent pane).
+// A sibling picked in the header uses the same stack until the lead is picked,
+// the sibling exits or the space changes.
 //
 // A space shown without a desk gets one, once per app session: an agent the
 // person quit stays quit until Ctrl+Shift+A. A space on a repo's main checkout
@@ -31,7 +33,7 @@
 // which has no pointer hook and no pane header, so the header watches every pointer
 // move in the window (followDesk).
 import { View, div } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { ScrollHandle, h_flex, v_flex } from "gpui-base";
 import {
   agents,
   exec,
@@ -223,6 +225,22 @@ function deskFor(spaceId) {
   );
 }
 
+// bercail sibling copies the space label and runs under the lead. A shared space
+// or folder alone doesn't make a terminal one of this desk's agents.
+const siblingRole = (t) => /^bstack-(builder|judge|autopilot)(?:-|$)/.exec(t.labels?.["bercail.role"])?.[1];
+
+function deskTeam(lead) {
+  if (!lead) return [];
+  if (lead.labels["bercail.role"] !== "agent") return [lead];
+  const space = deskSpace(lead);
+  return [
+    lead,
+    ...terminals().filter(
+      (t) => t.state === "live" && t.parent === lead.address && deskSpace(t) === space && siblingRole(t),
+    ),
+  ];
+}
+
 // The space a terminal belongs to: a desk by its label, else the tab of its pane,
 // else its parent's (sub-agents have no pane).
 function spaceOfTerminal(address) {
@@ -405,6 +423,7 @@ export default class BercailDesk extends View {
       return;
     }
     if (this.role !== "header") return;
+    this.scroll = ScrollHandle.new();
     // On a timer, not on render: an idle window doesn't render, and the follower
     // must come back after it exits.
     // Only with bercail installed: the layout also works on its own.
@@ -471,7 +490,7 @@ export default class BercailDesk extends View {
       case "go-right":
       case "go-up":
       case "go-down":
-        this.go(c.slice(3), desk);
+        this.go(c.slice(3), this.sibling?.parent === desk?.address ? this.sibling : desk);
         break;
       case "space-next":
       case "space-prev":
@@ -581,12 +600,31 @@ export default class BercailDesk extends View {
       run("agent.focus", { terminal: a.address });
       return;
     }
-    if (focused()?.space !== a.space) {
-      run("space.select", { id: a.space });
-      // Add or select the desk's block in the agent column before focusing it.
-      this.sync(spaces().find((s) => s.id === a.space));
+    if (focused()?.space !== a.space) run("space.select", { id: a.space });
+    // Only a first visit needs to mount the lead. Leave unrelated adds and prunes to render.
+    if (!findNode(layout(), `desk-${a.address}`)) {
+      this.sibling = null;
+      const { mountSent } = this.sync(spaces().find((s) => s.id === a.space));
+      // layout() still sees the old tree. Queue focus behind this mount, never its retry.
+      if (mountSent === a.address) return run("pane.focus", { terminal: a.address });
     }
-    run("pane.focus", { terminal: a.address });
+    this.focusBlock(a.space, a.address);
+  }
+
+  // A layout.set can be lost. Never select a pending block or save focus for a retry.
+  focusBlock(space, address) {
+    const lead = deskFor(space);
+    const target = deskTeam(lead).find((m) => m.address === address);
+    const stack = findNode(layout(), "agent-stack");
+    const child = `desk-${address}`;
+    if (!target || !stack?.children?.some((c) => c.id === child && c.content?.terminal === address)) {
+      notify({ title: "bercail", body: "Agent not ready. Try again.", level: "warning" });
+      return false;
+    }
+    this.sibling = target === lead ? null : target;
+    if (stack.active !== child) run("layout.select", { stack: "agent-stack", child });
+    run("pane.focus", { terminal: address });
+    return true;
   }
 
   // The desk agent, a sub-agent of the space's Shell: `bercail desk agent` on the
@@ -705,11 +743,11 @@ export default class BercailDesk extends View {
   // Runs on every render: Herdr re-renders on any live change.
   sync(space = this.space()) {
     this.retry = false;
-    if (!space) return null;
-    const desk = deskFor(space.id);
+    if (!space) return { desk: null, team: [] };
+    const lead = deskFor(space.id);
     const f = focused();
     if (f?.pane) this.lastPane = f.pane;
-    if (desk) {
+    if (lead) {
       this.hadDesk.add(space.id);
     } else if (
       !this.hadDesk.has(space.id) &&
@@ -721,10 +759,15 @@ export default class BercailDesk extends View {
       // whether the space already has a desk.
       this.start(space, true);
     }
+    const team = deskTeam(lead);
+    const desk = team.find((t) => t.address === this.sibling?.address) ?? lead;
+    // A sibling that left reveals the lead without redirecting the keyboard.
+    this.sibling = desk === lead ? null : desk;
     this.deskFocused = Boolean(desk && !f?.pane && f?.terminal === desk.address);
 
-    // Each desk has its own block in the agent column, `desk-<address>`, added the
-    // first time its space is shown and kept: switching spaces only selects it, like
+    let mountSent;
+    // Give each team member a block in the agent column, `desk-<address>`, before
+    // a click needs it. Switching spaces or members only selects the block, like
     // a tab. (One shared block repointed per space could show a desk blank until its
     // agent redrew.) The app drops a block when its terminal ends. A change to the
     // column that did not land (an add, a prune, or a block the app dropped for a live
@@ -747,7 +790,11 @@ export default class BercailDesk extends View {
           c.id === "agent" || (c.id.startsWith("desk-") && all.length > 0 && !live.has(c.content?.terminal));
         const shown = kids.some((c) => c.id === id);
         const children = kids.filter((c) => !ended(c));
-        if (id && !shown) children.push({ id, type: "block", content: { terminal: desk.address }, padding: [6, 6] });
+        for (const { address } of team) {
+          const block = `desk-${address}`;
+          if (!children.some((c) => c.id === block))
+            children.push({ id: block, type: "block", content: { terminal: address }, padding: [6, 6] });
+        }
         const want = id ?? "empty";
         const change = children.length !== kids.length || children.some((c, i) => c !== kids[i]);
         this.retry = change; // render() wakes this copy to see whether it landed
@@ -758,6 +805,7 @@ export default class BercailDesk extends View {
           stack.children = children;
           stack.active = want; // set with the tree: a separate select can lose to the file
           run("layout.set", { layout: tree });
+          if (!shown) mountSent = desk?.address;
         } else {
           const show = shown ? id : "empty";
           if (stack.active !== show && kids.some((c) => c.id === show))
@@ -788,7 +836,7 @@ export default class BercailDesk extends View {
         this.review(space, folder, false);
       }
     }
-    return desk;
+    return { desk, team, mountSent };
   }
 
   // A pointer move into the desk's block (the column below this header, down to the
@@ -802,6 +850,56 @@ export default class BercailDesk extends View {
     if (!at) return;
     if (findNode(layout(), "agent-stack")?.active !== `desk-${desk.address}`) return;
     if (at === "enter" || focused()?.terminal !== desk.address) run("pane.focus", { terminal: desk.address });
+  }
+
+  agentStrip(head, t, team, desk) {
+    const space = deskSpace(desk);
+    const at = team.indexOf(desk);
+    if (this.stripIndex !== at) this.scroll.scroll_to_item(at);
+    this.stripIndex = at;
+    return head
+      .px(4)
+      .gap(2)
+      .text_size(11)
+      .overflow_x_scrollbar()
+      .mode("hover")
+      .track_scroll(this.scroll)
+      .children(
+        team.map((member, i) => {
+          const { address, status } = member;
+          const state = status === "error" ? "blocked" : status;
+          return h_flex()
+            .id(`agent-${address}`)
+            .flex_none()
+            .whitespace_nowrap()
+            .items_center()
+            .gap(4)
+            .px(5)
+            .py(3)
+            .rounded(5)
+            .border_1()
+            .border_color(i === at ? t.accent : t.chrome)
+            .when(i === at, (el) => el.underline())
+            .hover((s) => s.bg(t.hover))
+            .tooltip(member.name ?? address)
+            .on_click((_e, cx) => {
+              if (focused()?.space === space && this.focusBlock(space, address)) cx.notify();
+            })
+            .child(
+              div()
+                .font_semibold()
+                .text_color(t.foreground)
+                .child(i ? siblingRole(member) : "lead"),
+            )
+            .when(Boolean(state), (el) =>
+              el.child(
+                div()
+                  .text_color(t[state] ?? t.dim)
+                  .child(state),
+              ),
+            );
+        }),
+      );
   }
 
   render(cx) {
@@ -837,7 +935,7 @@ export default class BercailDesk extends View {
         )
         .child(div().text_color(t.dim).text_size(12).child("Ctrl+Shift+A"));
     }
-    const desk = this.sync();
+    const { desk, team } = this.sync();
     // An idle window doesn't render: wake this copy when a change it sent is due again.
     if (this.retry && !this.retryTimer) {
       this.retryTimer = cx.timer.after(RETRY_MS, (cx) => {
@@ -845,21 +943,23 @@ export default class BercailDesk extends View {
         cx.notify();
       });
     }
+    const head = h_flex()
+      .id("desk-head")
+      .size_full()
+      .items_center()
+      .bg(t.chrome)
+      .on_window_mouse_move((e) => this.followDesk(e, desk))
+      .border_b_2()
+      .border_color(this.deskFocused ? t.accent : t.chrome);
+    if (team.length > 1) return this.agentStrip(head, t, team, desk);
     const info = desk ? agents().find((a) => a.address === desk.address) : null;
     const status = info?.status ?? desk?.status ?? null;
     const color = { working: t.working, blocked: t.blocked, done: t.done, idle: t.idle }[status] ?? t.dim;
-    return h_flex()
-      .id("desk-head")
-      .size_full()
+    return head
       .px(12)
       .gap(8)
-      .items_center()
-      .bg(t.chrome)
       .text_size(12.5)
       .text_color(t.muted)
-      .on_window_mouse_move((e) => this.followDesk(e, desk))
-      .border_b_2()
-      .border_color(this.deskFocused ? t.accent : t.chrome)
       .child(div().size(7).rounded(4).bg(color))
       .child(
         div()

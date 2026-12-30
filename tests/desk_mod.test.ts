@@ -15,7 +15,8 @@ import Desk, {
   strip,
   // @ts-expect-error Herdr loads this mod as plain JavaScript.
 } from "../bercail/mods/bercail-desk/main.js";
-import { type HerdrState, findNode as find, run, setHerdr } from "./herdr-stub.ts";
+import * as stub from "./herdr-stub.ts";
+import { type HerdrState, byId, findNode as find, run, setHerdr, text } from "./herdr-stub.ts";
 
 const root = join(import.meta.dirname, "..");
 const shipped = JSON.parse(readFileSync(join(root, "bercail/layouts/bercail.json"), "utf8"));
@@ -253,6 +254,183 @@ it("focus follows the mouse into the desk's block: on entering it, or on a move 
   expect(move(400, 420), "the stack not showing the desk").toEqual("none");
 });
 
+const sibling = (address: string, role: string, status: string, parent = "t7", space = "s1") => ({
+  ...D(address, space),
+  parent,
+  status,
+  labels: { "bercail.role": `bstack-${role}`, "bercail.space": space },
+});
+function setupHeader(terminals: any[]) {
+  d = setup({ terminals });
+  d.init({}, { spawn: vi.fn(), timer: { every: vi.fn() } });
+}
+const header = () => d.render({ timer: { after: () => 1 } });
+const clickAgent = (address: string) => {
+  const button = byId(header(), `agent-${address}`);
+  expect(button, `button for ${address}`).toBeDefined();
+  button.on.on_click({}, { notify: vi.fn() });
+};
+
+it("the strip shows this lead and its live bstack children, keeping done, blocked and idle distinct", () => {
+  setupHeader([
+    { ...D("t7", "s1"), status: "working" },
+    sibling("t8", "builder-gpt", "done"),
+    sibling("t9", "judge-sol", "error"),
+    sibling("ta", "autopilot", "idle"),
+    sibling("tb", "judge-fable", "blocked"),
+    { ...sibling("tc", "builder", "working"), state: "finished" },
+    sibling("td", "builder", "working", "other-lead"),
+    sibling("te", "judge", "working", "t7", "s2"),
+    sibling("box/t8", "builder", "working", "box/t7"),
+    { address: "shell", state: "live", parent: "t7" },
+    { ...D("tool", "s1"), parent: "t7", labels: { "bercail.role": "notify", "bercail.space": "s1" } },
+  ]);
+  const strip = byId(header(), "desk-head");
+  expect(text(strip)).toEqual([
+    "lead",
+    "working",
+    "builder",
+    "done",
+    "judge",
+    "blocked",
+    "autopilot",
+    "idle",
+    "judge",
+    "blocked",
+  ]);
+  expect(strip.styles).toHaveProperty("overflow_x_scrollbar");
+  expect(byId(strip, "agent-t7").styles.border_color).toEqual(["accent"]);
+  expect(byId(strip, "agent-t7").styles).toHaveProperty("underline");
+  expect(byId(strip, "agent-t8").styles).not.toHaveProperty("underline");
+  expect(byId(strip, "agent-t8").styles.border_color).not.toEqual(["accent"]);
+});
+
+it("a lone lead and an explore session keep the program, title and status header", () => {
+  const lead = { ...D("t7", "s1"), program: { name: "Pi" }, title: "My task", status: "working" };
+  setupHeader([lead]);
+  expect(text(header())).toEqual(["Pi", "My task", "working"]);
+  const builder = sibling("t8", "builder", "working");
+  herdr.terminals.push({ ...builder, status: null });
+  expect(text(header())).toEqual(["lead", "working", "builder"]);
+  herdr.terminals[1] = builder;
+  expect(text(header())).toEqual(["lead", "working", "builder", "working"]);
+  lead.labels["bercail.role"] = "explore";
+  expect(text(header())).toEqual(["Pi", "My task", "working"]);
+});
+
+it("clicks focus the chosen block in place; a visit or Ctrl+Shift+A shows the lead even in the same space", async () => {
+  setupHeader([D("t7", "s1"), sibling("t8", "builder", "working"), sibling("t9", "judge", "done")]);
+  for (const command of ["visit:s1:t7", "agent"]) {
+    clickAgent("t8");
+    expect(byId(header(), "agent-t8").styles.border_color).toEqual(["accent"]);
+    expect(stack().active).toBe("desk-t8");
+    clickAgent("t9");
+    expect(stack().active).toBe("desk-t9");
+    await d.command(command);
+    expect(stack().active).toBe("desk-t7");
+  }
+  clickAgent("t8");
+  clickAgent("t7");
+  expect(stack().active).toBe("desk-t7");
+  expect(herdr.calls.filter(([name]) => !name.startsWith("layout.")).map(([name, a]) => [name, a.terminal])).toEqual(
+    ["t8", "t9", "t7", "t8", "t9", "t7", "t8", "t7"].map((id) => ["pane.focus", id]),
+  );
+  expect(herdr.execs).toEqual([]);
+  expect(herdr.toasts ?? []).toEqual([]);
+});
+
+// Herdr can only focus the terminal in the visible block.
+function focusVisibleBlock() {
+  const apply = run;
+  vi.spyOn(stub, "run").mockImplementation((name, args) => {
+    apply(name, args);
+    if (name === "space.select") herdr.focused = { space: args.id, terminal: "shell", pane: "p1" };
+    if (name === "pane.focus" && find(stack(), stack().active)?.content?.terminal === args.terminal)
+      herdr.focused = { space: "s1", terminal: args.terminal, pane: null };
+  });
+}
+
+it.each(["agent", "visit:s1:t7"])("%s focuses the lead despite a lost helper mount", async (command) => {
+  setupHeader([D("t7", "s1"), sibling("t8", "builder", "working")]);
+  focusVisibleBlock();
+  clickAgent("t8");
+  herdr.focused = { space: "s1", terminal: "shell", pane: "p1" };
+  herdr.terminals.push(sibling("t9", "judge", "working"));
+  herdr.lose = 1;
+  await d.command(command);
+  expect([stack().active, herdr.focused.terminal]).toEqual(["desk-t7", "t7"]);
+  expect(herdr.lose).toBe(1);
+  header();
+  expect(herdr.lose).toBe(0);
+  expect(ids()).not.toContain("desk-t9");
+  expect([stack().active, herdr.focused.terminal]).toEqual(["desk-t7", "t7"]);
+});
+
+it("a click before a helper mounts leaves the lead shown and the keys on the shell until a fresh click", () => {
+  let now = 1_000_000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const timers: any[] = [];
+  const cx = { timer: { after: (ms: number, fn: any) => timers.push({ ms, fn }) }, notify: () => d.render(cx) };
+  const builder = sibling("t8", "builder", "working");
+  setupHeader([D("t7", "s1"), builder]);
+  focusVisibleBlock();
+  d.sync();
+  clickAgent("t8");
+  builder.state = "finished";
+  herdr.focused = { space: "s1", terminal: "shell", pane: "p1" };
+  herdr.terminals.push(sibling("t9", "judge", "working"));
+  herdr.lose = 1;
+  d.render(cx);
+  const strip = d.render(cx);
+  herdr.calls = [];
+  byId(strip, "agent-t9").on.on_click({}, cx);
+  expect(herdr.calls).toEqual([]);
+  expect(herdr.notes.at(-1)?.body).toMatch(/try again/i);
+  expect(stack().active).toBe("desk-t7");
+  expect(ids()).not.toContain("desk-t9");
+  now += timers[0].ms;
+  timers.shift().fn(cx);
+  expect(ids()).toContain("desk-t9");
+  expect(stack().active).toBe("desk-t7");
+  expect(byId(header(), "agent-t7").styles).toHaveProperty("underline");
+  expect(calls("pane.focus")).toEqual([]);
+  expect(herdr.focused.terminal).toBe("shell");
+  clickAgent("t9");
+  expect(stack().active).toBe("desk-t9");
+  expect(herdr.focused.terminal).toBe("t9");
+  expect(calls("layout.set")).toHaveLength(1);
+});
+
+it("pointer and directional focus use the displayed sibling, falling back to the lead when it exits", async () => {
+  vi.stubGlobal("window", { is_window_active: () => true });
+  const builder = sibling("t8", "builder", "working");
+  setupHeader([D("t7", "s1"), builder]);
+  d.cfg.follow = true;
+  herdr.panes = [{ tab: "tab1", pane: "p1", terminal: "shell" }];
+  clickAgent("t8");
+  herdr.calls = [];
+  byId(header(), "desk-head").on.on_window_mouse_move({
+    position: { x: 120, y: 80 },
+    bounds: { x: 0, y: 0, width: 320, height: 32 },
+  });
+  await d.command("go-left");
+  herdr.focused = { space: "s1", tab: "tab1", pane: null, terminal: "t8" };
+  await d.command("go-up");
+  await d.command("go-right");
+  expect(herdr.calls).toEqual([
+    ["pane.focus", { terminal: "t8" }],
+    ["pane.go", { direction: "left" }],
+    ["pane.focus", { terminal: "t8" }],
+    ["pane.focus", { pane: "p1" }],
+  ]);
+  herdr.calls = [];
+  builder.state = "finished";
+  expect(text(header())).toEqual(["agent"]);
+  expect(stack().active).toBe("desk-t7");
+  expect(ids()).not.toContain("desk-t8");
+  expect(calls("pane.focus"), "never redirect keystrokes to the lead on exit").toEqual([]);
+});
+
 it("a new desk block is set already shown", async () => {
   // A layout.set carries the shown child, so the file never says empty beside a live desk.
   d = setup({ terminals: [D("t7", "s1")] });
@@ -307,6 +485,28 @@ it("a desk block whose layout.set did not land is sent again by the header's own
   expect(calls("layout.set"), "layout.sets once it landed").toHaveLength(2);
   expect(timers, "wake-ups armed once it landed").toHaveLength(0);
   check("lost add");
+});
+
+it.each([0, 1])("a first visit focuses the lead only if the mount lands (lost writes: %i)", async (lose) => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+  d = setup({ terminals: [D("t7", "s1")] });
+  focusVisibleBlock();
+  herdr.focused = { space: "s2", terminal: "other", pane: "p2" };
+  herdr.lose = lose;
+  // Commands run in order, but layout() reads the same snapshot until the next render.
+  const snapshot = stub.layout();
+  const frozen = vi.spyOn(stub, "layout").mockImplementation(() => structuredClone(snapshot));
+  await d.command("visit:s1:t7");
+  frozen.mockRestore();
+  expect(herdr.lose).toBe(0);
+  const keyboard = lose ? "shell" : "t7";
+  expect([stack().active, herdr.focused.terminal]).toEqual([lose ? "empty" : "desk-t7", keyboard]);
+  expect(herdr.notes).toEqual([]);
+  herdr.calls = [];
+  clock.mockReturnValue(5000);
+  header();
+  expect([stack().active, herdr.focused.terminal]).toEqual(["desk-t7", keyboard]);
+  expect(calls("pane.focus")).toEqual([]);
 });
 
 it("a column change the app keeps losing is sent once per pause, then lands", async () => {
