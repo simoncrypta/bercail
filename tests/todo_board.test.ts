@@ -208,6 +208,29 @@ for i in $(seq 100); do [ -e "${dir}/asked" ] && break; sleep 0.05; done
   expect(lines).toContainEqual(expect.stringMatching(/^- app-7: Put the HA box on the tailnet/));
 });
 
+it("shep board keeps decisions and names the slow review queue when a todo list hangs", (ctx) => {
+  const { bercailBoard, repoWithIssue, state, dir, checked, env, stub, calls } = shep(ctx);
+  bercailBoard();
+  writeFileSync(join(state, "shep/repos"), `${repoWithIssue()}\n`);
+  // Neither read can finish before the board stops it. No one opens the FIFO for writing.
+  checked(["mkfifo", "home/hold"]);
+  stub("fizzy", 'echo "fizzy $*" >>"$LOG"; read -r line <"$HOME/hold"');
+  env.REAL_GIT = checked(["sh", "-c", "command -v git"]);
+  stub(
+    "git",
+    `if [ "$3 $4" = "remote -v" ]; then echo "git remote -v" >>"$LOG"; read -r line <"$HOME/hold"; fi
+exec "$REAL_GIT" "$@"`,
+  );
+
+  const stderr = checked(["bash", "-c", 'exec "$ROOT/bin/bercail" shep board >board'], 124);
+  const stdout = read(join(dir, "board"));
+  expect(calls()).toContainEqual(expect.stringMatching(/^fizzy card list /));
+  expect(calls()).toContain("git remote -v");
+  expect(stdout, stderr).toContain("- todos in bercail: fizzy did not answer within 7s");
+  expect.soft(stdout, stderr).toContain("\nDecisions:\n- nothing\n");
+  expect.soft(stdout, stderr).toMatch(/^Review queue: UNKNOWN .*exceeded 10s/m);
+});
+
 it("shep board says nothing of todos without a target", (ctx) => {
   const { waiting, log } = shep(ctx);
   expect(waiting()).toBe("Waiting on the person:\n- nothing");

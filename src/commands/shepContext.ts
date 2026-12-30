@@ -132,11 +132,24 @@ const boardSnapshot = (seconds: number) =>
   Effect.gen(function* () {
     const bin = yield* self;
     const checks = 4 + Math.max(0, seconds - 10);
-    // The ledger checks run alongside the desk scan. Board and queue share the
-    // same desk details, issue lists and trail pages, not two views of a job.
-    const [decisions, review] = yield* Effect.all(
+    // Keep each answer as it arrives: the board deadline can interrupt the other read.
+    let decisions = "";
+    let review: string | undefined;
+    const printTail = () => {
+      const ledger =
+        decisions ||
+        `Decisions: UNKNOWN (the ledger could not be read, or its cards checked within ${checks}s; the Decisions panel shows them)`;
+      const text = review ?? `Review queue: UNKNOWN (status sources failed or exceeded ${seconds}s)`;
+      return Console.log(text ? `${ledger}\n${text}` : ledger);
+    };
+    // Board and queue share the same desk details, issue lists and trail pages.
+    yield* Effect.all(
       [
-        run(bin, ["shep", "question", "waiting"], undefined, checks * 1000).pipe(Effect.orElseSucceed(() => "")),
+        Effect.gen(function* () {
+          decisions = yield* run(bin, ["shep", "question", "waiting"], undefined, checks * 1000).pipe(
+            Effect.orElseSucceed(() => ""),
+          );
+        }),
         Effect.gen(function* () {
           const { home } = yield* Paths;
           // The todos beside the desks and repos: neither waits on the other's time.
@@ -168,18 +181,15 @@ const boardSnapshot = (seconds: number) =>
           if (routine) {
             yield* Console.log(routine);
           }
-          return yield* queue(all, live, rec, "").pipe(
+          review = yield* queue(all, live, rec, "").pipe(
             Effect.map((q) => queueText(q, home)),
             Effect.orElseSucceed(() => undefined),
           );
         }),
       ],
-      { concurrency: "unbounded" },
-    );
-    const ledger =
-      decisions ||
-      `Decisions: UNKNOWN (the ledger could not be read, or its cards checked within ${checks}s; the Decisions panel shows them)`;
-    yield* Console.log(review ? `${ledger}\n${review}` : ledger);
+      { concurrency: "unbounded", discard: true },
+    ).pipe(Effect.onInterrupt(printTail));
+    yield* printTail();
     if (review === undefined) {
       return yield* new Failed();
     }
