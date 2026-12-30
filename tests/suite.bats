@@ -155,6 +155,53 @@ FIXTURE
   done
 }
 
+@test "an ignored forge or Pi call fails its case by name, not a fake or a live Pi lookup" {
+  local dir="$BATS_TEST_TMPDIR/nested" tools="$BATS_TEST_TMPDIR/tools" tool out n=0
+  tool_path "$tools" bash env readlink dirname basename mktemp mkdir rm chmod cat grep sed tr paste \
+    nl sort uniq cut sleep ps touch ln date
+  mkdir -p "$dir/mise/shims"
+  # Even the inherited commands and the shims a bash child might put first are fakes.
+  export SHIMS="$dir/mise/shims" TOOLS="$tools" REACHED="$dir/reached"
+  printf '%s\n' 'export PATH="$SHIMS:$PATH"' >"$dir/bash_env"
+  for tool in gh gt origin entire pi node; do
+    printf '#!/bin/sh\necho %s >>"$REACHED"\n' "$tool" >"$tools/$tool"
+    chmod +x "$tools/$tool"
+    ln -s "$tools/$tool" "$SHIMS/$tool"
+  done
+  cat >"$dir/tools.bats" <<'FIXTURE'
+setup() {
+  load "$ROOT/tests/test_helper"
+  isolate
+}
+ignored() {
+  bash -c '"$1" private-argument' _ "$1" >/dev/null 2>&1 || :
+}
+@test "one" { ignored gh; }
+@test "two" { ignored gt; }
+@test "three" { ignored origin; }
+@test "four" { ignored entire; }
+@test "five" { ignored pi; }
+@test "own fake" {
+  printf '#!/bin/sh\necho fake\n' >"$BATS_TEST_TMPDIR/bin/gh"
+  chmod +x "$BATS_TEST_TMPDIR/bin/gh"
+  [[ "$(PATH="$BATS_TEST_TMPDIR/bin:$PATH" bash -c gh)" == fake ]]
+}
+# bats test_tags=live
+@test "lookup" {
+  [[ "$(real_pi)" == "$TOOLS/pi" && "$(command -v node)" == "$TOOLS/node" ]]
+}
+FIXTURE
+  out="$(PATH="$tools" BASH_ENV="$dir/bash_env" "$ROOT/node_modules/.bin/bats" \
+    --setup-suite-file "$ROOT/tests/setup_suite.bash" "$dir/tools.bats" 2>&1)" && fail "ignored calls passed: $out"
+  [[ ! -e "$REACHED" ]] || fail "reached inherited tools: $(<"$REACHED")"
+  for tool in gh gt origin entire pi; do
+    n=$((n + 1))
+    grep -q "^not ok $n " <<<"$out" && grep -q "FAIL: unfaked $tool" <<<"$out" || fail "no failure for $tool: $out"
+  done
+  [[ "$out" != *private-argument* ]] || fail "printed a tool argument"
+  grep -qx 'ok 6 own fake' <<<"$out" && grep -qx 'ok 7 lookup' <<<"$out" || fail "wrong tool on PATH: $out"
+}
+
 # A judge once ran the suite with GIT_DIR at a desk's worktree: fixtures moved
 # its branch, set user.name=test in its config and left 34 branches (bercail-m94t).
 # A repo outside the run, with one commit, and a fingerprint of its .git.

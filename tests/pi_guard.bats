@@ -110,7 +110,7 @@ case "$OP_SERVICE_ACCOUNT_TOKEN:$1" in
 esac
 EOF
   chmod 555 "$dir/system/op" "$dir/system"
-  teardown() { chmod 755 "$BATS_TEST_TMPDIR/system"; }
+  teardown() { chmod 755 "$BATS_TEST_TMPDIR/system" && check_unfaked; }
   sed 's|^for candidate in .*; do$|for candidate in "$BATS_TEST_TMPDIR/system/op"; do|' "$ROOT/bstack/pi/op-shim/op" >"$dir/op-shim/op"
   grep -Fxq 'for candidate in "$BATS_TEST_TMPDIR/system/op"; do' "$dir/op-shim/op"
   chmod +x "$dir/op-shim/op"

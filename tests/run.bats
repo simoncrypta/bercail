@@ -33,6 +33,7 @@ teardown() {
   local pids
   [[ ! -s "$MEET/pid" ]] || mapfile -t pids <"$MEET/pid"
   [[ -z "${pids[*]:-}" ]] || kill "${pids[@]}" 2>/dev/null || true
+  check_unfaked
 }
 
 # A file whose one test passes only when the file named OTHER runs alongside it.

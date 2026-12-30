@@ -46,11 +46,31 @@ isolate() {
   # Nor the real 1Password: doctor's op read of the Exa key gets this one.
   printf '#!/bin/sh\necho "op: no 1Password in tests" >&2\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/op"
   chmod +x "$BATS_TEST_TMPDIR/bin/op"
+  # The Vitest land fixture also calls isolate, on a closed PATH where gh and
+  # pi must be absent. Only Bats runs our teardown.
+  if [[ -n "${BATS_TEST_NAME:-}" ]]; then
+    local tool guards="$BATS_TEST_TMPDIR/guards"
+    mkdir -p "$guards"
+    # Keep bin/node off the inherited PATH. Cases can prepend their own fakes.
+    for tool in gh gt origin entire pi; do
+      # shellcheck disable=SC2016 # record only the name, even with an empty env
+      printf '%s\n' '#!/bin/sh' 'echo "${0##*/}" >>"${0%/*}/../unfaked"' 'exit 127' >"$guards/$tool"
+    done
+    chmod +x "$guards"/*
+    export PATH="$guards:$PATH"
+  fi
   # Last, once the watchdog's pid is kept: a failure here must not wait it out.
   escaped_to_mise && escaped_to_git || return
   # Nor may git look above the run for a repo (tests/setup_suite.bash).
   export GIT_CEILING_DIRECTORIES="${BATS_RUN_TMPDIR%/*}"
 }
+
+# Check even if the caller ignored the exit status and discarded stderr.
+check_unfaked() {
+  [[ ! -s "$BATS_TEST_TMPDIR/unfaked" ]] || fail "unfaked $(<"$BATS_TEST_TMPDIR/unfaked"); put a stand-in first on PATH"
+}
+
+teardown() { check_unfaked; }
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -192,7 +212,8 @@ osc_reports() {
 # reinstalls Pi once HOME has moved. Only a test tagged live may run it, so the
 # unit run (tests/run.sh) never does.
 real_pi() {
-  local pi=""
+  # Look on the PATH from before isolate put the pi guard first.
+  local pi="" PATH="$TEST_REAL_PATH"
   [[ " ${BATS_TEST_TAGS[*]} " == *" live "* ]] || fail "real Pi in a test not tagged live: $BATS_TEST_DESCRIPTION" || return
   if command -v mise >/dev/null 2>&1; then
     pi="$(mise which pi 2>/dev/null || true)"
