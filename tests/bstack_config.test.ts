@@ -44,6 +44,34 @@ model = "${old}"
   expect(read(join(home, ".config/tuicr/config.toml"))).toMatch(/^diff_watch_interval_ms = 1000$/m);
 });
 
+it.for([
+  ["lead", "Opus"],
+  ["build", "openai/gpt-7-astra:high"],
+  ["judge", "opus:none"],
+  ["gpt", "opus"],
+  ["opencode", "opencode-go/glm-99"],
+])("reconfigure refuses [bstack] %s = %s without replacing the working profile", ([key, value], ctx) => {
+  const { config, profile, stub, run } = configured(ctx, "claude-bridge openai", "basename", "ln");
+  stub("tuicr", "echo 99.0.0");
+  mkdirSync(profile, { recursive: true });
+  const lead = join(profile, "lead.json");
+  const previous = ["pi", "--model", "claude-bridge/claude-opus-5-5:high"];
+  writeJson(lead, previous);
+  config(`${key} = "${value}"\n`);
+  const { stderr } = run('"$ROOT/bin/bercail" reconfigure', {}, 1);
+  expect(stderr).toContain(`[bstack] ${key} = "${value}"`);
+  expect(json(lead)).toEqual(previous);
+});
+
+it("reconfigure keeps deploying a configured model when Pi's catalog cannot be read", (ctx) => {
+  const { config, profile, stub, run } = configured(ctx, "claude-bridge openai", "basename", "ln");
+  stub("tuicr", "echo 99.0.0");
+  const model = "openai/gpt-7-astra:high";
+  config(`lead = "${model}"\n`);
+  run('"$ROOT/bin/bercail" reconfigure', { FAKE_PI_BRIDGE_MISSING: "1" });
+  expect(json(join(profile, "lead.json"))[2]).toBe(model);
+});
+
 it("reconfigure with no bercail tree to deploy from stops before it changes anything, and says how to get one", (ctx) => {
   const { home, run } = bstack(ctx);
   const release = join(home, ".local/share/bercail/release");

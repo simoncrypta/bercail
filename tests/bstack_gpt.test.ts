@@ -47,7 +47,7 @@ it("turning GPT-only off restores mixed dispatch on the next deploy", (ctx) => {
   deploy();
   roleIs(profile, "bstack-judge", sol);
   config('gpt_only = false\nopencode = "opencode-go/glm-5.4"\n');
-  deploy();
+  deploy({ FAKE_NEW_MODELS: "opencode-go/glm-5.4" });
   roleIs(profile, "bstack-builder", astra);
   roleIs(profile, "bstack-judge", astra);
   expect(models(profile)).toMatch(/^fable=claude-bridge\//m);

@@ -63,6 +63,11 @@ each model as `auto` or `pinned`. A pin stays until you clear it, is used even
 when you are not signed in to its plan, and skips every new release;
 auto picks again on every update.
 
+If Pi lists models but not one you configured, `bercail reconfigure` and
+`bercail bstack setup` name the setting and stop before replacing the profile.
+`bercail update` reports the same error and continues the rest of the update.
+An empty or unavailable catalog skips this check.
+
 A plan or family name takes a level, as in `judge = "sonnet:medium"`. `claude`,
 `fable` and `gpt` use their pin above when it is set, with the pin's own level.
 The other names always take the newest release.

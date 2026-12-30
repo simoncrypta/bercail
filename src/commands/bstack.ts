@@ -3,7 +3,7 @@
 import { Console, Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import type { Catalog, Provider } from "../bstack.ts";
-import { BRIDGE, known, modelsText, NAMED, newestListed, providers, releases, variant } from "../bstack.ts";
+import { BRIDGE, catalog, modelsText, NAMED, newestListed, providers, releases, variant } from "../bstack.ts";
 import { bridgeCached, bridgeDeclared, claudeLogin, listModels, piReady } from "../bstackLogins.ts";
 import { deployKeys, mergeModels, reserveBridge } from "../bstackPi.ts";
 import { profile } from "../bstackProfile.ts";
@@ -23,6 +23,13 @@ const { log } = Console;
 const warn = (line: string) => Console.error(`warning: ${line}`);
 // config.toml writes a level as model#high; Pi's --model takes model:high.
 const shown = (model: string) => model.replace("#", ":");
+
+// Compare the exact id Pi gets, stripping only a valid thinking level. Catalog rows are bytes.
+const listed = (rows: Catalog["rows"], model: string) => {
+  const id = shown(model).replace(/:(?:off|minimal|low|medium|high|xhigh|max)$/, "");
+  const bytes = Buffer.from(id).toString("latin1");
+  return rows.some((row) => row.id === bytes);
+};
 
 // Deployment uses sort -V, including its tie-break on zero-padded releases.
 // Keep the last row even on failure: with pipefail, GPT then tries the next flavor too.
@@ -80,7 +87,7 @@ const loadState = Effect.fn(function* (caller: "deploy" | "status") {
       }
     }
   }
-  const { bridge, rows } = pi === undefined ? { bridge: false, rows: [] } : yield* listModels(pi, gptOnly);
+  const { bridge, rows, complete } = pi === undefined ? catalog(1, "") : yield* listModels(pi, gptOnly);
   const loggedIn = (family: string) => providers(family).filter((provider) => ready.has(provider));
   const pick = Effect.fn(function* (family: string, from: ReadonlyArray<Provider> = loggedIn(family)) {
     const model = caller === "status" ? newestListed(rows, family, from) : yield* versionListed(rows, family, from);
@@ -123,7 +130,7 @@ const loadState = Effect.fn(function* (caller: "deploy" | "status") {
     }
     return "";
   });
-  return { value, gptOnly, pi, claude, bridge, rows, loggedIn, pair, resolve, roleModel };
+  return { value, gptOnly, pi, claude, bridge, rows, complete, loggedIn, pair, resolve, roleModel };
 });
 
 const status = Effect.gen(function* () {
@@ -188,7 +195,7 @@ const status = Effect.gen(function* () {
   yield* log("  roles:");
   for (const role of ROLES) {
     const model = yield* roleModel(role);
-    const note = model === "" || known(rows, model, false) ? "" : "  (not in pi --list-models)";
+    const note = !model || !rows.length || listed(rows, model) ? "" : "  (not in pi --list-models)";
     yield* log(`    ${role} = ${shown(model || "(the default model in Pi)")}${note}`);
   }
   yield* log(
@@ -210,7 +217,7 @@ const status = Effect.gen(function* () {
 });
 
 const resolveModels = Effect.gen(function* () {
-  const { value, gptOnly, rows, pair, resolve, roleModel } = yield* loadState("deploy");
+  const { value, gptOnly, rows, complete, pair, resolve, roleModel } = yield* loadState("deploy");
   if (gptOnly) {
     const roles = yield* pair;
     const models = modelsText(rows, roles);
@@ -222,17 +229,30 @@ const resolveModels = Effect.gen(function* () {
   const claude = yield* resolve("claude");
   const fable = yield* resolve("fable");
   const gpt = yield* resolve("gpt");
+  const opencode = value("opencode");
+  const lead = yield* roleModel("lead");
+  const judge = yield* roleModel("judge");
+  const build = yield* roleModel("build");
+  // Check pins first so a role that inherits a bad pin points to the key to fix.
+  if (complete && rows.length > 0) {
+    for (const [key, model] of Object.entries({ claude, fable, gpt, opencode, lead, build, judge })) {
+      const spec = value(key);
+      if (spec && model && !listed(rows, model)) {
+        yield* Console.error(
+          `error: [bstack] ${key} = ${JSON.stringify(spec)} is not in pi --list-models. Fix or clear it in config.toml, then run bercail reconfigure`,
+        );
+        return yield* new Failed();
+      }
+    }
+  }
   const models = modelsText(rows, {
     claude,
     fable,
     gpt,
-    opencode: value("opencode") || (yield* newest("kimi")),
+    opencode: opencode || (yield* newest("kimi")),
     sonnet: yield* newest("sonnet"),
     glm: yield* newest("glm"),
   });
-  const lead = yield* roleModel("lead");
-  const judge = yield* roleModel("judge");
-  const build = yield* roleModel("build");
   const sol = yield* resolve("sol");
   yield* log(JSON.stringify({ gptOnly, lead, build, judge, claude, fable, gpt, sol, models }));
 });

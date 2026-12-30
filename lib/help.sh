@@ -348,6 +348,8 @@ bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   bercail bstack status  what is logged in, each model (auto or pinned), each role (needs the compiled bercail)
   Mixed defaults: lead, build, autopilot, review-pr and background Shep on GPT Astra.
   Without a GPT pin or login, lead and build use Pi's default model.
+  If Pi lists models but not one you configured, reconfigure and bstack setup stop.
+  Update reports the error and continues. All three keep the previous Pi profile.
   GPT leads start an independent OpenAI Sol judge at all stakes.
   In Pi: /validate, /handoff, /bstack-setup, /how, /why, /unslop,
   /autopilot (a PR to green; pushes, never merges), /pr-review (on the current model in
