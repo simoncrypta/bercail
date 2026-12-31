@@ -1739,7 +1739,14 @@ function readGraphiteAliases(): ReadonlyMap<string, readonly string[]> | undefin
   }
 }
 
-type GitCall = { sub: string; args: string[]; dir: string | undefined; config: string[]; global: string[] };
+type GitCall = {
+  sub: string;
+  uncertainSub: boolean;
+  args: string[];
+  dir: string | undefined;
+  config: string[];
+  global: string[];
+};
 
 // dir is undefined when --git-dir or --work-tree point git somewhere the guard cannot place.
 function parseGit(words: string[], cwd: string | undefined): GitCall | undefined {
@@ -1747,10 +1754,22 @@ function parseGit(words: string[], cwd: string | undefined): GitCall | undefined
   let i = 1;
   let dir = cwd;
   const config: string[] = [];
-  while (i < words.length && words[i].startsWith("-")) {
+  let sub = "";
+  let uncertainSub = false;
+  while (i < words.length) {
     const word = words[i];
+    // Options consume their values below. A substitution before or in the
+    // subcommand may print nothing: git -C $(pwd) $(true) push.
+    if (!word.startsWith("-")) {
+      sub = word.replaceAll(subWord, "");
+      uncertainSub ||= sub !== word;
+      if (sub || !word) break;
+      i++;
+      continue;
+    }
     if (word === "--") {
       i++;
+      sub = words[i] ?? "";
       break;
     }
     const eq = word.indexOf("=");
@@ -1767,7 +1786,7 @@ function parseGit(words: string[], cwd: string | undefined): GitCall | undefined
     if (gitValue.has(name) && eq < 0) i++;
     i++;
   }
-  return { sub: words[i] ?? "", args: words.slice(i + 1), dir, config, global: words.slice(1, i) };
+  return { sub, uncertainSub, args: words.slice(i + 1), dir, config, global: words.slice(1, i) };
 }
 
 function shortCluster(word: string): string | undefined {
@@ -3364,6 +3383,8 @@ const keepsBranch = new Set([
 ]);
 
 function movesBranch(git: GitCall): boolean {
+  // A visible status after a substitution is no proof that Git ran status.
+  if (git.uncertainSub) return true;
   if (git.sub === "branch") return git.args.some((arg) => ["-m", "-M", "--move"].includes(arg));
   return !keepsBranch.has(git.sub);
 }

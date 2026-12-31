@@ -232,6 +232,13 @@ test.each([
   blocked(command, auto, /Force-push/);
 });
 
+test("git -C takes one substitution as a folder while another leaves no word", () => {
+  blocked("git -C $(pwd) $(true) push --force origin f", auto, /Force-push/);
+  blocked("git $(true) -C $(pwd) push --force origin f", auto, /Force-push/);
+  blocked("git -C $(pwd) push$(true) --force origin f", auto, /Force-push/);
+  allowed("git -C $(pwd) $(true) log HEAD -- push", headless);
+});
+
 // It may also print nothing or a space, and leave no word or split one: the stricter reading wins.
 test("blocked: a substitution that prints nothing or a space", () => {
   blocked("git $(true) push --force origin f", auto, /Force-push/);
@@ -3143,6 +3150,7 @@ test("the branch read before the command runs is stale once a part of it switche
     "git checkout main && git push",
     "git switch main; git push origin HEAD",
     "git rebase main && git push",
+    "git $(true) status && git push",
     "gh pr checkout 3 && git push",
     "gt checkout main && git push",
   ]) {
@@ -4201,6 +4209,18 @@ const agentHelp = {
   checkpoint: ["list", "search", "tokens", "show"],
   session: ["current", "info", "list", "tokens"],
 };
+test("a substitution can name an entire plugin before a visible command, not after it", () => {
+  const command = "entire $(echo frob) status";
+  const desk = at("desk", policies.default);
+  const unattended = { ...at("headless", policies.loosest), entireHelp: agentHelp };
+  asked(command, desk);
+  blocked(command, unattended, /entire commands bercail knows/);
+  for (const input of [desk, unattended]) {
+    allowed("entire status", input);
+    allowed("entire trail show $(cat id)", input);
+  }
+});
+
 test("headless, an entire command bercail does not know runs with a warning when agent-help lists it as read-only", () => {
   const input = { ...at("headless", policies.loosest), entireHelp: agentHelp };
   for (const command of ["entire digest --json", "entire checkpoint show 01M7", "entire cp show 01M7"])
