@@ -103,6 +103,19 @@ describe("only the text, the event id and ids reach the model", () => {
     expect(line.indexOf(" Once the trunk push has returned")).toBeLessThanOrEqual(2 + 300);
     const refused =
       " Its checkout or CI ref is not one the guard's delete can name as bare words, so leave the ref for the person.";
+    const ci = "bercail-land/deps-wt-0.84.0";
+    const named = ready({ ref: `refs/heads/${ci}` });
+    const custom = { ...named, land: { ...named.land, ci_branch: ci } };
+    expect(eventLine(custom)).toContain(
+      `git -C ${dir} push --force-with-lease=refs/heads/${ci}:${sha} origin :refs/heads/${ci} [event `,
+    );
+    expect(eventLine(named)).toContain(refused);
+    for (const change of [{ ci_branch: "bercail-land/other" }, { ci_branch: [ci] }, { branch: ci }])
+      expect(eventLine({ ...custom, land: { ...custom.land, ...change } })).toContain(refused);
+    for (const name of ["ci/feature", `${ci};rm`]) {
+      const bad = ready({ ref: `refs/heads/${name}` });
+      expect(eventLine({ ...bad, land: { ...bad.land, ci_branch: name } })).toContain(refused);
+    }
     for (const bad of [
       { dir: "/home/some one/app" },
       { dir: "app" },

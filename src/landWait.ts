@@ -577,10 +577,8 @@ interface EventFacts {
   readonly jobs?: ReadonlyArray<Schema.Json> | undefined;
 }
 
-// The event: what Shep reads. CI read on land's own ref
-// bercail-land/BRANCH/SHA makes a ready event say to delete that ref too, and
-// carry it as land.delete, from which Shep's inbox writes the guard's delete
-// command whole.
+// Shep can derive the default CI branch from the desk and head. For a custom
+// land ref, name the branch CI ran on so the inbox can check land.delete.
 const eventOf = (f: EventFacts): JsonObject => {
   const repo = posix.basename(f.main);
   const short = chars(f.sha, 12);
@@ -600,7 +598,7 @@ const eventOf = (f: EventFacts): JsonObject => {
         ? { status: "landed-red", text: `CI failed (${bad})` }
         : { status: "landed-timeout", text: `No CI result after ${f.minutes} minutes` };
   const status = landed ? result.status : f.ci.status === "ready" && f.moved !== f.sha ? "moved" : f.ci.status;
-  const landRef = f.ref === `bercail-land/${f.branch}/${f.sha}`;
+  const landRef = f.ref !== f.branch && f.ref !== f.trunk && f.ref.startsWith("bercail-land/");
   // A ready CI has a note only where there was none to wait for.
   const verdict = f.ci.note ?? "CI passed";
   const text =
@@ -627,7 +625,12 @@ const eventOf = (f: EventFacts): JsonObject => {
       head: f.sha,
       branch: f.branch,
       runs: f.ci.runs,
-      ...(status === "ready" && landRef ? { delete: { dir: f.main, ref: `refs/heads/${f.ref}`, old: f.sha } } : null),
+      ...(status === "ready" && landRef
+        ? {
+            ...(f.ref === `bercail-land/${f.branch}/${f.sha}` ? null : { ci_branch: f.ref }),
+            delete: { dir: f.main, ref: `refs/heads/${f.ref}`, old: f.sha },
+          }
+        : null),
       ...(f.jobs === undefined ? null : { jobs: f.jobs }),
     },
     space: { repo, checkout_path: f.root },

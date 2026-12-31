@@ -403,24 +403,26 @@ function landLine(ev: any): string | null {
   return `- ${issue}'s land card ${token} (branch ${branch} in ${repo}) ${said}${at}${made}${why}. ${open}; never hand the person a command. Tell the person in one line${log}. [event ${eventId}]`;
 }
 
-// A ready event's delete of its own CI ref, bercail-land/<its branch>/<its head>, written
-// from its land.delete facts whole, past the text's cap, in the guard's landed CI ref
+// A ready event's delete of its own CI ref, named or default, written from
+// its land.delete facts whole, past the text's cap, in the guard's landed CI ref
 // delete shape: each a bare word, the checkout absolute, leased at the event's head. A
 // fact that does not fit says so, and no command.
 function landDelete(ev: any): string {
   const d = ev.land?.delete;
   if (ev.schema !== "bercail.land/v1" || ev.land?.status !== "ready" || d === undefined) return "";
-  const head = ev.land.head;
+  const { head, branch, ci_branch: ci } = ev.land;
   const fits =
-    typeof ev.land.branch === "string" &&
-    ev.land.branch !== "" &&
+    typeof branch === "string" &&
+    branch !== "" &&
     typeof d?.dir === "string" &&
     /^\/[\w./@-]*$/.test(d.dir) &&
     !/(^|\/)\.\.(\/|$)/.test(d.dir) &&
     typeof head === "string" &&
     /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(head) &&
     d.old === head &&
-    d.ref === `refs/heads/bercail-land/${ev.land.branch}/${head}` &&
+    (ci === undefined
+      ? d.ref === `refs/heads/bercail-land/${branch}/${head}`
+      : typeof ci === "string" && ci !== branch && d.ref === `refs/heads/${ci}`) &&
     /^refs\/heads\/bercail-land\/[\w./-]+$/.test(d.ref);
   if (!fits)
     return " Its checkout or CI ref is not one the guard's delete can name as bare words, so leave the ref for the person.";

@@ -200,7 +200,14 @@ posixOnly(
     expect(logText()).toContain(
       `gh run list --repo github.com/simoncrypta/bercail --workflow ci.yml --commit ${sha} --branch ${ref} --event push`,
     );
-    expect(event().land).toMatchObject({ status: "ready", branch: "feature" });
+    const ev = event();
+    expect(ev.land).toMatchObject({
+      status: "ready",
+      branch: "feature",
+      ci_branch: ref,
+      delete: { dir: repo, ref: `refs/heads/${ref}`, old: sha },
+    });
+    expect(ev.text).toContain(`git push origin ${sha}:main), then delete its CI ref.`);
   },
   SLOW,
 );

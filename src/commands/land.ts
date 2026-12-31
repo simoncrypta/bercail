@@ -121,7 +121,8 @@ export const landCommand = Command.make("land", options, ({ dir, reviewer, sha, 
   Command.withDescription(
     `Shep checks the description and commits the staged change. Use the printed push: land WORKTREE never pushes.
 Direct integration defaults to a land-only CI ref. A moved trunk blocks direct commits but only warns on a PR.
-The CI result comes to Shep as a land event. No CI means ready at once. Entire uses trail gates instead.
+The CI result comes to Shep as a land event. A ready event names the delete of a separate CI branch
+under bercail-land/, including one set with --ci-branch. No CI means ready at once. Entire uses trail gates instead.
 --reviewed-by NAME needs the person's LGTM of the staged tree on record:
 their newest answer on that tree, on a review or action card that commits,
 merges or lands, is "LGTM", "LGTM, commit it", "LGTM, merge to <trunk>" or
