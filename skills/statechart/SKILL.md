@@ -175,10 +175,14 @@ lakefile, as a copy of the spec, not of the code:
 ~/.agents/skills/statechart/scripts/statechart-bstack <name>.lean <Module>.safe --out proof-1
 ```
 
-Exit 0: a closed proof on Lean's standard axioms. 1: a finding (`sorry`, a
-failing step, an open goal, native code, a custom axiom). 2: an error. It writes
-`report.md`, `lemmas.mmd` (the theorems and what each uses), `proof.mmd` (the
-proof tree) and `facts.json`. See SKILL.upstream.md for `--view` (plain-English
+The command checks the whole file first. A syntax error can drop a `Step`
+constructor while leaving `safe` provable. Any Lean error stops the run with
+exit 2 before it writes a proof report.
+
+Exit 0: a closed proof on Lean's standard axioms. 1: a finding (`sorry`, an
+open goal, native code, a custom axiom). 2: an error. On 0 or 1 it writes
+`report.md`, `lemmas.mmd` (the theorems and what each uses), `facts.json`
+and, when there is a proof tree, `proof.mmd`. See SKILL.upstream.md for `--view` (plain-English
 labels), `--tactics`, and what a view may not hide.
 `tests/statechart/guard-card/GuardCard.lean` in bercail is a worked example.
 

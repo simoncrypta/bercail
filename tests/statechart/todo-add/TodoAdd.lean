@@ -19,8 +19,8 @@ inductive Step : State → State → Prop where
   | stop (s) : s.phase = .reserved ∨ s.phase = .created → Step s {s with phase := .unclear}
   | record (s) : s.phase = .created → Step s {s with phase := .recorded, recorded := true}
   | finish (s) : s.phase = .recorded → Step s {s with phase := .done, marker := false}
-  | retry (s) : s.phase = .unclear → Step s {s with phase := .stopped, warned := s.marker,
-      cards := if s.marker then s.cards else s.cards+1}
+  | retry (s) : s.phase = .unclear →
+      Step s {s with phase := .stopped, warned := s.marker, cards := if s.marker then s.cards else s.cards+1}
   | recover (s) : s.phase = .recorded → s.marker = true → Step s {s with phase := .found, warned := s.recorded}
   | busy (s) : s.phase = .reserved ∨ s.phase = .created → s.marker = true → Step s s
   | ended (s) : s.phase = .stopped ∨ s.phase = .done ∨ s.phase = .found → Step s s

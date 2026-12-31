@@ -128,7 +128,18 @@ fi
 
 # A TLA+ chart goes to --out, or SPEC-chart beside the spec; a Lean run writes none.
 [ -n "$out" ] || out="${first%.tla}-chart"
-bounded "$here/statechart" "$@" || code=$?
+if [ -n "$lean" ]; then
+  # The extractor can miss errors outside the theorem. Check the whole file
+  # first, sharing one timeout with extraction.
+  case "$first" in -*) first=./$first ;; esac
+  bounded sh -c '
+    "$LEAN_SYSROOT/bin/lean" "$1" >&2 || exit 2
+    shift
+    exec "$0" "$@"
+  ' "$here/statechart" "$first" "$@" || code=$?
+else
+  bounded "$here/statechart" "$@" || code=$?
+fi
 over "$code"
 if [ -z "$lean" ] && [ "$code" -le 1 ] && [ -f "$out/chart.mmd" ]; then
   node "$here/pi-chart.mjs" "$out/chart.mmd" "$out/chart.pi.md"

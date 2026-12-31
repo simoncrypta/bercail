@@ -361,6 +361,29 @@ it("on a .lean file, statechart-bstack runs upstream on the Lean statechart.env 
     || fail "upstream saw $(cat "$BATS_TEST_TMPDIR/upstream.lean")"`);
 });
 
+it("statechart-bstack rejects a Lean parse error outside the target theorem before upstream can report Clean", async () => {
+  await statechart(String.raw`
+  wrapper
+  lean_root
+  cd "$BATS_TEST_TMPDIR"
+  printf '%s\n' 'theorem safe : True := by trivial' 'def broken :=' >"-My Proof.lean"
+  cat >>"$LEAN/bin/lean" <<'SH'
+case "$1" in --) shift ;; -*) exit 1 ;; esac
+[ "$#" -eq 1 ] && [ "$1" -ef "./-My Proof.lean" ] || exit 1
+echo "$1:2:14: error: unexpected end of input"
+exit 1
+SH
+  cat >"$W/statechart" <<'SH'
+#!/bin/sh
+mkdir "$2" && echo '{}' >"$2/facts.json"
+echo Clean
+SH
+  run env LEAN_SYSROOT="$LEAN" "$W/statechart-bstack" --out out -- "-My Proof.lean" safe
+  [[ "$status" -eq 2 ]] || fail "exit $status: $output"
+  [[ "$output" == *"-My Proof.lean:2:14: error: unexpected end of input"* ]] || fail "$output"
+  [[ "$output" != *Clean* && ! -e out ]] || fail "upstream ran: $output"`);
+});
+
 it("a relative LEAN_SYSROOT in the environment wins over statechart.env and reaches upstream as an absolute path", async () => {
   await statechart(String.raw`
   wrapper
