@@ -2021,19 +2021,33 @@ const gtNames = new Map([
 // Graphite's default alias, which holds until its alias file names ss.
 const gtDefaultAliases = new Map([["ss", ["submit", "--stack"]]]);
 
-// gt's words as it runs them: an alias replaced by what it runs, then Graphite's other
-// names by the command they name.
-function gtRuns(words: string[], aliases: ReadonlyMap<string, readonly string[]> | undefined): string[] {
-  const command = (from: string[], after: number) =>
-    from.findIndex((word, k) => k > after && word && !word.startsWith("-"));
-  const at = command(words, 0);
-  if (at < 0) return words;
-  const alias = aliases?.get(words[at]) ?? gtDefaultAliases.get(words[at]);
-  const out = alias ? [...words.slice(0, at), ...alias, ...words.slice(at + 1)] : words;
-  const next = command(out, at);
-  const pair = gtNames.get(`${out[at]} ${out[next]}`);
-  if (pair) return out.flatMap((word, k) => (k === at ? [pair] : k === next ? [] : [word]));
-  return out.map((word, k) => (k === at ? (gtNames.get(word) ?? word) : word));
+// Where gt's command may be past from: the first word that is no option and, as long as each
+// one found may be the value of an option before it (--cwd /work s), the next one too.
+function gtCommandAt(words: string[], from = 0): number[] {
+  const at: number[] = [];
+  for (let k = from + 1; k < words.length; k++) {
+    if (!words[k] || words[k].startsWith("-")) continue;
+    at.push(k);
+    if (!/^-[^=]*$/.test(words[k - 1])) break;
+  }
+  return at;
+}
+
+// gt's words each way it may run them: as written, then with an alias replaced by what it
+// runs, each also with its command, by Graphite's full name for it, put first.
+function gtRuns(words: string[], aliases: ReadonlyMap<string, readonly string[]> | undefined): string[][] {
+  const expanded = gtCommandAt(words).flatMap((at) =>
+    [aliases?.get(words[at]), gtDefaultAliases.get(words[at])].flatMap((alias) =>
+      alias ? [[...words.slice(0, at), ...alias, ...words.slice(at + 1)]] : [],
+    ),
+  );
+  return [words, ...expanded].flatMap((run) => {
+    const names = gtCommandAt(run).flatMap((at) => [
+      gtNames.get(run[at]) ?? run[at],
+      ...gtCommandAt(run, at).flatMap((next) => gtNames.get(`${run[at]} ${run[next]}`) ?? []),
+    ]);
+    return [run, ...[...new Set(names)].map((name) => ["gt", name, ...run.slice(1)])];
+  });
 }
 
 function forgePublish(words: string[]): "commit" | "push" | undefined {
@@ -5232,12 +5246,16 @@ export function decideBash(
     const forge = forgeCall(words, gitEnv || gitConfigEnv || remote ? undefined : here.cwd);
     // gt as it may run: an alias in Graphite's file can name submit or merge, with flags and a
     // folder of its own. gt's own reading of the words is decided too, so an alias never
-    // loosens a check.
+    // loosens a check. Each run is read with its folder options and without, as the word after
+    // --cwd may be a flag of its own.
     const forms =
       words[0] === "gt"
-        ? [gtRuns(forge.words, input.graphiteAliasRuns), gtRuns(forge.words, undefined)].map((run) =>
-            forgeCall(run, forge.dir),
-          )
+        ? [words, forge.words]
+            .flatMap((typed) => gtRuns(typed, input.graphiteAliasRuns))
+            .flatMap((run) => {
+              const form = forgeCall(run, forge.dir);
+              return [{ words: run, dir: form.dir }, form];
+            })
         : [forge];
     if (!help && forms.some((form) => isForgeMerge(form.words))) return block(prMerge);
     // The words as written go last, so a block names what the agent wrote.
@@ -5321,7 +5339,7 @@ export function decideBash(
     if (gtFlags.some((word) => /^--(ignore-out-of-sync-trunk|ignoreOutOfSyncTrunk)(=|$)/.test(word)))
       return block(staleTrunk);
     if (publishes.some(({ publishing, flags }) => publishing && hasNoVerify("push", flags))) return block(noVerify);
-    const via = forgePlain.slice(0, words[0] === "gt" ? 2 : 3).join(" ");
+    const via = words[0] === "gt" ? `gt ${forgePlain[1] ?? "submit"}` : forgePlain.slice(0, 3).join(" ");
     // Each commit, and each push to a folder, decided once.
     const decided = new Set<string>();
     for (const { publishing, dir } of publishes) {

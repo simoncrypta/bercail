@@ -3602,6 +3602,62 @@ test("a Graphite alias is decided as the gt command it runs", () => {
   });
 });
 
+// The alias's own options come before its command, so the command is found again after them,
+// past an option's value (bercail-ie33k).
+test("a Graphite alias that starts with an option is decided as the command after it", () => {
+  const graphiteAliasRuns = new Map(
+    Object.entries({
+      quiet: "--no-interactive s",
+      away: "--cwd /other s",
+      stack: "--no-interactive stack submit",
+      split: "stack --cwd /other submit",
+      land: "--no-interactive mg",
+      wip: "-m wip c",
+      folder: "--cwd",
+      look: "--no-interactive log short",
+    }).map(([name, runs]) => [name, runs.split(" ")]),
+  );
+  const desk = { ...at("desk", policies.default), graphiteAliasRuns };
+  for (const command of [
+    "gt quiet",
+    "gt away",
+    "gt stack",
+    "gt split",
+    "gt --cwd /work quiet",
+    'gt "" quiet',
+    "gt folder /other s",
+  ]) {
+    asked(command, desk);
+    blocked(command, { ...at("headless", policies.default), graphiteAliasRuns }, /headless run stages/);
+    blocked(`${command} --force`, desk, /Force-push/);
+  }
+  blocked("gt land", desk, /gh pr merge/);
+  warned("gt wip", desk);
+  allowed("gt look", desk);
+  // An alias may end in an option that takes the next word, whichever that is.
+  asked("gt folder --cwd /other /work s", desk);
+  blocked("gt folder -- --ignore-out-of-sync-trunk", desk, /Run gt sync/);
+  // The question names submit, whichever word the folder takes.
+  assertMatch(decision("gt --cwd $(pwd) submit", desk).reason ?? "", /by gt submit\?/);
+  // The folder it names is no checkout the guard trusts.
+  const loosest = { ...at("desk", policies.loosest), graphiteAliasRuns };
+  allowed("gt quiet", loosest);
+  asked("gt away", loosest);
+});
+
+// gt reads a flag after --cwd as a flag, not as the folder.
+test("a refused gt flag right after a folder option is still refused", () => {
+  const desk = at("desk", policies.loosest);
+  for (const folder of ["--cwd", "-C", "--repo", "--cwd $(pwd)", '--cwd "$(pwd)"', "--cwd `pwd`", "--cwd /other"]) {
+    blocked(`gt submit ${folder} --force`, desk, /Force-push/);
+    blocked(`gt ss ${folder} -f`, desk, /Force-push/);
+    blocked(`gt create ${folder} --no-verify -m x`, desk, /--no-verify/);
+    blocked(`gt sync ${folder} --ignore-out-of-sync-trunk`, desk, /Run gt sync/);
+  }
+  const graphiteAliasRuns = new Map([["here", ["submit", "--cwd"]]]);
+  blocked("gt here --force", { ...desk, graphiteAliasRuns }, /Force-push/);
+});
+
 for (const command of publishers) {
   test(`publisher on main or unknown branch: ${command}`, () => {
     for (const branch of ["main", "master", ""]) {
