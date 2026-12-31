@@ -230,6 +230,8 @@ const trustAsk =
 const protectedFile = "This file decides what bercail's guard lets through. Ask the person to edit it.";
 const answerCommand =
   "Answering one of Shep's questions is the person's pick, on a Decisions card or in Discuss. Leave it to them.";
+const broadKill =
+  "pkill or killall can stop another desk's work. Use kill <pid> for a process you started or hc kill for your own terminal.";
 const hcParentRefused =
   "Only Shep may name another terminal as the parent of hc run. Omit --parent, use --no-parent or give your own local terminal ID literally, without substitutions.";
 const hcInputUnread =
@@ -4630,6 +4632,7 @@ export function decideBash(
     return worse(decideBash(command, input, depth, split, true), decideBash(command, input, depth, split, false));
   const program = (words: string[], dropped?: Dropped) =>
     commandWords(empties ? words : withoutEmpties(words), dropped);
+  const guardKill = (name: string) => input.role !== "shep" && (name === "pkill" || name === "killall");
   // bash -c 'op $(x) read' | cat: the $( ) is in the script, so no fork above saw it.
   if ((split === undefined ? [false, true] : [split]).some((way) => feedsEmptySecret(command, way)))
     return block(emptySecret);
@@ -4836,10 +4839,23 @@ export function decideBash(
     // A git push whose words the guard may misread asks (bercail-9bfs), here or in what a runner
     // or sh -c starts from these words, which show it neither.
     const unread = subbed || segment.inexact || here.unreadPush === true;
-    // env -S can supply the whole push. Check that reading too, without replacing the original one.
+    const checkScripts = (argv: string[]) => {
+      for (const script of shellScripts(argv))
+        decision = worse(
+          decision,
+          decideBash(
+            script,
+            { ...here, cwds: scriptDirs, hiddenArgs: true, unreadPush: unread || undefined },
+            depth + 1,
+          ),
+        );
+    };
+    // env -S can supply the whole command. Check that reading too, without replacing the original one.
     if (dropped.splitArgv) {
       const argv = program(["env", ...dropped.splitArgv]);
       if (argv[0]) argv[0] = basename(argv[0]);
+      if (guardKill(argv[0])) return block(broadKill);
+      checkScripts(argv);
       const git = parseGit(argv, gitEnv || gitConfigEnv || here.machine !== undefined ? undefined : runDir);
       if (git?.sub === "push") decision = worse(decision, decideGit(git, runHere, unread));
     }
@@ -4958,11 +4974,7 @@ export function decideBash(
         }),
       );
     else if (moves === "popd") place(defined ? [...cwds, undefined] : [undefined]);
-    for (const script of shellScripts(words))
-      decision = worse(
-        decision,
-        decideBash(script, { ...here, cwds: scriptDirs, hiddenArgs: true, unreadPush: unread || undefined }, depth + 1),
-      );
+    checkScripts(words);
     // What eval or source sets stays set, and the guard cannot see what that is.
     if (words[0] === "eval" || words[0] === "source" || words[0] === ".") {
       gitEnv = branchMoved = true;
@@ -5093,6 +5105,17 @@ export function decideBash(
     if (questionOp(words, "answer")) decision = worse(decision, block(answerCommand));
     if (runsPicker(words)) decision = worse(decision, block(pickCommand));
     if (!help && startsWebHolder(words)) return block(webHolderOnly);
+    if (guardKill(words[0])) {
+      // Only this Pi's direct children. A wrapper or another flag could widen or invert the match.
+      const ownChildren =
+        words[0] === "pkill" &&
+        words[1] === "-P" &&
+        words[2] === String(process.pid) &&
+        (words.length === 3 || (words.length === 4 && !words[3].startsWith("-"))) &&
+        depth === 0 &&
+        runsAsTyped(command, input, words);
+      if (!ownChildren) return block(broadKill);
+    }
     decision = worse(decision, decideHcInput(words, here, subbed));
     if (questionOp(words, "push-approval")) decision = worse(decision, block(pushApprovalCommand));
     if (isRoutineAsk(words)) decision = worse(decision, block(routineAsk));

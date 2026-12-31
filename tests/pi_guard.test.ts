@@ -182,6 +182,27 @@ test("background Shep reads, checks and comments, and commits, pushes, tags or e
     assertMatch((decideTool(tool, undefined, shepBg, "/work/a.ts") as Decision).reason ?? "", /read-only/);
 });
 
+test.each([tui, judge, { ...headless, role: "shep-bg" }])("refuse cross-desk process kills: $role", (input) => {
+  const children = `pkill -P ${process.pid}`;
+  const advice = /kill <pid>.*process you started.*hc kill.*your own terminal/;
+  blocked("pkill -f verify-bercail/run.sh", input, advice);
+  blocked("killall node", input, advice);
+  blocked("true && env /usr/bin/pkill -f /work/run.sh", input);
+  blocked(`pkill -P ${process.pid + 1} node`, input);
+  blocked(`${children},1 node`, input);
+  blocked(`${children} --inverse`, input);
+  blocked(`xargs ${children}`, input);
+  allowed(children, input);
+  allowed(`${children} node`, input);
+  allowed("kill 1234", input);
+  allowed("echo 'killall node'", input);
+});
+
+test.each(["pkill -f verify-bercail/run.sh", "killall node"])("refuse cross-desk process kills: env -S %s", (cmd) => {
+  blocked(`env -S '${cmd}'`, tui, /kill <pid>.*hc kill/);
+  blocked(`env -S 'bash -c "${cmd}"'`, tui, /kill <pid>.*hc kill/);
+});
+
 test("asked: a builder's push; a commit warns", () => {
   asked("git push origin feature", { ...tui, role: "builder" });
   warned("git commit -m 'ship'", tui);
