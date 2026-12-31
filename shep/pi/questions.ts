@@ -64,6 +64,8 @@ export interface QuestionSpec {
   guard?: QuestionGuard;
   /** A land card's facts beyond its target, pinned when it was asked. */
   land?: QuestionLand;
+  /** The digest pins the proposal, clean source and trusted policy. Only a remainder inherits an absolute deadline. */
+  run?: { digest: string; runner: string; attempts: number; seconds: number; until?: number };
   /** A commit, merge or land card's, asked where the repo's policy said
    * rebase_keeps_pick: an exact replay onto the trunk tip may keep its pick,
    * even if the desk was behind that tip when asked. */
@@ -313,7 +315,23 @@ export interface Question extends QuestionSpec {
   guardLost?: { at: string; told?: true };
   /** A land card's chain, present from its first start reservation. */
   landing?: Landing;
+  runClaim?: { phase: (typeof RUN_PHASES)[number]; until: number; left: number };
+  /** Observed drift invalidates this revision even if the old facts return. */
+  runChanged?: true;
 }
+const RUN_PHASES = ["Claimed", "Sent", "Started", "Held", "Quiet", "Ready", "Closed"] as const;
+const RUN_CHOICES = ["Run this budget", "Not now"];
+export interface RunReceiver {
+  read(): { target: QuestionTarget; run: NonNullable<QuestionSpec["run"]> } | null;
+  claim(send: () => () => void): void;
+  start(): void;
+}
+type RunStep =
+  | { op: "hold" }
+  | { op: "finish"; readable: (q: Question) => boolean }
+  | { op: "fence"; stopped: (q: Question) => boolean }
+  | { op: "reconcile"; left: (q: Question) => number | null }
+  | { op: "reserve"; receiver: RunReceiver };
 export interface QuestionSnapshot {
   version: 1;
   questions: Question[];
@@ -367,7 +385,7 @@ function spec(value: unknown): asserts value is QuestionSpec {
     "origin",
     "target",
     ...optional(value, explanation),
-    ...optional(value, ["brief", "recommendation", "reversible", "push", "guard", "land", "rebaseKeepsPick"]),
+    ...optional(value, ["brief", "recommendation", "reversible", "push", "guard", "land", "run", "rebaseKeepsPick"]),
   ]);
   if (!["planning", "review", "action", "guard", "land"].includes(value.kind as string)) fail("invalid kind", "kind");
   text(value.prompt, "prompt");
@@ -451,6 +469,35 @@ function spec(value: unknown): asserts value is QuestionSpec {
   if (value.guard !== undefined) located(undefined, "guard", () => guard(value as unknown as QuestionSpec));
   if ((value.kind === "land") !== (value.land !== undefined)) fail("a land card, and only it, has its land facts");
   if (value.land !== undefined) located(undefined, "land", () => land(value as unknown as QuestionSpec));
+  if (value.run !== undefined) located(undefined, "run", () => runSpec(value as unknown as QuestionSpec));
+}
+function runSpec(q: QuestionSpec) {
+  const r = q.run!;
+  const t = q.target;
+  shape(r, ["digest", "runner", "attempts", "seconds", ...optional(r, ["until"])]);
+  text(r.runner, "runner");
+  if (
+    typeof r.digest !== "string" ||
+    !/^[0-9a-f]{64}$/.test(r.digest) ||
+    !goodRevision(r.attempts) ||
+    !goodRevision(r.seconds) ||
+    !Number.isSafeInteger(r.seconds * 1000) ||
+    (r.until !== undefined && !goodRevision(r.until))
+  )
+    fail("a run needs a digest and a positive budget");
+  if (
+    q.kind !== "action" ||
+    t.action !== "autoresearch" ||
+    !t.branch?.startsWith("refs/heads/") ||
+    !sha(t.head) ||
+    !sha(t.stagedTree) ||
+    t.base !== t.head ||
+    t.mergeHead ||
+    q.reversible ||
+    q.push ||
+    canonical(q.options) !== canonical(RUN_CHOICES)
+  )
+    fail("a run pins a clean branch and offers Run this budget and Not now, without a default or push");
 }
 const sha = (value: unknown) => typeof value === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(value);
 // A land card: the commit's facts pinned whole, its CI gate named, and Ship it or Not yet
@@ -641,6 +688,9 @@ function question(value: unknown): asserts value is Question {
       "guardClaim",
       "guardLost",
       "landing",
+      "run",
+      "runClaim",
+      "runChanged",
     ]),
   ]);
   const {
@@ -659,6 +709,8 @@ function question(value: unknown): asserts value is Question {
     guardClaim,
     guardLost,
     landing,
+    runClaim,
+    runChanged,
     ...fields
   } = value;
   spec(fields);
@@ -790,6 +842,9 @@ function question(value: unknown): asserts value is Question {
     if (!when(guardLost.at) || (guardLost.told !== undefined && guardLost.told !== true))
       fail("invalid guard loss: a time, and told true or absent");
   }
+  if (runChanged !== undefined && (!fields.run || runChanged !== true)) fail("only a run can record drift");
+  if (fields.run || runClaim !== undefined)
+    located(undefined, "runClaim", () => runAnswer(value as unknown as Question));
   if (fields.kind === "land" && answer !== undefined && answer.source !== PUSH_SOURCE)
     fail("a land card is answered on the panel only");
   if (landing !== undefined) {
@@ -797,6 +852,29 @@ function question(value: unknown): asserts value is Question {
       fail("only the person's Ship it on a land card's panel starts its chain");
     located(undefined, "landing", () => landed(value as unknown as Question));
   }
+}
+// Check the answer and spend together, including historical copies in receipts.
+function runAnswer({ run, runClaim: claim, answer, target }: Question) {
+  if (!run || (answer && answer.source !== PUSH_SOURCE)) fail("only the panel answers a run card");
+  if (answer?.choice !== RUN_CHOICES[0]) {
+    if (claim !== undefined) fail("only Run this budget spends a grant");
+    return;
+  }
+  shape(claim, ["phase", "until", "left"]);
+  const at = Date.parse(answer.at);
+  if (
+    answer.head !== target.head ||
+    answer.stagedTree !== target.stagedTree ||
+    !RUN_PHASES.includes(claim.phase) ||
+    !goodRevision(claim.until) ||
+    claim.until <= at ||
+    claim.until !== (run.until ?? at + run.seconds * 1000) ||
+    !Number.isSafeInteger(claim.left) ||
+    claim.left < 0 ||
+    claim.left > run.attempts ||
+    (["Claimed", "Sent"].includes(claim.phase) && claim.left !== run.attempts)
+  )
+    fail("invalid run spend or budget");
 }
 const goodId = (id: unknown): id is string =>
   typeof id === "string" && /^Q[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id.slice(1)));
@@ -973,6 +1051,9 @@ function validate(value: unknown): asserts value is State {
   }
   const current = [...latest.values()].find((q) => q.status === "superseded");
   if (current) fail("missing current revision", `${tokenOf(current)} (questions[${value.questions.indexOf(current)}])`);
+  const runs = value.questions.filter(openRun);
+  for (const [i, q] of runs.entries())
+    if (runs.slice(i + 1).some((other) => sameJob(q, other))) fail("two open run cards for the same job");
   const running = value.questions.filter(isRunning);
   for (const [i, q] of running.entries()) {
     const other = running.slice(i + 1).find((o) => overlaps(q, o));
@@ -1010,6 +1091,22 @@ const isOpenLand = (q: Question) => q.kind === "land" && (q.status === "pending"
 const overlaps = (a: Pick<Question, "target">, b: Pick<Question, "target">) =>
   a.target.repo === b.target.repo &&
   (["worktree", "branch", "issue"] as const).some((key) => a.target[key] === b.target[key]);
+const sameJob = (a: QuestionSpec, b: QuestionSpec) =>
+  a.target.repo === b.target.repo && a.target.issue === b.target.issue;
+const openRun = (q: Question) => q.run && (q.status === "pending" || (q.runClaim && q.runClaim.phase !== "Closed"));
+
+// Sample time after the receiver recaptures the full binding, while still holding the lock.
+function runTime(q: Question, receiver?: RunReceiver) {
+  if (q.runChanged) return null;
+  const live = receiver?.read();
+  if (!live) return null;
+  if (canonical(live.target) !== canonical(q.target) || canonical(live.run) !== canonical(q.run)) {
+    q.runChanged = true;
+    return null;
+  }
+  const now = Date.now();
+  return q.runClaim?.left === 0 || now >= (q.runClaim?.until ?? q.run!.until ?? Infinity) ? null : now;
+}
 // A trail's ID too: the same trail:<n> in another project is another job.
 const sameScope = (a: QuestionSpec, b: QuestionSpec) =>
   ["repo", "issue", "trailId", "topic"].every(
@@ -1076,6 +1173,9 @@ export type MergePolicy = (target: QuestionTarget) => boolean;
 
 // A new revision's own fields: a reversible two-way door with a recommendation gets a deadline.
 function opened(fields: QuestionSpec, id: string, revision: number, merges: MergePolicy): Question {
+  // Old bare actions remain readable, but cannot be asked or answered as grants.
+  if (fields.target.action === "autoresearch" && !fields.run) fail("autoresearch needs a bound run card");
+  if (fields.run?.until !== undefined && fields.run.until <= Date.now()) fail("run budget expired");
   if (fields.reversible) {
     if (!fields.recommendation)
       fail("a reversible question needs a recommendation: it is what the question defaults to");
@@ -1272,6 +1372,20 @@ export class QuestionStore {
     return this.request(requestId, ["create", intent], (state) => {
       const fields = resolveSpec(intent);
       spec(fields);
+      if (fields.run) {
+        const old = state.questions.find((q) => openRun(q) && sameJob(q, fields));
+        if (old) {
+          const claim = old.runClaim;
+          if (claim?.phase !== "Ready") fail(`${tokenOf(old)} is still open for this job`);
+          if (
+            fields.run.until !== claim.until ||
+            fields.run.attempts !== claim.left ||
+            fields.run.seconds !== old.run!.seconds
+          )
+            fail("ask only for the remaining run budget");
+          claim.phase = "Closed";
+        } else if (fields.run.until !== undefined) fail("only a reconciled run inherits a deadline");
+      }
       const open = fields.kind === "land" && state.questions.find((o) => isOpenLand(o) && overlaps(o, fields));
       if (open)
         fail(
@@ -1297,6 +1411,12 @@ export class QuestionStore {
       const previous = this.find(state, token);
       if (previous.status !== "pending") fail("stale or closed question revision");
       if (!sameScope(previous, fields)) fail("revision cannot change repo, issue or topic; create a new question");
+      if (
+        previous.run?.until !== fields.run?.until ||
+        previous.run?.seconds !== fields.run?.seconds ||
+        previous.run?.attempts !== fields.run?.attempts
+      )
+        fail("revision cannot change run card type or budget");
       const q = opened(fields, previous.id, previous.revision + 1, merges);
       previous.status = "superseded";
       state.questions.push(q);
@@ -1374,12 +1494,30 @@ export class QuestionStore {
     token: string,
     choice: string,
     source: (typeof ANSWER_SOURCES)[number],
-    check: Check,
+    check: Check | null,
+    receiver?: RunReceiver,
   ): AnswerResult {
-    if (!ANSWER_SOURCES.includes(source)) fail("unknown answer source");
     text(choice);
-    return this.request(requestId, ["answer", token, choice, source], (state) => {
+    let spent = false;
+    const result = this.request(requestId, ["answer", token, choice, source], (state) => {
       const q = this.find(state, token);
+      if (q.target.action === "autoresearch") {
+        if (!q.run || q.status !== "pending" || source !== PUSH_SOURCE || !q.options.includes(choice))
+          return { question: q, accepted: false, reason: "pick a pending run card on the panel" };
+        const run = choice === RUN_CHOICES[0];
+        const now = run ? runTime(q, receiver) : Date.now();
+        if (now === null) return { question: q, accepted: false, reason: "run changed, unavailable or expired" };
+        if (run) {
+          q.runClaim = { phase: "Claimed", until: q.run.until ?? now + q.run.seconds * 1000, left: q.run.attempts };
+          spent = true;
+        }
+        const { head, stagedTree } = q.target;
+        q.status = "answered";
+        q.answer = { requestId, choice, source, at: new Date(now).toISOString(), head, stagedTree };
+        return { question: q, accepted: true };
+      }
+      if (!ANSWER_SOURCES.includes(source)) fail("unknown answer source");
+      if (!check) fail("missing live check");
       // A guard or land card: only the panel, which no agent can type into; a guard card's
       // Allow only before it expires. Its Deny grants nothing, so it needs no live check
       // and stands whenever the card is pending: a slow check never lets a default win.
@@ -1414,6 +1552,54 @@ export class QuestionStore {
       };
       return { question: q, accepted: true };
     });
+    // Only the fresh writer reaches the receiver, after both fsyncs. No token or receipt restores these closures.
+    if (spent && receiver) {
+      const advance = (from: "Claimed" | "Sent") => {
+        const advanced = this.locked((state) => {
+          const q = this.find(state, token);
+          if (q.runClaim?.phase !== from || runTime(q, receiver) === null) return false;
+          q.runClaim.phase = from === "Claimed" ? "Sent" : "Started";
+          return true;
+        }, true);
+        if (!advanced) fail("stale or unavailable run handoff");
+      };
+      receiver.claim(() => {
+        advance("Claimed");
+        return () => {
+          // Started is written first, so a crash here cannot start twice. A start that throws is in doubt.
+          advance("Sent");
+          try {
+            receiver.start();
+          } catch (error) {
+            this.runStep(token, { op: "hold" });
+            throw error;
+          }
+        };
+      });
+    }
+    return result;
+  }
+
+  runStep(token: string, step: RunStep): void {
+    const advanced = this.locked((state) => {
+      const q = this.find(state, token);
+      const claim = q.runClaim;
+      if (!claim) fail("no run grant");
+      const { phase } = claim;
+      if (step.op === "hold" && ["Claimed", "Sent", "Started"].includes(phase)) claim.phase = "Held";
+      else if (step.op === "fence" && phase === "Held" && step.stopped(structuredClone(q)) === true)
+        claim.phase = "Quiet";
+      else if (step.op === "reconcile" && phase === "Quiet" && step.left(structuredClone(q)) === claim.left)
+        claim.phase = "Ready";
+      else if (step.op === "finish" && phase === "Ready" && step.readable(structuredClone(q)) === true)
+        claim.phase = "Closed";
+      else if (step.op === "reserve" && phase === "Started") {
+        if (runTime(q, step.receiver) === null) return false;
+        claim.left--;
+      } else fail(`cannot ${step.op} a run in ${phase}`);
+      return true;
+    }, true);
+    if (!advanced) fail("stale or unavailable run reservation");
   }
 
   // The deadline passed with no pick: the ledger, not Shep, records Shep's
@@ -1826,6 +2012,7 @@ export function projection(snapshot: QuestionSnapshot): string {
         (q) =>
           q.status === "answered" &&
           q.kind !== "guard" &&
+          q.target.action !== "autoresearch" &&
           // A land card's Ship it is its worker's to act on, and its result comes as a land event.
           !shipped(q) &&
           (q.answer!.source !== DEFAULT_SOURCE || q.settled?.outcome === "ok"

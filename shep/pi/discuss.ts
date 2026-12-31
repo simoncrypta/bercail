@@ -31,6 +31,7 @@ import {
   type Question,
   type QuestionSettlement,
   type QuestionPush,
+  type RunReceiver,
 } from "./questions.ts";
 import { approvedCommits, checkQuestion, peeled, pushConfigProblem, repoOf } from "./question-target.ts";
 import { startLand } from "./land-chain.ts";
@@ -212,9 +213,13 @@ export async function pick(
   token: string,
   choice: string,
   source: (typeof ANSWER_SOURCES)[number],
+  receiver?: RunReceiver,
 ): Promise<AnswerResult> {
   const store = new QuestionStore(state);
   const q = store.snapshot().questions.find((x) => tokenOf(x) === token) ?? fail("unknown question revision");
+  // Only the fixture supplies a receiver. Neither a decision event nor a replayed
+  // answer receipt is a way to start a run.
+  if (q.target.action === "autoresearch") return store.answer(requestId, token, choice, source, null, receiver);
   // Check outside the ledger transaction: it runs git and bercail policy show. A guard
   // card's Deny on the panel takes none: it grants nothing, and a slow check must not let
   // its deadline pass first.

@@ -23,7 +23,9 @@ import {
   tokenOf,
   type Question,
   type QuestionSpec,
+  type RunReceiver,
 } from "../shep/pi/questions.ts";
+import { pick } from "../shep/pi/discuss.ts";
 
 const worker = fileURLToPath(new URL("./shep_questions_worker.ts", import.meta.url));
 const flock = spawnSync("which", ["flock"], { encoding: "utf8" }).stdout.trim();
@@ -1017,6 +1019,191 @@ describe("durable targeted questions", () => {
     },
     15000,
   );
+
+  const research = fields("research", "action");
+  const target = { ...research.target, action: "autoresearch", base: research.target.head, branch: "refs/heads/topic" };
+  const choice = "Run this budget";
+  const bare = { ...research, target, options: [choice, "Not now"] };
+  const run = { digest: "f".repeat(64), runner: "fixture", attempts: 2, seconds: 60 };
+  const card = { ...bare, run };
+  const receiver = () => ({
+    read: vi.fn<RunReceiver["read"]>(() => ({ target, run })),
+    claim: vi.fn<RunReceiver["claim"]>(),
+    start: vi.fn(),
+  });
+  const askRun = () => tokenOf(store.create("ask", card, resolveSpec));
+
+  test("autoresearch cannot be opened or revised as a bare action, and old bare cards grant nothing", () => {
+    expect(() => store.create("bare", bare, resolveSpec)).toThrow(/autoresearch/);
+    const q = store.create("other", { ...research, options: bare.options }, resolveSpec);
+    expect(() => store.revise("rev", tokenOf(q), bare, resolveSpec)).toThrow(/autoresearch/);
+    const file = join(state, "questions.json");
+    writeFileSync(file, readFileSync(file, "utf8").replaceAll("review staged work", "autoresearch"));
+    expect(store.snapshot().questions[0].target.action).toBe("autoresearch");
+    expect(store.answer("pick", tokenOf(q), choice, "panel picker", live, receiver()).accepted).toBe(false);
+  });
+
+  test.each<[string, object, RegExp]>([
+    ["a default", { reversible: true, recommendation: { choice, why: "w" } }, /a run pins/],
+    ["a push", { push: { approves: choice, remote: "origin", refs: ["refs/heads/x"], url: "/x.git" } }, /a run pins/],
+    ["other choices", { options: ["Not now", choice] }, /a run pins/],
+    ["another kind", { kind: "review" }, /a run pins/],
+    ["no branch", { target: { ...target, branch: null } }, /a run pins/],
+    ["unlanded commits", { target: { ...target, base: "c".repeat(40) } }, /a run pins/],
+    ["a short digest", { run: { ...run, digest: "f" } }, /positive budget/],
+    ["no attempts", { run: { ...run, attempts: 0 } }, /positive budget/],
+    ["no time", { run: { ...run, seconds: 0 } }, /positive budget/],
+    ["its own deadline", { run: { ...run, until: Date.parse("2099-01-01") } }, /only a reconciled run/],
+  ])("autoresearch refuses a card with %s", (_why, bad, reason) => {
+    expect(() => store.create("bad", { ...card, ...bad }, resolveSpec)).toThrow(reason);
+  });
+
+  test("autoresearch needs a fresh panel pick; restoring a changed runner does not revive a revision", async () => {
+    const old = askRun();
+    const r = receiver();
+    const panel = (id: string) => store.answer(id, old, choice, "panel picker", null, r).accepted;
+    for (const src of ["discuss picker", "terminal picker"] as const)
+      expect((await pick(state, src, old, choice, src, r)).accepted).toBe(false);
+    store.propose("chat", old, choice, "chat");
+    expect(store.expire(old, live).accepted).toBe(false);
+    expect((await pick(state, "disabled", old, choice, "panel picker")).accepted).toBe(false);
+    r.read.mockReturnValueOnce({ target, run: { ...run, runner: "other" } });
+    expect(panel("wrong")).toBe(false);
+    expect(panel("restored")).toBe(false);
+    const token = tokenOf(store.revise("rev", old, card, resolveSpec));
+    expect(panel("stale")).toBe(false);
+    r.read.mockReturnValueOnce(null);
+    expect((await pick(state, "unavailable", token, choice, "panel picker", r)).accepted).toBe(false);
+    expect(r.claim).not.toHaveBeenCalled();
+    const approve = () => pick(state, "ok", token, choice, "panel picker", r);
+    expect((await approve()).accepted).toBe(true);
+    expect((await approve()).accepted).toBe(true);
+    expect(r.claim).toHaveBeenCalledTimes(1);
+    expect(existsSync(join(state, "inbox"))).toBe(false);
+    expect(projection(store.snapshot())).not.toContain(choice);
+  });
+
+  test("autoresearch Not now closes without a receiver or a spend", async () => {
+    const token = askRun();
+    expect((await pick(state, "no", token, "Not now", "panel picker")).accepted).toBe(true);
+    expect((await pick(state, "late", token, choice, "panel picker", receiver())).accepted).toBe(false);
+    expect(store.snapshot().questions[0].runClaim).toBeUndefined();
+  });
+
+  test("autoresearch delivery refuses an unreadable ledger, a non-panel answer or a missing spend", () => {
+    const token = askRun();
+    const r = receiver();
+    store.answer("yes", token, choice, "panel picker", null, r);
+    const deliver = r.claim.mock.calls[0][0]();
+    const file = join(state, "questions.json");
+    const data = JSON.parse(readFileSync(file, "utf8"));
+    const q = data.questions[0];
+    for (const broken of [
+      null,
+      { ...q, answer: { ...q.answer, source: "discuss picker" } },
+      { ...q, runClaim: undefined },
+      [q, { ...q, id: "Q2" }],
+      { ...q, runClaim: { ...q.runClaim, left: 1 } },
+      { ...q, runClaim: { ...q.runClaim, until: q.runClaim.until + 1 } },
+    ]) {
+      writeFileSync(file, broken ? JSON.stringify({ ...data, questions: [broken].flat() }) : "{");
+      expect(() => store.snapshot()).toThrow();
+      expect(deliver).toThrow();
+      expect(r.start).not.toHaveBeenCalled();
+    }
+  });
+
+  test("autoresearch competing panel picks and their replays issue one handoff", async () => {
+    const token = askRun();
+    const writers = ["a", "a", "b", "b"].map((requestId) =>
+      start("run", { requestId, token, target, run, now: Date.now() }),
+    );
+    await Promise.all(writers.map((p) => p.ready));
+    writers.forEach((p) => p.child.stdin!.end("go"));
+    const outputs = await Promise.all(writers.map((p) => p.done));
+    expect(outputs.join("").match(/claimed/g)).toHaveLength(1);
+    expect(store.snapshot().questions[0].runClaim?.phase).toBe("Claimed");
+  }, 15000);
+
+  test("autoresearch crash after rename leaves a spend but no recoverable handoff", async () => {
+    const token = askRun();
+    const p = start("crash-after", { requestId: "run", token, target, run, now: Date.now() });
+    await p.ready;
+    p.child.kill("SIGKILL");
+    expect(await p.done).not.toContain("claimed");
+    const reopened = new QuestionStore(state);
+    expect(reopened.snapshot().questions[0].runClaim).toEqual({ phase: "Claimed", left: 2, until: Date.now() + 60000 });
+    const r = receiver();
+    expect(reopened.answer("run", token, choice, "panel picker", null, r).accepted).toBe(true);
+    expect(reopened.answer("retry", token, choice, "panel picker", null, r).accepted).toBe(false);
+    expect(r.claim).not.toHaveBeenCalled();
+  }, 15000);
+
+  test.each(["held", "expired", "moved", "failing"])("autoresearch stops a %s delivery", (why) => {
+    const token = askRun();
+    const r = receiver();
+    store.answer("run", token, choice, "panel picker", null, r);
+    const deliver = r.claim.mock.calls[0][0]();
+    if (why === "held") new QuestionStore(state).runStep(token, { op: "hold" });
+    if (why === "expired") vi.setSystemTime(Date.now() + 60000);
+    if (why === "moved") r.read.mockReturnValue({ target: { ...target, head: "e".repeat(40) }, run });
+    if (why === "failing") r.start.mockImplementation(() => JSON.parse("{"));
+    expect(deliver).toThrow();
+    expect(r.start).toHaveBeenCalledTimes(why === "failing" ? 1 : 0);
+    expect(store.snapshot().questions[0].runClaim?.phase).toBe(/held|failing/.test(why) ? "Held" : "Sent");
+  });
+
+  test("autoresearch fences and reconciles before a new card can ask only for the remainder", () => {
+    const token = askRun();
+    const r = receiver();
+    const until = Date.now() + 60000;
+    const rest = { ...card, run: { ...run, attempts: 1, until } };
+    const step = (s: Parameters<QuestionStore["runStep"]>[1], t = token) => new QuestionStore(state).runStep(t, s);
+    // The exact remainder, so only the unsettled run can refuse it.
+    const early = { ...rest, target: { ...target, topic: "other" } };
+    store.answer("run", token, choice, "panel picker", null, r);
+    const send = r.claim.mock.calls[0][0];
+    const deliver = send();
+    expect(send).toThrow(/stale/);
+    expect(() => step({ op: "reserve", receiver: r })).toThrow(/in Sent/);
+    deliver();
+    expect(deliver).toThrow(/stale/);
+    expect(r.start).toHaveBeenCalledTimes(1);
+    step({ op: "reserve", receiver: r });
+    expect(() => store.create("early", early, resolveSpec)).toThrow(/still open/);
+    expect(() => step({ op: "finish", readable: () => true })).toThrow(/in Started/);
+    step({ op: "hold" });
+    expect(() => store.create("early", early, resolveSpec)).toThrow(/still open/);
+    expect(() => step({ op: "fence", stopped: () => false })).toThrow(/cannot fence/);
+    step({ op: "fence", stopped: () => true });
+    expect(() => store.create("early", early, resolveSpec)).toThrow(/still open/);
+    expect(() => step({ op: "reconcile", left: () => 2 })).toThrow(/cannot reconcile/);
+    step({ op: "reconcile", left: () => 1 });
+    const refills = [{ attempts: 2 }, { until: 9 }, { seconds: 61 }].map((r) => ({
+      ...card,
+      run: { ...rest.run, ...r },
+    }));
+    for (const more of refills) expect(() => store.create("reset", more, resolveSpec)).toThrow(/remaining/);
+    vi.setSystemTime(until);
+    expect(() => store.create("late", rest, resolveSpec)).toThrow(/expired/);
+    vi.setSystemTime(until - 1000);
+    const next = tokenOf(store.create("resume", rest, resolveSpec));
+    expect(next).toBe("Q2@1");
+    for (const more of refills) expect(() => store.revise("refill", next, more, resolveSpec)).toThrow(/type or budget/);
+    expect(() => step({ op: "hold" })).toThrow(/in Closed/);
+
+    r.read.mockReturnValue({ target, run: rest.run });
+    store.answer("again", next, choice, "panel picker", null, r);
+    r.claim.mock.calls[1][0]()();
+    step({ op: "reserve", receiver: r }, next);
+    expect(() => step({ op: "reserve", receiver: r }, next)).toThrow(/unavailable/);
+    step({ op: "hold" }, next);
+    step({ op: "fence", stopped: () => true }, next);
+    step({ op: "reconcile", left: () => 0 }, next);
+    expect(() => step({ op: "finish", readable: () => false }, next)).toThrow(/cannot finish/);
+    step({ op: "finish", readable: () => true }, next);
+    expect(store.snapshot().questions.map((q) => q.runClaim?.phase)).toEqual(["Closed", "Closed"]);
+  });
 
   // A push question's answer, fresh, and the push the guard claims with it.
   const pushed = () => {

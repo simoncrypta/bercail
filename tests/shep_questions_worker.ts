@@ -44,9 +44,18 @@ const run = () => {
   else if (mode === "land-reserve") fs.writeSync(1, `${store.reserveLand(input.token, input.attempt).accepted}\n`);
   else if (mode === "land-claim") fs.writeSync(1, `${store.claimLand(input.token).accepted}\n`);
   else if (mode === "land-tell") fs.writeSync(1, `${tellLand(dir, input.token).told}\n`);
-  else store.create(input.requestId, input.spec as QuestionSpec, (spec) => spec);
+  else if (input.run) {
+    Date.now = () => input.now;
+    store.answer(input.requestId, input.token, "Run this budget", "panel picker", null, {
+      read: () => ({ target: input.target, run: input.run }),
+      claim: () => fs.writeSync(1, "claimed\n"),
+      start: () => {
+        throw new Error("no delivery");
+      },
+    });
+  } else store.create(input.requestId, input.spec as QuestionSpec, (spec) => spec);
 };
-if (["create", "reply", "claim", "land-reserve", "land-claim", "land-tell"].includes(mode)) {
+if (["create", "reply", "claim", "land-reserve", "land-claim", "land-tell", "run"].includes(mode)) {
   // The parent releases all writers together, without timing sleeps.
   fs.writeSync(1, "ready\n");
   process.stdin.once("data", () => {
