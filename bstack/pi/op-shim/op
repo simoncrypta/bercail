@@ -18,7 +18,8 @@ done
 
 file="${BERCAIL_OP_SERVICE_ACCOUNT:-}"
 [[ -n "$file" ]] || exec "$real" "$@"
-unset BERCAIL_OP_SERVICE_ACCOUNT
+unset BERCAIL_OP_SERVICE_ACCOUNT OP_SERVICE_ACCOUNT_TOKEN token
+set +a # an inherited allexport would export the token
 
 if [[ "$file" == *.cred ]]; then
   token="$(systemd-creds decrypt --user "$file" - | tr -d '\r\n')"
@@ -47,6 +48,84 @@ if [[ "${args[i]:-}" == run || "${args[i]:-} ${args[i + 1]:-}" == "plugin run" ]
     printf 'op: write op run with -- before the command: op run [flags] -- COMMAND\n' >&2
     exit 2
   fi
+fi
+
+# Fit to print: one line, no token, and no sharing link.
+safe_label() {
+  [[ -n "$1" && "$1" != *[[:cntrl:]]* && "$1" != *://* && "$1" != *"$token"* ]]
+}
+
+# Whether ARGS is op read, op item get or op document get, with the vault and
+# item it asks for in vault and item. An unknown flag of a get ends the search:
+# what follows may be its value, not an item.
+direct_read() {
+  local cmd="${args[i]:-}" arg j
+  [[ "$cmd" == read || "$cmd" == item || "$cmd" == document ]] || return 1
+  vault='' item=''
+  for ((j = i + 1; j < ${#args[@]}; j++)); do
+    arg="${args[j]}"
+    case "$arg" in
+      --vault) vault="${args[++j]:-}" ;;
+      --vault=*) vault="${arg#*=}" ;;
+      --account | --config | --encoding | --format | --session | --fields | --file-mode | --out-file | -o) j=$((j + 1)) ;;
+      --*=* | --cache | --debug | --iso-timestamps | --no-color | --force | --no-newline | -f | -n | -o?*) ;;
+      --include-archive | --otp | --reveal | --share-link | --) ;;
+      -*) [[ "$cmd" == read ]] || break ;;
+      *)
+        if [[ "$cmd" == item || "$cmd" == document ]]; then
+          [[ "$arg" == get ]] || return 1
+          cmd="$arg"
+        elif [[ "$cmd" == get ]]; then
+          item="$arg"
+        elif [[ "$arg" =~ ^op://([^/]+)/([^/]+) ]]; then
+          vault="${BASH_REMATCH[1]}" item="${BASH_REMATCH[2]}"
+        fi ;;
+    esac
+  done
+  [[ "$cmd" == read || "$cmd" == get ]]
+}
+
+# Passes a signal on to op, and remembers it.
+stop() {
+  stopped="$1"
+  [[ -z "$pid" ]] || kill -TERM "$pid" 2>/dev/null || true
+}
+
+# On a 403, say who was refused and what to do, in place of op's own error,
+# which can quote the request. op stays a direct child, so that stopping the
+# shim stops op. Bash before 4.4 cannot wait for it, and keeps op's error.
+if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404)) && direct_read; then
+  err='' status=0 pid='' stopped=''
+  trap 'stop HUP' HUP
+  trap 'stop INT' INT
+  trap 'stop TERM' TERM
+  exec 3>&1
+  exec 5< <(OP_SERVICE_ACCOUNT_TOKEN="$token" exec "$real" "$@" 2>&1 >&3 3>&-)
+  pid=$!
+  [[ -z "$stopped" ]] || stop "$stopped"
+  IFS= read -r -d '' err <&5 || true
+  wait "$pid" || status=$?
+  trap - HUP INT TERM
+  exec 3>&-
+  # A 403 in a name that was asked for, a port or a time is not a refusal.
+  seen="$err"
+  for name in "$@" "$vault" "$item"; do seen="${seen//"$name"/}"; done
+  refused=''
+  ((status == 0)) || [[ ! "$seen" =~ (^|[^[:alnum:].:])403([^[:alnum:]]|$) ]] || refused=1
+  [[ -n "$refused" ]] || printf '%s' "$err" >&2
+  # End by the same signal, so that a caller's loop stops too.
+  [[ -z "$stopped" ]] || kill -s "$stopped" $$
+  [[ -n "$refused" ]] || exit "$status"
+  unset err seen # exported by the caller, they would reach jq
+  name="$(OP_SERVICE_ACCOUNT_TOKEN="$token" "$real" user get --me --format json </dev/null 2>/dev/null |
+    jq -r '.name | strings' 2>/dev/null)" || name=''
+  safe_label "$name" || name="${file##*/}"
+  target=''
+  ! safe_label "$item" || target=" item '$item'"
+  ! safe_label "$vault" || target+="${target:+ in} vault '$vault'"
+  printf "op: 403: this repo's desk service account '%s' cannot read%s. Ask the person to check its access, or to read it in their 1Password app.\n" \
+    "$name" "${target:- what this command asks for}" >&2
+  exit "$status"
 fi
 
 export OP_SERVICE_ACCOUNT_TOKEN="$token"

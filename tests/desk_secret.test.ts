@@ -143,6 +143,151 @@ it("the op shim gives the token to op's environment and nothing else", async (ct
   expect(await predicate('[[ "$status" -eq 0 && -z "$output" && ! -s "$BATS_TEST_TMPDIR/op.token" ]]')).toBe(true);
 });
 
+it("a refused desk read names the service account and target without replaying op's error", async (ctx) => {
+  const { direct, predicate } = await fixture(ctx);
+  await direct(String.raw`sys_op <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$BATS_TEST_TMPDIR/op.argv"
+[[ -n "$OP_SERVICE_ACCOUNT_TOKEN" ]] || exit 99
+if [[ "$*" == 'user get --me --format json' ]]; then
+  printf '{"name":"Build desk","type":"SERVICE_ACCOUNT","email":"private@example.com"}\n'
+  exit 0
+fi
+printf '[ERROR] could not read secret: Authentication: (403) (Forbidden), %s\n' "$OP_SERVICE_ACCOUNT_TOKEN" >&2
+exit 17
+EOF
+    capture --separate-stderr shim --format json read -n 'op://Example Vault/Test gateway/hidden-field?attr=value'`);
+  expect(await predicate('[[ $status == 17 && -z "$output" && "$stderr" == *403* ]]')).toBe(true);
+  expect(await predicate('[[ "$stderr" == *"service account"*"Build desk"*"Test gateway"*"Example Vault"* ]]')).toBe(
+    true,
+  );
+  expect(
+    await predicate(
+      '[[ "$stderr" == *"Ask "* && "$stderr" != *"$TOKEN"* && "$stderr" != *hidden-field* && "$stderr" != *private@* ]]',
+    ),
+  ).toBe(true);
+  expect(
+    await predicate(
+      `[[ "$(<"$BATS_TEST_TMPDIR/op.argv")" != *"$TOKEN"* && $(wc -l <"$BATS_TEST_TMPDIR/op.argv") == 2 ]]`,
+    ),
+  ).toBe(true);
+});
+
+it("a refused item get still identifies the configured account if its name is unavailable", async (ctx) => {
+  const { direct, predicate } = await fixture(ctx);
+  await direct(String.raw`sys_op <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == item ]]; then
+  printf '403 Forbidden: private details\n' >&2
+else
+  printf '[ERROR] 403 on GET /private/details\n' >&2
+fi
+exit 9
+EOF
+    capture --separate-stderr shim item get Gateway --vault=Example --fields password`);
+  expect(await predicate('[[ $status == 9 && -z "$output" && "$stderr" == *403* ]]')).toBe(true);
+  expect(
+    await predicate(
+      '[[ "$stderr" == *repo-agents.op*Example* && "$stderr" != *"private details"* && "$stderr" != *password* ]]',
+    ),
+  ).toBe(true);
+  await direct("capture --separate-stderr shim read op://Example/Gateway/key");
+  expect(await predicate('[[ $status == 9 && "$stderr" == *repo-agents.op*Gateway* && "$stderr" != *private* ]]')).toBe(
+    true,
+  );
+});
+
+it("a refusal names a vault and item with punctuation, and never a sharing link", async (ctx) => {
+  const { direct, predicate } = await fixture(ctx);
+  await direct(String.raw`printf '#!/bin/sh\necho "unexpected status 403" >&2\nexit 1\n' | sys_op
+    capture --separate-stderr shim item get "Sam's key" --vault 'Dev (staging)'`);
+  expect(await predicate(`[[ "$stderr" == *"item 'Sam's key' in vault 'Dev (staging)'"* ]]`)).toBe(true);
+  await direct("capture --separate-stderr shim item get 'https://share.example/s#hidden'");
+  expect(await predicate('[[ $status == 1 && "$stderr" == *403* && "$stderr" != *hidden* ]]')).toBe(true);
+});
+
+it("stopping the shim during a read stops op before it writes the value", async (ctx) => {
+  const { direct, predicate } = await fixture(ctx);
+  // op blocks on a FIFO nobody writes, so only the signal can end it.
+  await direct(String.raw`mkfifo "$BATS_TEST_TMPDIR/ready" "$BATS_TEST_TMPDIR/hold"
+    sys_op <<'EOF'
+#!/usr/bin/env bash
+exec 9<>"$BATS_TEST_TMPDIR/hold"
+echo $$ >"$BATS_TEST_TMPDIR/ready"
+read -r -t 60 <&9
+echo late-value
+EOF
+    BERCAIL_OP_SERVICE_ACCOUNT="$SECRET" "$SHIM" read op://Example/Gateway/key >"$BATS_TEST_TMPDIR/value" &
+    shim_pid=$!
+    read -r -t 20 op_pid <>"$BATS_TEST_TMPDIR/ready"
+    kill -TERM "$shim_pid"
+    status=0
+    wait "$shim_pid" || status=$?`);
+  expect(await predicate('[[ $status == 143 && ! -s "$BATS_TEST_TMPDIR/value" ]]')).toBe(true);
+  expect(await predicate('! kill -0 "$op_pid" 2>/dev/null')).toBe(true);
+});
+
+it("stopping the shim while it looks up the refused account's name ends it", async (ctx) => {
+  const { direct, predicate } = await fixture(ctx);
+  // The lookup blocks on a FIFO, so a shim that ignored the signal would print the refusal and exit 1.
+  await direct(String.raw`mkfifo "$BATS_TEST_TMPDIR/ready" "$BATS_TEST_TMPDIR/hold"
+    sys_op <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == user ]]; then
+  exec 9<>"$BATS_TEST_TMPDIR/hold"
+  echo $$ >"$BATS_TEST_TMPDIR/ready"
+  read -r -t 10 <&9
+  exit 0
+fi
+echo '403 Forbidden' >&2
+exit 1
+EOF
+    BERCAIL_OP_SERVICE_ACCOUNT="$SECRET" "$SHIM" read op://Example/Gateway/key 2>"$BATS_TEST_TMPDIR/err" &
+    shim_pid=$!
+    read -r -t 20 op_pid <>"$BATS_TEST_TMPDIR/ready"
+    kill -TERM "$shim_pid"
+    status=0
+    wait "$shim_pid" || status=$?
+    kill "$op_pid" 2>/dev/null || true`);
+  expect(await predicate('[[ $status == 143 && ! -s "$BATS_TEST_TMPDIR/err" ]]')).toBe(true);
+});
+
+it("a direct read passes stdin and stdout through byte for byte", async (ctx) => {
+  const { direct, predicate } = await fixture(ctx);
+  await direct(String.raw`printf '#!/bin/sh\ncat\nprintf "note\\n\\n" >&2\n' | sys_op
+    printf 'a\0b\n\n' >"$BATS_TEST_TMPDIR/in"
+    shim read op://Example/File/f <"$BATS_TEST_TMPDIR/in" >"$BATS_TEST_TMPDIR/out" 2>"$BATS_TEST_TMPDIR/err"
+    printf 'note\n\n' >"$BATS_TEST_TMPDIR/note"`);
+  expect(await predicate('cmp "$BATS_TEST_TMPDIR/in" "$BATS_TEST_TMPDIR/out"')).toBe(true);
+  expect(await predicate('cmp "$BATS_TEST_TMPDIR/note" "$BATS_TEST_TMPDIR/err"')).toBe(true);
+  await direct("printf '#!/bin/sh\\necho value\\n' | sys_op\ncapture shim read op://Example/File/f <&-");
+  expect(await predicate('[[ $status == 0 && "$output" == value ]]')).toBe(true);
+});
+
+it("the shim distinguishes a document refusal from an unrelated error mentioning 403", async (ctx) => {
+  const { direct, predicate } = await fixture(ctx);
+  await direct(String.raw`sys_op <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == document ]]; then
+  printf '[ERROR] (403) Forbidden: not authorized\n' >&2
+  exit 1
+elif [[ "$2" == op://Example/403/key ]]; then
+  printf 'item 403 not found\n' >&2
+  exit 4
+fi
+printf 'dummy result'
+printf 'warning\n' >&2
+EOF
+    capture --separate-stderr shim read op://Example/403/key`);
+  expect(await predicate('[[ $status == 4 && -z "$output" && "$stderr" == "item 403 not found" ]]')).toBe(true);
+  await direct("capture --separate-stderr shim read op://Example/Present/key");
+  expect(await predicate('[[ $status == 0 && "$output" == "dummy result" && "$stderr" == warning ]]')).toBe(true);
+  await direct("capture --separate-stderr shim document get --vault 'Demo vault' Guide");
+  expect(await predicate('[[ $status == 1 && -z "$output" && "$stderr" == *"service account"*"Demo vault"* ]]')).toBe(
+    true,
+  );
+});
+
 it("an op put ahead on PATH, or in the repo, never gets the token from the shim", async (ctx) => {
   const { direct, predicate } = await fixture(ctx);
   await direct(String.raw`mkdir "$BATS_TEST_TMPDIR/rogue" "$REPO/bin"
