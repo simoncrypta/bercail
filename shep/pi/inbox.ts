@@ -24,6 +24,7 @@ export const TYPE = "bercail-desk-event";
 const FILE = /^[A-Za-z0-9._-]+\.json$/;
 export const KEEP_MS = 30 * 24 * 3600 * 1000;
 const POLL_MS = 15000;
+const GUARD_WAIT_MS = 30000;
 type Taken = { name: string; ev: any; line: string };
 type Attempt = { session_id: string; session_file: string; session_file_existed: boolean; attempted_at: string };
 type Evidence = { entry?: string; error?: string };
@@ -144,6 +145,7 @@ function closeLine(ev: any, token: string, eventId: string): string | null {
 
 const GUARD_WORKER = /^guard-ask-[0-9a-f]{12}$/;
 const GUARD_OPERATIONS = ["cleanup", "trail merge", "push", "command"];
+const guardId = (worker: string) => `guard:${worker.slice("guard-ask-".length)}`;
 // What the guard's worker says of each outcome. Nothing in it is an instruction to run it.
 const GUARD_OUTCOMES: Record<string, string> = {
   ran: "ran on the person's Allow",
@@ -168,7 +170,7 @@ function guardLine(ev: any): string | null {
     !eventId ||
     !worker ||
     !GUARD_WORKER.test(worker) ||
-    eventId !== `guard:${worker.slice("guard-ask-".length)}` ||
+    eventId !== guardId(worker) ||
     !GUARD_OPERATIONS.includes(ev.operation) ||
     !target ||
     !said ||
@@ -508,6 +510,50 @@ function records(delivered: string): Taken[] {
     });
 }
 
+// records() validated both lines. A report ends the wait even if its own ID
+// is already saved, pending or held for uncertain evidence. Only eligible IDs go.
+function batch(all: Taken[], pending: Set<string>) {
+  const reports = new Map(all.filter((t) => t.ev.kind === "guard").map(({ ev }) => [id(ev), ev]));
+  const eligible = all.filter((t) => !receipt(t.ev) && !t.ev.delivery_error && !pending.has(id(t.ev)));
+  const unique = new Map<string, Taken>();
+  const now = Date.now();
+  let deadline = Infinity;
+  for (const taken of eligible) {
+    const { ev } = taken;
+    const worker = ev.guard?.worker;
+    if (
+      ev.kind === "decision" &&
+      ev.by === "panel picker" &&
+      ev.choice === "Allow" &&
+      ev.confirmed === undefined &&
+      ev.defaulted === undefined &&
+      worker &&
+      worker === one(worker)
+    ) {
+      const report = reports.get(guardId(worker));
+      if (report?.terminal === worker && !report.defaulted) {
+        taken.line = said(
+          ev,
+          `The person picked "Allow" on the panel for guard worker ${worker}. The pick alone does not prove what ran. Do not run it or retry it. If the outcome is unclear, check what it acts on before you report`,
+          one(ev.question.token)!,
+          one(ev.event_id)!,
+        );
+      } else {
+        const at = typeof ev.at === "string" ? Date.parse(ev.at) : NaN;
+        const due = at + GUARD_WAIT_MS;
+        if (at <= now && now < due && (new Date(at).toISOString() === ev.at || utc(ev.at, false))) {
+          deadline = Math.min(deadline, due);
+          continue;
+        }
+      }
+    }
+    unique.set(id(ev), taken);
+  }
+  // Stamp every copy of a sent ID, but never reset its wait on a later copy.
+  const ready = eligible.filter((t) => unique.has(id(t.ev)));
+  return { ready, unique: [...unique.values()], deadline };
+}
+
 // An event a notice can already have: a finish, by hc's turn, or a block, by its
 // prompt's name, when hc get ran ahead of the stream or the desk flickered back
 // onto that prompt. A cut is a report of its own, a block with no name may be
@@ -726,6 +772,7 @@ export default function (pi: ExtensionAPI) {
   let watcher: ReturnType<typeof watch> | null = null;
   let poll: ReturnType<typeof setInterval> | null = null;
   let soon: ReturnType<typeof setTimeout> | null = null;
+  let guardWake: ReturnType<typeof setTimeout> | null = null;
   let helper: ReturnType<typeof spawn> | null = null;
   let closed: Promise<void> = Promise.resolve();
   let active = false;
@@ -739,7 +786,8 @@ export default function (pi: ExtensionAPI) {
     watcher?.close();
     if (poll) clearInterval(poll);
     if (soon) clearTimeout(soon);
-    watcher = poll = soon = null;
+    if (guardWake) clearTimeout(guardWake);
+    watcher = poll = soon = guardWake = null;
   };
   const stop = async () => {
     stopWatching();
@@ -822,7 +870,10 @@ export default function (pi: ExtensionAPI) {
       if (!active) return;
       prune(delivered, Date.now());
       reconcile(delivered, snapshot);
-      const ready = records(delivered).filter((t) => !receipt(t.ev) && !t.ev.delivery_error && !pending.has(id(t.ev)));
+      const { ready, unique, deadline } = batch(records(delivered), pending);
+      // A guard deadline must neither defer a 200 ms drain nor wait for the next poll.
+      if (guardWake) clearTimeout(guardWake);
+      guardWake = Number.isFinite(deadline) ? setTimeout(settled, Math.max(0, deadline - Date.now())) : null;
       // While Shep's run goes, hold what is ready for one message at agent_settled,
       // so a burst of picks costs one model call, not one each in the middle of other work.
       if (rollingOver || !ready.length || !ctx.isIdle()) return;
@@ -839,7 +890,6 @@ export default function (pi: ExtensionAPI) {
       };
       // All locators must be durable before any message can reach Pi.
       for (const taken of ready) save(`${delivered}/${taken.name}`, { ...taken.ev, delivery_attempt: attempt });
-      const unique = [...new Map(ready.map((t) => [id(t.ev), t])).values()];
       for (const taken of unique) pending.add(id(taken.ev));
       try {
         pi.sendMessage(

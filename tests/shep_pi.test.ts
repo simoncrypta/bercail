@@ -1327,5 +1327,169 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
       );
       expect(message.content).toMatch(/closed Discuss without picking for Q5@1/);
     });
+
+    const ticket = "0123456789ab";
+    const other = "0123456789cd";
+    const allow = (at = new Date().toISOString(), worker = ticket, token = "Q4@2") =>
+      decision(token.replace("@", "-"), {
+        question: { token, prompt: "Run the command?", topic: `guard-${worker}` },
+        at,
+        choice: "Allow",
+        by: "panel picker",
+        guard: { worker: `guard-ask-${worker}` },
+      });
+    const guardResult = (fields: object, ticketId = ticket) => ({
+      source: "bercail",
+      schema: "bercail.guard_ask/v1",
+      kind: "guard",
+      sink: "shep",
+      event_id: `guard:${ticketId}`,
+      terminal: `guard-ask-${ticketId}`,
+      operation: "push",
+      target: "master",
+      ...fields,
+    });
+
+    test.each([
+      { outcome: "lost", said: /never ran/ },
+      { outcome: "ran", exit: 2, said: /ran .*exit 2/ },
+    ])("one notice carries the Allow and the worker's outcome: $outcome", async ({ said, ...result }) => {
+      header();
+      await start();
+      await arrive("decision-Q4-2.json", allow());
+      expect(send).not.toHaveBeenCalled();
+      expect(stamped("decision-Q4-2.json")).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(5000);
+      await arrive("guard-0123456789ab.json", guardResult(result));
+      expect(send).toHaveBeenCalledTimes(1);
+      const [message] = send.mock.calls[0];
+      expect(message.details.events).toEqual(["decision:Q4-2", "guard:0123456789ab"]);
+      expect(message.content).toMatch(said);
+      expect(message.content).not.toMatch(/Wait for its guard event/);
+    });
+
+    test("an invalid result cannot release an Allow or hold back a default and desk news", async () => {
+      put("decision-Q4-2.json", allow());
+      put("bad.json", guardResult({ outcome: "ran" })); // Missing exit.
+      put("default.json", guardResult({ outcome: "ran", exit: 0, defaulted: true }, other));
+      put();
+      await start();
+      expect(send).toHaveBeenCalledTimes(1);
+      const [message] = send.mock.calls[0];
+      expect(message.details.events).toEqual([`guard:${other}`, ev().event_id]);
+      expect(message.content).toMatch(/ran by default/);
+      expect(stamped("decision-Q4-2.json")).toBeUndefined();
+      expect(existsSync(join(delivered, "bad.json.invalid"))).toBe(true);
+    });
+
+    test("a partial session holds both IDs visibly across restart until the entry is complete", async () => {
+      header();
+      await start();
+      idle = false;
+      await arrive("decision-Q4-2.json", allow());
+      idle = true;
+      await handlers.agent_settled({}, ctx);
+      expect(send).not.toHaveBeenCalled();
+      expect(stamped("decision-Q4-2.json")).toBeUndefined();
+      await arrive("guard-0123456789ab.json", guardResult({ outcome: "ran", exit: 1 }));
+      expect(send).toHaveBeenCalledTimes(1);
+      persist(send.mock.calls[0][0].details.events, false);
+      await handlers.turn_end({}, ctx);
+      for (const name of ["decision-Q4-2.json", "guard-0123456789ab.json"]) {
+        const saved = JSON.parse(readFileSync(join(delivered, name), "utf8"));
+        expect(saved.delivery_error).toMatch(/incomplete or unreadable/i);
+        expect(saved.persisted_at).toBeUndefined();
+      }
+      await handlers.session_shutdown({}, ctx);
+      await start();
+      expect(ui.setStatus).toHaveBeenLastCalledWith(
+        "shep-inbox",
+        expect.stringMatching(/2 inbox event\(s\) uncertain/),
+      );
+      expect(send).not.toHaveBeenCalled();
+      appendFileSync(file, "\n");
+      await handlers.context({}, ctx);
+      for (const name of ["decision-Q4-2.json", "guard-0123456789ab.json"]) {
+        const saved = JSON.parse(readFileSync(join(delivered, name), "utf8"));
+        expect(saved.persisted_entry_id).toBe("entry-1");
+        expect(saved.persisted_at).toBeTruthy();
+        expect(saved.delivery_error).toBeUndefined();
+      }
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    test("restart keeps the Allow deadline and a late result arrives alone", async () => {
+      const at = "2026-11-14T00:00:00.000Z";
+      header();
+      await start();
+      await arrive("decision-Q4-2.json", allow(at));
+      expect(send).not.toHaveBeenCalled();
+      expect(stamped("decision-Q4-2.json")).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await handlers.session_shutdown({}, ctx);
+      await start();
+      expect(send).not.toHaveBeenCalled();
+      expect(stamped("decision-Q4-2.json")).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(Date.parse(at) + 29_999 - Date.now());
+      expect(send).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0][0].details.events).toEqual(["decision:Q4-2"]);
+      expect(send.mock.calls[0][0].content).toMatch(/check what it acts on/);
+      expect(send.mock.calls[0][0].content).toMatch(/do not run it, retry it/i);
+      persist(["decision:Q4-2"]);
+      await handlers.turn_end({}, ctx);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await arrive("guard-0123456789ab.json", guardResult({ outcome: "ran", exit: 3 }));
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1][0].details.events).toEqual(["guard:0123456789ab"]);
+      expect(send.mock.calls[1][0].content).toMatch(/exit 3/);
+    });
+
+    test("a receipted result first lets its Allow follow alone at once while another Allow waits", async () => {
+      header();
+      await start();
+      await arrive("decision-Q4-2.json", allow());
+      expect(send).not.toHaveBeenCalled();
+      await arrive("guard-0123456789cd.json", guardResult({ outcome: "unknown" }, other));
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0][0].details.events).toEqual(["guard:0123456789cd"]);
+      persist(["guard:0123456789cd"]);
+      await handlers.turn_end({}, ctx);
+      expect(JSON.parse(readFileSync(join(delivered, "guard-0123456789cd.json"), "utf8")).persisted_entry_id).toBe(
+        "entry-1",
+      );
+      await arrive("decision-Q4-3.json", allow(new Date().toISOString(), other, "Q4@3"));
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1][0].details.events).toEqual(["decision:Q4-3"]);
+      expect(send.mock.calls[1][0].content).not.toMatch(/Wait for its guard event/);
+      expect(stamped("decision-Q4-2.json")).toBeUndefined();
+    });
+
+    test("held Allows use independent stored deadlines and a Deny card is sent without waiting", async () => {
+      header();
+      await start();
+      const first = Date.now();
+      await arrive("decision-Q4-2.json", allow());
+      await vi.advanceTimersByTimeAsync(9_800);
+      await arrive("decision-Q4-3.json", allow(new Date().toISOString(), other, "Q4@3"));
+      await arrive("decision-Q5-1.json", {
+        ...allow(new Date().toISOString(), "0123456789ef", "Q5@1"),
+        choice: "Deny",
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0][0].details.events).toEqual(["decision:Q5-1"]);
+      expect(stamped("decision-Q4-2.json")).toBeUndefined();
+      expect(stamped("decision-Q4-3.json")).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(first + 30_000 - Date.now());
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1][0].details.events).toEqual(["decision:Q4-2"]);
+      expect(stamped("decision-Q4-3.json")).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(send).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(send.mock.calls[2][0].details.events).toEqual(["decision:Q4-3"]);
+    });
   });
 });
