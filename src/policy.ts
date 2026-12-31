@@ -4,16 +4,17 @@
 // agents do more than the default (looser) counts from the repo's file only
 // once the person trusts that exact file: the guard relies on it.
 import { createHash } from "node:crypto";
+import { resolve } from "node:path";
 import { Effect, FileSystem } from "effect";
 import { deskSecretFile, secretProblem } from "./deskSecret.ts";
-import { git } from "./git.ts";
+import { git, gitOut } from "./git.ts";
 import { Paths } from "./platform/capabilities.ts";
 import { isJsonObject, jsonOf } from "./json.ts";
 import { json } from "./platform/config.ts";
 import { variable } from "./platform/env.ts";
 import type { TomlRecord, TomlValue } from "./platform/toml.ts";
 import { records as tomlRecords } from "./platform/toml.ts";
-import { configFile, entireCapture, isFile, mainCheckoutPaths, physical, tilde } from "./repo.ts";
+import { configFile, entireCapture, isFile, mainCheckoutPaths, physical, readTrunk, tilde } from "./repo.ts";
 
 export const POLICY_FILE = ".bercail/policy.toml";
 
@@ -330,6 +331,58 @@ export const policyCheckout = (dir: string, mode?: "show" | "preview" | "untrust
     return { root, main };
   });
 
+// An unchanged older desk uses the current grant's bytes, never a grant for the old file.
+const trunkPolicy = (root: string, main: string, desk: Uint8Array, grant: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const file = `${main}/${POLICY_FILE}`;
+    const path = `${root}/${POLICY_FILE}`;
+    if ((yield* fs.realPath(file)) !== resolve(file) || (yield* fs.realPath(path)) !== resolve(path)) {
+      return undefined;
+    }
+    const current = yield* regularText(file);
+    if (!current || !("bytes" in current) || policyHash(current.bytes) !== grant) {
+      return undefined;
+    }
+    const { name, readable } = yield* readTrunk(main);
+    if (!readable) {
+      return undefined;
+    }
+    const out = (args: Array<string>, stdin?: Uint8Array) =>
+      gitOut(args, { cwd: root, quiet: true, stdin }).pipe(Effect.map((r) => (r.ok ? r.out : undefined)));
+    const tip = yield* out(["show-ref", "--verify", "--hash", `refs/heads/${name}`]);
+    const head = yield* out(["rev-parse", "--verify", "HEAD"]);
+    if (!tip || !head) {
+      return undefined;
+    }
+    const base = yield* out(["merge-base", "--all", head, tip]);
+    if (!base || base.includes("\n")) {
+      return undefined;
+    }
+    // Compare raw bytes and modes: a clean filter or an index flag could hide a desk edit from diff.
+    const blob = (bytes: Uint8Array) => out(["hash-object", "--no-filters", "--stdin"], bytes);
+    const tree = (rev: string) => out(["ls-tree", rev, "--", POLICY_FILE]);
+    const trunkBlob = yield* blob(current.bytes);
+    const deskBlob = yield* blob(desk);
+    if (!trunkBlob || !deskBlob) {
+      return undefined;
+    }
+    const mode = (yield* fs.stat(path)).mode & 0o100 ? "100755" : "100644";
+    const expected = `${mode} blob ${deskBlob}\t${POLICY_FILE}`;
+    if (
+      (yield* tree(base)) !== expected ||
+      (yield* tree(head)) !== expected ||
+      (yield* out(["ls-files", "--stage", "--", POLICY_FILE])) !== `${mode} ${deskBlob} 0\t${POLICY_FILE}`
+    ) {
+      return undefined;
+    }
+    const committed = yield* tree(tip);
+    const entry = `blob ${trunkBlob}\t${POLICY_FILE}`;
+    return committed === `100644 ${entry}` || committed === `100755 ${entry}`
+      ? { file, bytes: current.bytes }
+      : undefined;
+  }).pipe(Effect.orElseSucceed(() => undefined));
+
 // Only show reports unreadable files: Land and Shep use warnings and file presence as decisions.
 export const policyJson = (dir: string, mode?: "show") =>
   Effect.gen(function* () {
@@ -350,16 +403,25 @@ export const policyJson = (dir: string, mode?: "show") =>
       warnings.push(`bercail policy: ${path}: ${policyFile.error}`);
     } else if (policyFile && "bytes" in policyFile) {
       file = path;
-      const { bytes } = policyFile;
+      let { bytes } = policyFile;
       hash = policyHash(bytes);
+      const { entry } = yield* policyTrust(main);
+      const grant = entry?.sha256;
+      if (root !== main && typeof grant === "string" && grant !== hash) {
+        const current = yield* trunkPolicy(root, main, bytes, grant);
+        if (current) {
+          file = current.file;
+          bytes = current.bytes;
+          hash = grant;
+        }
+      }
+      trusted = grant === hash;
       const read = policyObject(
         tomlRecords(decode(bytes)).filter((r) => r.section === null || r.section.length === 0),
         file,
       );
       repo = read.object;
       warnings.push(...read.warnings);
-      const { entry } = yield* policyTrust(main);
-      trusted = entry?.sha256 === hash;
     }
     const config = yield* configFile;
     const localFile = yield* regularText(config);

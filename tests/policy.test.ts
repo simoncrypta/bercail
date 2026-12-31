@@ -341,6 +341,76 @@ it("a trusted policy applies in the main checkout and its worktrees", async (ctx
   );
 });
 
+async function olderDesk(ctx: TestContext) {
+  const { direct } = await fixture(ctx);
+  const file = await direct(String.raw`declare REPO WT; commit_policy
+    policy trust "$REPO"
+    git -C "$WT" commit -q --allow-empty -m work
+    advance_main() {
+      printf 'push = "%s"\nproduction_scripts = ["bin/deploy"]\n' "$1" >"$REPO/.bercail/policy.toml"
+      git -C "$REPO" commit -qm update -- .bercail/policy.toml
+      policy trust "$REPO"
+    }
+    _sc_out="$REPO/.bercail/policy.toml"`);
+  const show = async () => JSON.parse(await direct('_sc_out=$(policy show --json "$WT")'));
+  return { direct, show, file };
+}
+
+it("an older desk keeps push main and follows the current trusted file when main tightens it", async (ctx) => {
+  const { direct, show, file } = await olderDesk(ctx);
+  const root = await direct("_sc_out=$WT");
+  expect(await show()).toMatchObject({ trusted: true, policy: { push: "main", production_scripts: [] } });
+  for (const push of ["main", "branch"]) {
+    await direct('advance_main "$1"', push);
+    expect.soft(await show()).toMatchObject({
+      root,
+      file,
+      sha256: createHash("sha256").update(readFileSync(file)).digest("hex"),
+      trusted: true,
+      policy: { push, production_scripts: ["bin/deploy"] },
+    });
+  }
+});
+
+it("an older desk loses trust for a policy edit, even one only in the index, until restored", async (ctx) => {
+  const { direct, show } = await olderDesk(ctx);
+  await direct("advance_main main");
+  expect.soft(await show()).toMatchObject({ trusted: true, policy: { push: "main" } });
+  await direct(`echo '# desk edit' >>"$WT/.bercail/policy.toml"`);
+  expect(await show()).toMatchObject({ trusted: false, policy: { push: "ask" } });
+  await direct(`git -C "$WT" add .bercail/policy.toml
+    git -C "$WT" restore --source=HEAD --worktree .bercail/policy.toml`);
+  expect(await show()).toMatchObject({ trusted: false, policy: { push: "ask" } });
+  await direct('git -C "$WT" restore --staged .bercail/policy.toml');
+  expect(await show()).toMatchObject({ trusted: true, policy: { push: "main", production_scripts: ["bin/deploy"] } });
+  await direct(`echo '# committed edit' >>"$WT/.bercail/policy.toml"
+    git -C "$WT" commit -qam edit`);
+  expect(await show()).toMatchObject({ trusted: false, policy: { push: "ask" } });
+  await direct('git -C "$WT" restore --source=HEAD~ --staged --worktree .bercail/policy.toml');
+  expect(await show()).toMatchObject({ trusted: false, policy: { push: "ask" } });
+});
+
+it("an older desk takes nothing from a main policy that is trusted but uncommitted, or committed but untrusted", async (ctx) => {
+  const { direct, show } = await olderDesk(ctx);
+  await direct("advance_main main");
+  await direct(`echo 'agent_may_release = true' >>"$REPO/.bercail/policy.toml"
+    policy trust "$REPO"`);
+  expect(await show()).toMatchObject({ trusted: false, policy: { push: "ask", agent_may_release: false } });
+  await direct('git -C "$REPO" commit -qam loosen');
+  expect.soft(await show()).toMatchObject({ trusted: true, policy: { push: "main", agent_may_release: true } });
+  await direct(`echo 'merge_reversible = true' >>"$REPO/.bercail/policy.toml"
+    git -C "$REPO" commit -qam loosen`);
+  expect(await show()).toMatchObject({ trusted: false, policy: { push: "ask", agent_may_release: false } });
+});
+
+it("untrust from an older desk revokes its inherited push main", async (ctx) => {
+  const { direct, show } = await olderDesk(ctx);
+  await direct("advance_main main");
+  expect.soft(await show()).toMatchObject({ trusted: true, policy: { push: "main" } });
+  await direct('policy untrust "$WT"');
+  expect(await show()).toMatchObject({ trusted: false, policy: { push: "ask" } });
+});
+
 it("an edited file or untrust goes back to asking", async (ctx) => {
   const { direct, check } = await fixture(ctx);
   await direct("declare REPO WT; commit_policy");
