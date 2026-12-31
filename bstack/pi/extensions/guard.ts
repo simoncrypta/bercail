@@ -556,6 +556,9 @@ function blanksEnd(text: string, i: number): number {
 
 type Heredoc = { delim: string; strip: boolean; quoted: boolean };
 
+// An unknown delimiter invalidates the enclosing substitution's boundary too.
+class UncertainHeredoc extends Error {}
+
 // The heredoc a << at i opens, and where its delimiter word ends. A <<< is a here-string.
 function heredocAt(text: string, i: number): (Heredoc & { end: number }) | undefined {
   const op = text[i] === "<" ? operatorAt(text, i) : undefined;
@@ -566,6 +569,7 @@ function heredocAt(text: string, i: number): (Heredoc & { end: number }) | undef
   j = blanksEnd(text, j);
   let delim = "";
   let quoted = false;
+  let ansi = false;
   let double = false;
   for (; j < text.length; j = skipContinuations(text, j)) {
     const ch = text[j];
@@ -576,14 +580,23 @@ function heredocAt(text: string, i: number): (Heredoc & { end: number }) | undef
       j++;
       continue;
     }
-    if (!double && ch === "'") {
+    // Bash may translate $"..." and decodes escapes in $'...' before matching lines.
+    const next = !double && ch === "$" ? skipContinuations(text, j + 1) : j;
+    if (next !== j && text[next] === '"') throw new UncertainHeredoc();
+    if (!double && text[next] === "'") {
       quoted = true;
-      const end = text.indexOf(ch, j + 1);
+      const end = text.indexOf("'", next + 1);
       if (end < 0) {
+        if (next !== j) throw new UncertainHeredoc();
         j = text.length;
         break;
       }
-      delim += text.slice(j + 1, end);
+      const part = text.slice(next + 1, end);
+      if (next !== j) {
+        if (part.includes("\\")) throw new UncertainHeredoc();
+        ansi = true;
+      }
+      delim += part;
       j = end + 1;
       continue;
     }
@@ -596,7 +609,8 @@ function heredocAt(text: string, i: number): (Heredoc & { end: number }) | undef
     delim += ch;
     j++;
   }
-  return delim ? { delim, strip, quoted, end: j } : undefined;
+  // $'' ends at the first blank line.
+  return delim || ansi ? { delim, strip, quoted, end: j } : undefined;
 }
 
 // A heredoc's body from the line start at i: its lines, and where the line after
@@ -928,10 +942,15 @@ const subWord = "$(…)";
 // tag keeps the mktemp -d dirs of nested commands apart. split: read an unquoted
 // substitution as ending its word and a quoted one as nothing, as when it prints a space
 // or nothing (git push$(printf " ")origin, git "$(true)" push).
-function tokenize(command: string, tag = "", split = false): Token[] {
+function tokenize(command: string, tag = "", split = false, tempBodies: string[] = []): Token[] {
   const tokens: (Token | Token[])[] = [];
-  let temps = 0;
-  const tempDir = () => `${tempPrefix}${tag}.${temps++}`;
+  // Keep the commands behind the markers for the /tmp warning. Rescanning the
+  // raw command would also read substitutions in literal heredoc bodies.
+  const tempDir = (body: string) => {
+    const id = tempBodies.length;
+    tempBodies.push(body);
+    return `${tempPrefix}${tag}.${id}`;
+  };
   // Read bodies after the newline, but keep their tokens with the command that owns them.
   const heredocs: { doc: Heredoc; tokens: Token[] }[] = [];
   let i = 0;
@@ -984,7 +1003,7 @@ function tokenize(command: string, tag = "", split = false): Token[] {
         }
         if (split && !sub.temp) break;
         piece("mixed");
-        if (sub.temp) word += tempDir();
+        if (sub.temp) word += tempDir(sub.body);
         else {
           tokens.push({ kind: "sub", value: sub.body, output: sub.output });
           word += subWord;
@@ -1055,7 +1074,7 @@ function tokenize(command: string, tag = "", split = false): Token[] {
             // Only a $( ) counts as a whole one: not a backtick or ${ cmd; }.
             if (command[i] === "$" && command[skipContinuations(command, i + 1)] === "(") subs++;
             else other = true;
-            if (sub.temp) word += tempDir();
+            if (sub.temp) word += tempDir(sub.body);
             else {
               tokens.push({ kind: "sub", value: sub.body, output: sub.output });
               if (!split) word += subWord;
@@ -1203,7 +1222,7 @@ type Segment = {
   before: string;
   after: string;
   redirects: Redirect[];
-  unclosed: boolean;
+  unclosed: boolean | "heredoc";
   inexact: boolean;
   plain: boolean;
   pastFunction: boolean;
@@ -1224,7 +1243,7 @@ function functionHead(words: string[], verbatim: boolean[]): number {
   return bare(0, functionName) && parens(1) ? 3 : 0;
 }
 
-function segmentsOf(command: string, tag = "", split = false): Segment[] {
+function segmentsOf(command: string, tag = "", split = false, tempBodies?: string[]): Segment[] {
   const out: Segment[] = [];
   let words: string[] = [];
   let quoted: boolean[] = [];
@@ -1235,7 +1254,7 @@ function segmentsOf(command: string, tag = "", split = false): Segment[] {
   let docs: string[] = [];
   let redirects: Redirect[] = [];
   let before = "";
-  let unclosed = false;
+  let unclosed: Segment["unclosed"] = false;
   let inexact = false;
   let allPlain = true;
   // The case commands open; a header being read ("selector", then "in" once it has one);
@@ -1282,7 +1301,16 @@ function segmentsOf(command: string, tag = "", split = false): Segment[] {
     redirects = [];
     before = op;
   };
-  for (const token of tokenize(command, tag, split)) {
+  let tokens: Token[];
+  try {
+    tokens = tokenize(command, tag, split, tempBodies);
+  } catch (error) {
+    if (!(error instanceof UncertainHeredoc)) throw error;
+    unclosed = "heredoc";
+    flush("");
+    return out;
+  }
+  for (const token of tokens) {
     const bare = token.kind === "word" && !token.literal ? token.value : undefined;
     if (pattern && (token.kind === "word" || token.kind === "op")) {
       if (bare === ")") {
@@ -3265,14 +3293,6 @@ function writesInTmp(words: string[], redirected: string[], targets: string[], t
   return paths.some((path) => inTmp(path, tmpdir));
 }
 
-// $(mktemp -d -p /tmp): the segments stand a path in for it, so its words are read here.
-function mktempInTmp(command: string, tmpdir: string | undefined): boolean {
-  if (!tmpdir) return false;
-  return subsIn(command).subs.some(
-    ({ body, temp }) => temp && madeAt(body.trim().split(/\s+/)).some((path) => inTmp(path, tmpdir)),
-  );
-}
-
 // A read-only role's shell write goes where its write tool may, or into a mktemp -d
 // dir, from each dir the shell may be in. The terminal devices are not files. A
 // target the guard cannot place (a $VAR it does not know, or a relative path once
@@ -4596,7 +4616,10 @@ export function decideBash(
   empties?: boolean,
 ): GuardDecision {
   if (depth > 4) return block("This command is nested too deep to check. Split it into a simpler command.");
-  const segments = segmentsOf(command, `${depth}`, split);
+  const tempBodies: string[] = [];
+  const segments = segmentsOf(command, `${depth}`, split, tempBodies);
+  if (segments.some((s) => s.unclosed === "heredoc"))
+    return block("The guard cannot tell where this heredoc ends. Use a plain single-quoted delimiter like 'EOF'.");
   // A $( ) is a word of unknown value, which may also print nothing, a space, or a flag:
   // read it as a word and as split, the stricter wins (git -C $(pwd) push, git $(true) push).
   if (split === undefined && segments.some((segment) => segment.subs.length))
@@ -4616,7 +4639,10 @@ export function decideBash(
   }
   if (secret && (/\$\{?OP_SERVICE_ACCOUNT_TOKEN/.test(command) || /\/proc\/\S*environ/.test(command)))
     return block(printsToken);
-  let decision: GuardDecision = mktempInTmp(command, input.tmpdir) ? warn(tmpWrite(input.tmpdir!)) : allow;
+  const { tmpdir } = input;
+  let decision: GuardDecision = allow;
+  if (tmpdir && tempBodies.some((body) => madeAt(body.trim().split(/\s+/)).some((path) => inTmp(path, tmpdir))))
+    decision = warn(tmpWrite(tmpdir));
   const configEdit = segments.some((s) => editsConfig(commandWords(unparen(s.words, s.quoted))));
   if (configEdit && !(depth === 0 && dryConfigRun(command, input)))
     decision = input.role === "shep" ? ask(configEditAsk) : block(configEditRefused);
@@ -4825,7 +4851,7 @@ export function decideBash(
       input.hiddenArgs ||
       envSet ||
       segment.subs.length > 0 ||
-      segment.unclosed ||
+      !!segment.unclosed ||
       segment.inexact ||
       (raw[0] !== words[0] && !(onlyCds && wrappedCfDev(segment, raw, words))) ||
       raw.includes("") ||

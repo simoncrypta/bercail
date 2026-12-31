@@ -1336,6 +1336,41 @@ test("a line continuation joins a heredoc delimiter and only an expanding body",
   allowed("cat <<'EOF'\nE\\\nOF\n$(git push --force)\nEOF", headless);
 });
 
+test.each(["$'EOF'", "$\\\n'EOF'", '"EOF"'])("heredoc delimiter %s keeps substitutions literal", (delimiter) => {
+  allowed(`cat <<${delimiter}\n$(git push --force)\nEOF`, headless);
+});
+
+test("a literal heredoc delimiter example neither triggers nor hides a mktemp warning", () => {
+  const input = { ...headless, tmpdir: "/work/tmp" };
+  const write = "$(mktemp -d -p /tmp)";
+  for (const example of ['$(cat <<$"END")', `$(cat <<$"END" 'example \`')`, `$(cat <<$"END"\n${write}\nEND\n)`]) {
+    const doc = `cat <<'EOF'\n${example}\nEOF`;
+    assertDeepEqual(decision(doc, input), { action: "allow" });
+    warned(`${doc}\nd=${write}`, input, /writes under \/tmp/);
+  }
+});
+
+test.each(["$'EOF'", "$\\\n'EOF'", '"EOF"', "EOF"])("heredoc delimiter %s ends at EOF", (delimiter) => {
+  blocked(`cat <<${delimiter}\ntext\nEOF\ngit push --force`, headless, /Force-push/);
+});
+
+test.each(['$"EOF"', '$\\\n"EOF"', "$'\\x45OF'"])("refuse an uncertain heredoc delimiter %s", (delimiter) => {
+  blocked(`cat <<${delimiter}\ntext\nEOF`, headless, /heredoc/);
+});
+
+test.each(['$"EOF"', '$\\\n"EOF"'])("heredoc delimiter %s cannot hide a following command", (delimiter) => {
+  blocked(`cat <<${delimiter}\ntext\nEOF\ngit push --force`, headless, /heredoc/);
+});
+
+test("an empty dollar-quoted heredoc delimiter ends at a blank line", () => {
+  allowed("cat <<$''\n$(git push --force)\n\n", headless);
+  blocked("cat <<$''\ntext\n\ngit push --force", headless, /Force-push/);
+});
+
+test("an uncertain heredoc delimiter is refused inside a substitution", () => {
+  blocked('x=$(cat <<$"EOF"\ntext\nEOF\n)', headless, /heredoc/);
+});
+
 test("a heredoc body is data, but a command substitution in it runs", () => {
   // A heredoc body is data. Seen live: autopilot's summary quoted `git push --force origin feat`.
   allowed(
