@@ -848,6 +848,25 @@ it("doctor names each leftover scratch folder with its size, and no live one", a
   await check('[[ "$out" != *"$ROOT_DIR/$$"* && "$out" != *"ok  no leftover"* ]] || fail "only the leftover: $out"');
 });
 
+it("doctor names an ended run's folder only once no child holds its lease, TMPDIR or not", async (ctx) => {
+  const { check, direct } = await fixture(ctx);
+  await direct(String.raw`declare seen child kept freed
+    scratch run -- bash -c '
+      printf "%s" "$TMPDIR" >"$0/seen"
+      env -u TMPDIR sleep 300 >/dev/null 2>&1 &
+      printf "%s\n" "$!" >"$0/holders"' "$BATS_TEST_TMPDIR"
+    seen="$(cat "$BATS_TEST_TMPDIR/seen")" child="$(cat "$BATS_TEST_TMPDIR/holders")"
+    [[ -d "$seen" && "$seen" == "$ROOT_DIR"/* ]] || fail "the run left no folder in the test's root: $seen"
+    kept="$(doctor)"
+    kill -0 "$child" || fail "the holder ended before doctor looked"
+    kill "$child"
+    until_gone "$child"
+    freed="$(doctor)"`);
+  await check('[[ "$kept" == *"  ok  no leftover scratch in $ROOT_DIR"* ]] || fail "a held lease: $kept"');
+  await check('[[ "$freed" == *"  leftover  $seen ("* ]] || fail "a free lease: $freed"');
+  await check('[[ -d "$seen" && -f "$ROOT_DIR/.${seen##*/}" ]] || fail "doctor removed something"');
+});
+
 it("scratch dir and sweep both refuse a root when the permission check fails silently", async (ctx) => {
   const { check, direct, run } = await fixture(ctx);
   await direct(String.raw`dead_pid

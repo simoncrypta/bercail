@@ -32,6 +32,7 @@ import { entireCapture, physical, tilde } from "../repo.ts";
 import { routineLoopStatus } from "../routineList.ts";
 import { routineEntries } from "../routines.ts";
 import { bounded, runtimeOfInstall } from "../runtime.ts";
+import { leaseHeld } from "../scratch.ts";
 import { skillIds, skillLink } from "../skills.ts";
 import { todoState } from "../todo.ts";
 import { atLeast, versionIn, XYZ } from "../versions.ts";
@@ -1674,8 +1675,8 @@ const sections = Effect.gen(function* () {
 
   // Each folder a run left behind, with its size. A lease
   // .<pid> in the root, a folder of yours alone, is a leftover's once ps finds
-  // no such process and no other process of yours has the folder as TMPDIR.
-  // Doctor removes nothing.
+  // no such process, no other process of yours has the folder as TMPDIR and none
+  // holds the lease's lock. Doctor removes nothing.
   const scratch = Effect.gen(function* () {
     const root = (yield* variable("BERCAIL_SCRATCH_ROOT")) ?? `/var/tmp/bercail-${host.uid}`;
     yield* log("");
@@ -1706,7 +1707,8 @@ const sections = Effect.gen(function* () {
         !(yield* is(dir, "Directory")) ||
         (ps !== undefined && (yield* said(ps, ["-p", pid])).ok) ||
         (grep !== undefined &&
-          (yield* processes.inEnvironment(`TMPDIR=${dir}`).pipe(Effect.orElseSucceed(() => false))))
+          (yield* processes.inEnvironment(`TMPDIR=${dir}`).pipe(Effect.orElseSucceed(() => false)))) ||
+        (yield* leaseHeld(`${root}/.${pid}`))
       ) {
         continue;
       }

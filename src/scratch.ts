@@ -265,6 +265,19 @@ export const removeEntry = (bytes: Buffer, check: Effect.Effect<void, LookFailed
     return yield* looked(() => lstatSync(bytes, { throwIfNoEntry: false }) === undefined);
   });
 
+// Fails at once while any process shares LEASE's lock.
+const lockLease = (fd: number, lease: string, stderr: "inherit" | "ignore") =>
+  lockFd("flock", fd, lease, ["-n", "-x"], stderr);
+
+// Whether a process still shares LEASE's lock. Lets go at once: doctor only looks.
+export const leaseHeld = (lease: string) =>
+  openLock(lease, "r").pipe(
+    Effect.flatMap((fd) => lockLease(fd, lease, "ignore")),
+    Effect.scoped,
+    Effect.as(false),
+    Effect.catch((error) => Effect.succeed(error._tag === "FlockFailed" && error.busy)),
+  );
+
 // A run already holds this descriptor exclusively. A sweep takes the
 // same lock here, including for a dry run, before looking at holders again.
 export const checkLease = (root: string, caller: number, pid: string, fd: number, mode: "run" | "sweep" | "dry") =>
@@ -294,7 +307,7 @@ export const checkLease = (root: string, caller: number, pid: string, fd: number
     });
     yield* current;
     // The first attempt can lose to another holder. A run already owns the lock.
-    yield* lockFd("flock", fd, lease, ["-n", "-x"], mode === "run" ? "inherit" : "ignore");
+    yield* lockLease(fd, lease, mode === "run" ? "inherit" : "ignore");
     yield* current;
     const dir = `${root}/${pid}`;
     const folder = () => lstatSync(dir, { bigint: true, throwIfNoEntry: false });
