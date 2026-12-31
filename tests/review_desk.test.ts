@@ -10,6 +10,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -513,6 +514,99 @@ it("in the background of a script a pass outlasts a Ctrl-C and a pause, and a bl
   writeFileSync(out, answers({ blocked: "no diff" }) + settled);
   expect([await ended, read(join(dir, "status"))]).toEqual([[0, null], "ended 0\n"]);
   expect(saved().status).toBe("blocked");
+});
+
+it("a background run accepts closed stdin and reports usage with closed stdout", (ctx) => {
+  const { stack, run } = setup(ctx);
+  const file = join(stack, "stack.json");
+  const prs = [7, 8].map((number) => ({ ...pr, number, thin: ["empty_body"] }));
+  writeJson(file, { ...json(file), prs });
+  const background = (args: string) =>
+    run(["bash", "-c", `"$ROOT/bin/bercail" review-pr run ${args} & wait "$!"`, "caller", stack]);
+  expect(background('--stack "$1" 0<&-')).toEqual({ status: 0, output: '{"prs":[]}\n' });
+  expect(background("--bogus 1>&-")).toEqual({ status: 2, output: "error: unknown argument: --bogus\n" });
+});
+
+const stackJob = async (ctx: TestContext) => {
+  const { dir, card, out, stack, stub, start, read, run, need } = setup(ctx);
+  need(ctx, "pkill");
+  // A stack of one takes the foreground path. Leave just #7 eligible for a pass.
+  const file = join(stack, "stack.json");
+  writeJson(file, { ...json(file), prs: [pr, { ...pr, number: 8, thin: ["empty_body"] }] });
+  stub("pi", 'echo "$$"; exec sleep 60');
+  // start gives Bash a private session. Keep it waiting outside the job's group:
+  // the kernel ignores TSTP in an orphaned group, and a plain wait ends on a stop.
+  const job = `set -m; "$ROOT/bin/bercail" review-pr run --stack "$1" & echo $! >job; wait -f "$!"`;
+  const shell = start(["bash", "-c", job, "shell", stack]);
+  expect(shell.pid).toBeGreaterThan(1);
+  onTestFinished(() => {
+    // A broken pass can escape the job's group, but not this test's session.
+    const { status, output } = run(["pkill", "-KILL", "-s", String(shell.pid)]);
+    expect([0, 1], output).toContain(status);
+  });
+  await until(() => read(out).includes("\n"));
+  const caller = Number(read(join(dir, "job")));
+  expect(caller).toBeGreaterThan(1);
+  expect(read(`/proc/${caller}/stat`)).toContain(` ${shell.pid} ${caller} ${shell.pid} `);
+  const pass = Number(readlinkSync(join(card, "pass.lock")));
+  const pi = Number(read(out));
+  const state = (pid: number) => {
+    try {
+      const code = /^State:\s+(\w)/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"))![1];
+      return code === "Z" ? "gone" : code === "T" ? "paused" : "running";
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      return "gone";
+    }
+  };
+  const states = () => ({ caller: state(caller), pass: state(pass), pi: state(pi) });
+  expect(states()).toEqual({ caller: "running", pass: "running", pi: "running" });
+  return { states, signal: (sig: NodeJS.Signals) => process.kill(-caller, sig) };
+};
+
+it("Ctrl-Z pauses a stack run, its pass and Pi together until CONT", async (ctx) => {
+  const { states, signal } = await stackJob(ctx);
+  signal("SIGTSTP");
+  await expect.poll(states).toEqual({ caller: "paused", pass: "paused", pi: "paused" });
+  signal("SIGCONT");
+  await expect.poll(states).toEqual({ caller: "running", pass: "running", pi: "running" });
+});
+
+it.for(["running", "paused"])("killing a %s stack run's group leaves no live pass or Pi", async (from, ctx) => {
+  const { states, signal } = await stackJob(ctx);
+  if (from === "paused") {
+    signal("SIGTSTP");
+    await expect.poll(states).toEqual({ caller: "paused", pass: "paused", pi: "paused" });
+  }
+  signal("SIGKILL");
+  await expect.poll(states).toEqual({ caller: "gone", pass: "gone", pi: "gone" });
+});
+
+it("Ctrl-C ends a stack run but not its background pass or Pi", async (ctx) => {
+  const { states, signal } = await stackJob(ctx);
+  signal("SIGINT");
+  await expect.poll(states).toEqual({ caller: "gone", pass: "running", pi: "running" });
+});
+
+it("a background pass leaves its nohup summary running after success without setsid", async (ctx) => {
+  const shell = setup(ctx);
+  const { dir, env, run, desk, start, bash, stub, asked, out, read, stack } = shell;
+  const { line } = atDesk(shell, await desk());
+  const tools = "bash sh jq git env cat dirname basename sleep nohup readlink grep sort sed";
+  const only = join(dir, "only");
+  expect(run(["bash", "-c", `. "$ROOT/tests/tool_path.sh" && tool_path "${only}" ${tools}`]).status).toBe(0);
+  renameSync(join(dir, "bin/setsid"), join(dir, "unused"));
+  env.PATH = `${dir}/bin:${only}`;
+  stub("bercail", `while [ -d "${dir}" ] && [ ! -e "${dir}/go" ]; do sleep 0.05; done; echo "$*"`);
+  const pass = bash(`BERCAIL_SELF="${dir}/bin/bercail"; ${line}`);
+  const caller = start(["bash", "-c", '"$@" & wait "$!"', "caller", ...pass]);
+  const ended = once(caller, "exit");
+  const { file } = await asked();
+  renameSync(file, join(stack, "taken"));
+  writeFileSync(out, answer + settled);
+  expect(await ended).toEqual([0, null]);
+  writeFileSync(join(dir, "go"), "");
+  await expect.poll(() => read(join(stack, "summary.log"))).toBe(`review-pr summarize --stack ${stack}\n`);
 });
 
 it("a TERM the moment a background pass started ends its Pi too", async (ctx) => {
