@@ -5853,6 +5853,60 @@ test("wrangler asks when it acts on Cloudflare, through any runner; its local st
 });
 
 test.each([
+  ["pnpm wrangler deploy", /wrangler command that may act on Cloudflare/],
+  ["pnpm --filter api wrangler deploy", /wrangler command that may act on Cloudflare/],
+  ["yarn wrangler d1 delete DB", /wrangler command that may act on Cloudflare/],
+  ["pnpm wrangler flagship flags rollout app key --to on", /wrangler command that may act on Cloudflare/],
+  ["yarn wrangler flagship flags rollout app key --to on", /wrangler command that may act on Cloudflare/],
+  ["yarn dlx wrangler deploy", /wrangler command that may act on Cloudflare/],
+  ["yarn dlx -q -p wrangler@4 wrangler versions deploy", /wrangler command that may act on Cloudflare/],
+  ["yarn run wrangler deploy", /wrangler command that may act on Cloudflare/],
+  ["yarn exec wrangler deploy", /wrangler command that may act on Cloudflare/],
+  ["yarn --cwd apps/api wrangler deploy", /wrangler command that may act on Cloudflare/],
+  ["yarn workspace api wrangler deploy", /wrangler command that may act on Cloudflare/],
+  ["yarn workspace api run wrangler deploy", /wrangler command that may act on Cloudflare/],
+  ["pnpm cf deploy", /acts on Cloudflare/],
+  ["yarn node scripts/seed.ts --remote", /script run with --remote/],
+])("a program pnpm or yarn starts by its name asks as it would alone: %s", (command, why) => {
+  const got = decision(command, tui);
+  assertEqual(got.action, "ask", `${command} → ${JSON.stringify(got)}`);
+  assertMatch(got.reason ?? "", why, command);
+  blocked(command, headless, /headless run does not change production/);
+});
+
+test.each(["pnpm git push --force", "yarn git push --force", "yarn workspace api git push --force"])(
+  "a force-push pnpm or yarn starts is blocked: %s",
+  (command) => blocked(command, tui, /Force-push/),
+);
+
+test.each([
+  "pnpm",
+  "pnpm test -- --remote",
+  "pnpm deploy --filter api out",
+  "pnpm run build",
+  "pnpm db:push --remote",
+  "pnpm wrangler dev",
+  "pnpm cf build --mode production",
+  // Its own commands, not the programs of the same name, which a judge may not run.
+  "pnpm env use --global 24",
+  "pnpm install --frozen-lockfile",
+  "pnpm rm lodash",
+  "pnpm ln ../lib",
+  "pnpm unlink lodash",
+  "yarn",
+  "yarn install --immutable",
+  "yarn unlink lodash",
+  "yarn build --remote",
+  "yarn deploy",
+  "yarn wrangler dev",
+  "yarn cf build",
+  "yarn workspace api test",
+  "yarn workspace api install",
+])("an ordinary pnpm or yarn command runs unasked: %s", (command) => {
+  for (const input of [tui, headless, judge]) allowed(command, input);
+});
+
+test.each([
   [
     'cd site && setsid npx cf ARGS > ../.bercail/validate/dev.log 2>&1 < /dev/null & echo $! > "$TMPDIR/cfdev.pgid"; curl localhost:28787',
     "dev --port 28787",
@@ -6156,14 +6210,16 @@ test("a script its repo lists in production_scripts asks, matched by the file, h
       `env -C ${top}/apps/api npx tsx scripts/add-technician.ts`,
       `pnpm -C ${top}/apps/api exec tsx scripts/add-technician.ts`,
       `bun --cwd=${top}/apps/api scripts/add-technician.ts`,
+      `yarn --cwd ${top}/apps/api tsx scripts/add-technician.ts`,
       `hc exec --cwd ${top}/apps/api tsx scripts/add-technician.ts`,
       "../../bin/deploy",
       `${top}/bin/deploy`,
       "./deploy",
       "bash -e ../../bin/deploy",
       `cd ${top}/bin && bash deploy`,
-      // npm -w runs it in a workspace's folder, which the guard does not place.
+      // npm -w and yarn workspace run it in a workspace's folder, which the guard does not place.
       "npm -w api exec tsx scripts/add-technician.ts",
+      "yarn workspace api tsx scripts/add-technician.ts",
       "npm -w api exec pnpm -C sub exec tsx scripts/add-technician.ts",
       `npm -w api exec pnpm -C ${top}/apps/api exec tsx scripts/add-technician.ts`,
       // hc exec --on runs it in another machine's folder, from that machine's files.
@@ -6182,6 +6238,7 @@ test("a script its repo lists in production_scripts asks, matched by the file, h
       "vpx add-technician",
       `env -C ${top} npx tsx scripts/add-technician.ts`,
       `pnpm -C ${top} exec tsx scripts/add-technician.ts`,
+      `yarn --cwd ${top} tsx scripts/add-technician.ts`,
       `hc run --cwd=${top} -- tsx scripts/add-technician.ts`,
       `cd ${top}/bin && bash other`,
       "npm -w api exec wrangler types",

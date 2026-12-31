@@ -4308,8 +4308,8 @@ function decideRoot(words: string[], input: GuardInput, hidden: boolean): GuardD
 }
 
 // Runners that start the program or script named after their own flags, and the flags
-// that take a value. npm, pnpm and bun start it from a subcommand (bun runs a file
-// with run or without), and op run after its --.
+// that take a value. npm starts it from a subcommand, pnpm, yarn and bun from one or by its
+// name alone, and op run after its --.
 const runners: Record<string, string[]> = {
   npx: ["-p", "--package", "-w", "--workspace", "--prefix"],
   bunx: ["-p", "--package", "--cwd"],
@@ -4318,9 +4318,21 @@ const runners: Record<string, string[]> = {
   tsx: ["-r", "--require", "--import", "--tsconfig"],
   npm: ["-w", "--workspace", "--prefix"],
   pnpm: ["-F", "--filter", "--filter-prod", "-C", "--dir"],
+  yarn: ["--cwd", "-p", "--package"],
   bun: ["--cwd", "-c", "--config"],
 };
-const runnerSubs: Record<string, string[]> = { npm: ["exec", "x"], pnpm: ["exec", "dlx"], bun: ["x", "run", "exec"] };
+const runnerSubs: Record<string, string[]> = {
+  npm: ["exec", "x"],
+  pnpm: ["exec", "dlx"],
+  yarn: ["run", "exec", "dlx"],
+  bun: ["x", "run", "exec"],
+};
+// pnpm NAME and yarn NAME run a package.json script or a program, unless NAME is a command of
+// their own. These are the ones the guard would read as the program of the same name.
+const runnerOwn: Record<string, string[]> = {
+  pnpm: ["env", "install", "ln", "rm", "unlink"],
+  yarn: ["install", "unlink"],
+};
 // Options after which the runner does not run a file: a shell's -c script, python's -c
 // code or -m module, node's -e code or --check.
 const notRun: Record<string, RegExp> = {
@@ -4334,7 +4346,7 @@ const notRun: Record<string, RegExp> = {
 const shellValue = ["-o", "+o", "-O", "+O", "-W", "-X"];
 // Runner options that move the folder it starts the command in. A workspace, a filter or
 // a prefix picks one the guard cannot place.
-const runnerDirs: Record<string, string> = { "-C": "pnpm", "--dir": "pnpm", "--cwd": "bun" };
+const runnerDirs: Record<string, string[]> = { "-C": ["pnpm"], "--dir": ["pnpm"], "--cwd": ["bun", "yarn"] };
 const runnerLost: Record<string, string> = {
   "-F": "pnpm",
   "--filter": "pnpm",
@@ -4370,7 +4382,7 @@ function runWords(words: string[]): Started | undefined {
       if (option === "--") break;
       if (Object.hasOwn(notRun, name) && notRun[name].test(option)) return false;
       const key = option.split("=")[0];
-      if (runnerDirs[key] === name) dir = option.includes("=") ? chdirValue(words, i - 1) : words[i];
+      if (runnerDirs[key]?.includes(name)) dir = option.includes("=") ? chdirValue(words, i - 1) : words[i];
       if (runnerLost[key] === name) dir = null;
       if (valued.includes(option)) i++;
     }
@@ -4378,8 +4390,10 @@ function runWords(words: string[]): Started | undefined {
   };
   if (!flags()) return undefined;
   if (Object.hasOwn(runnerSubs, name)) {
+    // yarn workspace NAME starts yarn again, in a folder the guard cannot place.
+    if (name === "yarn" && words[i] === "workspace") return { words: ["yarn", ...words.slice(i + 2)], dir: null };
     if (runnerSubs[name].includes(words[i])) i++;
-    else if (name !== "bun") return undefined;
+    else if (name === "npm" || runnerOwn[name]?.includes(words[i])) return undefined;
     if (!flags()) return undefined;
   }
   return {
@@ -4655,7 +4669,7 @@ function runnerPassesArgs(words: string[], inner: string[]): boolean {
   const prefix = words.length - inner.length;
   if (basename(words[0]) === "npx") return prefix === 1;
   if (inner[0] !== "cf" || !listedCfCommand(inner.slice(1))) return false;
-  if (words[0] === "bunx") return prefix === 1;
+  if (["bunx", "pnpm", "yarn"].includes(words[0]) && prefix === 1) return true;
   if (words[1] !== "exec") return false;
   if (words[0] === "pnpm") return prefix === 2;
   if (words[0] !== "npm") return false;
