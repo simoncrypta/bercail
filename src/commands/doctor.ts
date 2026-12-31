@@ -1979,7 +1979,7 @@ const sections = Effect.gen(function* () {
     const newest = ordered.findLastIndex((v) => headings.has(v));
     if (oldest >= 0 && oldest < newest) {
       yield* log(
-        `  hint  Herdr ${ordered[newest]} is downloaded (running ${ordered[oldest]}); restart the Herdr window to apply it`,
+        `  hint  Herdr ${ordered[newest]} in cached release notes (detected ${ordered[oldest]}). Check Settings › Updates`,
       );
     }
   });

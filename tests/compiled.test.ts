@@ -1246,8 +1246,8 @@ esac
     }),
   );
 
-  const hint = (newest: string, running: string) =>
-    `  hint  Herdr ${newest} is downloaded (running ${running}); restart the Herdr window to apply it`;
+  const hint = (newest: string, detected: string) =>
+    `  hint  Herdr ${newest} in cached release notes (detected ${detected}). Check Settings › Updates`;
 
   // Herdr's changelog CACHE and update-notes.json NOTES under HERDR, each left
   // out when undefined. herdr-app prints BANNER and exits 3, keeping its argv
@@ -1276,7 +1276,7 @@ esac
 
   for (const helperOk of [true, false]) {
     posixOnly(
-      `says a downloaded Herdr waits on a restart after the Herdr keys, and leaves doctor's status alone (helper ${helperOk ? "ok" : "missing"})`,
+      `points to Settings for cached Herdr notes with nothing staged, without changing doctor's status (helper ${helperOk ? "ok" : "missing"})`,
       () =>
         Effect.gen(function* () {
           const home = healthyHome();
@@ -1292,6 +1292,22 @@ esac
         }),
     );
   }
+
+  posixOnly("points to Settings for a staged Herdr update in Notify only mode", () =>
+    Effect.gen(function* () {
+      const home = healthyHome();
+      writeFileSync(home.helper, "");
+      updates(home, "## [0.1.22]\n", "herdr-app 0.1.21\n", undefined);
+      writeFileSync(join(home.herdr, "settings.json"), '{"updates":"notify"}');
+      // Herdr stages the Linux release and its receipt beside the install directory.
+      writeFileSync(join(home.bin, "herdr-app.svg"), "");
+      mkdirSync(`${home.bin}.new`);
+      writeFileSync(join(`${home.bin}.new`, "herdr-app"), "#!/bin/sh\necho herdr-app 0.1.22\n", { mode: 0o755 });
+      writeFileSync(`${home.bin}.new.json`, '{"version":"0.1.22"}');
+      yield* run.pipe(Effect.provide(host(linux, home.env)));
+      expect(preSkills(yield* TestConsole.logLines).slice(-2)).toEqual([KEYS_OK, hint("0.1.22", "0.1.21")]);
+    }),
+  );
 
   // Changelog, herdr-app's banner, update-notes.json, and the hint, if any.
   const updateCases: ReadonlyArray<[string, string | undefined, string, string | undefined, string | undefined]> = [

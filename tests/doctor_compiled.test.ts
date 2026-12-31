@@ -177,10 +177,9 @@ ${gptOut}
   expect(output).toContain(
     `  shadowed  Pi app.models.reorderUp (alt+up): the bercail layout takes alt-up for bercail-desk.space-prev; bind it to another key in ${home}/.pi/agent/keybindings.json`,
   );
-  expect(output).toContain("\n  hint  Herdr 9007199254740993.1 is downloaded (running 9007199254740992.9); restart");
-  expect(output).toContain(
-    "restart the Herdr window to apply it\n  hint  Herdr's spaces mod changed after 0.1.18; bercail-spaces",
-  );
+  expect(output).toContain(`
+  hint  Herdr 9007199254740993.1 in cached release notes (detected 9007199254740992.9). Check Settings › Updates
+  hint  Herdr's spaces mod changed after 0.1.18; bercail-spaces`);
 
   rmSync(dead);
   writeFileSync(guard, '{"at":5,"kind":"warning"}\n');
@@ -407,7 +406,7 @@ it("missing and old tools, no shell block, and a statechart with no tla-ts are s
   );
   expect(output.split("\n").filter((line) => line.includes("  hint  Herdr's"))).toHaveLength(1);
   expect(output).toContain("  hint  Herdr's \ufeffup\\tx\\\\ mod changed after 0.1.18; bercail-spaces");
-  expect(output).toContain("  hint  Herdr 0.3 is downloaded (running 0.0.1x)");
+  expect(output).toContain("  hint  Herdr 0.3 in cached release notes (detected 0.0.1x)");
   expect(output).toContain("wrong  herdr is the Herdr terminal");
   expect(output).toMatch(/^  outdated  wt \(\S+; found 0\.79\.9, required >=0\.80\.0\)$/m);
   expect(output).toMatch(/^  outdated  tuicr \(\S+; found 0\.28\.0, required >=0\.29\.0\) \(configured review\)$/m);
@@ -525,7 +524,7 @@ it("a statechart with tla-ts but no Lean, a stale helper and a host with nothing
   installedMods(herdr, '{"sheet-pane":{"main.js":"new"}}');
   updateNotes(herdr, "\ufeff## [99]\nx\u2028## [98]\r## [97]\n ## [96]\n## [v95]\n## [0.2]\n", '{"last_run":"0.1"}');
   const { output } = report({ cwd: dir });
-  expect(output).toContain("  hint  Herdr 0.2 is downloaded (running 0.1)");
+  expect(output).toContain("  hint  Herdr 0.2 in cached release notes (detected 0.1)");
   expect(output).toContain(
     "  hint  bercail-pane is bercail's copy of Herdr 0.1.21's sheet-pane mod and this Herdr is 0.1.2; update Herdr",
   );
@@ -595,7 +594,7 @@ it("a statechart.env whose last LEAN_SYSROOT is empty keeps the one before it", 
   );
   updateNotes(herdr, "## [2.1]\n## [2.01]\n", '{"last_run":"2.001"}');
   const { output } = report();
-  expect(output).toContain("  hint  Herdr 2.1 is downloaded (running 2.001)");
+  expect(output).toContain("  hint  Herdr 2.1 in cached release notes (detected 2.001)");
   expect(output).toContain("ok  Herdr keys layout:bercail");
   expect(output).toContain(
     "Herdr key alt-up: not in layout:bercail (bercail: up)\n  conflict  Herdr key alt-up: the terminal",
