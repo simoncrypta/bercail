@@ -344,6 +344,8 @@ bercail doctor                                                             # ok 
 - **Known gaps.** A `grep -r` or `rg` in bash over a folder above the secret's, the `grep` tool on HOME itself, an `OP_FORMAT=json` exported in an earlier command, and `op document get` are not blocked.
 - **The limit.** This is a seatbelt. A desk runs as you and can read the file from a script the guard never sees. What contains a leak is the token itself: read-only, one vault of dev secrets and never a production one, an expiry, and revoking it in 1Password the moment you need to.
 
+`bercail sandbox` gives a command a scratch home but doesn't restrict which files or hosts it can reach. To keep secrets out of a desk, an OS sandbox would have to cover Pi's file tools as well as bash, with a broker outside using `op` to authenticate approved requests instead of handing Pi the secret.
+
 ## Todos
 
 `bercail todo` puts what only you can do on a to-do list of yours ([how Shep uses it](shep.md#todos-for-the-person)): a Basecamp to-do list or a Fizzy board. You can have several, one per project or repo. Each is a **target**: a name for one list. A **route** sends a repo's todos to a target, and the **default** target takes the rest. Shep sets them from the CLI when you name a list, so you never paste numbers into a file:
