@@ -6,6 +6,8 @@ The window opens on **Home**. Press `/` to find a desk by name, job ID or title,
 
 **Needs you** shows one card per decision, soonest default first, then the oldest waits. Press `n` to move through them in order. Press `Enter` or click a card to open it in Shep’s Decisions panel without answering. **Work in progress** groups the other live desks by project. Click a desk to visit its lead. If Home says decisions are unavailable, it keeps the last list until the next successful read.
 
+In [Decisions](shep.md#answering), a plan or action with no deadline starts with nothing selected, even if Shep recommends a choice. Use `1`–`9` or `←` `→` to pick, then `Enter` to answer.
+
 Click **Settings** for bercail’s read-only page. Herdr’s settings appear beside it when there’s room. Click **Open Herdr Settings** or press `Ctrl+,` to open Herdr’s settings separately.
 
 Click **Without a desk** in the top bar to open Shep’s board filtered to those jobs. **Back to Home** returns to the cards. The count says **unknown** if Home can’t read the jobs or match them to live desks. Home checks the board every 30 seconds while it shows. This view never types in Shep’s terminal.

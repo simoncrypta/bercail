@@ -2127,7 +2127,7 @@ it("the Decisions panel shows when it has the keyboard and lists only the keys t
   press(d, "1");
   hint("1-2 choice", "a guard card on Allow");
   // Past nine choices, the digits reach the first nine and the arrows the rest.
-  press(d, "down");
+  press(d, "down", "1");
   hint("Enter answer · ←→ 1-9 choice", "ten choices");
   // While a record is on its way, nothing else records.
   press(d, "enter");
@@ -2469,7 +2469,7 @@ it("a card above the chosen one leaving keeps the keys on it; moved out of view,
   const d = copy("decisions");
   await tick();
   settle(d);
-  press(d, "down", "down");
+  press(d, "down", "down", "1");
   // Q1 leaves on a reload. Q2 moves up, above where the list is scrolled.
   herdr.exec = panelExec({ ...view, cards: view.cards.slice(1) });
   await loadDecisions();
@@ -2815,6 +2815,46 @@ it("a card whose pick is hard to undo starts on no choice, its star still shown,
     answers().map((a) => [a.token, a.choice]),
     "1 then Enter",
   ).toEqual([["Q5@1", "LGTM"]]);
+});
+
+it.each(["planning", "action"])("an untimed %s card shows the whole brief and waits for a pick", async (kind) => {
+  const brief = "One\nTwo\nThree\nThis cannot be undone.";
+  const c = card("Q1@1", {
+    kind,
+    brief,
+    options: ["Commit", "Wait"],
+    recommendation: { choice: "Commit", why: "tests pass" },
+    deadline: null,
+  });
+  const timed = { ...c, token: "Q2@1", deadline: new Date(Date.now() + 60000).toISOString() };
+  const d = await choosing([c, timed]);
+  press(d, "enter");
+  await tick();
+  expect(answers()).toEqual([]);
+  expect(reads(c.token)).toEqual(expect.arrayContaining([brief, "1 Commit ★", "Pick a choice"]));
+  expect(clicks()).not.toContain("decision-accept-Q1@1");
+  expect(reads("Q2@1")).toContain("Answer Commit");
+  press(d, "right");
+  await tick();
+  expect(answers()).toEqual([]);
+  press(d, "enter");
+  await tick();
+  expect(answers().map((a) => [a.token, a.choice])).toEqual([[c.token, "Commit"]]);
+});
+
+it("each effect and cost follows its choice in full; clicking a choice alone never answers", async () => {
+  const effects = [`${"Keep a copy. ".repeat(30)}Costs $3 per month.`, "Delete it. No monthly charge."];
+  const d = await shown([card("Q1@1", { kind: "planning", effects })]);
+  const lines = reads("Q1@1");
+  const at = lines.indexOf("1 LGTM ★");
+  expect(lines.slice(at, at + 4)).toEqual(["1 LGTM ★", effects[0], "2 Not yet", effects[1]]);
+  clickOn("decision-choice-Q1@1-1");
+  await tick();
+  draw(d);
+  expect(answers()).toEqual([]);
+  clickOn("decision-accept-Q1@1");
+  await tick();
+  expect(answers().map((a) => [a.token, a.choice])).toEqual([["Q1@1", "Not yet"]]);
 });
 
 it("a two-way door counts down on its card and ticks; a defaulted one says so, offers OK, and is counted apart", async () => {
@@ -4182,6 +4222,106 @@ it("an answer blocks another pick or Close across copies until a read started af
   expect(answers().map((a) => a.choice)).toEqual(["LGTM"]);
 });
 
+it.each([
+  ["before", "question is answered"],
+  ["after", "question is superseded"],
+] as const)("a card leaving %s a refused reply keeps the reason off its successor", async (when, reason) => {
+  const old = card("Q1@1", { prompt: "Ship today?" });
+  const d = await choosing([old]);
+  const reply = Promise.withResolvers<void>();
+  const view = { ...PANEL_VIEW, cards: [old] };
+  herdr.exec = async (cmd, args) => {
+    if (said([cmd, ...args]).startsWith("shep question answer ")) await reply.promise;
+    return panelExec(view, { accepted: false, reason })(cmd, args);
+  };
+  press(d, "enter");
+  if (when === "after") {
+    reply.resolve();
+    await tick();
+    draw(d);
+    expect(reads(old.token)).toContain(`Not recorded: ${reason}.`);
+  }
+  view.cards = [card("Q1@2")];
+  await loadDecisions();
+  reply.resolve();
+  await tick();
+  draw(d);
+  expect(texts()).toContainEqual(expect.stringContaining(`“Ship today?” — Not recorded: ${reason}.`));
+  expect(reads("Q1@2").join(" ")).not.toMatch(/Not recorded|Ship today/);
+  clickOn("decision-dismiss-Q1@1");
+  draw(d);
+  expect(texts().join(" ")).not.toMatch(/Not recorded|Ship today/);
+  expect(answers().map((a) => a.token)).toEqual([old.token]);
+});
+
+it.each([
+  ["click", "Q1@2", "this revision was superseded"],
+  ["Enter", "Q1@2", "this revision was superseded"],
+  ["click", "Q1@1", "the deadline was removed"],
+  ["Enter", "Q1@1", "the deadline was removed"],
+] as const)("a late %s records nothing and says why on release: %s (%s)", async (how, token, reason) => {
+  const deadline = new Date(Date.now() + 60000).toISOString();
+  const old = card("Q1@1", { kind: "planning", prompt: "Ship today?", deadline });
+  const d = await choosing([old]);
+  if (how === "click") root().on["on_mouse_down:left"]({}, cx);
+  else down(d, "enter");
+  const next = token === old.token ? { ...old, deadline: null } : card(token, { kind: "planning", deadline: null });
+  herdr.exec = panelExec({ ...PANEL_VIEW, cards: [next] });
+  await loadDecisions();
+  draw(d);
+  if (how === "click") {
+    el("decision-accept-Q1@1").on.on_click(null, cx);
+    root().on.on_window_mouse_up({}, cx);
+  } else up(d, "enter");
+  await tick();
+  draw(d);
+  expect(answers()).toEqual([]);
+  expect(texts()).toContainEqual(expect.stringContaining(`“Ship today?” — Not recorded: ${reason}`));
+  expect(reads(token)).toContain("Pick a choice");
+  expect(reads(token).join(" ")).not.toMatch(/Not recorded/);
+  if (token !== old.token) expect(reads(token)).not.toContain(old.prompt);
+});
+
+it.each(["accept", "reverse"])("a number key cannot change the choice under a held %s button", async (button) => {
+  const past = new Date(Date.now() - 60000).toISOString();
+  const plan = card("Q1@1", {
+    kind: "planning",
+    deadline: button === "reverse" ? past : null,
+    defaulted: button === "reverse" ? { choice: "LGTM", at: past } : null,
+  });
+  const d = await choosing([plan]);
+  press(d, "1");
+  const id = `decision-${button}-${plan.token}`;
+  const click = el(id).on.on_click;
+  root().on["on_mouse_down:left"]({}, cx);
+  press(d, "2");
+  click(null, cx);
+  root().on.on_window_mouse_up({}, cx);
+  await tick();
+  expect(answers().map((a) => [a.outcome, a.choice])).toEqual([
+    button === "accept" ? [undefined, "LGTM"] : ["reversed", undefined],
+  ]);
+});
+
+it.each([false, true])(
+  "a changed approval target explains a refused Enter even across expiry (%s)",
+  async (expires) => {
+    // Settle takes 100 ms. Enter goes down at 150 ms and up at 200 ms.
+    const deadline = expires ? new Date(Date.now() + 175).toISOString() : null;
+    const c = card("Q1@1", { kind: expires ? "action" : "review", deadline });
+    const d = await choosing([c]);
+    down(d, "enter");
+    const stale = { ...c, status: "stale", reasons: ["stagedTree changed"] };
+    herdr.exec = panelExec({ ...PANEL_VIEW, cards: [stale] });
+    await loadDecisions();
+    up(d, "enter");
+    await tick();
+    draw(d);
+    expect(answers()).toEqual([]);
+    expect(texts()).toContainEqual(expect.stringMatching(/Not recorded: .*the staged change/));
+  },
+);
+
 it("Close racing an answer elsewhere shows neither Answering nor a withdrawal error on the next card", async () => {
   const d = await shown([card("Q1@1")]);
   const reply = Promise.withResolvers<void>();
@@ -4252,6 +4392,7 @@ it.each(["fresh", "stale"])("a held Answer click checks the same revision after 
 
 it("a delivery warning keeps the diagnostic but not the ledger's revision keys", async () => {
   const d = await shown([card("Q1@1")]);
+  const late = el("decision-accept-Q1@1").on.on_click;
   herdr.exec = (cmd, args) =>
     said([cmd, ...args]).startsWith("shep question answer ")
       ? { code: 1, stdout: "", stderr: "corrupt questions.json at Q41@1: missing current revision; not overwritten" }
@@ -4261,6 +4402,9 @@ it("a delivery warning keeps the diagnostic but not the ledger's revision keys",
   draw(d);
   expect(texts().join(" ")).toMatch(/corrupt questions.json.*missing current revision/);
   expect(texts().join(" ")).not.toMatch(/Q\d+@\d+/);
+  late(null, cx); // A stale click from another copy must not replace the delivery warning.
+  draw(d);
+  expect(texts().join(" ")).toMatch(/corrupt questions.json.*missing current revision/);
 });
 
 it("a missed mouse release cannot pin an answered card or submit its old button", async () => {

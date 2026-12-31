@@ -355,10 +355,28 @@ export function overBlock(e, last, left = -Infinity) {
 const D = { view: null, error: null, loading: null, again: false, waiters: [], note: null, done: null };
 // One action per revision across panel copies, through the read that checks its result.
 const records = new Map();
-// A shared read can retire several cards whose inbox deliveries failed.
+// A shared read can retire several cards with refused picks or failed inbox deliveries.
 const failures = new Map();
 // Store errors can quote internal revision keys, including another card's.
 const diagnostic = (text) => text.replace(/Q\d+@\d+/g, "a question");
+const refusal = (card, note) => `${cardWords(card).title}: “${card.prompt}” — ${note}`;
+
+// A held click or key can outlive the revision on screen. Keep any more specific reply.
+function late(card, current) {
+  if (failures.has(card.token)) return;
+  const w = current && cardWords(current);
+  let reason;
+  if (!current) {
+    const id = card.token.split("@")[0];
+    reason = D.view.cards.some((c) => c.token.startsWith(`${id}@`))
+      ? "this revision was superseded"
+      : "this card is no longer open";
+  } else if (w.state) reason = w.state;
+  else if (card.deadline && !current.deadline) reason = "the deadline was removed; pick a choice";
+  else reason = weighty(current) && !weighty(card) ? "the review now needs an explicit choice" : w.timer;
+  failures.set(card.token, refusal(card, `Not recorded: ${reason}.`));
+  decisionsChanged();
+}
 
 function decisionsChanged() {
   const waiting = D.waiters;
@@ -423,7 +441,8 @@ export function loadDecisions() {
           if (record.failure) failures.set(token, record.failure);
           records.delete(token);
         } else if (checking.has(record)) {
-          if (record.note) records.set(token, { note: record.note });
+          // An open card rules out a lost delivery, but the refusal still matters if it leaves later.
+          if (record.note) records.set(token, { note: record.note, failure: record.refused && record.failure });
           else records.delete(token);
         }
       }
@@ -727,15 +746,14 @@ export function cardWords(card, all = spaces(), backend = S.backend) {
 }
 
 // What a card shows of its brief: a long one starts cut, so the prompt, the recommendation
-// and the choices are read first; More shows the rest. A guard card's brief holds its pinned
-// facts and a land card's each effect a pick allows, so those always show whole.
+// and the choices are read first; More shows the rest. Nothing is cut on a weighty card.
 export function briefShown(card, expanded) {
   const brief = card.brief ?? "";
   const lines = brief.split("\n");
   // Characters are code points: a cut through an emoji's UTF-16 pair is no text Herdr can draw.
   const chars = (s) => [...s];
   const long = lines.length > 3 || chars(brief).length > 240;
-  if (!long || card.kind === "guard" || card.kind === "land") return { text: brief, more: null };
+  if (!long || weighty(card)) return { text: brief, more: null };
   if (expanded) return { text: brief, more: "Less" };
   const start = lines.slice(0, 3).join("\n");
   // Cut before the word the limit falls in; the 241st character tells a word that ends at 240.
@@ -803,10 +821,11 @@ function cardKeys(card, at, busy) {
   ];
 }
 
-// A card whose pick is hard to undo: a choice that approves a push, a guard card's Allow,
-// a land card's Ship it, a review not known to be low stakes.
+// A plan or action with no deadline can be hard to undo, even a commit.
 const weighty = (card) =>
-  Boolean(card.push || card.guard) || card.kind === "land" || (card.kind === "review" && card.change?.stakes !== "low");
+  Boolean(card.push || card.guard) ||
+  card.kind === "land" ||
+  (card.kind === "review" ? card.change?.stakes !== "low" : !card.deadline);
 
 // The choice a card starts on: Shep's recommendation, else none (Enter waits for a pick).
 // A weighty card starts on none, its ★ still shown: the person picks it.
@@ -2586,18 +2605,17 @@ export default class BercailShep extends View {
     return c.defaulted && at !== null && c.options[at] !== c.defaulted.choice ? c.options[at] : null;
   }
 
-  // What key `k` does on the panel now: `run`, and whether it records (it then acts on its
-  // release; see release). With no card chosen, ↓ chooses the first and ↑ the last; n
+  // A key either runs now or records on release for the card it was pressed on.
+  // With no card chosen, ↓ chooses the first and ↑ the last; n
   // chooses the card on the Next line.
   action(k, cx) {
     const cards = D.view?.cards ?? [];
     const at = cards.findIndex((x) => x.token === this.sel);
     const c = cards[at];
     const n = c?.options?.length ?? 0;
-    const does = (run, records = false) => ({ run, records });
+    const does = (run) => ({ run });
     const pick = (i) => does(() => pickable(c) && (this.picked[c.token] = i));
     const move = (to) => does(() => this.choose(cards[to].token));
-    const record = (f) => does(() => this.inView(cards, at) && f.call(this, c, cx), true);
     if ((k === "down" || k === "j") && cards.length) return move(at < 0 ? 0 : Math.min(cards.length - 1, at + 1));
     if ((k === "up" || k === "k") && cards.length) return move(at < 0 ? cards.length - 1 : Math.max(0, at - 1));
     if (k === "escape") {
@@ -2615,7 +2633,7 @@ export default class BercailShep extends View {
     if (/^[1-9]$/.test(k) && Number(k) <= n) return pick(Number(k) - 1);
     if (k === "d") return does(() => this.discuss(c, cx));
     const f = { enter: this.accept, o: this.confirm, r: this.reverse, x: this.closeCard, a: this.reask }[k];
-    return f ? record(f) : null;
+    return f ? { record: f, card: c } : null;
   }
 
   // The card and choice a key that records would act on now.
@@ -2633,15 +2651,14 @@ export default class BercailShep extends View {
     const was = this.presses[e.key] ?? { down: false, up: 0 };
     const repeat = e.is_held || was.down || Date.now() - was.up < REPEAT_MS;
     const a = this.action(e.keystroke, cx);
-    // Between acceptance and redraw the old card still looks chosen. A key pressed
-    // then must not change a choice or record on the new card.
-    const acts = a && !repeat && ((this.settled && !this.advanceTo) || e.keystroke === "escape");
+    // Keep the choice fixed under a held button and until the next card is drawn.
+    const acts = a && !repeat && !this.pointer && ((this.settled && !this.advanceTo) || e.keystroke === "escape");
     // A key that records waits for its release: what it was pressed for, to check then.
-    const pressed = acts && a.records ? { stroke: e.keystroke, aim: this.aim(), at: Date.now() } : null;
+    const pressed = acts && a.record ? { ...a, choice: this.choiceOf(a.card), at: Date.now() } : null;
     this.presses[e.key] = { down: true, up: was.up, pressed };
     if (!a) return;
     cx.stop_propagation();
-    if (!acts || a.records) return;
+    if (!acts || a.record) return;
     a.run();
     cx.notify();
   }
@@ -2654,9 +2671,13 @@ export default class BercailShep extends View {
     this.presses[e.key] = { down: false, up: Date.now() };
     if (was?.down) this.settled = true;
     const p = was?.pressed;
-    if (!p || p.aim !== this.aim() || Date.now() - p.at >= HOLD_MS) return;
+    if (!p || this.pointer || Date.now() - p.at >= HOLD_MS) return;
+    const cards = D.view.cards;
+    const at = cards.findIndex((c) => c.token === p.card.token);
+    if (at >= 0 && (this.sel !== p.card.token || p.choice !== this.choiceOf(p.card) || !this.inView(cards, at))) return;
+    // As with a click, record checks the pressed revision even if it left the panel.
     cx.stop_propagation();
-    this.action(p.stroke, cx).run();
+    p.record.call(this, p.card, cx);
     cx.notify();
   }
 
@@ -2695,8 +2716,9 @@ export default class BercailShep extends View {
             .on_click(onClick),
         )
         .child(label);
+    // An effect can run to several lines. Give each such choice the full width.
     const chip = (o, j) =>
-      div()
+      (c.effects ? v_flex().gap(2) : div())
         .id(`decision-choice-${c.token}-${j}`)
         .min_w_0()
         .tooltip(o)
@@ -2715,7 +2737,8 @@ export default class BercailShep extends View {
             cx.notify();
           }),
         )
-        .child(`${j + 1} ${o}${o === rec?.choice ? " ★" : ""}`);
+        .child(`${j + 1} ${o}${o === rec?.choice ? " ★" : ""}`)
+        .when(Boolean(c.effects), (el) => el.child(div().text_size(12).child(c.effects[j])));
     // A guard card's left edge. The card's one border color shows the selection, so the edge
     // is a stripe over it.
     const stripe = () =>
@@ -2787,7 +2810,7 @@ export default class BercailShep extends View {
       )
       .when(Boolean(w.push), (el) => el.child(div().text_color(t.foreground).child(w.push)))
       .when(c.options?.length > 0 && !c.reversed && !c.landing, (el) =>
-        el.child(h_flex().gap(6).flex_wrap().children(c.options.map(chip))),
+        el.child((c.effects ? v_flex() : h_flex().flex_wrap()).gap(6).children(c.options.map(chip))),
       )
       .when(!c.options?.length, (el) => el.child(div().text_color(t.dim).child("No choices: answer Shep in chat.")))
       .children(w.warnings.map((x) => div().text_color(t.unknown).child(x)))
@@ -2871,7 +2894,7 @@ export default class BercailShep extends View {
   // The person's pick.
   accept(c, cx) {
     const at = this.choiceOf(c);
-    if (at === null || !takes(c, c.options[at])) return;
+    if (at === null || c.defaulted || c.landing) return;
     this.record(c, { choice: c.options[at] }, cx);
   }
 
@@ -2908,10 +2931,21 @@ export default class BercailShep extends View {
     // A reload replaces even unchanged cards while a press holds the old frame.
     // Keep the choice the person saw, but check it against the current revision.
     const current = D.view.cards.find((card) => card.token === c.token);
-    if (records.get(c.token)?.busy || !current || !closable(current)) return;
-    if (!fields.outcome && (current.defaulted || !takes(current, fields.choice))) return;
-    if (fields.outcome === "reask" && !reaskable(current)) return;
-    if ((fields.outcome === "ok" || fields.outcome === "reversed") && !confirmable(current)) return;
+    if (records.get(c.token)?.busy) return;
+    if (fields.outcome === "closed" || fields.outcome === "reask") {
+      if (!current || !closable(current) || (fields.outcome === "reask" && !reaskable(current))) return;
+    } else if (
+      !current ||
+      !closable(current) ||
+      (fields.outcome
+        ? !confirmable(current)
+        : current.defaulted ||
+          (weighty(current) && !weighty(c)) ||
+          !takes(current, fields.choice) ||
+          !takes(c, fields.choice))
+    ) {
+      return late(c, current);
+    }
     const aim = !fields.outcome && this.sel === c.token ? this.aim() : null;
     records.set(c.token, { busy: fields.outcome ?? "answer" });
     D.note = null;
@@ -2925,13 +2959,18 @@ export default class BercailShep extends View {
     cx.spawn(async (cx) => {
       let note = null;
       let failure = null;
+      let refused = false;
       try {
         await readBackend();
         const r = await bercail(["shep", "question", "answer", input], { timeout: 60000, on: S.backend });
         if (r.code !== 0) throw new Error(r.stderr.trim() || `exit ${r.code}`);
         const out = JSON.parse(r.stdout);
         if (typeof out?.accepted !== "boolean") throw new Error("no answer from bercail");
-        if (!out.accepted) note = `Not recorded: ${out.reason ?? "no answer from bercail"}.`;
+        if (!out.accepted) {
+          note = `Not recorded: ${out.reason ?? "no answer from bercail"}.`;
+          refused = fields.outcome !== "closed";
+          if (refused) failure = refusal(c, note);
+        }
       } catch (e) {
         const reason = String(e?.message ?? e);
         note = `Couldn't confirm: ${reason}`;
@@ -2941,7 +2980,7 @@ export default class BercailShep extends View {
       }
       D.done = !note && done ? { token: c.token, text: done } : null;
       if (records.has(c.token)) {
-        records.set(c.token, { busy: "checking", note, failure });
+        records.set(c.token, { busy: "checking", note, failure, refused });
         if (!note && aim) this.advance(aim);
       } else if (failure) failures.set(c.token, failure); // the watcher saw the card leave before the reply
       decisionsChanged();

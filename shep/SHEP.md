@@ -607,9 +607,10 @@ and grants nothing.
 - Give the repo checkout, topic, job (found as in A job, step 2), exact desk
   when there is one (null when the job's desk is gone), the event or entry it
   came from (never invented), prompt, choices, a `brief` (two to four lines:
-  what is decided, why now, what each choice does) and a `recommendation`
-  (one choice, one line why; null only with no pick). Review and action
-  questions add the action and base ref.
+  what is decided and why now), `effects` (one line per choice, in order,
+  saying what it does and costs) and a `recommendation` (one choice, one line
+  why; null only with no pick). Review and action questions add the action
+  and base ref.
 - For a live device session, get the desk's counted plan before asking. Use
   a planning card on that desk and job, choices `Run once` and `Stop`, **no
   default**. Copy its `Device scope:` line verbatim as the first line of the
