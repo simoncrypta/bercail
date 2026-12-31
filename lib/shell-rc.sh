@@ -4,16 +4,17 @@
 # A source archive has no compiled CLI. It still needs PATH on first install
 # and must remove the source lines before uninstall deletes their targets.
 marker_block_content() {
-  local suffix=sh brew
-  [[ "$1" != zsh ]] || suffix=zsh
-  brew="$(brew_shellenv_snippet 2>/dev/null)" || brew=""
-  [[ -z "$brew" ]] || brew+=$'\n'
-  cat <<EOF
-${BERCAIL_MARKER_START} v${BERCAIL_VERSION}
-${brew}export PATH="\$HOME/.local/share/mise/shims:\$HOME/.local/bin:\$PATH"
-source "\$HOME/.config/bercail/shell/bercail.${suffix}"
-${BERCAIL_MARKER_END}
-EOF
+  local suffix=sh
+  printf '%s v%s\n' "$BERCAIL_MARKER_START" "$BERCAIL_VERSION"
+  brew_shellenv_snippet "$1" || return
+  if [[ "$1" == fish ]]; then
+    printf '%s\n' 'fish_add_path --path --move ~/.local/share/mise/shims ~/.local/bin'
+  else
+    [[ "$1" != zsh ]] || suffix=zsh
+    printf 'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"\n'
+    printf 'source "$HOME/.config/bercail/shell/bercail.%s"\n' "$suffix"
+  fi
+  printf '%s\n' "$BERCAIL_MARKER_END"
 }
 
 _bootstrap_marker() {
@@ -52,7 +53,7 @@ _bootstrap_marker() {
 _edit_marker() {
   # Probe with the actual paths: Node can lose bytes in either of them.
   local -x BERCAIL_RC="$2" BERCAIL_RC_BREW=""
-  if [[ "$1" == upsert ]]; then BERCAIL_RC_BREW="$(brew_shellenv_snippet 2>/dev/null)" || BERCAIL_RC_BREW=""; fi
+  if [[ "$1" == upsert ]]; then BERCAIL_RC_BREW="$(brew_shellenv_snippet "$3")" || return; fi
   if ! run_compiled install shell-rc probe </dev/null >/dev/null 2>&1; then
     _bootstrap_marker "$@"
     return

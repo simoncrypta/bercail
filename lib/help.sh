@@ -47,6 +47,7 @@ Install order:
   The Herdr app (herdr-app, with herdr-core hc): herdr.dev's installer if missing
   mise first (install and upgrade worktrunk, beads (bd), fzf, jq, tuicr)
   PATH: mise shims, then ~/.local/bin, then brew (macOS Homebrew stays reachable)
+  Fish: conf.d/bercail.fish sets up PATH only. Shell helpers need Bash or Zsh.
   then omarchy pkg add on Omarchy, then brew / apt / pacman / upstream
 
   Herdr: deploy the layout and mods, then merge the keys. Check each mod
@@ -78,7 +79,11 @@ show_summary() {
   log "Config: ${BERCAIL_USER_CONFIG}"
   log "Skills: ${AGENTS_SKILLS_DIR}/{handoff,bstack,autopilot,how,why,unslop,desk-restore,unit-testing,describe}"
   log ""
-  log "Try: dev"
+  if [[ "$(detect_shell_name)" == fish ]]; then
+    log "Fish: open a new shell to use bercail. The dev shortcut needs Bash or Zsh."
+  else
+    log "Try: dev"
+  fi
   log "Help: bercail help"
   log ""
 }

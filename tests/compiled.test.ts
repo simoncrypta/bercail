@@ -250,6 +250,18 @@ it.effect("what Windows cannot do yet fails as Unsupported when used, not when t
   }),
 );
 
+it.effect("Fish's rcFile follows XDG_CONFIG_HOME on Linux and macOS", () =>
+  Effect.gen(function* () {
+    for (const posix of [linux, macos]) {
+      for (const xdg of [undefined, "", "/x"]) {
+        const env = { HOME: "/h", SHELL: "/usr/bin/fish", ...(xdg === undefined ? {} : { XDG_CONFIG_HOME: xdg }) };
+        const rc = yield* ShellProfile.use((p) => p.rcFile).pipe(Effect.provide(host(posix, env)));
+        expect(rc).toBe(`${xdg || "/h/.config"}/fish/conf.d/bercail.fish`);
+      }
+    }
+  }),
+);
+
 posixOnly("notify on Linux hands notify-send the title and body as argv", () =>
   Effect.gen(function* () {
     const dir = mkdtempSync(join(process.env.HOME!, "notify-"));

@@ -4,7 +4,9 @@
 
 The current release and its version pin are in the [README](../README.md#or-install-it-yourself). Below, `<version>` stands for that release.
 
-On macOS, release archives include GNU bash for Apple silicon and Intel Macs, with its source and license. The curl install, `bercail install` and `bercail update` set it up in `~/.local/share/bercail/bash/`. You keep your own shell: no separate Bash installation, `chsh` or PATH edit is needed. The CLI can run from Zsh, Bash or Fish. This does not add native Fish shell integration.
+On macOS, release archives include GNU bash for Apple silicon and Intel Macs, with its source and license. The curl install, `bercail install` and `bercail update` set it up in `~/.local/share/bercail/bash/`. You keep your own shell: no separate Bash installation, `chsh` or PATH edit is needed. The CLI can run from Zsh, Bash or Fish.
+
+When `$SHELL` is Fish, the installer sets up `PATH` in `~/.config/fish/conf.d/bercail.fish` (under `$XDG_CONFIG_HOME` if set). Open a new Fish shell and run `bercail help`. Fish ignores `~/.fishrc`, so the installer leaves any copy from an older release alone.
 
 macOS's `/bin/bash` is 3.2, but bercail needs 4.4 or later. v0.21.0 stops before it can update under `/bin/bash`: run the curl install below once to recover. A branch or commit in `BERCAIL_REF` has no bundled runtime, so install a release first on a Mac without a supported Bash.
 
@@ -227,7 +229,7 @@ git -C ~/Work/bercail fetch --no-tags https://github.com/simoncrypta/bercail ref
 
 ## First run
 
-Then, in a repo:
+In Bash or Zsh, run this shortcut in a repo:
 
 ```bash
 dev          # this directory's space

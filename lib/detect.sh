@@ -99,8 +99,14 @@ has_brew() {
 brew_shellenv_snippet() {
   local brew
   brew="$(brew_executable)"
-  [[ -n "$brew" ]] || return 1
-  printf 'eval "$(%s shellenv)"\n' "$brew"
+  [[ -n "$brew" ]] || return 0
+  if [[ "$1" == fish ]]; then
+    # In Fish single quotes only backslash and single quote need escaping.
+    brew=${brew//\\/\\\\}
+    printf "'%s' shellenv fish | source\n" "${brew//\'/\\\'}"
+  else
+    printf 'eval "$(%s shellenv)"\n' "$brew"
+  fi
 }
 
 has_marker_block() {
@@ -112,8 +118,7 @@ has_marker_block() {
 shell_rc_for() {
   local shell_name="$1"
   case "$shell_name" in
-    zsh) printf '%s' "${HOME}/.zshrc" ;;
-    bash) printf '%s' "${HOME}/.bashrc" ;;
+    fish) printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/bercail.fish" ;;
     *) printf '%s' "${HOME}/.${shell_name}rc" ;;
   esac
 }

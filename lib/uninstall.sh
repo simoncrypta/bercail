@@ -7,6 +7,7 @@ uninstall_bercail() {
 
   remove_marker_block "$(shell_rc_for bash)"
   remove_marker_block "$(shell_rc_for zsh)"
+  remove_marker_block "$(shell_rc_for fish)"
 
   if [[ -L "$LOCAL_BIN/bercail" && "$(readlink "$LOCAL_BIN/bercail")" != "$BERCAIL_SHARE_DIR"* ]]; then
     info "keeping $LOCAL_BIN/bercail (link from mise/packslip; remove it with that tool)"

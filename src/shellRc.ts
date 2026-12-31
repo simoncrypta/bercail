@@ -35,8 +35,7 @@ const outside = (text: string, remove: boolean) => {
   return Buffer.from(kept.join(""), "latin1");
 };
 
-// The installer also targets shells other than the current one, including both
-// bash and zsh on uninstall. Only edit the explicit file it selected.
+// Uninstall targets other shells too. Only edit the explicit file it selected.
 export const shellRc = Effect.fn(function* (step: "probe" | "upsert" | "remove", dry: boolean) {
   const {
     BERCAIL_RC: rc,
@@ -59,12 +58,12 @@ export const shellRc = Effect.fn(function* (step: "probe" | "upsert" | "remove",
     if (!shell || !version) {
       return yield* new FileError({ message: "set BERCAIL_RC_SHELL and BERCAIL_RC_VERSION" });
     }
-    block = `
-${start} v${version}
-${brew ? `${brew}\n` : ""}export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
-source "$HOME/.config/bercail/shell/bercail.${shell === "zsh" ? "zsh" : "sh"}"
-${end}
-`;
+    const setup =
+      shell === "fish"
+        ? "fish_add_path --path --move ~/.local/share/mise/shims ~/.local/bin"
+        : `export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
+source "$HOME/.config/bercail/shell/bercail.${shell === "zsh" ? "zsh" : "sh"}"`;
+    block = `\n${start} v${version}\n${brew ? `${brew}\n` : ""}${setup}\n${end}\n`;
     if (dry) {
       yield* Console.log(`→ [dry-run] mkdir -p ${dir}`);
     } else {

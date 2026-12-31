@@ -127,6 +127,28 @@ it("preview, install, update and removal agree before and after bootstrap", () =
   expect(replay(sourceOnly)).toBe(replay(""));
 });
 
+it.each([sourceOnly, ""])("Fish gets its PATH in conf.d before and after bootstrap (%#)", (setup) => {
+  const { home, env, stub, run } = profile();
+  env.SHELL = "/usr/bin/fish";
+  env.XDG_CONFIG_HOME = setup ? "" : join(home, "my config");
+  const rc = join(env.XDG_CONFIG_HOME || join(home, ".config"), "fish/conf.d/bercail.fish");
+  stub("brew", "exit 1");
+  const install = `${setup} YES=1; install_shell_integration`;
+  run(`${setup} DRY_RUN=1; install_shell_integration`);
+  expect(existsSync(rc)).toBe(false);
+  run(install);
+  expect(existsSync(join(home, ".fishrc"))).toBe(false);
+  const first = readFileSync(rc, "utf8");
+  expect(first).toContain("shellenv fish | source");
+  expect(first).toContain("fish_add_path --path --move ~/.local/share/mise/shims ~/.local/bin");
+  expect(first).not.toMatch(/export PATH|bercail\.sh/);
+  writeFileSync(rc, `set -g mine yes\n${first}`);
+  run(install);
+  expect(readFileSync(rc, "utf8")).toBe(`set -g mine yes\n${first}`);
+  run(`${setup} source "$ROOT/lib/uninstall.sh"; BERCAIL_NO_PROMPT=1; uninstall_bercail`);
+  expect(readFileSync(rc, "utf8").trim()).toBe("set -g mine yes");
+});
+
 it("startup paths with a raw byte or literal replacement character stay distinct", () => {
   const { run } = profile();
   run(String.raw`root="$HOME"
