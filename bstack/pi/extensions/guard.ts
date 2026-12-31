@@ -110,6 +110,8 @@ export type GuardInput = {
    *  started, or, for a bstack sibling, its lead), "picker" for one that runs the person's
    *  terminal picker or whose program hc could not say, else "other". Missing: not looked up. */
   terminals?: Record<string, TerminalKind>;
+  /** The command may select a different core from the one that supplied terminals. */
+  hcEnv?: boolean;
   /** The guard's own HC_TERMINAL_ID, not one set in the command. */
   selfTerminal?: string;
   /** The machine hc run or exec --on starts this command on: a terminal it names is that machine's. */
@@ -239,7 +241,7 @@ const broadKill =
 const hcParentRefused =
   "Only Shep may name another terminal as the parent of hc run. Omit --parent, use --no-parent or give your own local terminal ID literally, without substitutions.";
 const hcInputUnread =
-  "The guard cannot read which terminal this hc command targets. Name it as a plain address or name, with no $( ) or backtick in the command: hc send <terminal> <text>.";
+  "The guard cannot read which terminal this hc command targets. Use this core (no HC_SESSION or HC_SOCKET override) and a plain address or name, with no $( ) or backtick: hc send <terminal> <text>.";
 const hcInputRefused = (target: string) =>
   `hc send, keys and interrupt type only into your own terminals: those you started, and, for a bstack sibling, its lead. ${target} is not one of them, or hc does not know it. Work reaches another desk only through Shep's dispatch: put what it needs in your report.`;
 const hcInputPicker = (target: string) =>
@@ -1376,15 +1378,17 @@ function segmentsOf(command: string, tag = "", split = false, tempBodies?: strin
 
 const assign = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
-/** What commandWords read past: each wrapper by name, and the last folder one moves to. */
-type Dropped = { names: string[]; dir?: string; splitArgv?: string[]; bdMigrate?: boolean };
+/** What commandWords read past: wrappers, the last folder one moves to, and settings for bd or hc. */
+type Dropped = { names: string[]; dir?: string; splitArgv?: string[]; bdMigrate?: boolean; hcEnv?: true };
 
 const bdMigrateVar = /^BD_ALLOW_(?:REMOTE_)?MIGRATE(?:\+?=|$)/;
+const setsHcCore = (word: string) => /^HC_(SESSION|SOCKET)\+?=/.test(word);
 
-// Only assignments before the program count, never the text of e.g. a bd comment.
+// Only assignments before the program count, never the text of e.g. a bd comment or hc send.
 function prefixAssignment(word: string, dropped?: Dropped): boolean {
-  if (!word.includes("=") || !bdMigrateVar.test(word)) return assign.test(word);
-  if (dropped) dropped.bdMigrate = true;
+  const hcEnv = setsHcCore(word);
+  if (!hcEnv && (!word.includes("=") || !bdMigrateVar.test(word))) return assign.test(word);
+  if (dropped) dropped[hcEnv ? "hcEnv" : "bdMigrate"] = true;
   return true;
 }
 
@@ -3027,7 +3031,7 @@ function decideHcInput(words: string[], input: GuardInput, subs: boolean): Guard
   if (named === undefined) return allow;
   const target = named && input.machine ? `${input.machine}/${named}` : named;
   if (basename(target) === "bercail-web") return block(webHolderOnly);
-  if (subs || !/^\w[\w./-]*$/.test(target)) return block(hcInputUnread);
+  if (input.hcEnv || subs || !/^\w[\w./-]*$/.test(target)) return block(hcInputUnread);
   if (!input.terminals || !Object.hasOwn(input.terminals, target)) return { action: "need-terminal", target };
   const kind = input.terminals[target];
   if (kind === "web") return block(webHolderOnly);
@@ -4909,6 +4913,7 @@ export function decideBash(
     capped ||= overflowed;
     cwds = overflowed ? [undefined] : unique;
   };
+  let hcEnv = input.hcEnv ?? false;
   let gitEnv = input.gitEnv ?? false;
   let gitConfigEnv = input.gitConfigEnv ?? false;
   let bdMigrate = input.bdMigrate;
@@ -4993,6 +4998,7 @@ export function decideBash(
       cwds,
       cwdsCapped: capped,
       cwdsOverflowed: overflowed,
+      hcEnv,
       gitEnv,
       gitConfigEnv,
       bdMigrate,
@@ -5050,6 +5056,10 @@ export function decideBash(
       words.some((word) => bdMigrateVar.test(word))
     )
       bdMigrate = true;
+    // Shell assignments can outlast this segment. A wrapper's environment cannot.
+    if (!dropped.names.length && (!words.length || declares.has(words[0]) || words[0] === "local"))
+      hcEnv ||= raw.some(setsHcCore);
+    here.hcEnv = hcEnv || !!dropped.hcEnv;
     if (dropped.names.includes("xargs")) here.xargs = true;
     if (here.xargs || dropped.splitArgv) here.wrapperArgs = true;
     // env -C moves the command and any child shell, not the outer redirects.

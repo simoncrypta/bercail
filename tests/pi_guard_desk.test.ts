@@ -1156,6 +1156,29 @@ test("an agent but Shep types with hc send, keys or interrupt only into its own 
   expect(decided("hc send t51n hi", { ...desk, role: "shep", terminals })).toStrictEqual({ action: "allow" });
 });
 
+test.each([
+  "env HC_SESSION=other hc send t2 hi",
+  "HC_SESSION=other hc send t2 hi",
+  "hc exec --env HC_SESSION=other hc send t2 hi",
+  "hc exec --env=HC_SOCKET=other.sock hc keys t2 enter",
+  "HC_SOCKET=other.sock bash -c 'hc interrupt t2'",
+  "export HC_SESSION=other; hc run 'hc send t2 hi'",
+  "HC_SESSION=other BD_ALLOW_MIGRATE=1 hc send t2 hi",
+])("a local terminal cannot prove the target on another core: %s", (command) => {
+  for (const role of ["", "shep"])
+    expect(decided(command, { ...desk, role, terminals: { t2: "own" } }), role).toMatchObject({
+      action: "block",
+      reason: expect.stringMatching(/^The guard cannot read which terminal/),
+    });
+});
+
+test.each([
+  "env HC_SESSION=other hc ls && hc send t2 'HC_SOCKET=other.sock'",
+  "env HC_SESSION=other >/dev/null; hc send t2 hi",
+])("a separate env command does not change a local send's core: %s", (command) => {
+  expect(decided(command, { ...desk, terminals: { t2: "own" } })).toStrictEqual({ action: "allow" });
+});
+
 test("only Shep may name another terminal as the parent of hc run", () => {
   for (const role of ["", "lead", "builder", "judge", "autopilot", "shep-bg"]) {
     const at = { ...desk, role, selfTerminal: "t1" };
