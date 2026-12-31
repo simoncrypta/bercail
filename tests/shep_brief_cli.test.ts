@@ -228,20 +228,23 @@ it("brief and board keep identical issue ids tied to their original repos", (ctx
   // Run the board's command, including the quoting around the checkout.
   function suggestedBrief() {
     const out = ok("board");
-    const command = out.match(/desk t9 finished; read its report in (.*), then review/)?.[1];
+    const command = out.match(/desk t9 is blocked; (.*) shows what it asks/)?.[1];
     expect(command, out).toBe(`bercail shep brief same-1 --repo '${a}'`);
     return checked(["bash", "-c", `"$ROOT/bin/"${command}`]);
   }
-  desk("t9", `${a}.fix-a`, "done", { "bercail.issue": "same-1", "bercail.space": "spa" });
-  const done = suggestedBrief();
-  expect(done).toContain("desk t9 done");
-  expect(done).toContain("fix-a");
+  const t9 = join(hc, "t9.json");
+  writeJson(t9, { ...json(t9), status: { app: "pi", state: "done" } });
+  expect(ok("board")).toContain("- same-1: desk t9 finished; read the report and review staged changes");
+  writeJson(t9, { ...json(t9), status: { app: "pi", state: "blocked" } });
+  const blocked = suggestedBrief();
+  expect(blocked).toContain("desk t9 blocked");
+  expect(blocked).toContain("fix-a");
   // Even with b's desk gone and issue closed, its handoff still names same-1.
   issues(b, ["same-1", "Job b", "closed"]);
   rmSync(join(hc, "t8.json"));
   const ls = join(hc, "ls.json");
   writeJson(ls, { terminals: json(ls).terminals.filter((t: { address: string }) => t.address !== "t8") });
-  expect(suggestedBrief()).toContain("desk t9 done");
+  expect(suggestedBrief()).toContain("desk t9 blocked");
 });
 
 it("a v0.17 request ledger no longer keeps a closed issue on the board, the queue or the brief", (ctx) => {

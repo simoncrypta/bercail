@@ -1,5 +1,5 @@
 // Shep's compaction extension with no Pi: the summary it assembles from the
-// board, the rules and the model's decisions, each way it falls back to Pi's
+// board, questions and decisions, each way it falls back to Pi's
 // own compaction, the log, and the rollover switch. A fake ctx and model.
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/tes
 import register, {
   DECISIONS,
   INSTRUCTIONS,
-  assemble,
   compactor,
   decisionsOf,
   newDay,
@@ -76,7 +75,6 @@ function deps(over: Record<string, unknown> = {}) {
     logs,
     serialized,
     board: async () => BOARD,
-    rules: () => RULES,
     serialize: (messages: unknown[]) => {
       serialized.push(messages);
       return "[User]: old\n[Assistant]: prefix";
@@ -88,7 +86,7 @@ function deps(over: Record<string, unknown> = {}) {
   };
 }
 
-describe("the summary is the board, the rules, and the model's decisions only", () => {
+describe("the summary is the board, durable questions and the model's decisions", () => {
   const run = async () => {
     const d = deps();
     const c = ctx(answer("### Decisions\n- ship app-1 after review\n### Open questions\n- none"));
@@ -102,13 +100,12 @@ describe("the summary is the board, the rules, and the model's decisions only", 
     return { d, c, ev, out, s: out?.compaction?.summary ?? "" };
   };
 
-  test("board, then rules, then the model's decisions", async () => {
+  test("the summary keeps no snapshot of standing rules", async () => {
     const { s } = await run();
     expect(s).toMatch(/^# Shep's state at compaction \(2026-11-12T03:00:00\.000Z\)/);
     expect(s).toContain("- app-1: Fix the login · desk t9 blocked · login");
-    expect(s).toContain(RULES.join("\n"));
-    expect(s.indexOf("## Job board")).toBeLessThan(s.indexOf("## Standing rules"));
-    expect(s.indexOf("## Standing rules")).toBeLessThan(s.indexOf(DECISIONS));
+    expect(s).not.toContain("## Standing rules");
+    expect(s.indexOf("## Job board")).toBeLessThan(s.indexOf(DECISIONS));
     expect(s.trimEnd().endsWith("- ship app-1 after review\n### Open questions\n- none")).toBe(true);
   });
 
@@ -193,6 +190,21 @@ describe("any failure falls back to Pi's compaction, with a log line", () => {
     expect(d.logs[0]).toMatch(why);
   });
 
+  test("Pi's fallback gets no old rules in the previous summary or split turn, without editing history", async () => {
+    const old = "\n\n## Standing rules from the person\n- forgotten\n\n## Durable questions\nQ42@2";
+    const seed = "bercail rollover (then): Shep started this session fresh.\n\n## Job board\nB";
+    const summary = "# Shep's state at compaction (then)\n\n## Job board\nA";
+    const saved = { role: "user", content: [{ type: "text", text: seed + old }] };
+    const ev = event();
+    ev.preparation.previousSummary =
+      summary + old.replace("\n- forgotten", "\nFrom preferences.md (`bercail shep list`).\n\n- forgotten");
+    ev.preparation.turnPrefixMessages = [saved];
+    expect(await compactor(deps({ board: async () => "" }))(ev, ctx(answer("x")))).toBeUndefined();
+    expect(ev.preparation.previousSummary).toBe(summary + "\n\n## Durable questions\nQ42@2");
+    expect(ev.preparation.turnPrefixMessages[0].content[0].text).toBe(seed + "\n\n## Durable questions\nQ42@2");
+    expect(saved.content[0]?.text).toBe(seed + old);
+  });
+
   test("the model is not called when the board fails", async () => {
     const d = deps({
       board: async () => {
@@ -211,11 +223,8 @@ describe("earlier decisions, rules, new days, and the rollover seed", () => {
     expect(decisionsOf("## Goal\nPi wrote this")).toBe("## Goal\nPi wrote this");
   });
 
-  test("rules are the bullet lines; no rules says so", () => {
+  test("rules are the bullet lines", () => {
     expect(rulesOf("# head\n\n- a\nnot a rule\n- b\n")).toEqual(["- a", "- b"]);
-    expect(assemble({ board: "b", rules: [], decisions: "d", at: "t", questions: "Q1@1 pending" })).toContain(
-      "- none yet",
-    );
   });
 
   test("a new day is a different local date", () => {
@@ -225,12 +234,13 @@ describe("earlier decisions, rules, new days, and the rollover seed", () => {
     expect(newDay("garbage", new Date())).toBe(false);
   });
 
-  test("the seed names the previous session, /resume, the board and the rules", () => {
-    const s = seed({ board: "B", rules: RULES, previous: "/s/old.jsonl", at: "t", questions: "Q1@1 pending" });
+  test("the seed names the previous session, /resume, board and questions but not the rules", () => {
+    const s = seed({ board: "B", previous: "/s/old.jsonl", at: "t", questions: "Q1@1 pending" });
     expect(s).toContain("/s/old.jsonl");
     expect(s).toContain("/resume");
     expect(s).toContain("B");
-    expect(s).toContain(RULES[0]);
+    expect(s).toContain("Q1@1 pending");
+    expect(s).not.toContain("## Standing rules");
   });
 });
 
@@ -508,6 +518,43 @@ describe("registration, the log, and the rollover switch, through the default ex
     expect(Object.keys(pi.handlers)).toEqual([]);
   });
 
+  test("reloading the extension in an old process drops the rules at the end of its launch context", () => {
+    const pi = shep("0");
+    const start = "Shep\n\n# Shep context at start\n\n## Known repos\n\n- app";
+    const options = { appendSystemPrompt: `${start}\n\n## Standing rules from the person\n\n- forgotten\n` };
+    pi.handlers.before_agent_start?.({ systemPromptOptions: options });
+    expect(options.appendSystemPrompt).toBe(start);
+  });
+
+  test("each request gets one current copy, including when continuing an old rollover or summary", () => {
+    const pi = shep("0");
+    const path = join(dir, "preferences.md");
+    const old = "\n\n## Standing rules from the person\n- forgotten\n\n## Durable questions\nQ42@2";
+    const messages = [
+      { role: "compactionSummary", summary: "# Shep's state at compaction (then)\n\n## Job board\nA" + old },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "bercail rollover (then): Shep started this session fresh.\n\n## Job board\nB" + old },
+        ],
+      },
+      { role: "user", content: "keep my text" + old },
+    ];
+    const request = () => pi.handlers.context?.({ messages: structuredClone(messages) })?.messages ?? messages;
+    const first = request();
+    expect(first[0].content).toContain(RULES.join("\n"));
+    expect(first[1].summary).toMatch(/A\n\n## Durable questions\nQ42@2$/);
+    expect(first[2].content[0].text).toMatch(/B\n\n## Durable questions\nQ42@2$/);
+    expect(first[3]).toEqual(messages[2]);
+    expect(request()).toEqual(first);
+    writeFileSync(path, "- replacement\n");
+    expect(request()[0].content).toBe("## Standing rules from the person\n- replacement");
+    rmSync(path);
+    expect(request()[0].content).toBe("## Standing rules from the person\n- none yet");
+    writeFileSync(path, "# no active rules\n");
+    expect(request()[0].content).toBe("## Standing rules from the person\n- none yet");
+  });
+
   test("a fallback, a failure and a compaction each log a line", async () => {
     const pi = shep("0");
     const out = await pi.handlers.session_before_compact!(event({ reason: "threshold" }), ctx(answer("x")));
@@ -532,7 +579,7 @@ describe("registration, the log, and the rollover switch, through the default ex
     expect(log[0]).toMatch(/^\d{4}-\d\d-\d\dT[^ ]+ threshold compaction: Pi's default summary instead of Shep's/);
     expect(log[1]).toMatch(/overflow compaction failed: context too long$/);
     expect(log[2]).toMatch(
-      /manual compaction: Shep's summary \(board, rules, decisions\), 1234 characters, tokens 180000 before, ~300 after$/,
+      /manual compaction: Shep's summary \(board, questions, decisions\), 1234 characters, tokens 180000 before, ~300 after$/,
     );
     expect(log[3], "no session to estimate from").toMatch(
       /threshold compaction: Pi's default summary, 1 characters, tokens 9 before, unknown after$/,

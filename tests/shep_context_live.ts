@@ -1,9 +1,8 @@
 // Shep's context on Pi, live: `bercail shep run` starts the installed Pi in a
 // terminal, in a temp HOME, on a scripted offline model. It proves that Pi loads
-// Shep's workspace settings, that /compact gives a summary with the job board,
-// a standing rule added while Shep runs, and the model's decisions, that the
-// session goes on after it, that Pi compacts on its own once the context passes
-// [shep] compact_at, and that rollover moves Shep to a fresh, seeded session.
+// Shep's workspace settings, compacts manually and at [shep] compact_at, and
+// rolls over to a fresh, seeded session. The model gets the current rule once
+// at each step, outside the board and decisions stored in the session.
 // Usage: node tests/shep_context_live.ts ROOT PI
 import { spawnSync } from "node:child_process";
 import {
@@ -178,13 +177,21 @@ async function body(dir: string): Promise<void> {
       { timeout },
     );
 
+  const rule = (...args: string[]) => run(bercail, ["shep", ...args], { env, stdio: ["inherit", "ignore", "inherit"] });
+  const checkRule = (expected: string) => {
+    const seen = readFileSync(join(home, "provider-rules"), "utf8");
+    if (seen !== expected) fail(`provider expected only ${expected}, got '${seen}'`);
+  };
+
   // Measure Shep's starting context before setting a limit between the
   // scripted medium (~4k tokens) and big (~27k) replies.
+  rule("remember", "LIVE-RULE-LAUNCH", "--scope", "app");
   let shep = await start(1);
   const term1 = readFileSync(join(dir, "term1.log"));
   if (term1.includes("Trust") && term1.includes("project")) fail("Pi asked to trust Shep's workspace");
   await shep.type("hello");
   if (!(await answered("hello"))) return;
+  checkRule("LIVE-RULE-LAUNCH");
   const session = sessionFiles(sessions).at(-1)!;
   await shep.stop(10);
   const initial = entries(session).find(
@@ -192,6 +199,13 @@ async function body(dir: string): Promise<void> {
   )?.message?.usage?.totalTokens;
   if (!initial) return fail("missing token usage for hello");
   const compactAt = initial + 12000;
+  // Resume a rollover from before durable questions. The last section was rules.
+  const oldRules = "## Standing rules from the person\n- LIVE-RULE-OLD";
+  const oldSeed = `bercail rollover (then): Shep started this session fresh.\n\n## Job board\nold\n\n${oldRules}`;
+  const history = entries(session);
+  const firstUser = history.find((e) => e.message?.role === "user")!.message!;
+  firstUser.content = [{ type: "text", text: oldSeed }];
+  writeFileSync(session, history.map((e) => JSON.stringify(e) + "\n").join(""));
   configure(compactAt);
   shep = await start(2);
   const settings = JSON.parse(readFileSync(join(shepDir, "workspace/.pi/settings.json"), "utf8"));
@@ -203,32 +217,30 @@ async function body(dir: string): Promise<void> {
   if (!isDeepStrictEqual(settings.compaction, want)) fail(`settings: ${JSON.stringify(settings)}`);
   pass("Shep starts on its workspace settings, with no trust question");
 
-  // A rule added while Shep runs is in the next summary. "medium" gives
-  // /compact more than keep_recent to summarize.
+  // "medium" gives /compact more than keep_recent to summarize.
   await shep.type("medium");
   await waitFor("the medium reply", () => replies(session).some((r) => r.startsWith("Shep medium:")), { timeout: 60 });
   await shep.type("then");
   await answered("then");
+  checkRule("LIVE-RULE-LAUNCH");
   if (compactions(session).length) return fail("compacted before the context reached compact_at");
-  run(bercail, ["shep", "remember", "LIVE-RULE: merge app work straight to main", "--scope", "app"], {
-    env,
-    stdio: ["inherit", "ignore", "inherit"],
-  });
+  rule("forget", "1");
+  rule("remember", "LIVE-RULE-COMPACT", "--scope", "app");
   await shep.type("/compact");
   if (!(await waitFor("the /compact entry", () => compactions(session).length === 1, { timeout: 60 }))) return;
+  checkRule(""); // The summarizer must not see the old seed's rules either.
   let c = compactions(session)[0]!;
   const s = c.summary ?? "";
-  for (const wantText of [
-    "- live-1: Live job [in_progress] · no desk · -",
-    "[app] LIVE-RULE: merge app work straight to main",
-    "LIVE-DECISION: ship live-1 once reviewed",
-  ])
+  if (s.includes("LIVE-RULE-")) fail("/compact persisted a standing rule");
+  for (const wantText of ["- live-1: Live job [in_progress] · no desk · -", "LIVE-DECISION: ship live-1 once reviewed"])
     if (!s.includes(wantText)) fail(`/compact summary lacks '${wantText}': ${s}`);
   if (c.details?.by !== "bercail-shep" || c.details?.reason !== "manual")
     fail(`compaction details: ${JSON.stringify(c.details)}`);
   await shep.type("after compact");
-  if ((await answered("after compact")) && sessionFiles(sessions).at(-1) === session)
-    pass("/compact writes the board, the new rule and the decisions; the session goes on");
+  if (!(await answered("after compact"))) return;
+  checkRule("LIVE-RULE-COMPACT");
+  if (sessionFiles(sessions).at(-1) !== session) fail("/compact changed sessions");
+  else pass("/compact writes the board and decisions; the session goes on");
   const log = readFileSync(join(shepDir, "compaction.log"), "utf8");
   if (!log.includes("manual compaction: Shep's summary")) fail(`compaction.log: ${log}`);
 
@@ -248,6 +260,7 @@ async function body(dir: string): Promise<void> {
   }
   if (await waitFor("a threshold compaction", () => compactions(session).length === 2, { timeout: 90 })) {
     c = compactions(session)[1]!;
+    if (c.summary?.includes("LIVE-RULE-")) fail("threshold compaction persisted a standing rule");
     if (c.details?.reason !== "threshold" || !(c.summary ?? "").includes("- live-1: Live job"))
       fail(`threshold compaction: ${JSON.stringify(c.details)} ${(c.summary ?? "").slice(0, 300)}`);
     else if ((c.tokensBefore ?? 0) <= compactAt) fail(`compacted under compact_at: tokensBefore ${c.tokensBefore}`);
@@ -263,9 +276,19 @@ async function body(dir: string): Promise<void> {
   else pass("Pi delivers the message queued during automatic compaction exactly once");
 
   // Rollover on: the next threshold starts a fresh session seeded with the
-  // board and the rules; the old one stays on disk.
+  // board; the old one stays on disk.
+  // Older summaries put the rules immediately before the decisions.
+  const compacted = entries(session);
+  const previous = compacted.findLast((e) => e.type === "compaction")!;
+  previous.summary = `# Shep's state at compaction (then)\n\n## Job board\nold\n\n${oldRules}\n\n## Decisions and open questions\n\n- none`;
+  writeFileSync(session, compacted.map((e) => JSON.stringify(e) + "\n").join(""));
   appendFileSync(config, "rollover = true\n");
   shep = await start(3);
+  await shep.type("resumed");
+  if (!(await answered("resumed"))) return;
+  checkRule("LIVE-RULE-COMPACT");
+  rule("forget", "1");
+  rule("remember", "LIVE-RULE-ROLLOVER", "--scope", "app");
   await shep.type("big");
   if (!(await waitFor("a rollover session", () => sessionFiles(sessions).length === 2, { timeout: 90 }))) return;
   const fresh = sessionFiles(sessions).at(-1)!;
@@ -277,14 +300,16 @@ async function body(dir: string): Promise<void> {
     seedText.startsWith("bercail rollover") &&
     seedText.includes(session) &&
     seedText.includes("- live-1: Live job") &&
-    seedText.includes("LIVE-RULE")
+    !seedText.includes("LIVE-RULE-")
   ))
     fail(`rollover seed: ${seedText.slice(0, 400)}`);
   if (compactions(session).length !== 2)
     fail(`the rollover compacted the old session too: ${compactions(session).length}`);
   await shep.type("in the new session");
-  if ((await answered("in the new session")) && sessionFiles(sessions).at(-1) === fresh)
-    pass("rollover starts a fresh session seeded with the board and the rules; the old one is kept");
+  if (!(await answered("in the new session"))) return;
+  checkRule("LIVE-RULE-ROLLOVER");
+  if (sessionFiles(sessions).at(-1) !== fresh) fail("rollover did not keep the new session");
+  else pass("rollover starts a fresh session seeded with the board; the old one is kept");
   await shep.stop(10);
 }
 

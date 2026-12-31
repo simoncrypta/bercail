@@ -124,7 +124,7 @@ higher is a crash.
 | `bercail routine enable deps`, `config get`, `routine disable deps` | enable prints the lines it adds, at the deps built-in's documented `08:00`, bercail reads that back, and disable takes the entry out |
 | `bercail routine run --dry-run` on a `[routine.tidy]` of the cleanup built-in | it runs from this checkout, finds nothing on a fresh HOME, and writes no `seen-done.json` |
 | `bercail routine tick` twice, `shep status`, `routine start` | the tick starts the routine that never ran and not the one that ran today, its run writes its line, a second tick starts nothing, `shep status` says the loop is not running and when it last ticked, and `start` asks the stand-in `hc` for the hidden `bercail-routines` terminal |
-| `bercail shep remember`, `repos --json`, `run` | `repos` finds this checkout's main repo from Shep's extras file; Shep starts on Opus despite the Astra lead and writes `.pi/settings.json` with Opus at 250k of its 1M window and a start context with the rule |
+| `bercail shep remember`, `repos --json`, `run` | `repos` finds this checkout's main repo from Shep's extras file; Shep starts on Opus despite the Astra lead and writes `.pi/settings.json` with Opus at 250k of its 1M window and a start context without a copy of the saved rule |
 
 ## Evidence
 

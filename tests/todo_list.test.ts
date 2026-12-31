@@ -74,7 +74,7 @@ it("show says open, done or superseded: the ledger's last close of the todo tell
   expect(run([...cli, "show", "1"]).output).toBe("t1\nsuperseded in work\n");
 });
 
-it("the board calls done what bercail added and no longer finds, by id, and superseded what it superseded this week", (ctx) => {
+it("the board calls missing todos done by id, except those already done or superseded", (ctx) => {
   const { wrote, board } = setup(ctx);
   const at = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
   wrote(
@@ -92,7 +92,6 @@ it("the board calls done what bercail added and no longer finds, by id, and supe
     "- todo: t3 · open in work",
     "- todo for app-40: l40 · done in work; continue app-40, then bercail todo done 40",
     "- todo for app-5: l5 · done in work; continue app-5, then bercail todo done 5",
-    "- todo for app-7: l7 · superseded in work by 5, not done; nothing to do",
   ]);
 });
 

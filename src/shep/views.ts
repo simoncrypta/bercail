@@ -45,28 +45,30 @@ export const reposText = (repos: ReadonlyArray<Repo>, home: string, state: strin
 
 const head = (issue: Issue) => `${issue.id}: ${cut(flat(issue.title ?? ""), 70)}`;
 
-const deskAction = (repo: string, issue: Issue, desk: Desk) => {
-  const line = `- ${head(issue)}: ${who(desk)}`;
-  const brief = `bercail shep brief ${issue.id} --repo '${repo.replaceAll("'", String.raw`'\''`)}'`;
+const deskAction = (repo: string, issue: Issue, desk: Desk, shared: boolean) => {
   if (desk.state === "blocked") {
-    return `${line} is blocked; ${brief} shows what it asks`;
+    // A brief shows only the first desk on the issue.
+    const read = shared
+      ? `hc read ${desk.address}`
+      : `bercail shep brief ${issue.id} --repo '${repo.replaceAll("'", String.raw`'\''`)}'`;
+    return `- ${issue.id}: ${who(desk)} is blocked; ${read} shows what it asks`;
   }
   if (!desk.missing_folder && (desk.state === "idle" || desk.state === "done")) {
     return desk.bg
-      ? `${line} finished; report it from ${brief}, then hc kill ${desk.name ?? desk.address}`
-      : `${line} finished; read its report in ${brief}, then review its staged changes in its space`;
+      ? `- ${issue.id} finished: report the result, then hc kill ${desk.name ?? desk.address}`
+      : `- ${issue.id}: ${who(desk)} finished; read the report and review staged changes`;
   }
   return undefined;
 };
 
-// todoBoard gives one row per target, with either an error or three lists.
+// todoBoard gives one row per target, with either an error or the open and finished lists.
 const rows = (value: Schema.Json | undefined): ReadonlyArray<Schema.JsonObject> =>
   Array.isArray(value) ? value.filter(isJsonObject) : [];
-const todoHead = ({ issue, title }: Schema.JsonObject, fallback: Schema.Json = "") =>
-  `- todo${typeof issue === "string" ? ` for ${issue}` : ""}: ${cut(flat(jqText(title ?? fallback)), 70)}`;
+const todoHead = ({ issue, title }: Schema.JsonObject) =>
+  `- todo${typeof issue === "string" ? ` for ${issue}` : ""}: ${cut(flat(jqText(title ?? "")), 70)}`;
 const todoActions = (todos: Schema.Json) => {
   const lines: Array<string> = [];
-  for (const { target, error, open, finished, superseded } of rows(todos)) {
+  for (const { target, error, open, finished } of rows(todos)) {
     if (typeof error === "string") {
       lines.push(`- todos${typeof target === "string" ? ` in ${target}` : ""}: ${error}`);
       continue;
@@ -81,10 +83,6 @@ const todoActions = (todos: Schema.Json) => {
       const next = typeof todo.issue === "string" ? `continue ${todo.issue}, then ` : "";
       lines.push(`${todoHead(todo)} · done in ${name}; ${next}bercail todo done ${jqText(todo.id)}`);
     }
-    for (const todo of rows(superseded)) {
-      const by = typeof todo.by === "string" ? ` by ${todo.by}` : "";
-      lines.push(`${todoHead(todo, todo.id)} · superseded in ${name}${by}, not done; nothing to do`);
-    }
   }
   return lines;
 };
@@ -96,13 +94,8 @@ export const boardText = (
   todos: Schema.Json,
   home: string,
 ) => {
-  const live = new Map<string, Desk>();
+  const live = Map.groupBy(desks, (d) => (d.issue === null ? null : `${deskRepo(d, records)}\u001f${d.issue}`));
   const open = new Set<string>();
-  for (const desk of desks) {
-    if (desk.issue !== null) {
-      live.set(`${deskRepo(desk, records)}\u001f${desk.issue}`, desk);
-    }
-  }
   const lines: Array<string> = [];
   const other: Array<string> = [];
   const blocked: Array<string> = [];
@@ -117,10 +110,10 @@ export const boardText = (
     for (const issue of repo.issues ?? []) {
       const key = `${repo.path}\u001f${issue.id}`;
       open.add(key);
-      const desk = live.get(key);
+      const assigned = live.get(key) ?? [];
       const record = records.get(key);
       const blockers = issue.waiting?.join(", ");
-      if (!desk && !issue.hold && issue.status !== "in_progress" && issue.status !== "blocked") {
+      if (!assigned.length && !issue.hold && issue.status !== "in_progress" && issue.status !== "blocked") {
         if (typeof record?.desk === "string") {
           gone++;
         }
@@ -132,16 +125,22 @@ export const boardText = (
         continue;
       }
       const phase = issue.phase ?? (issue.status === "open" ? null : issue.status);
-      const model = desk ? desk.model : record?.model;
-      const state = desk ? deskStatus(desk) : typeof record?.desk === "string" ? `desk ${record.desk} gone` : "no desk";
+      const model = assigned.length ? assigned.at(-1)?.model : record?.model;
+      const state = assigned.length
+        ? assigned.map(deskStatus).join("; ")
+        : typeof record?.desk === "string"
+          ? `desk ${record.desk} gone`
+          : "no desk";
       const title = `- ${head(issue)}${phase === null ? "" : ` [${phase}]`}`;
       const waits = blockers ? ` · blocked by ${blockers}` : "";
       const using = typeof model === "string" ? ` · model ${model}` : "";
       const hold = issue.hold ? ` · ${issue.hold}` : "";
       jobs.push(`${title}${waits} · ${state} · ${record?.branch ?? "-"}${using}${hold}`);
-      const action = desk && deskAction(repo.path, issue, desk);
-      if (action) {
-        actions.push(action);
+      for (const desk of assigned) {
+        const action = deskAction(repo.path, issue, desk, assigned.length > 1);
+        if (action) {
+          actions.push(action);
+        }
       }
     }
     if (jobs.length) {
@@ -164,33 +163,51 @@ export const boardText = (
   }
   lines.push(...blocked, ...ready);
   const stray = desks.flatMap((d) =>
-    d.issue !== null && !open.has(`${deskRepo(d, records)}\u001f${d.issue}`)
-      ? [`${who(d)} ${d.state} (${d.issue})`]
-      : [],
+    d.issue !== null && !open.has(`${deskRepo(d, records)}\u001f${d.issue}`) ? [`${deskStatus(d)} (${d.issue})`] : [],
   );
   if (stray.length) {
     lines.push(`Desks on closed or unknown issues: ${stray.join(", ")}`);
   }
+  const ordinary: Array<string> = [];
+  const review: Array<string> = [];
+  const background: Array<string> = [];
   for (const desk of desks) {
-    const notice = deskNotice(desk, home);
+    const notice = desk.missing_folder && deskNotice(desk, home);
     if (notice) {
       lines.push(notice);
+    } else if (desk.stale_code) {
+      if (desk.bg) {
+        background.push(desk.name ?? desk.address);
+      } else if (desk.review_session) {
+        review.push(desk.address);
+      } else {
+        ordinary.push(desk.address);
+      }
     }
-    if (desk.issue === null && desk.state === "blocked") {
-      actions.push(`- ${who(desk)} (${short(desk.cwd ?? "?", home)}) is blocked`);
+    if (desk.issue === null) {
+      const row = `${deskStatus(desk)} (${short(desk.cwd ?? "?", home)})`;
+      if (desk.state === "blocked") {
+        actions.push(`- ${row}`);
+      } else if (desk.stale_code && !desk.missing_folder) {
+        lines.push(`Unassigned: ${row}`);
+      }
     }
+  }
+  const advice = [
+    ordinary.length && `${ordinary.join(", ")}: bercail desk restart <id> once idle`,
+    review.length && `review ${review.join(", ")}: let it finish, /quit Pi there and reopen the stack`,
+    background.length &&
+      `background ${background.join(", ")}: let it report, then start a new one with bercail shep bg`,
+  ].filter(Boolean);
+  if (advice.length) {
+    lines.push(`Stale code: ${advice.join(" · ")}`);
   }
   const waiting = actions.concat(todoActions(todos));
   lines.push("Waiting on the person:", waiting.length ? waiting.join("\n") : "- nothing");
   return lines.join("\n");
 };
 
-export const startText = (
-  repos: ReadonlyArray<Repo>,
-  targets: string | undefined,
-  rules: ReadonlyArray<string>,
-  home: string,
-) => {
+export const startText = (repos: ReadonlyArray<Repo>, targets: string | undefined, home: string) => {
   const known = repos.map((repo) => {
     const policy = repo.policy === "untrusted" ? "policy not trusted" : policyText(repo);
     const issues = typeof repo.open === "number" ? `${repo.open} open issue${repo.open === 1 ? "" : "s"}` : "no beads";
@@ -209,8 +226,6 @@ export const startText = (
       "## Todo targets",
       "Where bercail todo add sends a todo: --target, else the route of the job's repo, else the default.",
       list,
-      "## Standing rules from the person",
-      rules.length ? rules.join("\n") : "- none yet",
     ].join("\n\n") + "\n"
   );
 };

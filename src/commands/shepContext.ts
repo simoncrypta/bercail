@@ -32,7 +32,7 @@ import { prepareRun } from "../shep/launch.ts";
 import { queue, queueText } from "../shep/queue.ts";
 import { settings } from "../shep/settings.ts";
 import { backendOf, desks, explorers, handoffs, recordsOf, repoList, repos } from "../shep/sources.ts";
-import { rules, store } from "../shep/store.ts";
+import { store } from "../shep/store.ts";
 import { boardText, reposText, startText } from "../shep/views.ts";
 import { targetList, todoTargets } from "../todo.ts";
 import { todoBoard } from "../todoList.ts";
@@ -96,7 +96,7 @@ const writeContext = (file: string) =>
       Effect.map((found) => targetList(found, home)),
       Effect.orElseSucceed(() => undefined),
     );
-    yield* atomic(file, startText(all, targets, yield* rules, home));
+    yield* atomic(file, startText(all, targets, home));
   });
 
 const queueSnapshot = (repo: string, json: boolean, seconds: number) =>

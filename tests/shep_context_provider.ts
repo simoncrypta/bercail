@@ -5,7 +5,7 @@
 // fixed decisions; anything else is echoed.
 import { type AssistantMessage, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -56,9 +56,10 @@ export default function (pi: ExtensionAPI) {
         text = `Shep ok: ${last.slice(0, 40).replace(/\s+/g, " ")}`;
       }
       // Pi 1.5 hands a transcript with no systemPrompt: kept as the proof's thresholds were set.
-      const chars =
-        ((context as { systemPrompt?: string }).systemPrompt ?? "").length +
-        context.messages.reduce((n, m) => n + textOf(m).length, 0);
+      const parts = [(context as { systemPrompt?: string }).systemPrompt ?? "", ...context.messages.map(textOf)];
+      const rules = parts.flatMap((part) => part.match(/LIVE-RULE-[A-Z]+/g) ?? []);
+      writeFileSync(join(homedir(), "provider-rules"), rules.join(" "));
+      const chars = parts.reduce((n, part) => n + part.length, 0);
       const input = Math.ceil(chars / 4),
         output = Math.ceil(text.length / 4);
       queueMicrotask(() => {

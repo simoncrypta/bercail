@@ -52,10 +52,10 @@ it("shep board: a line per job in each known repo, other repos, stray desks, and
 Other repos: ~/Work/docs (1 open), ~/Work/tools (no beads)
 Desks on closed or unknown issues: desk t7 done (app-5)
 Waiting on the person:
-- app-1: Fix the login: desk t9 is blocked; bercail shep brief app-1 --repo '${app}' shows what it asks
-- app-2: Add the export, a title long enough that the board has to cut it shor…: desk t8 finished; read its report in bercail shep brief app-2 --repo '${app}', then review its staged changes in its space
-- app-6: Wait for CI: background Shep shep-bg-app-6 finished; report it from bercail shep brief app-6 --repo '${app}', then hc kill shep-bg-app-6
-- desk t6 (~/Work/tools) is blocked
+- app-1: desk t9 is blocked; bercail shep brief app-1 --repo '${app}' shows what it asks
+- app-2: desk t8 finished; read the report and review staged changes
+- app-6 finished: report the result, then hc kill shep-bg-app-6
+- desk t6 blocked (~/Work/tools)
 Decisions:
 - nothing`);
   for (const id of ["t9", "t8", "t20", "t7", "t6"]) rmSync(join(hc, `${id}.json`));
@@ -507,7 +507,7 @@ for (const source of ["terminal", "session"]) {
       expect(view).toContain("folder ~/Work/app.gone is missing");
       expect(view).toContain("model live");
       expect(view).not.toMatch(
-        /desk t6 gone|closed or unknown issues|model old|desk restart t6|review its staged changes/,
+        /desk t6 gone|closed or unknown issues|model old|desk restart t6|desk t6 finished|review staged changes/,
       );
     }
   });
@@ -607,23 +607,27 @@ it("update, board and brief distinguish stale review desks from ordinary desks a
     "desk t9 (app-1: Fix the login) is working; bercail desk restart t9 restarts it once it is idle",
   );
   expect.soft(report).toContain(`desk t8 (app-2: Review the stack) is working; ${reopen}`);
-  for (const view of [board, review]) {
-    expect.soft(view).toContain(`desk t8 may run bercail code older than what is installed; ${reopen}`);
-  }
+  expect.soft(review).toContain(`desk t8 may run bercail code older than what is installed; ${reopen}`);
   for (const view of [report, board, review]) expect.soft(view).not.toContain("bercail desk restart t8");
   expect(brief).toContain("desk t9 working, may run stale code · worktree ~/Work/app");
   expect(brief).toContain(restart);
   const lines = board.split("\n");
   expect(lines).toContain("- app-1: Fix the login [in_progress] · desk t9 working, may run stale code · -");
   expect(lines).toContain("- app-3: Plain [in_progress] · desk t4 working · -");
-  expect(lines).toContain(restart);
-  expect(board).not.toMatch(/^Waiting on the person:.*older than what is installed/ms);
+  expect(lines).toContain("- app-2: Review the stack [in_progress] · desk t8 working, may run stale code · -");
+  expect(lines.filter((line) => /desk restart|reopen the stack/.test(line))).toEqual([
+    `Stale code: t9: bercail desk restart <id> once idle · review t8: ${reopen}`,
+  ]);
+  expect(board).not.toContain("older than what is installed");
   expect(board).not.toContain("bercail desk restart t6");
   expect(lines).toContain("desk t6 has an orphaned session: folder ~/Work/app.gone is missing");
 
   // Restart uses the session's folder even when hc still reports a live checkout.
   writeJson(record, { address: "t9", pid: 4242, cwd: `${app}.login` });
-  for (const view of [ok("board"), ok("brief", "app-1")]) {
+  const orphan = ok("board");
+  expect(orphan.split("\n")).toContain(`Stale code: review t8: ${reopen}`);
+  expect(orphan).not.toContain("desk restart");
+  for (const view of [orphan, ok("brief", "app-1")]) {
     expect(view).toContain("desk t9 working, orphaned session");
     expect(view).toContain("desk t9 has an orphaned session: folder ~/Work/app.login is missing");
     expect(view).not.toContain("bercail desk restart t9");

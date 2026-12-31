@@ -1,8 +1,8 @@
 // The todos of a list, with what the ledger knows of them.
-import { Clock, Console, Effect } from "effect";
+import { Console, Effect } from "effect";
 import type { Schema } from "effect";
 import { jqText } from "./desk/resume.ts";
-import { jqCompare, pretty } from "./json.ts";
+import { pretty } from "./json.ts";
 import { given, ledgerOf, NO_TARGET, recordTodo, resolveTodo, targetNames, TodoError, todoState } from "./todo.ts";
 import type { Target } from "./todoBackends.ts";
 import { closeCard, head, openTodos, targetOf, todoItem } from "./todoBackends.ts";
@@ -64,14 +64,11 @@ export const todoList = (only: string, json: boolean, seconds: number) =>
 const briefly = (message: string) => head(message.replaceAll("\0", ""), 300).replaceAll("\n", " ").replace(/ +$/, "");
 
 // For Shep's board, in name order: {target, error} for a target that cannot be
-// read, else its open todos, the ones bercail added that are no longer open there
-// but Shep has not marked done, and the ones superseded this week that are not
-// open again. The targets are read side by side, each in SECONDS at most. Read
-// when the board is, so nothing polls.
+// read, else its open todos and the ones no longer open there that Shep still
+// needs to mark done. Read the targets side by side, each in SECONDS at most.
 export const todoBoard = (seconds: number) =>
   Effect.gen(function* () {
     const state = yield* todoState;
-    const week = new Date((yield* Clock.currentTimeMillis) - 7 * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z");
     return yield* Effect.forEach(
       targetNames(state),
       (target) =>
@@ -80,10 +77,7 @@ export const todoBoard = (seconds: number) =>
           Effect.map(({ open, ledger }) => {
             const listed = new Set<Schema.Json | undefined>(open.map((todo) => todo.id));
             const finished = ledger.open.filter((line) => !listed.has(line.id));
-            const superseded = ledger.closed.filter(
-              (line) => line.superseded !== undefined && jqCompare(line.at ?? "", week) >= 0 && !listed.has(line.id),
-            );
-            return { target, open, finished, superseded };
+            return { target, open, finished };
           }),
           Effect.catch(({ message }) => Effect.succeed({ target, error: briefly(message) })),
         ),

@@ -213,7 +213,7 @@ check "the CLI reads this repo's policy" jq -e '.file != "" and .policy.integrat
 check "a fresh HOME does not trust it" jq -e '.trusted == false and .policy.push == "ask"' "$evidence/policy-show.out"
 
 # Shep: a start (the stub pi exits at once) writes its compaction settings and
-# its start context with a known repo and a rule.
+# its start context. Rules stay in preferences.md for the Pi extension.
 shep_state="$XDG_STATE_HOME/bercail/shep"
 mkdir -p "$shep_state"
 printf '%s\n' "$repo" >"$shep_state/repos"
@@ -226,7 +226,9 @@ cp "$shep_state/workspace/.pi/settings.json" "$evidence/shep-settings.json" 2>/d
 check "Shep runs Opus with an Astra lead" grep -qxF 'model=claude-bridge/claude-opus-5-5:high' "$evidence/shep-run.out"
 check "Shep compacts Opus at 250k of its 1M window" \
   jq -e '.compaction.modelOverrides["claude-bridge/claude-opus-5-5"] == {keepRecentTokens: 50000, reserveTokens: 750000}' "$evidence/shep-settings.json"
-check "Shep's start context has the rule" grep -qF "[verify] verify: a standing rule" "$shep_state/context.md"
+check "Shep saved the rule" grep -qF "[verify] verify: a standing rule" "$shep_state/preferences.md"
+check "Shep wrote the start context" grep -qF '## Known repos' "$shep_state/context.md"
+check "The start context has no snapshot of the rule" test "$(grep -cF 'verify: a standing rule' "$shep_state/context.md")" = 0
 
 # Routines: a command routine with one finding runs, then is quiet, and a dry
 # run prints the finding once it changes.

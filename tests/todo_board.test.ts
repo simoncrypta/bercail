@@ -60,8 +60,8 @@ ${home}
   );
 });
 
-it("the board and show say a todo is superseded, for a week, and open again once its card is", (ctx) => {
-  const { trackedApp, ok, calls, ledger, entries, waiting, board } = shep(ctx);
+it("the board hides superseded todos until reopened, while show keeps the reason", (ctx) => {
+  const { trackedApp, ok, calls, entries, waiting, board } = shep(ctx);
   const { app, cards } = trackedApp();
   const title = "Create the Access app and DNS record";
   const replacement = "Make a scoped Cloudflare token";
@@ -83,8 +83,7 @@ it("the board and show say a todo is superseded, for a week, and open again once
     reason,
   });
   expect(waiting()).toBe(`Waiting on the person:
-- todo: ${replacement} · open in lesentiel · ${fizzyCard}/41
-- todo for app-7: ${title} · superseded in lesentiel by 41, not done; nothing to do`);
+- todo: ${replacement} · open in lesentiel · ${fizzyCard}/41`);
   expect(ok("show", "40").split("\n").slice(1, 4)).toEqual([
     "superseded by 41 in lesentiel",
     `${fizzyCard}/40`,
@@ -97,17 +96,7 @@ it("the board and show say a todo is superseded, for a week, and open again once
   );
   expect(ok("list", "--target", "lesentiel")).toBe("lesentiel:\n- no open todos");
 
-  // The board keeps supersedes for a week: 40 is eight days old, 41 six.
-  const rows = entries().map((entry) => {
-    if (entry.superseded) {
-      const days = entry.id === "40" ? 8 : 6;
-      entry.at = new Date(Date.now() - days * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z");
-    }
-    return JSON.stringify(entry);
-  });
-  writeFileSync(ledger, `${rows.join("\n")}\n`);
-  expect(waiting()).toBe(`Waiting on the person:
-- todo: ${replacement} · superseded in lesentiel, not done; nothing to do`);
+  expect(waiting()).toBe("Waiting on the person:\n- nothing");
 
   const items = json(cards);
   items[1].closed = false;

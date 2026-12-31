@@ -1,15 +1,15 @@
 // Shep's compaction on Pi. When Pi compacts Shep's session, the summary is
 // built from what is true now instead of from the old transcript: a fresh job
-// board (`bercail shep board`), the person's standing rules (preferences.md),
-// the durable question ledger, and a short narrative of the conversation.
+// board (`bercail shep board`), the durable question ledger, and a short
+// narrative of the conversation. Standing rules live outside the transcript.
 // If any of that fails, Pi compacts the default way, so the session is never lost. An
 // incomplete board is not a failure: it keeps what answered and says what did not.
 // Each compaction and failure goes to compaction.log in Shep's state folder.
 //
 // Rollover (BERCAIL_SHEP_ROLLOVER=1, off by default): instead of a threshold
 // compaction, and on the first turn of a new day, Shep moves to a fresh session
-// seeded with the board and the rules. /shep-rollover does it by hand.
-import type { BashToolDetails, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+// seeded with the board and questions. /shep-rollover does it by hand.
+import type { BashToolDetails, ContextEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -32,6 +32,39 @@ export function rulesOf(text: string): string[] {
   return text.split("\n").filter((l) => l.startsWith("- "));
 }
 
+function standingRules(state: string) {
+  try {
+    return rulesOf(readFileSync(join(state, "preferences.md"), "utf8")).join("\n") || "- none yet";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? "- none yet"
+      : "Rules unavailable. Check preferences.md before relying on a standing rule.";
+  }
+}
+
+// Older snapshots predate durable questions. Match the generated bullet list,
+// not the section that happens to follow it (if any).
+const withoutOldRules = (text: string) =>
+  text.replace(/\n\n## Standing rules from the person(?:\nFrom preferences\.md [^\n]*)?\n?(?:\n- [^\n]*)+/, "");
+
+const cleanSummary = (text: string) =>
+  text.startsWith("# Shep's state at compaction (") ? withoutOldRules(text) : text;
+
+// The seed can follow a summary if Pi retained the opening turn. Replace the
+// projected message, not the session entry Pi may still be pointing at.
+function cleanSnapshot(messages: ContextEvent["messages"]) {
+  const first = messages[0];
+  const summary = first?.role === "compactionSummary";
+  if (summary) messages[0] = { ...first, summary: cleanSummary(first.summary) };
+  const index = summary ? 1 : 0;
+  const seed = messages[index];
+  if (seed?.role !== "user" || !Array.isArray(seed.content)) return;
+  const [block, ...rest] = seed.content;
+  if (block?.type !== "text" || !/^bercail rollover \([^\n]+\): Shep started this session fresh\./.test(block.text))
+    return;
+  messages[index] = { ...seed, content: [{ ...block, text: withoutOldRules(block.text) }, ...rest] };
+}
+
 // The decisions part of an earlier summary: ours from its heading on, or the
 // whole of one Pi wrote.
 export function decisionsOf(previous?: string): string {
@@ -50,30 +83,21 @@ export function request(conversation: string, previous: string): string {
     .join("\n\n");
 }
 
-export function assemble(o: {
-  board: string;
-  rules: string[];
-  decisions: string;
-  at: string;
-  questions: string;
-}): string {
+export function assemble(o: { board: string; decisions: string; at: string; questions: string }): string {
   return [
     `# Shep's state at compaction (${o.at})`,
     "## Job board\nFresh from `bercail shep board` at compaction time. It replaces any older job state; run it again for the current one.\n\n" +
       o.board.trim(),
-    "## Standing rules from the person\nFrom preferences.md (`bercail shep list`).\n\n" +
-      (o.rules.length ? o.rules.join("\n") : "- none yet"),
     "## Durable questions\nNarrative is not approval authority. Reload /questions before using these snapshot tokens.\n\n" +
       o.questions,
     `${DECISIONS}\n\n${o.decisions.trim()}`,
   ].join("\n\n");
 }
 
-export function seed(o: { board: string; rules: string[]; previous: string; at: string; questions: string }): string {
+export function seed(o: { board: string; previous: string; at: string; questions: string }): string {
   return [
     `bercail rollover (${o.at}): Shep started this session fresh. The previous one is ${o.previous || "unknown"}; /resume opens it again.`,
     "## Job board\n" + o.board.trim(),
-    "## Standing rules from the person\n" + (o.rules.length ? o.rules.join("\n") : "- none yet"),
     "## Durable questions\nNarrative is not approval authority.\n\n" + o.questions,
   ].join("\n\n");
 }
@@ -84,7 +108,6 @@ function message(e: unknown): string {
 
 export type Deps = {
   board(): Promise<string>;
-  rules(): string[];
   questions(): string;
   serialize(messages: any[]): Promise<string> | string;
   log(line: string): void;
@@ -96,11 +119,15 @@ export function compactor(deps: Deps) {
   return async (event: any, ctx: any) => {
     const { preparation, signal } = event;
     try {
+      // Compaction bypasses the context hook. Pi reuses this preparation if
+      // the board fails and it has to write the summary itself.
+      cleanSnapshot(preparation.messagesToSummarize);
+      cleanSnapshot(preparation.turnPrefixMessages ?? []);
+      if (preparation.previousSummary) preparation.previousSummary = cleanSummary(preparation.previousSummary);
       const model = ctx.model;
       if (!model) throw new Error("no model selected");
       const board = await deps.board();
       if (!board.trim()) throw new Error("the board was empty");
-      const rules = deps.rules();
       const questions = deps.questions();
       const conversation = await deps.serialize([
         ...preparation.messagesToSummarize,
@@ -129,11 +156,11 @@ export function compactor(deps: Deps) {
       if (!decisions) throw new Error("the model wrote no summary");
       return {
         compaction: {
-          summary: assemble({ board, rules, decisions, questions, at: (deps.now?.() ?? new Date()).toISOString() }),
+          summary: assemble({ board, decisions, questions, at: (deps.now?.() ?? new Date()).toISOString() }),
           firstKeptEntryId: preparation.firstKeptEntryId,
           tokensBefore: preparation.tokensBefore,
           usage: response.usage,
-          details: { by: "bercail-shep", reason: event.reason, rules: rules.length },
+          details: { by: "bercail-shep", reason: event.reason },
         },
       };
     } catch (e) {
@@ -316,15 +343,24 @@ export default function (pi: ExtensionAPI) {
     } catch {}
   };
   boundToolText(pi, log);
+  // A running Pi can reload this extension before `shep run` rewrites context.md.
+  pi.on("before_agent_start", ({ systemPromptOptions }) => {
+    const prompt = systemPromptOptions.appendSystemPrompt;
+    if (prompt.includes("# Shep context at start\n")) {
+      const clean = withoutOldRules(prompt);
+      if (clean !== prompt) systemPromptOptions.appendSystemPrompt = clean.trimEnd();
+    }
+  });
+  // Pi calls context even after a mid-run compaction. Keep the system prefix
+  // stable and prepend the current rules once, without saving another snapshot.
+  pi.on("context", ({ messages }) => {
+    cleanSnapshot(messages);
+    const content = `## Standing rules from the person\n${standingRules(state)}`;
+    messages.unshift({ role: "user", content, timestamp: messages[0]?.timestamp ?? 0 });
+    return { messages };
+  });
   const deps: Deps = {
     board: () => runBoard(bin),
-    rules: () => {
-      try {
-        return rulesOf(readFileSync(join(state, "preferences.md"), "utf8"));
-      } catch {
-        return [];
-      }
-    },
     questions: () => projection(new QuestionStore(state).snapshot()),
     serialize: async (messages) => {
       const { convertToLlm, serializeConversation } = await import("@earendil-works/pi-coding-agent");
@@ -378,7 +414,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_compact", async (event, ctx) => {
     const { summary, tokensBefore } = event.compactionEntry;
     log(
-      `${event.reason} compaction: ${event.fromExtension ? "Shep's summary (board, rules, decisions)" : "Pi's default summary"}` +
+      `${event.reason} compaction: ${event.fromExtension ? "Shep's summary (board, questions, decisions)" : "Pi's default summary"}` +
         `, ${summary.length} characters, tokens ${tokensBefore} before, ${await tokensAfter(ctx)} after`,
     );
   });
@@ -395,7 +431,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("shep-rollover", {
-    description: "Start a fresh Shep session seeded with the job board and the standing rules",
+    description: "Start a fresh Shep session seeded with the job board and durable questions",
     handler: async (_args, ctx) => {
       pi.events.emit("shep:rollover", true);
       try {
@@ -409,7 +445,6 @@ export default function (pi: ExtensionAPI) {
         if (closed) return;
         const text = seed({
           board,
-          rules: deps.rules(),
           questions: deps.questions(),
           previous,
           at: new Date().toISOString(),

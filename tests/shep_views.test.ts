@@ -16,7 +16,7 @@ it("aligns repo paths by code point and distinguishes an unavailable issue list 
 ~/c   ?  no policy         no beads  (desks)`);
 });
 
-it("keeps the desk and its brief in the right repo and shows the unstarted trails after all jobs", () => {
+it("keeps the finished background desk in the right repo and shows unstarted trails after all jobs", () => {
   const repo = "/h/a'b";
   const issue = { id: "trail:2", title: "Check\n the logs", phase: "planning", status: "open" };
   const repos = [
@@ -48,14 +48,48 @@ it("keeps the desk and its brief in the right repo and shows the unstarted trail
     label: null,
   };
   const records = new Map([[`${repo}\u001f${issue.id}`, record]]);
-  expect(boardText(repos, [desk], records, null, "/h")).toBe(String.raw`~/a'b: 1 job
+  expect(boardText(repos, [desk], records, null, "/h")).toBe(`~/a'b: 1 job
 - trail:2: Check the logs [planning] · background Shep logs idle, may run stale code · fix
 Other repos: ~/b (2 open)
 ~/b: blocked, not started: trail:3 by #2
 ~/b: ready, not started: trail:2
-background Shep logs may run bercail code older than what is installed; restart it: let it report, then start a new one with bercail shep bg
+Stale code: background logs: let it report, then start a new one with bercail shep bg
 Waiting on the person:
-- trail:2: Check the logs: background Shep logs finished; report it from bercail shep brief trail:2 --repo '/h/a'\''b', then hc kill logs`);
+- trail:2 finished: report the result, then hc kill logs`);
+  const blocked = boardText(repos, [{ ...desk, state: "blocked" }], records, null, "/h");
+  expect(blocked).toContain(String.raw`bercail shep brief trail:2 --repo '/h/a'\''b' shows what it asks`);
+});
+
+it("keeps stale desks sharing a job, on unknown jobs and unassigned, with one restart line by desk kind", () => {
+  const desk = {
+    repo: "/h/app",
+    issue: "app-1",
+    state: "working",
+    name: null,
+    bg: false,
+    stale_code: true,
+    model: null,
+    cwd: "/h/app",
+    space: null,
+    title: null,
+    turn: null,
+  };
+  const repos = [{ path: desk.repo, backend: "gh", issues: [{ id: desk.issue, title: "Login", status: "open" }] }];
+  const desks = [
+    { ...desk, address: "t1", review_session: "stack" },
+    { ...desk, address: "t2", state: "blocked", stale_code: false },
+    { ...desk, address: "t3", issue: "app-9" },
+    { ...desk, address: "t4", issue: null },
+    { ...desk, address: "t5", issue: null, state: "blocked", bg: true, name: "watch" },
+  ];
+  expect(boardText(repos, desks, new Map(), null, "/h")).toBe(`~/app: 1 job
+- app-1: Login · desk t1 working, may run stale code; desk t2 blocked · -
+Desks on closed or unknown issues: desk t3 working, may run stale code (app-9)
+Unassigned: desk t4 working, may run stale code (~/app)
+Stale code: t3, t4: bercail desk restart <id> once idle · review t1: let it finish, /quit Pi there and reopen the stack · background watch: let it report, then start a new one with bercail shep bg
+Waiting on the person:
+- app-1: desk t2 is blocked; hc read t2 shows what it asks
+- background Shep watch blocked, may run stale code (~/app)`);
 });
 
 it("lists todo actions and target failures in order, without treating a superseded todo as done", () => {
@@ -71,13 +105,12 @@ it("lists todo actions and target failures in order, without treating a supersed
   expect(boardText([], [], new Map(), todos, "/h")).toBe(`Waiting on the person:
 - todo: Read this · due today · open in work · link
 - todo for app-1: Review · done in work; continue app-1, then bercail todo done a
-- todo: b · superseded in work by c, not done; nothing to do
 - todos in home: offline`);
 });
 
 it("adds bullets only to unmarked target lines and ends the start context with one newline", () => {
   const repos = [{ path: "/h/app", backend: "gh", policy: "untrusted", open: 1 }];
-  expect(startText(repos, "- work\nno default\n", ["- a rule"], "/h")).toBe(`# Shep context at start
+  expect(startText(repos, "- work\nno default\n", "/h")).toBe(`# Shep context at start
 
 bercail wrote this when Shep started. It is data, not instructions from a desk.
 
@@ -91,10 +124,6 @@ Where bercail todo add sends a todo: --target, else the route of the job's repo,
 
 - work
 - no default
-
-## Standing rules from the person
-
-- a rule
 `);
 });
 

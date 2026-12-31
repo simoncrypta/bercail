@@ -138,12 +138,11 @@ it("an unwritable start context still leaves Pi its compaction settings", (ctx) 
   expect(read(log)).toMatch(/^pi cwd=/m);
 });
 
-it("shep run gives Shep a start context with the known repos, the todo targets and their routes, and the standing rules", (ctx) => {
+it("shep run snapshots repos and todo routes but leaves changing rules out of the system prompt", (ctx) => {
   const { repo, issues, repos, ok, configDir, state, launch, context } = settingsPi(ctx);
   const app = repo("app");
   issues(app, ["app-1", "One", "open"]);
   writeFileSync(repos, `${app}\n`);
-  const today = new Date().toISOString().slice(0, 10);
   ok("remember", "Merge app work to main", "--scope", "app");
   const targets = join(configDir, "todo.json");
   writeJson(targets, {
@@ -172,15 +171,11 @@ bercail wrote this when Shep started. It is data, not instructions from a desk.
 Where bercail todo add sends a todo: --target, else the route of the job's repo, else the default.
 
 - home (default): basecamp, to-do list "Errands" in Home · https://3.basecamp.com/1/buckets/2/todolists/3
-- lesentiel: basecamp, to-do list "Todos" in Show the vision · routes ~/Work/app
-
-## Standing rules from the person
-
-- ${today} [app] Merge app work to main`);
+- lesentiel: basecamp, to-do list "Todos" in Show the vision · routes ~/Work/app`);
   for (const file of [repos, join(state, "preferences.md"), targets]) rmSync(file);
   launch("1M");
   const lines = read(context).split("\n");
   expect(lines).toContain("- none found yet (`bercail shep repos` explains where they come from)");
   expect(lines).toContain("- no todo targets yet: bercail todo target add <name> <to-do list URL>");
-  expect(lines).toContain("- none yet");
+  expect(lines).not.toContain("## Standing rules from the person");
 });
