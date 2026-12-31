@@ -4,8 +4,9 @@
 // agents do more than the default (looser) counts from the repo's file only
 // once the person trusts that exact file: the guard relies on it.
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { Effect, FileSystem } from "effect";
+import { entryAt, readJson } from "./files.ts";
 import { deskSecretFile, secretProblem } from "./deskSecret.ts";
 import { git, gitOut } from "./git.ts";
 import { Paths } from "./platform/capabilities.ts";
@@ -224,6 +225,36 @@ const policyLocal = (main: string, config: string, records: ReadonlyArray<TomlRe
     return policyObject(mine, `${config} [policy."${main}"]`);
   });
 
+// Entire's user settings are in ENTIRE_CONFIG_DIR, else under HOME even with
+// XDG_CONFIG_HOME set. Either file counts: a push may run without this variable.
+// Any repo's own entry there counts too, as it outlasts global enable. The guard
+// assumes capture rather than guessing which repos, folders and orgs they cover.
+const set = (value: unknown) => value !== undefined && value !== false;
+const globalEntireCapture = Effect.gen(function* () {
+  const moved = yield* variable("ENTIRE_CONFIG_DIR");
+  if (moved && !isAbsolute(moved)) {
+    return true;
+  }
+  for (const dir of [`${(yield* Paths).home}/.config/entire`, ...(moved ? [moved] : [])]) {
+    const path = `${dir}/settings.json`;
+    if (!(yield* entryAt(path))) {
+      continue;
+    }
+    if (!(yield* isFile(path))) {
+      return true;
+    }
+    const settings = yield* readJson(path);
+    if (!isJsonObject(settings) || set(settings.global_enable)) {
+      return true;
+    }
+    const repos = settings.repos ?? {};
+    if (!isJsonObject(repos) || Object.values(repos).some((repo) => !isJsonObject(repo) || set(repo.enabled))) {
+      return true;
+    }
+  }
+  return false;
+}).pipe(Effect.orElseSucceed(() => true));
+
 export interface PolicyJson {
   readonly repo: string;
   readonly root: string;
@@ -431,7 +462,7 @@ export const policyJson = (dir: string, mode?: "show") =>
     const configRecords = localFile && "bytes" in localFile ? tomlRecords(decode(localFile.bytes)) : undefined;
     const local = yield* policyLocal(main, config, configRecords);
     warnings.push(...local.warnings);
-    const entire = yield* entireCapture(root);
+    const entire = (yield* entireCapture(root)) || (yield* globalEntireCapture);
     const secretFile =
       configRecords === undefined ? undefined : yield* deskSecretFile(configRecords, (yield* Paths).home, main);
     const secret =

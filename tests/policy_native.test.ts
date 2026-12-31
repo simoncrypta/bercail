@@ -271,6 +271,45 @@ posixOnly(
   },
 );
 
+posixOnly.each([
+  ['{"global_enable":true}', true],
+  ['{"global_enable":false}', false],
+  ["{}", false],
+  ['{"global_enable":false,"repos":{"gh/acme/app":{"enabled":true}}}', true],
+  ['{"global_enable":false,"repos":{"gh/acme/app":{"enabled":false}}}', false],
+  ["not json", true],
+] as const)("Entire user settings %s without repo settings: the guard sees capture as %s", async (settings, on) => {
+  f = fixture();
+  vi.stubEnv("XDG_CONFIG_HOME", join(f.home, "other-config"));
+  write(join(f.home, ".config/entire/settings.json"), settings);
+  expect((await effective(f.repo)).entire).toBe(on);
+});
+
+posixOnly.each([
+  [true, false, true],
+  [false, true, true],
+  [false, false, false],
+])("Entire global enable %s in HOME, %s in ENTIRE_CONFIG_DIR: the guard sees capture as %s", async (own, moved, on) => {
+  f = fixture();
+  const dir = join(f.home, "entire-config");
+  vi.stubEnv("ENTIRE_CONFIG_DIR", dir);
+  write(join(f.home, ".config/entire/settings.json"), JSON.stringify({ global_enable: own }));
+  write(join(dir, "settings.json"), JSON.stringify({ global_enable: moved }));
+  expect((await effective(f.repo)).entire).toBe(on);
+});
+
+posixOnly("the guard assumes capture when ENTIRE_CONFIG_DIR is relative, which Entire cannot read", async () => {
+  f = fixture();
+  vi.stubEnv("ENTIRE_CONFIG_DIR", "entire-config");
+  expect((await effective(f.repo)).entire).toBe(true);
+});
+
+posixOnly("the guard assumes capture when Entire's user settings cannot be read as a file", async () => {
+  f = fixture();
+  mkdirSync(join(f.home, ".config/entire/settings.json"), { recursive: true });
+  expect((await effective(f.repo)).entire).toBe(true);
+});
+
 posixOnly("Entire's capture setting, from settings.json and settings.local.json", async () => {
   f = fixture();
   const entire = join(f.repo, ".entire");

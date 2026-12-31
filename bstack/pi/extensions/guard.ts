@@ -31,7 +31,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 export type Policy = {
   push: "ask" | "branch" | "main";
   agentMayRelease: boolean;
-  /** Entire captures sessions here (.entire/settings.json, enabled). */
+  /** Entire may capture sessions here through repo or global settings. */
   entire: boolean;
   /** production_scripts, as absolute paths in this checkout: the guard asks before one runs. */
   production: string[];

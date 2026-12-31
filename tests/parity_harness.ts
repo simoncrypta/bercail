@@ -59,6 +59,7 @@ export const fixture = (): Fixture => {
   vi.stubEnv("TMPDIR", join(dir, "tmp"));
   vi.stubEnv("BERCAIL_SCRATCH_ROOT", join(dir, "scratch"));
   vi.stubEnv("BERCAIL_CONFIG", undefined);
+  vi.stubEnv("ENTIRE_CONFIG_DIR", undefined);
   vi.stubEnv("GIT_CONFIG_GLOBAL", join(dir, "gitconfig"));
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
   vi.stubEnv("GIT_CEILING_DIRECTORIES", dir);

@@ -19,8 +19,8 @@ isolate() {
   unset PI_CODING_AGENT_DIR
   # What a sweep takes as /tmp: never the real one.
   export BERCAIL_TMP_ROOT="$BATS_TEST_TMPDIR/system-tmp"
-  # Entire's plugins (Brain, Graph): the test HOME's, never the person's.
-  unset ENTIRE_PLUGIN_DIR
+  # Entire's plugins (Brain, Graph) and user settings: the test HOME's, never the person's.
+  unset ENTIRE_PLUGIN_DIR ENTIRE_CONFIG_DIR
   # Where agents' TMPDIRs go: never the real /var/tmp/bercail-<uid>.
   export BERCAIL_SCRATCH_ROOT="$BATS_TEST_TMPDIR/scratch"
   # Never scan the host's live Pi processes in src/shep/staleCode.ts.
