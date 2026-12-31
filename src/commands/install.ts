@@ -4,7 +4,7 @@
 // none (Herdr), or a spec per CPU for a download pinned by its checksum
 // (bgrep); a tool missing on an OS or CPU it leaves out is reported. Each
 // missing tool is asked about first. Bash passes the selected skills to
-// skill-copy, then to skill-links only after all the copies succeed.
+// skill-copy.
 import { Console, Effect, FileSystem, Option, Schema, Stdio, Stream, Terminal } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
@@ -20,9 +20,8 @@ import { Platform } from "../platform/Platform.ts";
 import { configValue, readUserConfig, UserConfig } from "../platform/config.ts";
 import { shellRc } from "../shellRc.ts";
 import { copier, kind, skillCopy } from "../skillCopy.ts";
-import { skillPlan } from "../skillOwnership.ts";
 import { skillRetire } from "../skillRetire.ts";
-import { skillIds, skillLink } from "../skills.ts";
+import { skillIds } from "../skills.ts";
 import { ExitWith, Failed, failAs } from "./failed.ts";
 
 const Run = Schema.Union([Schema.String, Schema.NonEmptyArray(Schema.String)]);
@@ -244,7 +243,7 @@ const retire = Command.make(
       // The standalone --check-statechart form has only the installer's explicit tree.
       const tree = checkStatechart ? (yield* (yield* Env).vars).INSTALL_SRC : undefined;
       const src = Option.getOrUndefined(source) ?? (tree ? `${tree}/skills` : undefined);
-      // A fresh invocation after linking sees any change since skill-ids.
+      // A fresh invocation after copying sees any change since skill-ids.
       yield* skillRetire(
         dir,
         pi,
@@ -260,53 +259,6 @@ const remove = Command.make(
   ({ dryRun, source, dir, pi }) =>
     skillRetire(dir, pi, dryRun, { action: "uninstall", source }).pipe(failAs("error: removing managed skills")),
 ).pipe(Command.withDescription("Uninstall unchanged skills, their Pi links and retired files"));
-
-const links = Command.make(
-  "skill-links",
-  {
-    dryRun: preview,
-    dir: canonical,
-    pi: piRoot,
-    source: Flag.String("source").pipe(Flag.optional),
-    ids: names,
-  },
-  ({ dryRun, dir, pi, source, ids }) =>
-    Effect.gen(function* () {
-      if (pi === dir) {
-        return;
-      }
-      const fs = yield* FileSystem.FileSystem;
-      const checkLink = yield* skillLink("install");
-      if (dryRun) {
-        yield* Console.log(`→ [dry-run] mkdir -p ${pi}`);
-      } else {
-        yield* fs.makeDirectory(pi, { recursive: true });
-      }
-      for (const id of ids) {
-        if (!(yield* skillPlan(dir, Option.getOrUndefined(source), id))) {
-          continue;
-        }
-        const link = `${pi}/${id}`;
-        const dest = `${dir}/${id}`;
-        const state = yield* checkLink(link, dest);
-        if (state === "ours") {
-          yield* Console.log(`→ unchanged: skill link ${link}`);
-        } else if (state === "foreign") {
-          const target = yield* fs.readLink(link);
-          yield* Console.error(`warning: preserving pre-existing skill link ${link} -> ${target.replace(/\n+$/, "")}`);
-        } else if (yield* fs.exists(link)) {
-          yield* Console.error(`warning: preserving pre-existing skill path ${link} (not a symlink to ${dest})`);
-        } else {
-          yield* Console.log(`→ link skill: ${link} -> ${dest}`);
-          if (dryRun) {
-            yield* Console.log(`→ [dry-run] ln -s ${dest} ${link}`);
-          } else {
-            yield* fs.symlink(dest, link);
-          }
-        }
-      }
-    }).pipe(failAs("error: installing skill links")),
-).pipe(Command.withDescription("Link deployed skills for Pi without replacing existing entries"));
 
 const omarchy = Command.make(
   "omarchy",
@@ -531,7 +483,6 @@ export const install = Command.make(
     shep,
     selected,
     copy,
-    links,
     retire,
     remove,
     omarchy,

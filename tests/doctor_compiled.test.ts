@@ -164,7 +164,7 @@ it("a healthy host passes, and says what its config.toml, keys, copies, logins a
     report,
   } = doctorHost(ctx);
   const { early, late } = healthyHost();
-  const skills = join(home, ".pi/agent/skills");
+  const skills = join(home, ".agents/skills");
   const emphasis = `  ok  pi-emphasis ${setup(`jq -r '.[] | select(.name == "pi-emphasis") | .known[0:12]' "$ROOT/lib/deps.json"`)} (reply pills and icons)`;
   const gptOut = "  --  bstack gpt: not logged in (/login openai (inside pi))";
   const { status, output } = report();
@@ -176,14 +176,12 @@ it("a healthy host passes, and says what its config.toml, keys, copies, logins a
   unknown  [policy."~/Work/a"] merge_style (nothing reads it)
   unread  config.toml line 10: `);
   expect(output).toContain("\n  ok  herdr-layout.sh\n");
-  expect(output).toContain(`\n  ok  skill link for pi [${skills}/why]`);
-  expect(output).toContain(`\n  warning  skill path exists but is not our symlink [${skills}/how]`);
   expect(output).toContain(`
-  ok  skill link for pi [${skills}/describe]
-  ok  skill link for pi [${skills}/design-principles]
-  ok  skill link for pi [${skills}/project-goals]
-  ok  skill link for pi [${skills}/empirical-research]
-  ok  skill link for pi [${skills}/code-review]${onLinux("ok  hypr SUPER+ALT+RETURN launches the Herdr app")}
+  ok  skill describe [${skills}/describe]
+  ok  skill design-principles [${skills}/design-principles]
+  ok  skill project-goals [${skills}/project-goals]
+  ok  skill empirical-research [${skills}/empirical-research]
+  ok  skill code-review [${skills}/code-review]${onLinux("ok  hypr SUPER+ALT+RETURN launches the Herdr app")}
   ok  pi ${piMin()}
   ok  bridge ${bridgePin()}
   ok  Claude auth (claude auth status --json)
@@ -322,13 +320,10 @@ ${gptOut}${noSetsid}`);
       echo stale >"$src/bercail/mods/bercail-desk/mod.json"
       jq '.["layout:bercail"] += {"from-src":1}' "$ROOT/bercail/keys.json" >"$src/bercail/keys.json"
       echo stale >"$src/skills/why/SKILL.md"
-      raw="$1/u"$'\\377' alias="$1/u"$'\\357\\277\\275'
-      mkdir "$raw" "$alias"
+      raw="$1/u"$'\\377'
+      mkdir "$raw"
       mv "$HOME/.agents/skills/unslop" "$raw/unslop"
       ln -s "$raw/unslop" "$HOME/.agents/skills/unslop"
-      mkdir "$alias/unslop"
-      ln -sfn "$alias/unslop" "$HOME/.pi/agent/skills/unslop"
-      ln -sfn "$1/gone" "$HOME/.pi/agent/skills/bstack"
       echo made
     fi`,
     dir,
@@ -342,8 +337,6 @@ ${gptOut}${noSetsid}`);
     expect(last.output).toContain("  hint  Herdr's spaces mod changed");
     expect(last.bytes).toContain(`  stale  herdr-layout.sh (run ./install.sh from ${src})`);
     expect(last.bytes).toContain(`\n  stale  skill why (run ./install.sh from ${src})\n  ok  skill unslop`);
-    expect(last.output).toContain(`  warning  skill path exists but is not our symlink [${skills}/unslop]`);
-    expect(last.output).toContain(`  missing  skill link for pi [${skills}/bstack]`);
     expect(last.output).toContain("conflict  Herdr key from-src: not in layout:bercail (bercail: 1)");
     expect(last.output).not.toContain("new-key");
   }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 
-# Pi does not discover ~/.agents/skills: each skill gets a link in Pi's dir.
+# Pi discovers ~/.agents/skills itself. Older releases linked each skill here too.
 PI_SKILLS_DIR="${HOME}/.pi/agent/skills"
 # Shipped SHA-256s for the Bash fallback, from git log -- skills/<id>.
 BERCAIL_RETIRED_SKILLS="$(<"${BASH_SOURCE[0]%skills.sh}retired-skills.json")"
@@ -22,32 +22,6 @@ _skill_link_is_ours() {
   resolved="$(realpath "$link" 2>/dev/null)" || return 1
   canonical="$(realpath "$(skill_canonical_dir "$skill_id")" 2>/dev/null)" || return 1
   [[ -n "$resolved" && -n "$canonical" && "$resolved" == "$canonical" ]]
-}
-
-ensure_skill_symlink() {
-  local dest_parent="$1" skill_id="$2"
-  local dest link
-  dest="$(skill_canonical_dir "$skill_id")"
-  link="${dest_parent}/${skill_id}"
-
-  [[ "$dest_parent" == "$AGENTS_SKILLS_DIR" ]] && return 0
-  ensure_dir "$dest_parent"
-
-  if [[ -L "$link" ]]; then
-    if _skill_link_is_ours "$link" "$skill_id"; then
-      info "unchanged: skill link $link"
-      return 0
-    fi
-    warn "preserving pre-existing skill link $link -> $(readlink "$link")"
-    return 0
-  fi
-  if [[ -e "$link" ]]; then
-    warn "preserving pre-existing skill path $link (not a symlink to $dest)"
-    return 0
-  fi
-
-  info "link skill: $link -> $dest"
-  run ln -s "$dest" "$link"
 }
 
 remove_managed_skill_symlink() {
@@ -106,7 +80,6 @@ deploy_skills() {
     mapfile -t skills <<<"$ids"
     [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
     run_compiled install skill-copy "${args[@]}" -- "$src" "$AGENTS_SKILLS_DIR" "${skills[@]}" || return
-    run_compiled install skill-links "${args[@]}" --source="$src" -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR" "${skills[@]}" || return
   else
     while IFS= read -r skill_id; do
       case "$skill_id" in
@@ -138,10 +111,12 @@ deploy_skills() {
       status=$?
       ((status == 0)) || return "$status"
     done
-    for skill_id in "${skills[@]}"; do
-      ensure_skill_symlink "$PI_SKILLS_DIR" "$skill_id" || return
-    done
   fi
+  for skill_id in "${skills[@]}"; do
+    # A linked folder is someone's, and its Pi link may be the same entry.
+    [[ -L "$PI_SKILLS_DIR/$skill_id" && ! -L "$(skill_canonical_dir "$skill_id")" ]] || continue
+    ! _skill_copy_ours "$src" "$skill_id" || remove_managed_skill_symlink "$skill_id" || return
+  done
   # Avoid a fourth CLI start when there is nothing to retire.
   [[ -e "$AGENTS_SKILLS_DIR/statechart" || -d "$AGENTS_SKILLS_DIR/council" || -d "$AGENTS_SKILLS_DIR/review" ]] || return 0
   _skill_roots_unlinked || return 0
@@ -163,6 +138,18 @@ _canonical_skills_unlinked() {
     root="${root%/*}"
   done
   return 0
+}
+
+# Whether the copy of skill ID is one deploy would write over, not a personal
+# skill of the same name. The compiled skill-copy skips those without saying which.
+_skill_copy_ours() {
+  # shellcheck disable=SC2034 # _handoff_resources fills it by name
+  local -a stale=()
+  case "$2" in
+    handoff) _handoff_resources "$1" stale ;;
+    design-principles|project-goals|empirical-research|code-review) _deployable_judgment_skill "$2" ;;
+    statechart) _deployable_statechart "$1" ;;
+  esac
 }
 
 # The four judgment defaults share names with personal skills. Only update ours.
@@ -193,7 +180,7 @@ _handoff_resources() {
   ((legacy)) || return 0
   [[ -f "$dest/SKILL.md" ]] || return 1
   _retired_skill_file_shipped handoff SKILL.md && return 0
-  # A local clone's own marker can authorize its Pi link, not a removal.
+  # A local clone's own marker can authorize the next copy, not a removal.
   [[ ${#files[@]} == 0 && ! -L "$src/SKILL.md" && -f "$src/SKILL.md" ]] && cmp -s "$dest/SKILL.md" "$src/SKILL.md"
 }
 

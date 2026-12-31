@@ -60,7 +60,7 @@ async function fixture() {
 
 const judgmentSkills = ["code-review", "design-principles", "project-goals", "empirical-research"];
 
-it("deploy_skills installs canonical skills and links them for pi", async () => {
+it("deploy_skills installs canonical skills where Pi finds them, with no links", async () => {
   const { direct, deploy, predicate } = await fixture();
   await direct(`rm -rf "$HOME/.agents" "$HOME/.pi"
     mkdir -p "$AGENTS_SKILLS_DIR/handoff"
@@ -68,12 +68,9 @@ it("deploy_skills installs canonical skills and links them for pi", async () => 
   await deploy();
   const failure = await direct(`for id in "\${BERCAIL_SKILL_IDS[@]}"; do
     diff -r "$ROOT/skills/$id" "$AGENTS_SKILLS_DIR/$id" || { _sc_out="skill $id is not its source"; break; }
-    [[ -L "$HOME/.pi/agent/skills/$id" ]] || { _sc_out="pi link for $id missing"; break; }
   done`);
   expect(failure).toBe("");
-  for (const id of judgmentSkills) {
-    expect(await predicate(`[[ -f "$PI_SKILLS_DIR/${id}/SKILL.md" ]]`), id).toBe(true);
-  }
+  expect(await predicate('[[ ! -e "$HOME/.pi" ]]')).toBe(true);
   expect(await predicate(`[[ -z "$(find "$AGENTS_SKILLS_DIR" -path '*/scripts/*' -type f ! -perm -u+x)" ]]`)).toBe(
     true,
   );
@@ -92,7 +89,6 @@ it.skipIf(process.platform !== "linux")(
     );
     expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR" && ! -e "$PI_SKILLS_DIR" ]]')).toBe(true);
     await deploy();
-    expect(await predicate('[[ "$PI_SKILLS_DIR/statechart" -ef "$AGENTS_SKILLS_DIR/statechart" ]]')).toBe(true);
     expect(await predicate('[[ -x "$AGENTS_SKILLS_DIR/statechart/scripts/statechart-bstack" ]]')).toBe(true);
   },
 );
@@ -120,10 +116,8 @@ for (const [reason, probe] of [
     await direct(probeCli(probe));
     await deploy();
     expect(await direct('_sc_out="$(cat "$HOME/calls")"')).toBe("install skill-ids");
-    expect(await predicate('[[ "$PI_SKILLS_DIR/describe" -ef "$AGENTS_SKILLS_DIR/describe" ]]')).toBe(true);
-    expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR/../foreign" && ! -L "$PI_SKILLS_DIR/../foreign" ]]')).toBe(
-      true,
-    );
+    expect(await predicate('[[ -f "$AGENTS_SKILLS_DIR/describe/SKILL.md" ]]')).toBe(true);
+    expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR/../foreign" ]]')).toBe(true);
   });
 }
 
@@ -134,7 +128,7 @@ it.skipIf(process.platform !== "linux")("deploy respects a config path outside t
     printf '[bstack]\nstatechart = true\n' >"$BERCAIL_USER_CONFIG"`);
   await deploy();
   expect(await predicate('[[ ! -e "$HOME/calls" ]]')).toBe(true);
-  expect(await predicate('[[ "$PI_SKILLS_DIR/statechart" -ef "$AGENTS_SKILLS_DIR/statechart" ]]')).toBe(true);
+  expect(await predicate('[[ -f "$AGENTS_SKILLS_DIR/statechart/SKILL.md" ]]')).toBe(true);
 });
 
 it.skipIf(process.platform !== "linux")(
@@ -146,7 +140,7 @@ it.skipIf(process.platform !== "linux")(
     BERCAIL_USER_CONFIG="$BERCAIL_CONFIG_DIR/Config.toml"
     printf '[bstack]\nstatechart = true\n' >"$BERCAIL_USER_CONFIG"`);
     await deploy();
-    expect(await predicate('[[ "$PI_SKILLS_DIR/statechart" -ef "$AGENTS_SKILLS_DIR/statechart" ]]')).toBe(true);
+    expect(await predicate('[[ -f "$AGENTS_SKILLS_DIR/statechart/SKILL.md" ]]')).toBe(true);
   },
 );
 
@@ -287,7 +281,7 @@ for (const origin of ["explicit", "recorded", "clone"]) {
 }
 
 it.skipIf(process.platform !== "linux")(
-  "post-link retirement checks the current setting and only retires disabled statechart",
+  "retirement checks the current setting and only retires disabled statechart",
   async () => {
     const { direct, predicate } = await fixture();
     await direct(ownedStatechart);
@@ -348,22 +342,22 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
-it.skipIf(process.platform !== "linux")("a failed compiled copy stops before links without a Bash retry", async () => {
+it.skipIf(process.platform !== "linux")("a failed compiled copy stops deploy without a Bash retry", async () => {
   const { direct, predicate } = await fixture();
   await direct(probeCli('cat "$HOME/base"'));
   await direct(`rc=0
     deploy_skills >/dev/null || rc=$?`);
   expect(await direct(`_sc_out="$(cut -d' ' -f2 "$HOME/calls")"`)).toBe("skill-ids\nskill-copy");
-  expect(await predicate('[[ $rc == 1 && ! -e "$AGENTS_SKILLS_DIR/handoff" && ! -e "$PI_SKILLS_DIR" ]]')).toBe(true);
+  expect(await predicate('[[ $rc == 1 && ! -e "$AGENTS_SKILLS_DIR/handoff" ]]')).toBe(true);
 });
 
-it.skipIf(process.platform !== "linux")("a folder blocking a skill file stops deployment before Pi links", async () => {
+it.skipIf(process.platform !== "linux")("a folder blocking a skill file stops deployment", async () => {
   const { direct, predicate } = await fixture();
   await direct(`mkdir -p "$AGENTS_SKILLS_DIR/handoff/SKILL.md"
     rc=0
     out="$(deploy_skills 2>&1)" || rc=$?`);
   expect(await predicate('[[ $rc == 1 && "$out" == *"is a folder where a file goes"* ]]')).toBe(true);
-  expect(await predicate('[[ -d "$AGENTS_SKILLS_DIR/handoff/SKILL.md" && ! -e "$PI_SKILLS_DIR" ]]')).toBe(true);
+  expect(await predicate('[[ -d "$AGENTS_SKILLS_DIR/handoff/SKILL.md" ]]')).toBe(true);
 });
 
 it.skipIf(process.platform !== "linux")(
@@ -435,81 +429,28 @@ it.skipIf(process.platform !== "linux")("a literal replacement character in a sk
   const { direct, predicate } = await fixture();
   await direct(probeCli('cat "$HOME/base"'));
   await direct('AGENTS_SKILLS_DIR="$HOME/skills-�"; rc=0; deploy_skills >/dev/null || rc=$?');
-  expect(await predicate('[[ $rc == 0 && ! -e "$HOME/calls" && "$PI_SKILLS_DIR/how" -ef "$HOME/skills-�/how" ]]')).toBe(
-    true,
-  );
+  expect(await predicate('[[ $rc == 0 && ! -e "$HOME/calls" && -f "$HOME/skills-�/how/SKILL.md" ]]')).toBe(true);
 });
 
-it.skipIf(process.platform !== "linux")(
-  "deploy links skills in one compiled pass and preserves other Pi entries",
-  async () => {
-    const { direct, predicate } = await fixture();
-    await direct(String.raw`pi="$HOME/.pi/agent/Québec skills"
-    PI_SKILLS_DIR="$pi"
-    mkdir -p "$pi" "$AGENTS_SKILLS_DIR/bstack"
-    ln -s "../../../.agents/skills/bstack" "$pi/bstack"
-    ln -s 'my absent skill' "$pi/how"
-    printf 'mine\n' >"$pi/why"
-    run_compiled() {
-      if [[ "$1" == install && "$2" == skill-links ]]; then echo links >>"$HOME/passes"; fi
-      _compiled "" "$@"
-    }
-    output="$(deploy_skills 2>&1)" || { echo "$output" >&2; exit 1; }`);
-    expect(await predicate('[[ -f "$HOME/passes" && "$(cat "$HOME/passes")" == links ]]')).toBe(true);
-    expect(await predicate('[[ "$(readlink "$pi/handoff")" == "$AGENTS_SKILLS_DIR/handoff" ]]')).toBe(true);
-    expect(await predicate('[[ "$(readlink "$pi/bstack")" == ../../../.agents/skills/bstack ]]')).toBe(true);
-    expect(await predicate('[[ "$output" == *"unchanged: skill link $pi/bstack"* ]]')).toBe(true);
-    expect(await predicate('[[ "$(readlink "$pi/how")" == "my absent skill" ]]')).toBe(true);
-    expect(
-      await predicate('[[ "$output" == *"preserving pre-existing skill link $pi/how -> my absent skill"* ]]'),
-    ).toBe(true);
-    expect(
-      await predicate(
-        '[[ "$(cat "$pi/why")" == mine && "$output" == *"preserving pre-existing skill path $pi/why "* ]]',
-      ),
-    ).toBe(true);
-  },
+// Every shipped skill linked as older releases did, and what other tools and the person keep beside them.
+const olderLinks = String.raw`pi="$PI_SKILLS_DIR" base="$AGENTS_SKILLS_DIR"
+  deploy_skills >/dev/null
+  mkdir -p "$pi/omarchy-docker" "$base/clerk-cli" "$HOME/other"
+  for id in "\${BERCAIL_SKILL_IDS[@]}"; do ln -s "$base/$id" "$pi/$id"; done
+  ln -sfn ../../../.agents/skills/bstack "$pi/bstack"
+  ln -s ../../../.agents/skills/clerk-cli "$pi/clerk-cli"
+  ln -s "$base/how" "$pi/my-how"
+  ln -sfn "$HOME/other" "$pi/why"
+  ln -sfn "$base/how" "$pi/unslop"
+  ln -sfn "$HOME/gone" "$pi/describe"
+  rm "$pi/autopilot" "$pi/desk-restore"
+  mkdir "$pi/autopilot"
+  echo mine >"$pi/autopilot/SKILL.md"
+  echo mine >"$pi/desk-restore"
+  listing() { (cd "$pi" && for entry in *; do printf '%s -> %s\n' "$entry" "$(readlink "$entry" || echo real)"; done); }`.replaceAll(
+  "\\${",
+  "${",
 );
-
-it.skipIf(process.platform !== "linux")("a compiled link failure stops deploy without retrying in Bash", async () => {
-  const { direct, predicate } = await fixture();
-  await direct(String.raw`run_compiled() {
-      if [[ "$1" == install && "$2" == skill-links ]]; then return 23; fi
-      _compiled "" "$@"
-    }
-    rc=0
-    deploy_skills >/dev/null || rc=$?`);
-  expect(await predicate('[[ "$rc" == 23 && ! -L "$HOME/.pi/agent/skills/handoff" ]]')).toBe(true);
-});
-
-it.skipIf(process.platform !== "linux")(
-  "a file blocking the Pi skills directory fails the compiled deploy",
-  async () => {
-    const { direct, predicate } = await fixture();
-    await direct(String.raw`mkdir -p "$HOME/.pi/agent"
-    printf 'keep\n' >"$PI_SKILLS_DIR"
-    rc=0
-    out="$(deploy_skills 2>&1)" || rc=$?`);
-    expect(await predicate('[[ "$rc" == 1 && "$out" == *"error: installing skill links"* ]]')).toBe(true);
-    expect(await predicate('[[ "$(cat "$PI_SKILLS_DIR")" == keep ]]')).toBe(true);
-  },
-);
-
-it("a source install without the compiled CLI still links the canonical skills", async () => {
-  const { direct, deploy, predicate } = await fixture();
-  await direct("run_compiled() { return 1; }");
-  await deploy();
-  expect(await predicate('[[ "$HOME/.pi/agent/skills/handoff" -ef "$AGENTS_SKILLS_DIR/handoff" ]]')).toBe(true);
-});
-
-it("a dry run reports the Pi links without creating the skills directories", async () => {
-  const { direct, predicate } = await fixture();
-  await direct('out="$(DRY_RUN=1 deploy_skills 2>&1)"');
-  expect(
-    await predicate('[[ "$out" == *"[dry-run] ln -s $AGENTS_SKILLS_DIR/handoff $HOME/.pi/agent/skills/handoff"* ]]'),
-  ).toBe(true);
-  expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR" && ! -e "$HOME/.pi" ]]')).toBe(true);
-});
 
 const legacyHandoff = `old_skill v0.14.0 handoff
   dest="$AGENTS_SKILLS_DIR/handoff"
@@ -544,6 +485,66 @@ for (const [mode, setup] of [
     expect(warnings).toContain("move");
   });
 
+  it(`deploy ${mode} removes the Pi links to its own skills, and nothing else there`, async () => {
+    const { direct, deploy, predicate } = await fixture();
+    await direct(`${setup}
+      ${olderLinks}`);
+    const before = await direct('_sc_out="$(listing)"');
+    const preview = await direct('_sc_out="$(DRY_RUN=1 deploy_skills)"');
+    const pi = await direct('_sc_out="$pi"');
+    const removed = ["bstack", "code-review", "design-principles", "empirical-research"].concat([
+      "handoff",
+      "how",
+      "project-goals",
+      "unit-testing",
+    ]);
+    expect(
+      preview
+        .split("\n")
+        .filter((line) => line.startsWith(`→ [dry-run] rm -f ${pi}/`))
+        .sort(),
+    ).toEqual(removed.map((id) => `→ [dry-run] rm -f ${pi}/${id}`));
+    expect(await direct('_sc_out="$(listing)"')).toBe(before);
+    await deploy();
+    const home = await direct('_sc_out="$HOME"');
+    expect((await direct('_sc_out="$(listing)"')).split("\n")).toEqual([
+      "autopilot -> real",
+      "clerk-cli -> ../../../.agents/skills/clerk-cli",
+      `describe -> ${home}/gone`,
+      "desk-restore -> real",
+      `my-how -> ${home}/.agents/skills/how`,
+      "omarchy-docker -> real",
+      `unslop -> ${home}/.agents/skills/how`,
+      `why -> ${home}/other`,
+    ]);
+    expect(await predicate('grep -qx mine "$pi/autopilot/SKILL.md" && grep -qx mine "$pi/desk-restore"')).toBe(true);
+    expect(
+      await predicate('diff -r "$ROOT/skills/how" "$base/how" && diff -r "$ROOT/skills/bstack" "$base/bstack"'),
+    ).toBe(true);
+  });
+
+  it(`deploy ${mode} keeps a Pi link to a skill folder that is itself someone's link`, async () => {
+    const { direct, deploy, predicate } = await fixture();
+    await direct(`${setup}
+      mkdir -p "$PI_SKILLS_DIR" "$AGENTS_SKILLS_DIR"
+      cp -R "$ROOT/skills/how" "$HOME/dotfile"
+      ln -s "$HOME/dotfile" "$AGENTS_SKILLS_DIR/how"
+      ln -s "$HOME/dotfile" "$PI_SKILLS_DIR/how"`);
+    await deploy();
+    expect(await predicate('[[ "$(readlink "$PI_SKILLS_DIR/how")" == "$HOME/dotfile" ]]')).toBe(true);
+  });
+
+  it(`deploy ${mode} keeps a skill linked into one folder that Pi and the other agents share`, async () => {
+    const { direct, deploy, predicate } = await fixture();
+    await direct(`${setup}
+      mkdir -p "$PI_SKILLS_DIR" "$HOME/.agents"
+      ln -s "$PI_SKILLS_DIR" "$AGENTS_SKILLS_DIR"
+      cp -R "$ROOT/skills/how" "$HOME/dotfile"
+      ln -s "$HOME/dotfile" "$PI_SKILLS_DIR/how"`);
+    await deploy();
+    expect(await predicate('[[ "$(readlink "$PI_SKILLS_DIR/how")" == "$HOME/dotfile" ]]')).toBe(true);
+  });
+
   it(`deploy ${mode} updates a judgment default it installed`, async () => {
     const { direct, deploy, predicate } = await fixture();
     await direct(setup);
@@ -556,7 +557,7 @@ for (const [mode, setup] of [
     );
     await deploy();
     for (const id of judgmentSkills) {
-      expect(await predicate('grep -qx next "$PI_SKILLS_DIR/$1/SKILL.md"', id), id).toBe(true);
+      expect(await predicate('grep -qx next "$AGENTS_SKILLS_DIR/$1/SKILL.md"', id), id).toBe(true);
     }
   });
 
@@ -566,9 +567,9 @@ for (const [mode, setup] of [
       mkdir "$HOME/foreign"; ln -s "$HOME/foreign" "$HOME/alias"
       AGENTS_SKILLS_DIR="$HOME/alias/./nested/skills"
       ${legacyHandoff}
-      rm "$PI_SKILLS_DIR/handoff"; cp -R "$dest" "$HOME/before"`);
+      cp -R "$dest" "$HOME/before"`);
     await deploy();
-    expect(await predicate('[[ ! -L "$PI_SKILLS_DIR/handoff" ]] && diff -qr "$dest" "$HOME/before"')).toBe(true);
+    expect(await predicate('[[ "$PI_SKILLS_DIR/handoff" -ef "$dest" ]] && diff -qr "$dest" "$HOME/before"')).toBe(true);
   });
 
   it(`deploy ${mode} recognizes shipped files under a backslash path`, async () => {
@@ -587,16 +588,16 @@ for (const [mode, setup] of [
     ).toBe(true);
   });
 
-  it(`deploy ${mode} links a fresh legacy handoff copied from a local clone`, async () => {
+  it(`deploy ${mode} copies a legacy handoff from a local clone and removes its Pi link`, async () => {
     const { direct, deploy, predicate } = await fixture();
     await direct(`${setup}
       ${legacyHandoff}
       INSTALL_SRC="$HOME/clone"; mkdir "$INSTALL_SRC"; cp -R "$ROOT/skills" "$INSTALL_SRC/"
-      mv "$dest" "$INSTALL_SRC/legacy"; rm "$PI_SKILLS_DIR/handoff"
+      mv "$dest" "$INSTALL_SRC/legacy"
       cp -R "$INSTALL_SRC/legacy"/. "$INSTALL_SRC/skills/handoff/"
       echo local >>"$INSTALL_SRC/skills/handoff/SKILL.md"`);
     await deploy();
-    expect(await predicate('[[ "$PI_SKILLS_DIR/handoff" -ef "$dest" ]] && grep -qx local "$dest/SKILL.md"')).toBe(true);
+    expect(await predicate('[[ ! -L "$PI_SKILLS_DIR/handoff" ]] && grep -qx local "$dest/SKILL.md"')).toBe(true);
   });
 
   for (const [part, status] of [
@@ -609,14 +610,14 @@ for (const [mode, setup] of [
         ${enableStatechart}
         old_skill v0.17.0 statechart
         INSTALL_SRC="$HOME/clone"; mkdir "$INSTALL_SRC"; cp -R "$ROOT/skills" "$INSTALL_SRC/"
-        mv "$INSTALL_SRC/skills/${part}" "$HOME/omitted"; rm "$PI_SKILLS_DIR/statechart"
+        mv "$INSTALL_SRC/skills/${part}" "$HOME/omitted"
         rc=0; deploy_skills >/dev/null 2>"$HOME/errors" || rc=$?`);
       expect(await predicate(`[[ $rc == ${status} ]]`)).toBe(true);
       expect(
         await predicate(
           status
             ? 'grep -q "skill source missing" "$HOME/errors"'
-            : '[[ -L "$PI_SKILLS_DIR/statechart" && -f "$AGENTS_SKILLS_DIR/statechart/LICENSE" ]]',
+            : '[[ ! -L "$PI_SKILLS_DIR/statechart" && -f "$AGENTS_SKILLS_DIR/statechart/LICENSE" ]]',
         ),
       ).toBe(true);
     });
@@ -659,11 +660,12 @@ for (const [mode, setup] of [
       const { direct, deploy, predicate } = await fixture();
       await direct(`${setup}
         ${legacyHandoff}
-        rm "$PI_SKILLS_DIR/handoff"
         ${change}
         cp -R "$dest" "$HOME/before"`);
       await deploy();
-      expect(await predicate('[[ ! -L "$PI_SKILLS_DIR/handoff" ]] && diff -qr "$dest" "$HOME/before"')).toBe(true);
+      expect(await predicate('[[ "$PI_SKILLS_DIR/handoff" -ef "$dest" ]] && diff -qr "$dest" "$HOME/before"')).toBe(
+        true,
+      );
     });
   }
 
@@ -687,7 +689,6 @@ for (const [mode, setup] of [
       await direct(`${setup}
         ${enableStatechart}
         ${ownedStatechart}
-        rm "$link"
         ${change}
         cp -R "$dest" "$HOME/before"`);
       const preview = await direct('_sc_out="$(DRY_RUN=1 deploy_skills 2>/dev/null)"');
@@ -696,9 +697,7 @@ for (const [mode, setup] of [
       expect(out).toBe(
         `warning: keeping ${await direct('_sc_out="$dest"')}: another statechart skill is there; move it to use bercail's`,
       );
-      expect(await predicate('[[ ! -L "$link" && -L "$PI_SKILLS_DIR/how" ]] && diff -qr "$dest" "$HOME/before"')).toBe(
-        true,
-      );
+      expect(await predicate('[[ "$link" -ef "$dest" ]] && diff -qr "$dest" "$HOME/before"')).toBe(true);
     });
   }
 
@@ -742,7 +741,7 @@ for (const [mode, setup] of [
     await direct(`${setup}
       ${enableStatechart}
       old_skill v0.17.0 statechart
-      dest="$AGENTS_SKILLS_DIR/statechart"; rm "$PI_SKILLS_DIR/statechart"
+      dest="$AGENTS_SKILLS_DIR/statechart"
       export real_cp="$(command -v cp)"
       mkdir "$HOME/fake"
       cat >"$HOME/fake/cp" <<'SH'
@@ -757,10 +756,10 @@ exec "$real_cp" "$@"
 SH
       chmod +x "$HOME/fake/cp"`);
     await direct(`set +e; (set -e; PATH="$HOME/fake:$PATH" deploy_skills >/dev/null 2>&1); rc=$?; set -e`);
-    expect(await predicate('[[ $rc == 1 && -e "$HOME/copied" && ! -L "$PI_SKILLS_DIR/statechart" ]]')).toBe(true);
+    expect(await predicate('[[ $rc == 1 && -e "$HOME/copied" && -L "$PI_SKILLS_DIR/statechart" ]]')).toBe(true);
     await deploy();
     expect(
-      await predicate('[[ "$PI_SKILLS_DIR/statechart" -ef "$dest" ]] && diff -qr "$ROOT/skills/statechart" "$dest"'),
+      await predicate('[[ ! -L "$PI_SKILLS_DIR/statechart" ]] && diff -qr "$ROOT/skills/statechart" "$dest"'),
     ).toBe(true);
   });
 
@@ -775,15 +774,10 @@ SH
     // Today's skill must itself be upgradable when the next release changes it.
     await direct(`INSTALL_SRC="$HOME/next"
       mkdir "$INSTALL_SRC"; cp -R "$ROOT/skills" "$INSTALL_SRC/"
-      echo next >>"$INSTALL_SRC/skills/statechart/SKILL.md"
-      rm "$PI_SKILLS_DIR/statechart"`);
+      echo next >>"$INSTALL_SRC/skills/statechart/SKILL.md"`);
     await deploy();
-    expect(
-      await predicate(
-        'diff -qr "$INSTALL_SRC/skills/statechart" "$dest" && [[ "$PI_SKILLS_DIR/statechart" -ef "$dest" ]]',
-      ),
-    ).toBe(true);
-    await direct('echo mine >"$dest/scripts/statechart-bstack"');
+    expect(await predicate('diff -qr "$INSTALL_SRC/skills/statechart" "$dest"')).toBe(true);
+    await direct('echo mine >"$dest/scripts/statechart-bstack"; ln -s "$dest" "$PI_SKILLS_DIR/statechart"');
     await deploy();
     expect(
       await predicate(
@@ -803,19 +797,6 @@ it.skipIf(process.platform !== "linux")("skill-copy protects linked roots ending
     done`);
   expect(await predicate('diff -qr "$HOME/foreign/handoff" "$HOME/before"')).toBe(true);
 });
-
-it.skipIf(process.platform !== "linux")(
-  "skill-copy and skill-links both skip an enabled foreign statechart",
-  async () => {
-    const { direct, predicate } = await fixture();
-    await direct(`${ownedStatechart}
-    rm "$link"
-    echo mine >"$dest/SKILL.md"
-    run_compiled install skill-copy -- "$ROOT/skills" "$AGENTS_SKILLS_DIR" statechart >/dev/null
-    run_compiled install skill-links -- "$AGENTS_SKILLS_DIR" "$PI_SKILLS_DIR" statechart >/dev/null`);
-    expect(await predicate('grep -qx mine "$dest/SKILL.md" && [[ ! -L "$link" ]]')).toBe(true);
-  },
-);
 
 it.skipIf(process.platform !== "linux")(
   "skill-copy handles legacy handoff before the first copy, without a shell hash tool",
@@ -1050,16 +1031,6 @@ it("uninstall removes the review skill an older release installed", async () => 
   expect(await predicate('[[ ! -e "$AGENTS_SKILLS_DIR/review" && ! -L "$HOME/.pi/agent/skills/review" ]]')).toBe(true);
 });
 
-it("deploy_skills preserves a foreign path in the pi skills dir", async () => {
-  const { direct, predicate } = await fixture();
-  await direct(String.raw`rm -rf "$HOME/.agents" "$HOME/.pi"
-    mkdir -p "$HOME/.pi/agent/skills/handoff"
-    printf 'foreign\n' >"$HOME/.pi/agent/skills/handoff/SKILL.md"
-    output="$(deploy_skills 2>&1)"`);
-  expect(await predicate(`grep -q 'preserving pre-existing skill path' <<<"$output"`)).toBe(true);
-  expect(await predicate(`grep -qx 'foreign' "$HOME/.pi/agent/skills/handoff/SKILL.md"`)).toBe(true);
-});
-
 it.skipIf(process.platform !== "linux")(
   "uninstall runs the installed CLI before removing share and returns its failure",
   async () => {
@@ -1206,11 +1177,11 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
-it("uninstall scrubs the pi skill links", async () => {
+it("uninstall removes a Pi link made since the last deploy", async () => {
   const { direct, deploy, uninstall, predicate } = await fixture();
   await direct('rm -rf "$HOME/.agents" "$HOME/.pi"');
   await deploy();
-  expect(await predicate('[[ -L "$HOME/.pi/agent/skills/handoff" ]]')).toBe(true);
+  await direct('mkdir -p "$PI_SKILLS_DIR"; ln -s "$AGENTS_SKILLS_DIR/handoff" "$PI_SKILLS_DIR/handoff"');
   await uninstall();
   expect(await predicate('[[ ! -e "$HOME/.pi/agent/skills/handoff" ]]')).toBe(true);
   expect(await predicate('[[ ! -d "$AGENTS_SKILLS_DIR/handoff" ]]')).toBe(true);

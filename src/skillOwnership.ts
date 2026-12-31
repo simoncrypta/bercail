@@ -57,7 +57,7 @@ export const unchanged = Effect.fn(
 // A later deploy can finish a partial upgrade: each installed file must still
 // match its incoming copy or a version shipped at that path. No links or extra
 // directories, even empty ones where the next version needs to put a file.
-const statechartOurs = Effect.fn(function* (dest: string, source: string | undefined) {
+const statechartOurs = Effect.fn(function* (dest: string, source: string) {
   const fs = yield* FileSystem.FileSystem;
   if (
     (yield* kind(`${dest}/scripts`)) !== "Directory" ||
@@ -66,7 +66,7 @@ const statechartOurs = Effect.fn(function* (dest: string, source: string | undef
   ) {
     return false;
   }
-  if (source && (yield* unchanged(source, dest))) {
+  if (yield* unchanged(source, dest)) {
     return true;
   }
   const known = new Map(Object.entries(statechart));
@@ -77,10 +77,10 @@ const statechartOurs = Effect.fn(function* (dest: string, source: string | undef
         return false;
       }
       const path = `${folder}${entry.name}`;
-      const incoming = source && `${source}/${path}`;
+      const incoming = `${source}/${path}`;
       // A newer source may omit a shipped file. Leave it in place, but
       // reject a change of type before the first write.
-      const type = incoming ? yield* kind(incoming) : undefined;
+      const type = yield* kind(incoming);
       if (type !== undefined && type !== entry.type) {
         return false;
       }
@@ -91,7 +91,7 @@ const statechartOurs = Effect.fn(function* (dest: string, source: string | undef
         folders.push(`${path}/`);
       } else if (entry.type === "File") {
         const sum = yield* sha256(`${dest}/${path}`);
-        if (!known.get(path)?.includes(sum) && (!incoming || !type || (yield* sha256(incoming)) !== sum)) {
+        if (!known.get(path)?.includes(sum) && (!type || (yield* sha256(incoming)) !== sum)) {
           return false;
         }
       } else {
@@ -102,9 +102,9 @@ const statechartOurs = Effect.fn(function* (dest: string, source: string | undef
   return true;
 });
 
-// Check both passes: a skipped copy must not get a new Pi link either.
+// Whether deploy may write over skill ID in DIR, and the old files to remove first.
 export const skillPlan = Effect.fn(
-  function* (dir: string, source: string | undefined, id: string) {
+  function* (dir: string, source: string, id: string) {
     const stale: Array<string> = [];
     if (id !== "handoff" && id !== "statechart" && !judgmentSkills.includes(id)) {
       return { stale };
@@ -131,7 +131,7 @@ export const skillPlan = Effect.fn(
       return;
     }
     if (id === "statechart") {
-      return (yield* statechartOurs(dest, source && `${source}/${id}`)) ? { stale } : undefined;
+      return (yield* statechartOurs(dest, `${source}/${id}`)) ? { stale } : undefined;
     }
     const marker = `${dest}/SKILL.md`;
     if (id !== "handoff") {
@@ -153,8 +153,8 @@ export const skillPlan = Effect.fn(
       }
       legacy = true;
       // An older source would copy over the very file we are trying to keep.
-      const incoming = source && `${source}/${id}/${path}`;
-      if (incoming && (yield* kind(incoming)) !== undefined) {
+      const incoming = `${source}/${id}/${path}`;
+      if ((yield* kind(incoming)) !== undefined) {
         if (
           (yield* kind(file)) !== "File" ||
           (yield* kind(incoming)) !== "File" ||
@@ -170,11 +170,10 @@ export const skillPlan = Effect.fn(
     }
     if (legacy && !(yield* shipped(marker, markers))) {
       // A fresh copy from a local clone can have its own marker. Matching
-      // that marker permits linking, never removal of an old document.
-      const recipe = source && `${source}/${id}/SKILL.md`;
+      // that marker permits the next copy, never removal of an old document.
+      const recipe = `${source}/${id}/SKILL.md`;
       if (
         stale.length ||
-        !recipe ||
         (yield* kind(recipe)) !== "File" ||
         (yield* kind(marker)) !== "File" ||
         (yield* sha256(recipe)) !== (yield* sha256(marker))

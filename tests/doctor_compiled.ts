@@ -189,11 +189,9 @@ esac`,
     updateNotes(herdr, "## [9007199254740993.1] - a\n## [9007199254740993.01]\n", '{"last_run":"9007199254740993.0"}');
     installedMods(herdr, '{"spaces":{"main.js":"new"},"agents":{"main.js":"1cf79c0c5f578fcd"}}');
     setup(`source "$ROOT/lib/common.sh"
-      mkdir -p "$HOME/.pi/agent/skills"
       for id in "\${BERCAIL_SKILL_IDS[@]}"; do
         mkdir -p "$HOME/.agents/skills/$id"
         cp "$ROOT/skills/$id/SKILL.md" "$HOME/.agents/skills/$id/"
-        ln -s "$HOME/.agents/skills/$id" "$HOME/.pi/agent/skills/$id"
       done`);
     deployedProfile();
 
@@ -218,14 +216,6 @@ not json
 {"at":"${early}","kind":"warning","reasons":["ran"]}
 {"at":"${late}","kind":"refusal","reasons":["blocked"]}
 `,
-    );
-    // Only here can realpath distinguish Pi's relative link from its own folder.
-    setup(
-      `ln -s "$(command -v realpath)" "$1/realpath"
-      rm "$HOME/.pi/agent/skills/why" "$HOME/.pi/agent/skills/how"
-      ln -s ../../../.agents/skills/why "$HOME/.pi/agent/skills/why"
-      mkdir "$HOME/.pi/agent/skills/how"`,
-      util,
     );
     mkdirSync(join(home, ".config/hypr"), { recursive: true });
     writeFileSync(join(dir, "bindings.lua"), "-- herdr-app\n");

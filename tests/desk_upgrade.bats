@@ -83,6 +83,10 @@ update_from() {
   mkdir -p "$home/.local/share/omarchy" "$home/.config/fcitx5/conf"
   printf 'Hint Trigger=Control+Alt+h\nCustom=keep me\n' >"$box/keyboard.conf"
   cp "$box/keyboard.conf" "$home/.config/fcitx5/conf/keyboard.conf"
+  # Another tool's skill and its link, beside the ones the release made.
+  mkdir -p "$home/.agents/skills/clerk-cli" "$home/.pi/agent/skills"
+  ln -s ../../../.agents/skills/clerk-cli "$home/.pi/agent/skills/clerk-cli"
+  [[ "$tag" != v0.15.0 || -L "$home/.pi/agent/skills/how" ]] || fail "$tag made no Pi skill links to remove"
   # A name v1 no longer reads: a [graphite] entry.
   printf '\n[graphite]\n"%s" = true\n' "$box/src" >>"$home/.config/bercail/config.toml"
   # A clone install: the old CLI updates from its recorded source.
@@ -147,7 +151,7 @@ assert_this_tree() {
     || fail "$tag: the Pi desk extension is missing"
   for skill in "${new_skills[@]}"; do
     [[ -f "$home/.agents/skills/$skill/SKILL.md" ]] || fail "$tag: skill $skill not deployed"
-    [[ -L "$home/.pi/agent/skills/$skill" ]] || fail "$tag: Pi has no link for skill $skill"
+    [[ ! -L "$home/.pi/agent/skills/$skill" ]] || fail "$tag: the update left Pi's link for skill $skill"
   done
 }
 
@@ -200,10 +204,11 @@ reload_config() {
 }
 
 # v0.15.0 is the oldest release that updates straight to this tree (docs/install.md).
-@test "bercail v0.15.0 updates to this tree with the new libs, binary, and every Pi skill link" {
+@test "bercail v0.15.0 updates to this tree with the new libs, binary, and no Pi skill links of its own" {
   need_tag v0.15.0
   update_from v0.15.0
   assert_this_tree v0.15.0
+  [[ "$(ls "$home/.pi/agent/skills")" == clerk-cli ]] || fail "Pi's skills folder: $(ls -l "$home/.pi/agent/skills")"
 }
 
 @test "an install at v0.14.0 cannot update in place, and this tree's install.sh reinstalls over it" {
@@ -457,7 +462,7 @@ EOF
   assert_updates_itself v0.15.0
 }
 
-@test "the latest release updates to this tree with the new libs, binary, and every Pi skill link" {
+@test "the latest release updates to this tree with the new libs, binary, and no Pi skill links of its own" {
   local tag
   tag="$(latest_release)"
   [[ -n "$tag" && "$tag" != v0.15.0 ]] || skip "the latest release is v0.15.0, covered above"

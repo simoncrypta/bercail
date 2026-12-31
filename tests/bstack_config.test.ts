@@ -1,6 +1,6 @@
 import {
   copyFileSync,
-  lstatSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -40,7 +40,7 @@ model = "${old}"
   expect(argv.slice(index, index + 2)).toEqual(["--model", model]);
   expect(argv).toContain(join(profile, "extensions/guard.ts"));
   expect(statSync(join(home, ".agents/skills/bstack/SKILL.md")).isFile()).toBe(true);
-  expect(lstatSync(join(agent, "skills/bstack")).isSymbolicLink()).toBe(true);
+  expect(existsSync(join(agent, "skills/bstack"))).toBe(false);
   expect(read(join(home, ".config/tuicr/config.toml"))).toMatch(/^diff_watch_interval_ms = 1000$/m);
 });
 

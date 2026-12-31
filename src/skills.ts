@@ -21,22 +21,17 @@ const SKILL_IDS = [
 export const skillIds = (statechart: boolean): ReadonlyArray<string> =>
   statechart ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
 
-export const skillLink = Effect.fn(function* (caller: "doctor" | "install") {
+// Whether LINK is a symlink to DEST. The caller removes it, so only a
+// successful, byte-exact answer from realpath proves that.
+export const linkIsOurs = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const proc = yield* Proc;
   const which = yield* Which;
   const realpath = yield* which.find("realpath");
 
-  // Doctor reads it as $(realpath PATH || true) does. Install can remove a
-  // link, so only a successful, byte-exact answer proves ownership there.
   const resolvedPath = (bin: string, path: string) =>
-    proc.run(bin, caller === "doctor" ? [path] : ["--", path], { stdoutEncoding: "latin1" }).pipe(
-      Effect.map(({ stdout, exitCode }) => {
-        if (caller === "doctor") {
-          return stdout.replaceAll("\0", "").replace(/\n+$/, "");
-        }
-        return exitCode === 0 ? stdout : "";
-      }),
+    proc.run(bin, ["--", path], { stdoutEncoding: "latin1" }).pipe(
+      Effect.map(({ stdout, exitCode }) => (exitCode === 0 ? stdout : "")),
       Effect.orElseSucceed(() => ""),
     );
 
@@ -45,15 +40,10 @@ export const skillLink = Effect.fn(function* (caller: "doctor" | "install") {
       Effect.map((info) => info.type === "SymbolicLink"),
       Effect.orElseSucceed(() => false),
     );
-    if (!symlink) {
-      return "not-link" as const;
+    if (!symlink || Option.isNone(realpath)) {
+      return false;
     }
-    if (Option.isSome(realpath)) {
-      const resolved = yield* resolvedPath(realpath.value, link);
-      if (resolved !== "" && resolved === (yield* resolvedPath(realpath.value, dest))) {
-        return "ours" as const;
-      }
-    }
-    return "foreign" as const;
+    const resolved = yield* resolvedPath(realpath.value, link);
+    return resolved !== "" && resolved === (yield* resolvedPath(realpath.value, dest));
   });
 });

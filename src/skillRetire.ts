@@ -2,7 +2,7 @@ import { Console, Effect, FileSystem } from "effect";
 import { FileError } from "./files.ts";
 import { Proc } from "./platform/capabilities.ts";
 import { installedKind as kind, retired, shipped, unchanged } from "./skillOwnership.ts";
-import { skillIds, skillLink } from "./skills.ts";
+import { linkIsOurs, skillIds } from "./skills.ts";
 
 type Scope = "retired" | { action: "deploy" | "uninstall"; source: string };
 
@@ -13,7 +13,7 @@ export const skillRetire = (dir: string, pi: string, dryRun: boolean, scope: Sco
     }
     const fs = yield* FileSystem.FileSystem;
     const proc = yield* Proc;
-    const checkLink = yield* skillLink("install");
+    const ours = yield* linkIsOurs;
     const unlink = Effect.fn(function* (file: string) {
       yield* Console.log(`→ remove: ${file}`);
       if (dryRun) {
@@ -32,7 +32,7 @@ export const skillRetire = (dir: string, pi: string, dryRun: boolean, scope: Sco
     });
     const removeLink = Effect.fn(function* (id: string) {
       const link = `${pi}/${id}`;
-      if ((yield* checkLink(link, `${dir}/${id}`)) === "ours") {
+      if (yield* ours(link, `${dir}/${id}`)) {
         yield* unlink(link);
       }
     });

@@ -200,10 +200,9 @@ it("deploy_skills deploys statechart for Pi only while statechart is on", async 
   deploy_skills >/dev/null
   [[ -x "$AGENTS_SKILLS_DIR/statechart/scripts/statechart-bstack" ]] || fail "the wrapper is missing or not executable"
   [[ -x "$AGENTS_SKILLS_DIR/statechart/scripts/tla-ts-java" ]] || fail "the java shim is missing or not executable"
-  [[ -L "$HOME/.pi/agent/skills/statechart" ]] || fail "no Pi link"
   printf '[bstack]\nstatechart = false\n' >"$CONFIG"
   deploy_skills >/dev/null
-  [[ ! -e "$AGENTS_SKILLS_DIR/statechart" && ! -L "$HOME/.pi/agent/skills/statechart" ]] || fail "the skill stayed after statechart went off"`);
+  [[ ! -e "$AGENTS_SKILLS_DIR/statechart" ]] || fail "the skill stayed after statechart went off"`);
 });
 
 it("with statechart off, a statechart skill that is not bercail's stays", async () => {

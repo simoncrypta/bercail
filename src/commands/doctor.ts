@@ -33,7 +33,7 @@ import { routineLoopStatus } from "../routineList.ts";
 import { routineEntries } from "../routines.ts";
 import { bounded, runtimeOfInstall } from "../runtime.ts";
 import { leaseHeld } from "../scratch.ts";
-import { skillIds, skillLink } from "../skills.ts";
+import { skillIds } from "../skills.ts";
 import { todoState } from "../todo.ts";
 import { atLeast, versionIn, XYZ } from "../versions.ts";
 import { webNotice } from "./web.ts";
@@ -409,11 +409,8 @@ const sections = Effect.gen(function* () {
     yield* stale("herdr-layout.sh", src);
   });
 
-  // Each of _skill_ids, the canonical
-  // SKILL.md under DIR, then Pi's link to each under PI. A link is ours when
-  // realpath gives it and the canonical folder the same nonempty answer;
-  // anything else there is a warning, and nothing there a failure.
-  const skills = Effect.fn(function* (dir: string, pi: string) {
+  // Each of _skill_ids: the canonical SKILL.md under DIR, where Pi finds it.
+  const skills = Effect.fn(function* (dir: string) {
     const { src, reason } = yield* install;
     const ids = skillIds(setting("bstack", "statechart") === "true");
     for (const id of ids) {
@@ -428,21 +425,6 @@ const sections = Effect.gen(function* () {
       } else {
         yield* log(`  ok  skill ${id} [${dest}]`);
       }
-    }
-    const checkLink = yield* skillLink("doctor");
-    for (const id of ids) {
-      const link = `${pi}/${id}`;
-      if ((yield* checkLink(link, `${dir}/${id}`)) === "ours") {
-        yield* log(`  ok  skill link for pi [${link}]`);
-        continue;
-      }
-      const exists = yield* fs.stat(link).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
-      );
-      yield* exists
-        ? log(`  warning  skill path exists but is not our symlink [${link}]`)
-        : fail(`  missing  skill link for pi [${link}]`);
     }
   });
 
@@ -2153,8 +2135,7 @@ const sections = Effect.gen(function* () {
     yield* copies(paths.herdrApp);
   }
   if (paths.agentSkills !== undefined) {
-    // lib/skills.sh's PI_SKILLS_DIR, whatever PI_CODING_AGENT_DIR says.
-    yield* skills(paths.agentSkills, `${paths.home}/.pi/agent/skills`);
+    yield* skills(paths.agentSkills);
   }
   const hyprland = yield* Effect.serviceOption(Hyprland);
   if (Option.isSome(hyprland)) {

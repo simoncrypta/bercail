@@ -84,7 +84,7 @@ Not yet moved, and still 1: `install`'s options, `shep question`'s verbs, `shep 
 
 ## skills
 
-Call by name. Skills install to `~/.agents/skills`, with a link to each in `~/.pi/agent/skills`, where Pi looks.
+Call by name. Skills install to `~/.agents/skills`, where Pi finds them. Older releases also linked each one into `~/.pi/agent/skills`; an update removes those links and leaves everything else there.
 
 | Skill | What |
 |-------|------|
@@ -104,7 +104,7 @@ Call by name. Skills install to `~/.agents/skills`, with a link to each in `~/.p
 
 For the four judgment skills, put a project version in `.agents/skills/<name>/SKILL.md`. In a trusted project Pi gives it precedence on desks and in sibling roles. Without project trust or with `--no-approve`, Pi uses the global copy. Shep reads `project-goals` and, for new ideas or forks, `empirical-research` directly from the job repo, falling back to the global files.
 
-If you already have a personal skill under one of those names in `~/.agents/skills`, bercail warns and leaves it in place without adding a Pi link. To use the shipped default, move your copy aside and run `bercail update`.
+If you already have a personal skill under one of those names in `~/.agents/skills`, bercail warns and leaves it in place, along with any link to it in `~/.pi/agent/skills`. To use the shipped default, move your copy aside and run `bercail update`.
 
 autopilot's PR snapshot, `pr-state.sh`, is in [Ship with autopilot](bstack/06-autopilot.md#what-it-does).
 

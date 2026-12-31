@@ -621,11 +621,6 @@ describe("doctor", () => {
           String(line),
         ),
     );
-  // The canonical skill checks keep their lines; Pi's discovery links go.
-  const DISCOVERY =
-    /^  (ok  skill link for pi|warning  skill path exists but is not our symlink|missing  skill link for pi) \[/;
-  const canonical = (lines: ReadonlyArray<unknown>) => lines.filter((line) => !DISCOVERY.test(String(line)));
-
   it.effect("on Windows reads config.toml from AppData, looks for git-wt, and has no shell block yet", () =>
     Effect.gen(function* () {
       const failed = yield* Effect.flip(run);
@@ -777,12 +772,9 @@ describe("doctor", () => {
     writeFileSync(join(home, ".config/herdr-app/layouts/bercail.json"), "{ not json");
     deployMods(join(home, ".config/herdr-app"));
     const skills = join(home, ".agents/skills");
-    // Pi's discovery paths exist but are no links: a warning, and no realpath runs.
-    const pi = join(home, ".pi/agent/skills");
     for (const id of SKILL_IDS) {
       mkdirSync(join(skills, id), { recursive: true });
       writeFileSync(join(skills, id, "SKILL.md"), `${id}\n`);
-      mkdirSync(join(pi, id), { recursive: true });
     }
     // bstack's deployed Pi profile.
     for (const rel of bstackProfileFiles) {
@@ -792,7 +784,6 @@ describe("doctor", () => {
     writeFileSync(join(bin, "grep"), '#!/bin/sh\ncommand -p grep "$@"\n', { mode: 0o755 });
     return {
       skills,
-      pi,
       home,
       bin,
       share,
@@ -1556,10 +1547,6 @@ esac
   const skillLines = (skills: string, lines: Record<string, string> = {}, ids = SKILL_IDS) =>
     ids.map((id) => lines[id] ?? `  ok  skill ${id} [${skills}/${id}]`);
   const notCompared = (id: string) => `  ok  skill ${id} (not compared: installed from a release)`;
-  // Pi's discovery link for ID under PI, as doctor reports it after the skills.
-  const ours = (pi: string, id: string) => `  ok  skill link for pi [${pi}/${id}]`;
-  const notOurs = (pi: string, id: string) => `  warning  skill path exists but is not our symlink [${pi}/${id}]`;
-  const noLink = (pi: string, id: string) => `  missing  skill link for pi [${pi}/${id}]`;
   // TREE's skills/ID/SKILL.md holding BYTES, as install.sh ships a skill.
   const shippedSkill = (tree: string, id: string, bytes: string | Uint8Array) => {
     mkdirSync(join(tree, "skills", id), { recursive: true });
@@ -1573,10 +1560,9 @@ esac
       updates(home, undefined, "herdr-app 0.1.9\n", undefined);
       movedOn(home.herdr);
       const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-      expect((yield* TestConsole.logLines).slice(-8 - 2 * SKILL_IDS.length)).toEqual([
+      expect((yield* TestConsole.logLines).slice(-8 - SKILL_IDS.length)).toEqual([
         older("pane", "0.1.9", "sheet-pane", "0.1.21"),
         ...SKILL_IDS.map(notCompared),
-        ...SKILL_IDS.map((id) => notOurs(home.pi, id)),
         PI_OK,
         BRIDGE_OK,
         CLAUDE_NONE,
@@ -1649,7 +1635,7 @@ esac
         writeFileSync(home.helper, "");
         const lines = skillLines(home.skills, arrange(home));
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        expect(canonical(yield* TestConsole.logLines).slice(-7 - SKILL_IDS.length)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-7 - SKILL_IDS.length)).toEqual([
           ...lines,
           PI_OK,
           BRIDGE_OK,
@@ -1659,154 +1645,6 @@ esac
           ...verdicts(),
         ]);
         expect(exit._tag).toBe(lines.some((line) => !line.startsWith("  ok  ")) ? "Failure" : "Success");
-      }),
-    );
-  }
-
-  // Pi's link for ID, replacing what HOME has there, to TARGET's bytes.
-  const relink = ({ pi }: ReturnType<typeof healthyHome>, id: string, target: string | Buffer) => {
-    rmSync(join(pi, id), { recursive: true, force: true });
-    symlinkSync(target, join(pi, id));
-  };
-  // Invoke the system utility, not a same-named file earlier on the desk's PATH.
-  const hostRealpath = ({ bin }: ReturnType<typeof healthyHome>, script = 'command -p realpath "$@"') =>
-    writeFileSync(join(bin, "realpath"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-  // Name, whether it needs this host's GNU realpath and byte pathnames (Linux),
-  // and what each home gets: the link lines that differ from a warning.
-  const linkCases: ReadonlyArray<[string, boolean, (home: ReturnType<typeof healthyHome>) => Record<string, string>]> =
-    [
-      [
-        "are ours when realpath resolves them to the canonical folder, through a relative target, .. after a link, or a moved canonical folder",
-        true,
-        (home) => {
-          hostRealpath(home);
-          relink(home, "handoff", `${home.skills}/handoff`);
-          relink(home, "bstack", "../../../.agents/skills/bstack");
-          // back/../.. is HOME only where the kernel follows back first.
-          mkdirSync(join(home.home, "real/inner"), { recursive: true });
-          symlinkSync(join(home.home, "real/inner"), join(home.home, "back"));
-          relink(home, "why", `${home.home}/back/../../.agents/skills/why`);
-          mkdirSync(join(home.home, "moved"));
-          cpSync(join(home.skills, "autopilot"), join(home.home, "moved/autopilot"), { recursive: true });
-          rmSync(join(home.skills, "autopilot"), { recursive: true });
-          symlinkSync(join(home.home, "moved/autopilot"), join(home.skills, "autopilot"));
-          relink(home, "autopilot", join(home.home, "moved/autopilot"));
-          return Object.fromEntries(["handoff", "bstack", "why", "autopilot"].map((id) => [id, ours(home.pi, id)]));
-        },
-      ],
-      [
-        "are ours when both name the same missing canonical folder, and missing when a parent is gone, the target or link is, or it loops",
-        true,
-        (home) => {
-          // GNU realpath can resolve a missing final component. Exercise that answer
-          // even on a host whose utility requires the final component to exist.
-          hostRealpath(
-            home,
-            'case "$1" in */skills/describe) echo /absent/describe ;; *) command -p realpath "$@" ;; esac',
-          );
-          rmSync(join(home.skills, "describe"), { recursive: true });
-          relink(home, "describe", `${home.skills}/describe`);
-          relink(home, "how", `${home.home}/gone/how`);
-          relink(home, "unslop", `${home.skills}/unslop/gone`);
-          relink(home, "desk-restore", join(home.pi, "loop"));
-          symlinkSync(join(home.pi, "desk-restore"), join(home.pi, "loop"));
-          rmSync(join(home.pi, "unit-testing"), { recursive: true });
-          return {
-            describe: ours(home.pi, "describe"),
-            ...Object.fromEntries(
-              ["how", "unslop", "desk-restore", "unit-testing"].map((id) => [id, noLink(home.pi, id)]),
-            ),
-          };
-        },
-      ],
-      [
-        "only warn when they resolve elsewhere: another folder, or a hard link to the canonical path's inode",
-        true,
-        (home) => {
-          hostRealpath(home);
-          mkdirSync(join(home.home, "other"));
-          relink(home, "handoff", join(home.home, "other"));
-          rmSync(join(home.skills, "how"), { recursive: true });
-          writeFileSync(join(home.skills, "how"), "");
-          linkSync(join(home.skills, "how"), join(home.home, "hard"));
-          relink(home, "how", join(home.home, "hard"));
-          return {};
-        },
-      ],
-      [
-        "compare realpath's bytes: a byte name is not its U+FFFD alias",
-        true,
-        (home) => {
-          hostRealpath(home);
-          const named = (name: string, bytes: Buffer) => {
-            const dir = Buffer.concat([Buffer.from(`${home.home}/${name}`), bytes]);
-            mkdirSync(dir);
-            writeFileSync(Buffer.concat([dir, Buffer.from("/SKILL.md")]), `${name}\n`);
-            rmSync(join(home.skills, name), { recursive: true });
-            symlinkSync(dir, join(home.skills, name));
-            return dir;
-          };
-          relink(home, "why", named("why", Buffer.of(0xff)));
-          named("how", Buffer.of(0xff));
-          mkdirSync(`${home.home}/how�`);
-          relink(home, "how", `${home.home}/how�`);
-          return { why: ours(home.pi, "why") };
-        },
-      ],
-      [
-        "work with a configured realpath that accepts one path and no flags",
-        true,
-        (home) => {
-          hostRealpath(home, '[ "$#" = 1 ] || exit 2\ncommand -p realpath "$1"');
-          relink(home, "why", `${home.skills}/why`);
-          return { why: ours(home.pi, "why") };
-        },
-      ],
-      [
-        "take realpath's output as $(...) does, NULs and last line breaks dropped, whatever its status, and empty as no answer",
-        false,
-        (home) => {
-          writeFileSync(
-            join(home.bin, "realpath"),
-            "#!/bin/sh\ncase $1 in\n*/bstack) ;;\n*/.pi/*/how) printf '/same\\n'; exit 1 ;;\n*/.pi/*) printf '/same\\0\\n\\n' ;;\n*) printf '/sa\\0me\\n' ;;\nesac\n",
-          );
-          chmodSync(join(home.bin, "realpath"), 0o755);
-          mkdirSync(join(home.home, "other"));
-          for (const id of ["handoff", "how", "bstack"]) relink(home, id, join(home.home, "other"));
-          relink(home, "why", join(home.home, "gone"));
-          return { handoff: ours(home.pi, "handoff"), how: ours(home.pi, "how"), why: ours(home.pi, "why") };
-        },
-      ],
-      [
-        "only warn with no realpath on PATH, and are missing when they point nowhere",
-        false,
-        (home) => {
-          relink(home, "handoff", `${home.skills}/handoff`);
-          relink(home, "why", `${home.home}/gone`);
-          return { why: noLink(home.pi, "why") };
-        },
-      ],
-    ];
-  for (const [name, gnu, arrange] of linkCases) {
-    (gnu ? linuxOnly : posixOnly)(`Pi's skill links ${name}`, () =>
-      Effect.gen(function* () {
-        const home = healthyHome();
-        writeFileSync(home.helper, "");
-        const differ = arrange(home);
-        const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
-        const lines = yield* TestConsole.logLines;
-        expect(lines.slice(-7 - SKILL_IDS.length)).toEqual([
-          ...SKILL_IDS.map((id) => differ[id] ?? notOurs(home.pi, id)),
-          PI_OK,
-          BRIDGE_OK,
-          CLAUDE_NONE,
-          EMPHASIS_OK,
-          GUARD_OK,
-          ...verdicts(),
-        ]);
-        // A missing link fails doctor beside any other failure; a warning does not.
-        const failing = lines.some((line) => /^  (missing|stale)  /.test(String(line)));
-        expect(exit._tag).toBe(failing ? "Failure" : "Success");
       }),
     );
   }
@@ -1822,7 +1660,6 @@ esac
       yield* Effect.exit(run.pipe(Effect.provide(host(linux, { ...env, HOME: `${link}/..` }))));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain(`  missing  skill statechart at ${link}/../.agents/skills/statechart`);
-      expect(lines).toContain(noLink(`${link}/../.pi/agent/skills`, "statechart"));
     }),
   );
 
@@ -1834,17 +1671,15 @@ esac
   ] as const) {
     posixOnly(`checks the statechart skill last only when [bstack] statechart = ${setting} turns it on`, () =>
       Effect.gen(function* () {
-        const { env, helper, skills, pi, home } = healthyHome();
+        const { env, helper, skills, home } = healthyHome();
         writeFileSync(helper, "");
         writeFileSync(join(home, ".config/bercail/config.toml"), `${PINS}statechart = ${setting}\n`);
         yield* Effect.exit(run.pipe(Effect.provide(host(linux, env))));
         const ids = statechart ? [...SKILL_IDS, "statechart"] : SKILL_IDS;
-        // Every canonical skill before any of Pi's links.
-        expect((yield* TestConsole.logLines).slice(-7 - 2 * ids.length)).toEqual([
+        expect((yield* TestConsole.logLines).slice(-7 - ids.length)).toEqual([
           ...ids.map((id) =>
             id === "statechart" ? `  missing  skill statechart at ${skills}/statechart` : notCompared(id),
           ),
-          ...ids.map((id) => (id === "statechart" ? noLink(pi, id) : notOurs(pi, id))),
           PI_OK,
           BRIDGE_OK,
           CLAUDE_NONE,
@@ -1868,7 +1703,7 @@ esac
   const trap = (home: string, bin: string, name: string, mode = 0o755) =>
     writeFileSync(join(bin, name), `#!/bin/sh\n: >'${home}/ran'\n`, { mode });
   type Arranged = { env?: Record<string, string>; system?: boolean; after?: () => void };
-  // Name, what each home gets, and the line after Pi's links, if any.
+  // Name, what each home gets, and the line after the skills, if any.
   const hyprCases: ReadonlyArray<[string, (home: ReturnType<typeof healthyHome>) => Arranged, string?]> = [
     [
       "say nothing on plain Linux, where each Omarchy and Hyprland path is something else",
@@ -2012,7 +1847,7 @@ esac
         after?.();
         const lines = yield* TestConsole.logLines;
         expect(lines.slice(-9)).toEqual([
-          ...SKILL_IDS.slice(line === undefined ? -2 : -1).map((id) => notOurs(home.pi, id)),
+          ...SKILL_IDS.slice(line === undefined ? -2 : -1).map(notCompared),
           ...(line === undefined ? [] : [line]),
           PI_OK,
           BRIDGE_OK,
@@ -2133,7 +1968,7 @@ esac
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         const ok = line.startsWith("  ok  ");
         expect((yield* TestConsole.logLines).slice(ok ? -8 : -7)).toEqual([
-          notOurs(home.pi, SKILL_IDS.at(-1)!),
+          notCompared(SKILL_IDS.at(-1)!),
           line,
           BRIDGE_OK,
           CLAUDE_NONE,
@@ -3342,7 +3177,7 @@ openai-codex gpt-6.11-astra 1 1 yes`;
       yield* Effect.flip(run.pipe(Effect.provide(host(linux, env))));
       const lines = yield* TestConsole.logLines;
       expect(lines).toContain("  missing  jq");
-      expect(canonical(lines).at(-9)).toBe(`  missing  skill statechart at ${skills}/statechart`);
+      expect(lines.at(-9)).toBe(`  missing  skill statechart at ${skills}/statechart`);
     }),
   );
 
