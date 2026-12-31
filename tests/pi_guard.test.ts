@@ -5655,6 +5655,11 @@ test.each(["put API_KEY", "delete API_KEY", "bulk secrets.json"])(
 );
 
 test.each([
+  "C=deploy; wrangler $C",
+  'wrangler "$C"',
+  "wrangler $(echo deploy)",
+  "wrangler `echo deploy`",
+  "wrangler d1 $(echo create) list",
   "wrangler flagship flags rollout app new-ui --to on --percentage 25",
   "wrangler flagship flags split app model --by user_id -w stable=95 -w candidate=5",
   "wrangler flagship flags create app checkout",
