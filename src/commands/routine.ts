@@ -161,7 +161,7 @@ const enable = Command.make("enable", { ...editArgs, at, argv }, ({ name, at: wh
       return errors.length > 0 ? { error: `routine ${routineLabel(name)}: ${said}` } : edit;
     });
   }),
-).pipe(Command.withDescription("Declare a built-in or add a command routine in config.toml"));
+).pipe(Command.withDescription("Add a built-in or command routine. Models options: [routine.models] skip and go_plan"));
 
 // disable NAME: take its entry out; its state stays, so enable brings it back
 // where it was. Your own command lives only in the entry, so that one stays, as
@@ -176,7 +176,7 @@ const disable = Command.make("disable", editArgs, ({ name, flags }) =>
           error: `routine ${routineLabel(name)} runs your own command, which only its entry holds; bercail routine pause ${name} stops it, or remove [routine.${name}] by hand`,
         };
       }
-      const keys = ["run", "at", "every", "repo", "hours", "review_budget_mode", "label", "source"];
+      const keys = ["run", "at", "every", "repo", "hours", "review_budget_mode", "label", "source", "skip", "go_plan"];
       return apply(
         text,
         file,
@@ -212,8 +212,8 @@ const query = Command.make("query").pipe(
     Command.make("mistakes", { name: Argument.String("name") }, ({ name }) =>
       routineMistakes(name).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
     ),
-    Command.make("models", { name: Argument.String("name") }, () =>
-      routineModels.pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
+    Command.make("models", { name: Argument.String("name") }, ({ name }) =>
+      routineModels(name).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),
     ),
     Command.make("night", { name: Argument.String("name") }, ({ name }) =>
       routineNight(name).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message))),

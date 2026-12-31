@@ -46,13 +46,29 @@ const rounded = (cost: number) => Number(cost.toPrecision(2));
 type Levels = Map<string, Listed>;
 
 // "Claude Opus 5.6" and claude-opus-5-6 are one key. "Command A+" is not "Command A".
-const keyOf = (name: string) =>
+export const keyOf = (name: string) =>
   name
     .toLowerCase()
     .replaceAll("+", " plus ")
     .replaceAll(/[^a-z0-9]+/g, "-")
     .replaceAll(/^-|-$/g, "");
-const piKey = (id: string) => keyOf(id.slice(id.indexOf("/") + 1));
+export const piKey = (id: string) => keyOf(id.slice(id.indexOf("/") + 1));
+
+export const SKIP_RULE =
+  /^(provider:)?([A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)(?::except=(shep|lead|builder|judge|fallback-(?:gpt|claude|sonnet|glm)))?$/;
+
+const skips = (rule: string) => {
+  const [, provider, name = "", except] = SKIP_RULE.exec(rule) ?? [];
+  if (provider) {
+    return (role: string, id: string) => role !== except && id.startsWith(`${name}/`);
+  }
+  const family = keyOf(name);
+  return (role: string, id: string) => {
+    // A route may include a vendor between the provider and the model.
+    const model = keyOf(id.slice(id.lastIndexOf("/") + 1));
+    return role !== except && (model === family || model.startsWith(`${family}-`));
+  };
+};
 
 // The model and effort a row's name gives, or undefined when its brackets say
 // something else, such as a date: that is another release, never guessed at.
@@ -130,10 +146,13 @@ export const compareModels = (
   scores: ReadonlyArray<Score>,
   roles: ReadonlyArray<Role>,
   runnable: ReadonlyArray<string>,
+  skip: ReadonlyArray<string> = [],
+  context?: (role: string, current: string, others: ReadonlyArray<string>) => string,
 ) => {
+  const excluded = skip.map(skips);
   const models = listed(scores);
   const from = `Artificial Analysis Intelligence Index ${version}, ${SOURCE}`;
-  const findings: Array<{ key: string; title: string; detail: string }> = [];
+  const findings: Array<{ key: string; title: string; detail: string; context?: string }> = [];
   const unscored: Array<string> = [];
   for (const { role, model, effort, providers } of roles) {
     const key = piKey(model);
@@ -145,6 +164,7 @@ export const compareModels = (
     // One model from two providers is named once, from the first by name.
     const seen = new Set([key]);
     const better = runnable
+      .filter((id) => !excluded.some((skip) => skip(role, id)))
       .toSorted()
       .flatMap((id) => {
         const other = piKey(id);
@@ -163,8 +183,10 @@ export const compareModels = (
       .slice(0, NAMED);
     const [best] = better;
     if (best) {
+      const ids = better.map(({ id }) => id);
       findings.push({
         key: `model:${role}`,
+        ...(context && { context: context(role, model, ids) }),
         title: `${role}: ${best.id} looks better than ${model}`,
         detail: [
           `${role} runs ${model} at ${effort}`,

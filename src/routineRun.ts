@@ -11,7 +11,7 @@ import { ownArgv } from "./platform/routineLaunch.ts";
 import { routineQuery } from "./platform/routineQuery.ts";
 import { routineFindings } from "./routineFindings.ts";
 import { routineFinish, routineSkip } from "./routineFinish.ts";
-import { failed, iso, localStamp, routineFiles } from "./routineList.ts";
+import { failed, iso, localStamp, out, routineFiles } from "./routineList.ts";
 import { entryOf } from "./routineWrite.ts";
 import { COMPILED_QUERIES, isArgv, routineLabel } from "./routines.ts";
 
@@ -157,6 +157,11 @@ export const routineRun = (lib: string, name: string, when: number | "--dry-run"
         error = `exit ${code}${tail ? `: ${tail}` : ""}`;
       }
     } else {
+      if (run === "models") {
+        for (const warning of stderr.toString().match(/^Scale Labs .*$/gm) ?? []) {
+          yield* out(`${warning}\n`);
+        }
+      }
       const rows = yield* Effect.result(routineFindings(stdout.toString(), run));
       if (rows._tag === "Failure") {
         error = `bad output: ${rows.failure}`;

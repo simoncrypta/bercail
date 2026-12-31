@@ -217,6 +217,12 @@ posixOnly("enable issues runs it every 4h, and disable keeps an entry whose sour
   expect(read()).toBe(`${own}every = "4h"\n`);
 });
 
+posixOnly("disable removes a models routine's preferences with its schedule", async () => {
+  write('[routine.weekly]\nrun = "models"\nat = "Mon 08:00"\nskip = ["bolt"]\ngo_plan = "go-plus"\n');
+  expect((await fromTerminal("disable", "weekly")).status).toBe(0);
+  expect(read()).toBe("");
+});
+
 posixOnly(
   "enable night runs it every hour by default, and disable removes both its hours and its review budget mode",
   async () => {

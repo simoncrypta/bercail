@@ -2,7 +2,7 @@
 // each role's model against the others Pi can run here, by Artificial
 // Analysis's scores. It only reads, and changes no role.
 //
-// A source that fails fails the run, as in the deps query.
+// Only the primary sources are required. Context never triggers a finding.
 import { Effect, Option, Schema } from "effect";
 import { modelId, shepModel } from "./bstack.ts";
 import { claudeLogin, listModels } from "./bstackLogins.ts";
@@ -11,9 +11,11 @@ import { readJson, readText } from "./files.ts";
 import { Argv, eligible, GPT_ONLY_STALE, gptOnlyReady, isGpt, modelOf, solRole } from "./judges.ts";
 import { at, compact, jsonOf } from "./json.ts";
 import type { Role } from "./modelCompare.ts";
-import { compareModels, SOURCE } from "./modelCompare.ts";
+import { modelContext } from "./modelContext.ts";
+import { compareModels, SKIP_RULE, SOURCE } from "./modelCompare.ts";
 import { Env, Paths, Proc, Which } from "./platform/capabilities.ts";
 import { configValue, text, UserConfig } from "./platform/config.ts";
+import { get } from "./platform/toml.ts";
 import { failed, out } from "./routineList.ts";
 
 const LIST = `${SOURCE}api/v2/language/models/free`;
@@ -134,9 +136,19 @@ const REVIEW = ["sonnet", "glm"];
 
 const providerOf = (model: string) => model.split("/", 1)[0] ?? "";
 
-export const routineModels = Effect.gen(function* () {
+export const routineModels = Effect.fn(function* (routine: string) {
   const paths = yield* Paths;
-  const records = Option.getOrElse((yield* UserConfig).records, () => []);
+  const user = yield* UserConfig;
+  const records = Option.getOrElse(user.records, () => []);
+  const { skip, go_plan } = user.config.routine?.[routine] ?? {};
+  if (!go_plan && get(records, ["routine", routine], "go_plan")) {
+    return yield* failed(`[routine.${routine}] go_plan must be go, go-plus or go-teams`);
+  }
+  if (skip ? skip.some((rule) => !SKIP_RULE.test(rule)) : get(records, ["routine", routine], "skip")) {
+    return yield* failed(
+      `[routine.${routine}] skip must list families or providers, like ["bolt:except=shep", "provider:acme"]`,
+    );
+  }
   const pi = `${paths.data}/pi`;
   const [lead, siblings, models] = yield* Effect.all([
     readJson(`${pi}/lead.json`),
@@ -218,7 +230,7 @@ export const routineModels = Effect.gen(function* () {
 
   const { version, scores } = yield* scoreList;
   yield* out(
-    compareModels(version, scores, roles, ids)
+    compareModels(version, scores, roles, ids, skip, yield* modelContext(ids, go_plan))
       .map((finding) => `${compact(finding)}\n`)
       .join(""),
   );

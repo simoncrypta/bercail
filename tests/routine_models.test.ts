@@ -56,6 +56,24 @@ it("names the best 3, one model once, with both scores and costs and where they 
   ]);
 });
 
+it("skips only suggestions, before choosing a provider, and gives context only for the models named", () => {
+  const scores = [now, score("Shop Comet 5", 80), score("Dart", 70), score("Cometary", 60)];
+  const ids = ["hub/shop/Comet.5", "hub/dart", "acme/cometary", "acme2/cometary", "acme/missing"];
+  const roles = [lead, { ...lead, role: "shep" }, { ...lead, role: "fallback-gpt" }];
+  const skip = ["comet:except=shep", "dart", "provider:acme"];
+  const findings = compareModels(9.1, scores, roles, ids, skip, (role, current, others) =>
+    [role, current, ...others].join(" "),
+  );
+  expect(findings.map((row) => row.context)).toEqual([
+    "lead acme/bolt-2.1 acme2/cometary",
+    "shep acme/bolt-2.1 hub/shop/Comet.5 acme2/cometary",
+    "fallback-gpt acme/bolt-2.1 acme2/cometary",
+    undefined,
+  ]);
+  expect(findings.at(-1)?.detail).toContain("acme/missing");
+  expect(findings.at(-1)).not.toHaveProperty("context");
+});
+
 it("compares two models at the effort nearest the role's that both are listed at", () => {
   const compared = (...others: ReadonlyArray<Score>) =>
     forLead([score("Bolt 2.1 (Low)", 30, 1), score("Bolt 2.1 (Max)", 58, 9), ...others], "zeta/comet-5")[0]?.detail;
@@ -140,7 +158,7 @@ it.effect("keeps a finding's hash until its models, scores, costs or index versi
 );
 
 // Why the query fails in a home with no key, which it reads after the roles.
-const failure = (lead: string, judge: string, claude: string, standIn?: string, gptOnly = "") => {
+const failure = (lead: string, judge: string, claude: string, standIn?: string, gptOnly = "", skip = "") => {
   const home = mkdtempSync(join(tmpdir(), "routine-models-"));
   onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   const bin = join(home, "bin");
@@ -162,9 +180,10 @@ const failure = (lead: string, judge: string, claude: string, standIn?: string, 
   writeFileSync(join(pi, "roles.json"), JSON.stringify(roles));
   writeFileSync(join(pi, "models"), gptOnly);
   mkdirSync(join(home, ".config/bercail"), { recursive: true });
-  writeFileSync(join(home, ".config/bercail/config.toml"), '[shep]\nmodel = "opencode-go/bolt-2"\n');
+  const config = `[shep]\nmodel = "opencode-go/bolt-2"\n[routine.weekly]\n${skip}\n`;
+  writeFileSync(join(home, ".config/bercail/config.toml"), config);
   const env = { HOME: home, PATH: bin };
-  return routineModels.pipe(
+  return routineModels("weekly").pipe(
     Effect.flip,
     Effect.map((error) => error.message),
     Effect.provideService(Env, { vars: Effect.succeed(env), namesIntact: Effect.succeed(true) }),
@@ -180,6 +199,16 @@ const ASTRA = "openai/gpt-9-astra";
 const SOL = "openai/gpt-9-sol";
 const OUT = `echo '{"loggedIn":false,"authMethod":"none"}'; exit 1`;
 const posixOnly = it.effect.skipIf(process.platform === "win32");
+
+posixOnly("rejects a bad skip in the named routine before checking logins", () =>
+  Effect.gen(function* () {
+    const check = (skip: string) => failure(ASTRA, SOL, "exit 2", undefined, "", `skip = ${skip}`);
+    for (const bad of ['"bolt"', '["bolt", 1]', '["provider:"]', '["bolt:except="]', '["bolt:except=shep2"]']) {
+      expect(yield* check(bad), bad).toContain("[routine.weekly] skip");
+    }
+    expect(yield* check('["bolt:except=shep", "provider:acme"]')).toContain("did not say whether it is logged in");
+  }),
+);
 
 // A run that succeeds without Claude's models would drop their findings, and send them again as new.
 posixOnly("fails when Claude Code's login check breaks, and goes on when it says logged out", () =>

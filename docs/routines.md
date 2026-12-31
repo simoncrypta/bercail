@@ -279,7 +279,12 @@ aa_key_ref = "op://Agents/artificialanalysis.ai/credential"
 [routine.models]
 run = "models"
 at = "Mon 08:00"
+# Optional: suggest Claude only for Shep, and never suggest Gemini.
+skip = ["claude:except=shep", "gemini"]
+go_plan = "go-plus" # go, go-plus or go-teams
 ```
+
+`skip` filters suggestions only. Without it, all eligible models compete. A family matches the start of the model name up to a word boundary (`bolt` matches `bolt-2`, not `bolted`). Use `provider:acme` for an exact provider. Either form accepts `:except=` and one role name, including a fallback. Current models, fallback steps and the list of models that couldn't be compared stay visible.
 
 `bercail routine enable models` refuses while `aa_key_ref` is not an `op://` reference. The key is read with the service account in `[bstack] op_service_account` only ([web search](config.md#web-search) says how to set it up), so a run never raises a 1Password prompt: without that account it fails and says so. Each run reads the key anew and keeps it in memory. It reads the whole model list, a request a page: 5 in December 2026, of the 100 a day a free key gets.
 
@@ -288,6 +293,12 @@ at = "Mon 08:00"
 - **A model looks better** when it scores at least 3 points higher, or at most 1 point lower at half the cost per task or less, with costs rounded to two significant digits first (`CLEARLY` in `src/modelCompare.ts`). Both are compared at the role's effort, or at the nearest one both are listed at, and the finding names it. A model listed at no effort, or only as `Reasoning`, has one score, used at any effort but `off`, and the finding says so. Two with no effort in common are not compared. Costs are list prices per index task, not what a plan charges.
 
 Each role has at most one finding, keyed `model:<role>`, such as `lead: acme/bolt-3 looks better than zeta/comet-5`. Its detail names up to 3 models, best first, each with both scores, both costs and the effort they were compared at, and the index version. So a finding stays `same` until one of those changes.
+
+Only Artificial Analysis triggers a suggestion. The following context never changes its status:
+
+- [Scale Labs](https://labs.scale.com/leaderboard) compares each suggestion with the current model. Higher agrees, lower disagrees, and touching or overlapping confidence intervals are too close to call. A missing or ambiguous release, including a Go catalog name that differs from the model ID, means `not listed`. If the board or Go identity can't be read, the comparison is `unavailable`. Check the harness and effort: these aren't runs in Pi. The lead and builder get SWE Atlas Overall, Test Writing and Refactoring. The judge gets Codebase QnA, a test of comprehension, not code review. Fallbacks use their role's boards. Shep gets HiL-Bench (asking for clarification) and PSI Bench (always-on assistance).
+- The routine reads each Scale page once in headless `chromium` on PATH with a temporary profile. A missing browser or unreadable board gives a warning in the run output or loop log, even on a quiet run. Keep both sources' scores out of public repos and issues.
+- For `opencode-go`, the [public catalog](https://opencode.ai/docs/console/api/models) gives base text prices and how much [monthly usage](https://opencode.ai/docs/console/go/#usage-limits) `go_plan` covers if spent on that model alone. Omit `go_plan` to show prices without a limit. Models share the allowance. Peak and long-context rates can differ. The catalog doesn't say which tier you bought, how much is left or whether paying per token would cost less for your workload. The finding flags routes that train on requests without excluding them. Roles apply across repos. No signup, credit purchase or model call is made.
 
 Models are matched by the whole name, case and punctuation aside: `claude-opus-5-6` is "Claude Opus 5.6". One that matches no name, matches two scores at one effort, or is another dated release is never guessed at: `models:not-compared` lists those, and the roles whose own model has no score. A model listed there with no score yet is left out without a word.
 

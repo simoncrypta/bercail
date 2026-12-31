@@ -85,6 +85,8 @@ export const ConfigFile = Schema.Struct({
         label: key(Schema.String),
         source: key(Schema.String),
         source_command: key(Argv),
+        skip: key(Argv),
+        go_plan: key(Schema.Literals(["go", "go-plus", "go-teams"])),
       }),
     ),
   ),

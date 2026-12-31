@@ -50,6 +50,10 @@ export const routineFindings = (text: string, run?: string) =>
         const hash = createHash("sha256")
           .update(`${compact(row, true)}\n`)
           .digest("hex");
+        // Scale and plan context travels with the comparison, but never wakes Shep.
+        if (run === "models" && typeof value.context === "string") {
+          row.detail = `${row.detail ?? ""}\n           ${value.context}`;
+        }
         rows.push({ ...row, hash });
       }
       // jq group_by reports the first repeated key in byte order, not query order.
