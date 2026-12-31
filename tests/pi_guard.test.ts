@@ -136,6 +136,61 @@ test("blocked: force-push, mirror, deleting main, --no-verify, PR merges, headle
   allowed("bercail catch-up --help", judge);
 });
 
+test.each([
+  "bd migrate",
+  "bd -C /work --json migrate schema --force",
+  "bd migrate --dry-run --dry-run=false",
+  "xargs bd migrate --dry-run",
+  "xargs hc exec -- bd migrate --inspect",
+  "env -S 'sh -c \"bd migrate\"'",
+  "env -S 'env -S \"bd migrate\"'",
+  "env -S 'env -S \"BD_ALLOW_MIGRATE=1 bd ready\"'",
+  "bd migrate --inspect --update-repo-id --yes",
+  "bd migrate --actor --dry-run",
+  "bd migrate -- --help",
+  "BD_ALLOW_MIGRATE=1 bd list",
+  "env BD_ALLOW_REMOTE_MIGRATE=1 /usr/bin/bd show bc-1",
+  "export BD_ALLOW_MIGRATE=1; echo ready; bd ready",
+  "BD_ALLOW_MIGRATE=1; export BD_ALLOW_MIGRATE; bd ready",
+  "declare -x BD_ALLOW_REMOTE_MIGRATE=1; bd show bc-1",
+  "set -a; BD_ALLOW_MIGRATE=1; bd list",
+  "export BD_ALLOW_REMOTE_MIGRATE=1 && bash -c 'bd list'",
+  "hc exec --env BD_ALLOW_MIGRATE=1 -- bd list",
+  "hc run --env=BD_ALLOW_REMOTE_MIGRATE=1 'bd ready'",
+  "hc run 'export BD_ALLOW_MIGRATE=1; bd list'",
+  "env -S 'BD_ALLOW_MIGRATE=1 bd ready'",
+  "BD_ALLOW_MIGRATE=1 bd migrate --dry-run",
+])("beads migration needs the person's yes: %s", (command) => {
+  asked(command, tui);
+  asked(command, { ...tui, role: "shep" });
+  blocked(command, headless, /migrat/i);
+  blocked(command, judge, /read-only/);
+  blocked(command, { ...tui, role: "shep-bg" });
+});
+
+test("ordinary bd calls and documented migration reads need no approval", () => {
+  for (const command of [
+    "bd ready",
+    "bd help migrate",
+    "bd migrate schema --help",
+    "bd --json migrate --inspect",
+    "bd migrate --dry-run",
+    "bd migrate hooks --dry-run",
+    "env -S 'bd migrate --dry-run'",
+    "env -S 'BD_OTHER=1' bd migrate --dry-run",
+    "env -S 'BD_OTHER=1' hc exec -- bd migrate --dry-run",
+    "env -S 'BD_OTHER=1' bash -c 'bd migrate --inspect'",
+    "env -S 'git commit --dry-run -m bd'",
+    "bd migrate legacy-sqlite --source-db old.db --output -",
+    "bd comment bc-1 'bd migrate'",
+    "bd show bc-1; echo BD_ALLOW_MIGRATE=1; bd list",
+    "env BD_ALLOW_REMOTE_MIGRATE=1 true; bd list",
+    "hc exec --env BD_OTHER=1 -- bd ready",
+  ]) {
+    for (const input of [tui, headless, judge]) allowed(command, input);
+  }
+});
+
 // Its bash waits and reports. Even where the policy lets everything through, it
 // commits, pushes, tags and edits nothing: that goes back to Shep.
 test("background Shep reads, checks and comments, and commits, pushes, tags or edits nothing", () => {

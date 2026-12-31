@@ -187,6 +187,8 @@ Where a rule is a parse aid or guards something local and reversible, the guard 
 
 These ask with a UI and are refused headless: a Brain command that spends your tokens (`distill`, `recall --expand`, …), a push from a branch the guard cannot read, and a command that touches more repos than it looks up. For that last one the guard first decides the repos it did not look up on worst-case facts (an unread branch, the default policy in an Entire repo), so a rule that refuses still refuses.
 
+A beads migration is one-way. The guard asks before `bd migrate` or any `bd` command the agent runs with `BD_ALLOW_MIGRATE` or `BD_ALLOW_REMOTE_MIGRATE` set. Headless and read-only sessions refuse instead. Without those variables, plain previews like `bd migrate --dry-run` and `bd migrate --inspect` run unasked. The guard still asks if a wrapper like `xargs` can add arguments.
+
 Every warning and every refusal, a "no" from you included, is appended to `~/.local/state/bercail/guard-warnings.jsonl`, beside the approvals: time, terminal, role, folder, tool, command (URL credentials masked), `kind` (`warning` or `refusal`) and `reasons`. `bercail doctor` counts the last week's. A warning seen often is evidence for a fix: `jq -r 'select(.kind == "warning") | .reasons[]' ~/.local/state/bercail/guard-warnings.jsonl | sort | uniq -c`.
 
 ### Scripts that combine calls

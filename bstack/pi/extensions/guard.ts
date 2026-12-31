@@ -87,6 +87,8 @@ export type GuardInput = {
   gitEnv?: boolean;
   /** Within one command: a GIT_CONFIG* variable now points git at other config. */
   gitConfigEnv?: boolean;
+  /** Within one command: the agent gave this program a beads migration variable. */
+  bdMigrate?: boolean;
   /** Within one command: it runs in bercail sandbox, where a read-only role proves things on
    *  throwaway repos, so it may commit, change the tree and write files there. */
   boxed?: true;
@@ -120,6 +122,8 @@ export type GuardInput = {
   unreadPush?: true;
   /** xargs or env -S may add arguments to a push, even through a runner or sh -c. */
   wrapperArgs?: true;
+  /** Unlike env -S, xargs can append words the guard never sees. */
+  xargs?: true;
   /** The agent's own TMPDIR, when it is not /tmp: a write under a literal /tmp then warns. */
   tmpdir?: string;
   /** The whole command is this one plain command: no other part, substitution or quoting. */
@@ -288,6 +292,9 @@ const shepTrail =
 const trailAsk = "Create a trail on entire.com? The team sees it; it pushes no branch.";
 const trailHeadless =
   "A headless run does not create trails on entire.com. Put the trail you need in your report, and Shep or the person creates it.";
+const bdMigrateAsk =
+  "Allow bd to migrate the beads store? Migration is one-way. Migrating two clones separately can break sync permanently.";
+const bdMigrateHeadless = "A beads migration needs the person's yes. Leave it to the person or ask from a desk.";
 const cleanupAsk =
   "Retire this worktree? bercail cleanup archives its .bercail/, ends its desk, removes the worktree and closes its space. It may delete the local branch only once its work is on the trunk.";
 const cleanupGoneAsk =
@@ -1370,7 +1377,16 @@ function segmentsOf(command: string, tag = "", split = false, tempBodies?: strin
 const assign = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /** What commandWords read past: each wrapper by name, and the last folder one moves to. */
-type Dropped = { names: string[]; dir?: string; splitArgv?: string[] };
+type Dropped = { names: string[]; dir?: string; splitArgv?: string[]; bdMigrate?: boolean };
+
+const bdMigrateVar = /^BD_ALLOW_(?:REMOTE_)?MIGRATE(?:\+?=|$)/;
+
+// Only assignments before the program count, never the text of e.g. a bd comment.
+function prefixAssignment(word: string, dropped?: Dropped): boolean {
+  if (!word.includes("=") || !bdMigrateVar.test(word)) return assign.test(word);
+  if (dropped) dropped.bdMigrate = true;
+  return true;
+}
 
 // The folder a chdir option at words[i] names, as --chdir=DIR or the next word.
 function chdirValue(words: string[], i: number): string {
@@ -1382,7 +1398,7 @@ function skipEnv(words: string[], i: number, dropped?: Dropped): number {
   while (i < words.length) {
     const word = words[i];
     if (word === "--") return i + 1;
-    if (assign.test(word)) {
+    if (prefixAssignment(word, dropped)) {
       i++;
       continue;
     }
@@ -1406,7 +1422,7 @@ function skipSudo(words: string[], i: number, dropped?: Dropped): number {
   i++;
   while (i < words.length) {
     const word = words[i];
-    if (assign.test(word)) {
+    if (prefixAssignment(word, dropped)) {
       i++;
       continue;
     }
@@ -1503,7 +1519,7 @@ function commandWords(words: string[], dropped?: Dropped): string[] {
   let i = 0;
   while (i < words.length) {
     const word = words[i];
-    if (assign.test(word)) {
+    if (prefixAssignment(word, dropped)) {
       i++;
       continue;
     }
@@ -2792,6 +2808,53 @@ function decideToolUpdate(words: string[], input: GuardInput): GuardDecision {
   return ask(toolUpdateAsk, "setup");
 }
 
+// Only recheck env -S as a command for bd, not for an argument that mentions bd.
+function startsBd(raw: string[], depth: number): boolean {
+  // At the limit let decideBash refuse the unread child.
+  if (depth > 4) return true;
+  const dropped: Dropped = { names: [] };
+  const words = commandWords(raw, dropped);
+  if (dropped.splitArgv && startsBd(["env", ...dropped.splitArgv], depth + 1)) return true;
+  if (!words.length) return false;
+  words[0] = basename(words[0]);
+  if (words[0] === "bd") return true;
+  const inner = runWords(words);
+  if (inner && startsBd(inner.words, depth + 1)) return true;
+  return shellScripts(words).some((script) =>
+    segmentsOf(script).some((s) => startsBd(unparen(s.words, s.quoted), depth + 1)),
+  );
+}
+
+// bd 1.4's global and migrate flags that take a value, even one spelled --dry-run.
+// --format is a hidden alias for --json that takes the format as its value.
+const bdValue = new Set(
+  (
+    "--actor --database --db --directory --dolt-auto-commit --format --mem-profile --idle-timeout --output --source-db " +
+    "--from --id --ids-file --include --label --priority --status --to --type"
+  ).split(" "),
+);
+
+// Cobra takes the last boolean before --. Only the parent command honors --inspect,
+// and even there --update-repo-id takes precedence. Schema has no dry run.
+function bdMigrates(words: string[], exact: boolean): boolean {
+  const path: string[] = [];
+  const flags = new Map<string, boolean>();
+  for (let i = 1; i < words.length && words[i] !== "--"; i++) {
+    const word = words[i];
+    if (bdValue.has(word) || /^-[qvh]*C$/.test(word)) i++;
+    else if (word.startsWith("-")) {
+      const [key, value] = word.split("=");
+      flags.set(/^-[qvh]*h$/.test(key) ? "--help" : key, value === undefined || /^(1|t|T|TRUE|true|True)$/.test(value));
+    } else if (word) path.push(word);
+  }
+  const [verb, sub] = path;
+  if (verb !== "migrate") return false;
+  if (!exact || words.some((word) => /[$`*?[\]{}]/.test(word))) return true;
+  if (flags.get("--help") || sub === "legacy-sqlite") return false;
+  if (!sub && flags.get("--inspect") && !flags.get("--update-repo-id")) return false;
+  return !flags.get("--dry-run") || sub === "schema";
+}
+
 // bercail job merge and supersede run entire trail merge and update for a trail
 // job, so each gets the answer that entire command gets.
 function decideJob(words: string[], input: GuardInput): GuardDecision {
@@ -3169,7 +3232,7 @@ const refusalTriggers = new RegExp(
   [
     String.raw`\b(git|gh|gt|origin|entire(-brain|-graph)?|push|op|basecamp|fizzy|wtype|ydotool|dotoolc?|xdotool|evemu-\w+|hyprctl|uinput|sudo(edit)?|doas|pkexec|run0|wrangler)\b|--remote\b|(?:^|[\s;&|(/])(?:cf|cloudflare)(?:@\S*)?(?=[\s;&|)]|$)`,
     String.raw`question\s+(answer|pick)|shep\s+pick|policy\s+trust|bercail\s+(todo|config\s+(set|unset)|routine\s+(enable|disable))`,
-    String.raw`web\s+restart|web-holder\.ts|key-stopped|\bhc\b`,
+    String.raw`web\s+restart|web-holder\.ts|key-stopped|\b(hc|bd)\b`,
     String.raw`config\.toml|policy-trust\.json|questions\.(json|lock)|todo\.json|(handoffs|retired)\.jsonl|bercail/shep`,
   ].join("|"),
 );
@@ -4688,6 +4751,7 @@ export function decideBash(
   };
   let gitEnv = input.gitEnv ?? false;
   let gitConfigEnv = input.gitConfigEnv ?? false;
+  let bdMigrate = input.bdMigrate;
   let branchMoved = input.branchMoved ?? false;
   // Redirects and heredocs can run before the command; pipe/background peers can change aliases concurrently.
   // A pipe into a text filter cannot. What pipes into gt comes before it, so the loop drops the proof there.
@@ -4708,6 +4772,7 @@ export function decideBash(
   // An export, set -a, source or eval so far: a later program may get other settings
   // (npm_config_script_shell picks the shell npx runs) than the ones the desk had.
   let envSet = false;
+  let allExport = false;
   // Trust a cf dev wrapper only at the start or after plain directory changes.
   // Other commands can redefine the wrapper, for example with an alias.
   let onlyCds = depth === 0;
@@ -4770,6 +4835,7 @@ export function decideBash(
       cwdsOverflowed: overflowed,
       gitEnv,
       gitConfigEnv,
+      bdMigrate,
       branchMoved,
       graphiteAliases,
       sole: false,
@@ -4814,7 +4880,18 @@ export function decideBash(
     if (!help && !bareRead && !bareCd) graphiteAliases = undefined;
     const dropped: Dropped = { names: [] };
     const words = program(raw, dropped);
-    if (dropped.names.includes("xargs") || dropped.splitArgv) here.wrapperArgs = true;
+    // A prefix lasts for this program and its children. An export, even by name after
+    // a separate assignment, or a plain assignment under set -a reaches later segments.
+    if (dropped.bdMigrate) here.bdMigrate = true;
+    if (allExport && !words.length && !dropped.names.length && dropped.bdMigrate) bdMigrate = true;
+    if (
+      (declares.has(words[0]) || words[0] === "local") &&
+      (words[0] === "export" || allExport || words.some((word) => /^-\w*x/.test(word))) &&
+      words.some((word) => bdMigrateVar.test(word))
+    )
+      bdMigrate = true;
+    if (dropped.names.includes("xargs")) here.xargs = true;
+    if (here.xargs || dropped.splitArgv) here.wrapperArgs = true;
     // env -C moves the command and any child shell, not the outer redirects.
     let scriptDirs = cwds;
     if (proofRole(input.role)) {
@@ -4873,7 +4950,9 @@ export function decideBash(
     };
     // env -S can supply the whole command. Check that reading too, without replacing the original one.
     if (dropped.splitArgv) {
-      const argv = program(["env", ...dropped.splitArgv]);
+      const splitWords = ["env", ...dropped.splitArgv];
+      if (startsBd(splitWords, depth)) decision = worse(decision, decideBash(argvText(splitWords), runHere, depth + 1));
+      const argv = program(splitWords);
       if (argv[0]) argv[0] = basename(argv[0]);
       if (guardKill(argv[0])) return block(broadKill);
       checkScripts(argv);
@@ -4881,7 +4960,8 @@ export function decideBash(
       if (git?.sub === "push") decision = worse(decision, decideGit(git, runHere, unread));
     }
     if (["export", "declare", "typeset", "local", "source", ".", "eval"].includes(words[0])) envSet = true;
-    if (words[0] === "set" && words.some((word) => /^-[a-z]*a/.test(word) || word === "allexport")) envSet = true;
+    if (words[0] === "set" && words.some((word) => /^-[a-z]*a/.test(word) || word === "allexport"))
+      envSet = allExport = true;
     // An assignment before the program may change what runs, and a wrapper may add
     // words (xargs from its input, env -S from a string).
     const hiddenArgs =
@@ -5123,6 +5203,8 @@ export function decideBash(
     decision = worse(decision, decideSpaceClose(words, here));
     decision = worse(decision, decideToolUpdate(words, here));
     decision = worse(decision, decideJob(words, here));
+    if (words[0] === "bd" && (here.bdMigrate || bdMigrates(words, exact && !here.xargs)))
+      decision = worse(decision, noChange(input.role) ?? askOr(here, bdMigrateAsk, bdMigrateHeadless));
     if (questionOp(words, "answer")) decision = worse(decision, block(answerCommand));
     if (runsPicker(words)) decision = worse(decision, block(pickCommand));
     if (!help && startsWebHolder(words)) return block(webHolderOnly);
