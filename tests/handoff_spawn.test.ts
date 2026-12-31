@@ -1604,6 +1604,96 @@ it("--reuse-worktree finishes a partial creation in its clean worktree, only fro
   ! grep -q '^wt ' "$DESK_HERDR_LOG" || fail "a finish makes no worktree: $(cat "$DESK_HERDR_LOG")"`);
 });
 
+const stackedRetry = String.raw`
+  local pin out log="$BATS_TEST_TMPDIR/track.log" trunk
+  _desk_fixture stacked
+  trunk="$(git -C "$DESK_REPO" branch --show-current)"
+  git -C "$DESK_REPO" switch -qc fix
+  echo fix >>"$DESK_REPO/file.txt"
+  git -C "$DESK_REPO" commit -qam parent
+  pin="$(git -C "$DESK_REPO" rev-parse HEAD)"
+  git -C "$DESK_REPO" switch -q "$trunk"
+  export BERCAIL_TASK_RESERVED=1 BERCAIL_CONFIG="$BATS_TEST_TMPDIR/config.toml"
+  graphite_auto_init "$DESK_REPO"
+  export FAKE_BD_KNOWN="$ISSUE app-1"
+  retry() { _desk_spawn --reuse-worktree --base fix --base-head "$pin" --base-task app-1; }
+`;
+
+for (const backend of ["gt", "origin"]) {
+  it.each([false, true])(`stacked retry restores only missing ${backend} tracking (tracked: %s)`, async (tracked) => {
+    await handoff(String.raw`${stackedRetry}
+  printf '[git]\n"%s" = "${backend}"\n' "$DESK_REPO" >"$BERCAIL_CONFIG"
+  local want tip
+  git -C "$DESK_REPO" worktree add -qb feat "$DESK_REPO.feat" fix
+  git -C "$DESK_REPO.feat" commit -qm child --allow-empty
+  tip="$(git -C "$DESK_REPO.feat" rev-parse HEAD)"
+  if [[ ${backend} == gt ]]; then
+    _fake_gt "$DESK_BIN" "$log" 'case "$args" in *" parent "*) exit ${tracked ? 0 : 1} ;; esac'
+    want="--cwd $DESK_REPO.feat track --parent fix --no-interactive"
+  else
+    _fake_logger "$DESK_BIN" origin "$log"
+    if ${tracked}; then git -C "$DESK_REPO" config branch.feat.origin-parent fix; fi
+    want="$DESK_REPO.feat stack track feat --onto fix --json"
+  fi
+  out="$(retry)" || fail "stacked retry failed: $out"
+  jq -e --arg pin "$pin" '.ok and .base == "fix" and .parent == "fix" and .cut == $pin' \
+    "$DESK_STATE/bercail/handoffs.jsonl" >/dev/null || fail "$out"
+  [[ "$(git -C "$DESK_REPO.feat" rev-parse HEAD)" == "$tip" ]] || fail "moved the child"
+  if ${tracked}; then want=""; fi
+  [[ "$(grep ' track ' "$log")" == "$want" ]] || fail "unexpected ${backend} tracking: $(cat "$log")"`);
+  });
+}
+
+it.each(["deleted", "landed", "on origin", "on Graphite trunk", "squashed", "not held"])(
+  "stacked retry warns without tracking on trunk: parent %s",
+  async (state) => {
+    await handoff(String.raw`${stackedRetry}
+  printf '[git]\n"%s" = "gt"\n' "$DESK_REPO" >"$BERCAIL_CONFIG"
+  _fake_gt "$DESK_BIN" "$log" 'exit 1'
+  git -C "$DESK_REPO" worktree add -qb feat "$DESK_REPO.feat" ${state === "not held" ? "HEAD" : "fix"}
+  case "${state}" in
+    deleted) git -C "$DESK_REPO" update-ref -d refs/heads/fix ;;
+    squashed)
+      git -C "$DESK_REPO" merge -q --squash fix
+      echo extra >"$DESK_REPO/other"
+      git -C "$DESK_REPO" add other
+      git -C "$DESK_REPO" commit -qm squashed ;;
+    landed) git -C "$DESK_REPO" merge -q --ff-only fix ;;
+    "on origin") git -C "$DESK_REPO" update-ref "refs/remotes/origin/$trunk" "$pin" ;;
+    "on Graphite trunk")
+      git -C "$DESK_REPO" update-ref "refs/remotes/origin/$trunk" HEAD
+      git -C "$DESK_REPO" symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$trunk"
+      git -C "$DESK_REPO" branch develop "$pin"
+      printf '{"trunk":"develop"}\n' >"$(git_dir "$DESK_REPO")/.graphite_repo_config" ;;
+  esac
+  out="$(retry)" || fail "stacked retry failed: $out"
+  jq -e '.ok and (.warning | contains("fix")) and ([has("base", "parent", "cut")] | any | not)' <<<"$out" >/dev/null || fail "$out"
+  [[ ! -s "$log" ]] || fail "gt must not track on a stale parent or trunk: $(cat "$log")"`);
+  },
+);
+
+it("stacked retry honors a recorded squash landing after a later edit on trunk", async () => {
+  await handoff(String.raw`${stackedRetry}
+  printf '[git]\n"%s" = "gh"\n' "$DESK_REPO" >"$BERCAIL_CONFIG"
+  _fake_logger "$DESK_BIN" gh "$log"
+  git -C "$DESK_REPO" worktree add -qb feat "$DESK_REPO.feat" fix
+  git -C "$DESK_REPO" merge -q --squash fix
+  git -C "$DESK_REPO" commit -qm squashed
+  export LANDING="Landed on $trunk as $(git -C "$DESK_REPO" rev-parse --short HEAD)"
+  echo changed >"$DESK_REPO/file.txt"
+  git -C "$DESK_REPO" commit -qam changed
+  mv "$HANDOFF_BD_BIN" "$HANDOFF_BD_BIN.orig"
+  cat >"$HANDOFF_BD_BIN" <<'BD'
+#!/usr/bin/env bash
+[[ "$1 $2" == 'show app-1' ]] || exec "$0.orig" "$@"
+jq -nc --arg reason "$LANDING" '[{id:"app-1",status:"closed",close_reason:$reason}]'
+BD
+  chmod +x "$HANDOFF_BD_BIN"
+  out="$(retry)" || fail "stacked retry failed: $out"
+  jq -e '.ok and (.warning | contains("fix")) and ([has("base", "parent", "cut")] | any | not)' <<<"$out" >/dev/null || fail "$out"
+  [[ ! -s "$log" ]] || fail "gh tracked a landed parent: $(cat "$log")"`);
+});
+
 it("--reuse-worktree leaves a PR branch's stack alone, and still tracks a task branch", async () => {
   await handoff(String.raw`
   local log="$BATS_TEST_TMPDIR/reuse-gt.log" config="$BATS_TEST_TMPDIR/reuse-gt.toml"
@@ -1619,6 +1709,53 @@ it("--reuse-worktree leaves a PR branch's stack alone, and still tracks a task b
   BERCAIL_CONFIG="$config" BERCAIL_TASK_RESERVED=1 _desk_spawn --reuse-worktree >/dev/null 2>&1 \
     || fail "reuse on a task branch failed"
   grep -q ' parent ' "$log" || fail "a task branch the first spawn may not have tracked is checked: $(cat "$log")"`);
+});
+
+it("stacked retry warns instead of tracking on trunk when gt cannot repair the parent", async () => {
+  await handoff(String.raw`${stackedRetry}
+  printf '[git]\n"%s" = "gt"\n' "$DESK_REPO" >"$BERCAIL_CONFIG"
+  git -C "$DESK_REPO" worktree add -qb feat "$DESK_REPO.feat" fix
+  _fake_gt "$DESK_BIN" "$log" 'case "$args" in
+    *" track --parent master "*) exit 0 ;;
+    *" branch info "*) echo "untracked branch fix" >&2; exit 1 ;;
+    *) exit 1 ;;
+  esac'
+  out="$(retry)" || fail "stacked retry failed: $out"
+  grep -q ' track fix --parent master ' "$log" || fail "expected a repair attempt: $(cat "$log")"
+  ! grep -q ' track --parent master ' "$log" || fail "gt moved feat to trunk: $(cat "$log")"
+  jq -e '.ok and (.warning | contains("gt") and contains("fix"))' <<<"$out" >/dev/null || fail "$out"`);
+});
+
+const ghRetry = String.raw`${stackedRetry}
+  printf '[git]\n"%s" = "gh"\n' "$DESK_REPO" >"$BERCAIL_CONFIG"
+  git -C "$DESK_REPO" worktree add -qb feat "$DESK_REPO.feat" fix
+  _fake_logger "$DESK_BIN" gh "$log"
+`;
+
+it.each([
+  "",
+  "{",
+  '{"stacks":[]} {"stacks":[]}',
+  '{"stacks":{}}',
+  '{"stacks":[{"branches":{}}]}',
+  '{"stacks":[{"branches":[{"name":"fix"},{"name":"feat"}]}]}',
+  '{"stacks":[{"branches":[{"branch":1}]}]}',
+  '{"stacks":[{"branches":[{"branch":""}]}]}',
+  '{"stacks":[{"branches":[{"branch":"feat"},{"branch":" "}]}]}',
+])("stacked retry warns without writing an unreadable gh catalog: %j", async (catalog) => {
+  await handoff(String.raw`${ghRetry}
+  printf '%s' '${catalog}' >"$(git_dir "$DESK_REPO")/gh-stack"
+  out="$(retry)" || fail "stacked retry failed: $out"
+  jq -e '.ok and (.warning | contains("gh") and contains("catalog"))' <<<"$out" >/dev/null || fail "$out"
+  [[ ! -s "$log" ]] || fail "gh must not write on an unknown stack: $(cat "$log")"`);
+});
+
+it("stacked retry initializes an empty gh catalog once", async () => {
+  await handoff(String.raw`${ghRetry}
+  printf '%s' '{"stacks":[]}' >"$(git_dir "$DESK_REPO")/gh-stack"
+  out="$(retry)" || fail "stacked retry failed: $out"
+  jq -e '.ok and (.warning == null)' <<<"$out" >/dev/null || fail "$out"
+  [[ "$(cat "$log")" == "$DESK_REPO.feat stack init --base $trunk fix feat" ]] || fail "unexpected gh calls: $(cat "$log")"`);
 });
 
 it("--released lets a target go from an issue dispatch saw superseded", async () => {

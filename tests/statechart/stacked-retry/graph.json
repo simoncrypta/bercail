@@ -1,0 +1,25 @@
+{"spec": "StackedRetry.tla", "spec_sha256": "5fa0948e36175b22040f3cc4e4f1f6d53c8c6a72f7f984c75b14bd6256d0efd1",
+ "config": "replay.cfg", "config_sha256": "f598cf2c8c1543eb28b4c563c315c0b462311bd1a01added8d361d4e9faec5d7",
+ "states": [
+  {"start":true,"vars":{"result":"none","current":true,"phase":"start","writes":0}},
+  {"start":false,"vars":{"result":"none","current":true,"phase":"retry","writes":0}},
+  {"start":false,"vars":{"result":"none","current":true,"phase":"retry","writes":1}},
+  {"start":false,"vars":{"result":"none","current":false,"phase":"retry","writes":0}},
+  {"start":false,"vars":{"result":"base","current":true,"phase":"done","writes":1}},
+  {"start":false,"vars":{"result":"none","current":false,"phase":"retry","writes":1}},
+  {"start":false,"vars":{"result":"warning","current":false,"phase":"done","writes":0}},
+  {"start":false,"vars":{"result":"warning","current":false,"phase":"done","writes":1}}
+ ],
+ "steps": [
+  [0,"Before",1],
+  [0,"After",2],
+  [1,"Move",3],
+  [1,"Retry",4],
+  [2,"Move",5],
+  [2,"Retry",4],
+  [3,"Retry",6],
+  [4,"Ended",4],
+  [5,"Retry",7],
+  [6,"Ended",6],
+  [7,"Ended",7]
+ ]}

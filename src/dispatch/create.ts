@@ -52,6 +52,7 @@ export const Spawned = Schema.Struct({
   desk: text,
   session: text,
   branch: text,
+  warning: text,
 });
 
 // What a creation whose spawn ended without a desk left: no handoffs.jsonl line
@@ -246,6 +247,10 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
       task.target,
       "--clean",
       ...(parent && !opts.reuse && !opts.existing ? ["--base", parent.branch] : []),
+      // Only a beads retry keeps the original cut. Trail parents are checked afresh.
+      ...(opts.reuse && parent?.task && parent.head && !task.target.startsWith("pr:")
+        ? ["--base", parent.branch, "--base-head", parent.head, "--base-task", parent.task.slice("task:".length)]
+        : []),
       ...(creation.model ? ["--model", creation.model] : []),
       ...(opts.forkReason ? ["--fork-reason", opts.forkReason] : []),
       ...(opts.adoptSession ? ["--adopt-session", opts.adoptSession] : []),
@@ -312,7 +317,7 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
       task.branch = result.branch ?? "";
       const lost = !opts.adoption || opts.settles ? yield* unstack(task, path, desk) : undefined;
       yield* save(repo, value, task);
-      const warning = [lost?.warning, warnings].filter(Boolean).join(" ");
+      const warning = [lost?.warning, result.warning, warnings].filter(Boolean).join(" ");
       const answer: Answer = {
         status: creation.status,
         creation: raw,

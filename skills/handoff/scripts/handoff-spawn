@@ -94,6 +94,9 @@ usage: handoff-spawn --info
                   --branch only, from bercail shep task dispatch: finish a
                   creation that stopped before its desk, in the existing clean
                   worktree of --branch.
+  --base-head SHA with --reuse-worktree and --base: verify the original cut
+                  before restoring stack tracking. Never move the branch.
+  --base-task ID  with --base-head: check the parent issue's recorded landing.
   --released ID   from bercail shep task dispatch: ID was closed with bd
                   supersede --with this issue, so its handoffs no longer hold
                   the target. Repeatable.
@@ -154,7 +157,7 @@ handoff_gt() {
 # Repair only when gt says the parent is untracked or unknown. Other errors
 # (such as a locked database) must never re-parent an existing stack.
 handoff_gt_track() {
-  local sibling="$1" parent="$2" trunk="$3" rc=0 info
+  local sibling="$1" parent="$2" trunk="$3" pin="$4" rc=0 info
   handoff_gt "$sibling" track --parent "$parent" || rc=$?
   [[ "$rc" -ne 0 && "$rc" -ne 124 && "$parent" != "$trunk" ]] || return "$rc"
   rc=0
@@ -170,15 +173,22 @@ handoff_gt_track() {
     [[ "$rc" -ne 0 ]] || return 0
     [[ "$rc" -ne 124 ]] || return 124
   fi
+  # A retry may restore the pinned link, never substitute a different parent.
+  [[ -z "$pin" ]] || return "$rc"
   printf 'handoff-spawn: gt could not track %s as the parent; using trunk %s.\n' "$parent" "$trunk" >&2
   handoff_gt "$sibling" track --parent "$trunk"
+}
+
+# Graphite can land on a different branch from origin/HEAD.
+handoff_gt_trunk() {
+  jq -er '(.trunk // .trunks[0].name) | select(type == "string" and length > 0)' "$1" 2>/dev/null
 }
 
 # parent: the branch the new one was cut from (--base); default is trunk.
 # Never fails the spawn: the worktree and its space exist by now, so a gt problem
 # is a warning and the desk still starts.
 handoff_track_graphite() {
-  local sibling="$1" parent="${2:-}" cfg trunk rc=0
+  local sibling="$1" parent="${2:-}" pin="${3:-}" cfg trunk rc=0
   # gt would auto-init here, on a trunk it guessed.
   if ! cfg="$(git_backend_graphite_config "$sibling")"; then
     printf 'handoff-spawn: Graphite is on for this repo but it has no gt config; not tracking %s. Run gt init, then gt track.\n' "$sibling" >&2
@@ -187,12 +197,11 @@ handoff_track_graphite() {
   command -v gt >/dev/null 2>&1 || return 0
   handoff_gt "$sibling" parent >/dev/null 2>&1 || rc=$?
   [[ "$rc" -ne 0 ]] || return 0
-  trunk="$(jq -r '.trunk // .trunks[0].name // "main"' "$cfg" 2>/dev/null || true)"
-  trunk="${trunk:-main}"
+  trunk="$(handoff_gt_trunk "$cfg")" || trunk=main
   parent="${parent:-$trunk}"
   if [[ "$rc" -ne 124 ]]; then
     rc=0
-    handoff_gt_track "$sibling" "$parent" "$trunk" || rc=$?
+    handoff_gt_track "$sibling" "$parent" "$trunk" "$pin" || rc=$?
   fi
   case "$rc" in
     0) return 0 ;;
@@ -200,6 +209,7 @@ handoff_track_graphite() {
     *) printf 'handoff-spawn: gt failed; ' >&2 ;;
   esac
   printf 'the desk starts anyway, untracked. In %s run: gt track --parent %s\n' "$sibling" "$parent" >&2
+  [[ -z "$pin" ]]
 }
 
 handoff_worktree_of() {
@@ -236,6 +246,43 @@ handoff_space_vacant() {
   printf '%s' "$open"
 }
 
+# The child may have commits past the cut. Either trunk may have landed it since.
+handoff_retry_parent() {
+  local sibling="$1" base="$2" pin="$3" main="$4" task="$5" backend="$6"
+  local trunk ref tip fork merged reason landed="" checked=0
+  [[ "$(git -C "$sibling" rev-parse --verify --quiet "refs/heads/$base^{commit}")" == "$pin" ]] || return 1
+  git -C "$sibling" merge-base --is-ancestor "$pin" HEAD || return 1
+  if [[ "$backend" == gt ]]; then
+    local cfg
+    cfg="$(git_backend_graphite_config "$sibling")" || return 1
+    trunk="$(handoff_gt_trunk "$cfg")" || return 1
+  else
+    trunk="$(git_backend_trunk "$sibling")"
+  fi
+  # As in land, a later edit can hide a squash. Verify the recorded landing on trunk.
+  local landing='^Landed on ([^ ]+) as ([0-9a-f]{7,40})([^0-9a-f]|$)'
+  reason="$(handoff_bd_read "$main" show "$task" --json | jq -er --arg id "$task" '
+    (if type == "array" then .[0] else . end) | select(.id == $id) |
+    if .status == "closed" then .close_reason // "" else "" end')" || return 1
+  if [[ "$reason" =~ $landing && "${BASH_REMATCH[1]}" == "$trunk" ]]; then
+    landed="${BASH_REMATCH[2]}"
+  fi
+  for ref in "refs/heads/$trunk" "refs/remotes/origin/$trunk"; do
+    tip="$(git -C "$sibling" rev-parse --verify --quiet "$ref^{commit}")" || continue
+    if [[ -n "$landed" ]] && git -C "$sibling" merge-base --is-ancestor "$landed" "$tip" 2>/dev/null; then return 1; fi
+    fork="$(git -C "$sibling" merge-base "$tip" "$pin")" || return 1
+    [[ "$fork" != "$pin" ]] || return 1
+    # A squash can land the change without its commit. As in land, would merging add anything?
+    if [[ "$fork" != "$tip" ]] && ! git -C "$sibling" diff --quiet "$fork" "$pin" \
+      && merged="$(git -C "$sibling" merge-tree --write-tree "$tip" "$pin")" \
+      && [[ "$merged" == "$(git -C "$sibling" rev-parse "$tip^{tree}")" ]]; then
+      return 1
+    fi
+    checked=1
+  done
+  [[ "$checked" -eq 1 ]]
+}
+
 handoff_gh_catalog() {
   local dir
   dir="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
@@ -256,6 +303,19 @@ handoff_track_gh() {
   }
   main="$(git_backend_main "$sibling")" || main="$sibling"
   catalog="$(handoff_gh_catalog "$sibling")"
+  if [[ "${4:-0}" -eq 1 && ( -e "$catalog" || -L "$catalog" ) ]]; then
+    local linked
+    [[ -f "$catalog" ]] || return 1
+    # Only a complete catalog can tell us the child is missing.
+    linked="$(jq -s --arg b "$branch" '
+      select(length == 1) | .[0].stacks
+      | select(type == "array")
+      | select(all(.[]; .branches | type == "array"))
+      | select(all(.[].branches[]; .branch | type == "string" and length > 0 and (test("[[:space:][:cntrl:]]") | not)))
+      | any(.[].branches[]; .branch == $b)' "$catalog")" || return 1
+    [[ "$linked" != true ]] || return 0
+    [[ "$linked" == false ]] || return 1
+  fi
   trunk="$(git_backend_trunk "$main")"
   if [[ -f "$catalog" ]] && jq -e --arg p "$parent" \
     'any(.stacks[]?; any(.branches[]?; .branch == $p))' "$catalog" >/dev/null 2>&1; then
@@ -300,6 +360,10 @@ handoff_track_gh() {
 # origin stack track is local. It does not publish and does not need a PR.
 handoff_track_origin() {
   local sibling="$1" branch="$2" parent="$3" rc=0
+  # Origin records parents in git config. Its stack view can go online on a miss.
+  if [[ "${4:-0}" -eq 1 ]] && git -C "$sibling" config --get "branch.$branch.origin-parent" >/dev/null; then
+    return 0
+  fi
   command -v origin >/dev/null 2>&1 || {
     printf 'handoff-spawn: origin is not on PATH; not recording the stack. In %s run: origin stack track %s --onto %s\n' \
       "$sibling" "$branch" "$parent" >&2
@@ -559,6 +623,7 @@ handoff_spawn_main() {
   local stage="" worktree="" resume="" dry=0
   local base="" fresh="" model="" target="" fork_reason="" adopt_reason="" adopt_session="" staged="" last="" session="" lock="" prior path prior_main own retired created="" owned=0 reuse_space="" vacant
   local existing=0 reuse=0 released="" role="" check_model="" parent="" cut="" issue_error
+  local base_head="" base_task="" warning=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -598,6 +663,8 @@ handoff_spawn_main() {
       --adopt-session) [[ $# -ge 2 ]] || handoff_usage; adopt_session="$2"; shift 2 ;;
       --existing-branch) existing=1; shift ;;
       --reuse-worktree) reuse=1; shift ;;
+      --base-head) [[ $# -ge 2 && -n "$2" ]] || handoff_usage; base_head="$2"; shift 2 ;;
+      --base-task) [[ $# -ge 2 && -n "$2" ]] || handoff_usage; base_task="$2"; shift 2 ;;
       --released) [[ $# -ge 2 ]] || handoff_usage; released+="$2"$'\n'; shift 2 ;;
       --branch)
         [[ $# -ge 2 ]] || handoff_usage
@@ -659,6 +726,10 @@ handoff_spawn_main() {
     || handoff_die "--reuse-worktree and --released come from bercail shep task dispatch, which checks the partial creation and the superseded issues; run that"
   [[ $((existing + reuse)) -le 1 && ( -z "$adopt_reason" || $((existing + reuse)) -eq 0 ) ]] \
     || handoff_die "--existing-branch, --reuse-worktree and --adopt-reason each pick the checkout; pass one"
+  if [[ -n "$base_head$base_task" || ( "$reuse" -eq 1 && -n "$base" ) ]]; then
+    [[ "$reuse" -eq 1 && -n "$base" && -n "$base_head" && "$target" != pr:* ]] && handoff_issue_id_ok "$base_task" \
+      || handoff_die "a stacked retry needs --reuse-worktree, --base, --base-head and --base-task on a task branch"
+  fi
   [[ "$existing" -eq 0 || ( -n "$branch" && -z "$base" ) ]] \
     || handoff_die "--existing-branch needs --branch and no --base: the branch is already cut"
   [[ -n "$stage" ]] || handoff_die "--stage bstack|autopilot is required; bercail does not pick a stage"
@@ -828,17 +899,27 @@ handoff_spawn_main() {
   local track_rc=0
   backend="$(git_backend "$sibling")" || track_rc=$?
   [[ "$track_rc" -ne 130 ]] || exit 130
+  if [[ -n "$base_head" ]]; then
+    if handoff_retry_parent "$sibling" "$base" "$base_head" "$main" "$base_task" "$backend"; then
+      parent="$base" cut="$base_head"
+    else
+      warning="Not tracking $branch on $base. Check that $branch holds $base_head, $base still points there and trunk does not hold it."
+      base=""
+    fi
+  fi
   # An adopted or existing branch already has its place in any stack; so does a
-  # PR's branch whose partial creation this finishes. A task branch may not yet.
-  [[ -n "$adopt_reason" || "$existing" -eq 1 || ( "$reuse" -eq 1 && "$target" == pr:* ) ]] || case "$backend" in
+  # PR's branch whose partial creation this finishes. Never default a stale stack to trunk.
+  [[ -n "$warning" || -n "$adopt_reason" || "$existing" -eq 1 || ( "$reuse" -eq 1 && "$target" == pr:* ) ]] || case "$backend" in
     gt)
-      handoff_track_graphite "$sibling" "$parent"
+      handoff_track_graphite "$sibling" "$parent" "$base_head" \
+        || warning="gt could not track $branch on $parent. In $sibling run: gt track --parent $parent"
       ;;
     gh)
-      [[ -z "$parent" ]] || handoff_track_gh "$sibling" "$branch" "$parent"
+      [[ -z "$parent" ]] || handoff_track_gh "$sibling" "$branch" "$parent" "$reuse" \
+        || warning="Could not read the gh stack catalog. Check it before tracking $branch on $parent."
       ;;
     origin)
-      [[ -z "$parent" ]] || handoff_track_origin "$sibling" "$branch" "$parent"
+      [[ -z "$parent" ]] || handoff_track_origin "$sibling" "$branch" "$parent" "$reuse"
       ;;
     # entire: trails have no stack to track; the trail names its base instead.
   esac
@@ -917,6 +998,7 @@ handoff_spawn_main() {
     '. + {repo:$repo,target:$target,session:$session} + (if $fork == "" then {} else {forkReason:$fork} end)
      | if .agent_started and (.space // "") != "" and (.desk // "") != "" then .
        else .ok = false | .error = "partial visible creation; inspect these facts, do not relaunch" end' <<<"$json")"
+  [[ -z "$warning" ]] || json="$(jq -c --arg w "$warning" '. + {warning:$w}' <<<"$json")"
   [[ -z "$base" ]] || json="$(jq -c --arg base "$base" '. + {base:$base}' <<<"$json")"
   [[ -z "$cut" ]] || json="$(jq -c --arg cut "$cut" --arg parent "$parent" '. + {cut:$cut} + (if $parent == "" then {} else {parent:$parent} end)' <<<"$json")"
   [[ -z "$model" ]] || json="$(jq -c --arg model "$model" '. + {model:$model}' <<<"$json")"

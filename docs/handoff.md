@@ -64,7 +64,14 @@ the gone desk's Pi session, puts it in the prompt while it is readable: read its
 tail first, and say in the first report what it found. `--reuse-worktree`, also from
 dispatch only, finishes a creation that stopped before its desk: it starts the
 desk in the existing clean worktree of `--branch`, with no dirty copy, and no
-stack tracking on a PR's branch. It goes past the partial line only while that
+stack tracking on a PR's branch. For a stacked beads task, dispatch passes the
+original branch, commit and parent issue (`--base`, `--base-head` and
+`--base-task`). The retry checks local refs and the parent's recorded landing.
+If the parent still points to the cut and hasn't landed, the retry records
+`base`, `parent` and `cut` and tries to restore missing tracking without moving
+the child. If the parent moved, landed or disappeared, the desk starts with a
+warning and no new link.
+The retry goes past the partial line only while that
 line's space is closed or holds only shells at their own prompt; the one space
 still open gets the desk, never another. `--released ID` (dispatch only,
 repeatable) names an issue closed with `bd supersede ID --with` this one, so its
@@ -155,4 +162,4 @@ To decide for a repo yourself, add its main checkout to `~/.config/bercail/confi
 "~/Work/bercail" = "gh"              # gt once ran here, but you don't use it
 ```
 
-Tracking can't stop a spawn. Each `gt` call is killed after 30 seconds (`HANDOFF_GT_TIMEOUT`). If `--base` is untracked, bercail tracks it on trunk and retries, then falls back to trunk. On any other failure, such as a locked Graphite database, it changes nothing, so your stack stays as it was. If tracking still fails, or `gt` hangs, the spawn prints a warning with the `gt track` command to run, and the desk still starts.
+Tracking can't stop a spawn. Each `gt` call is killed after 30 seconds (`HANDOFF_GT_TIMEOUT`). If `--base` is untracked, bercail tracks it on Graphite's configured trunk and retries. Only a new branch falls back to trunk. A retry with a pinned parent warns instead. On any other failure, such as a locked Graphite database, it changes nothing, so your stack stays as it was. If tracking still fails, or `gt` hangs, the spawn prints a warning with the `gt track` command to run, and the desk still starts.
