@@ -130,6 +130,8 @@ export type GuardInput = {
   tmpdir?: string;
   /** The whole command is this one plain command: no other part, substitution or quoting. */
   sole?: boolean;
+  /** Why a leased push cannot run as a standalone command. */
+  pipeOrRedirect?: boolean;
   /** Within one command: these words are what an interpreter (node, bash, python) was given,
    *  so the first is a file, whatever its name. */
   startedFile?: boolean;
@@ -3703,7 +3705,14 @@ function pushPolicy(args: string[], dir: string | undefined, input: GuardInput, 
   const landed = input.role === "shep" && input.sole ? landDeletesOf(args) : undefined;
   if (landed) return input.beside ? block(landDeleteBeside) : askOr(input, landDeleteAsk(landed), force, "publish");
   const facts = pushFacts(args);
-  if (facts.force) return forceFor(input);
+  if (facts.force) {
+    if (input.role === "shep" && input.pipeOrRedirect) {
+      const push = restackOf(args);
+      if (push ? !isMainRef(push.lease.ref) : landDeletesOf(args))
+        return block("Force-push is blocked by a pipe or redirect. Run git push on its own.");
+    }
+    return forceFor(input);
+  }
   if (facts.plus) return block(plusRef);
   if (facts.mirror) return block(mirror);
   if (facts.deleteMain) return block(deleteMain);
@@ -5006,6 +5015,7 @@ export function decideBash(
       straight = false;
       vars.clear();
     }
+    const piped = segment.before === "|" || segment.after === "|";
     const here = {
       ...input,
       cwd: cwdOf(),
@@ -5019,6 +5029,7 @@ export function decideBash(
       branchMoved,
       graphiteAliases,
       sole: false,
+      pipeOrRedirect: piped || segment.redirects.length > 0,
       // What a runner started is this command's first word alone: decideProduction reads it from input.
       startedFile: undefined,
       runnerLost: undefined,
@@ -5236,13 +5247,12 @@ export function decideBash(
     // /usr/bin/git is git.
     if (words[0].includes("/")) words[0] = basename(words[0]);
     // A cd in a pipe or in the background may run in a subshell: where the shell is, is unknown.
-    const piped = segment.before === "|" || segment.after === "|" || segment.after === "&";
     // A cd after && may not have run once that chain ends.
     if (["cd", "pushd", "popd"].includes(words[0]) && segment.before === "&&") skippedCd.push(...cwds);
     // cd $(pwd): the target is the substitution's output, which words leave out. A
     // redirect can fail before cd runs, and past a definition a call may undo it, so the
     // shell is in either dir.
-    const unseen = piped || subbed;
+    const unseen = piped || segment.after === "&" || subbed;
     // bercail sandbox and scratch run start a child, whose cd does not move this shell.
     const moves = dropped.names.some((name) => name === "sandbox" || name === "scratch") ? undefined : words[0];
     if (moves === "cd" || moves === "pushd")

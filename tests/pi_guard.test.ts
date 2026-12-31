@@ -2756,6 +2756,7 @@ test("Shep's lease push of one hash to its leased branch asks, whatever the poli
   const main = { "/work": { ...defaultPolicy, push: "main" as const, repo: "/work" } };
   for (const policies of [none, main])
     assertDeepEqual(decideBash(lease, { ...shep, policies }), { action: "ask", reason, may: ["publish"] });
+  blocked(`${lease} | tail -5`, shep, /blocked.*pipe/);
   // Background Shep, desks and autopilot keep the block.
   for (const input of [{ ...shep, role: "shep-bg" }, tui, auto]) blocked(lease, input, /Force-push/);
   blocked(lease, { ...shep, hasUI: false }, /Force-push/);
@@ -2819,6 +2820,9 @@ test("Shep's leased delete of landed CI refs asks, whatever the policy; any othe
     });
     assertDeepEqual(decideBash(two, { ...shep, policies }).action, "ask");
   }
+  blocked(`${one} 2>&1 | tail -5`, shep, /blocked.*pipe/);
+  blocked(`${one} 2>&1`, shep, /blocked.*redirect/);
+  blocked(`${one} --force | tail -5`, shep, /two shapes only/);
   // Background Shep, desks and autopilot keep the block, as does Shep with no one to ask.
   for (const input of [{ ...shep, role: "shep-bg" }, tui, auto, { ...shep, hasUI: false }])
     blocked(one, input, /Force-push/);
