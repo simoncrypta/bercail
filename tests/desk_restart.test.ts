@@ -90,7 +90,7 @@ case "$1" in
     fi
     printf '%s\n' "$*" >>"$HC_LOG.seen"
     if [[ -f "$TERMS/raw" ]]; then cat "$TERMS/raw"
-    elif kill -0 "$(jq -r .pid "$t")" 2>/dev/null || [[ "$(jq -r .pid "$t")" == 7777 ]]; then cat "$t"
+    elif grep -qs ') [^Z] ' "/proc/$(jq -r .pid "$t")/stat" || [[ "$(jq -r .pid "$t")" == 7777 ]]; then cat "$t"
     elif [[ -f "$TERMS/finished" ]]; then jq -c '.state = "finished" | .reason = "exited"' "$t"
     else
       argv="${D}{SHELL_ARGV:-}"
@@ -114,8 +114,9 @@ esac
 const fakePi = (path: string, version: string, stderr = false) =>
   writeFileSync(path, `#!/bin/sh\n[ "$1" != --version ] || echo ${version} ${stderr ? ">&2" : ""}\n`, { mode: 0o755 });
 
-// The desk's Pi: a process of its own, not this one's child, so it is gone as
-// soon as it is killed. Its PATH is in its environ, as /proc shows it.
+// The desk's Pi: a process of its own, not this one's child. Killed, it is a
+// zombie, which kill -0 still finds, until init reaps it: hc's get counts that
+// as gone. Its PATH is in its environ, as /proc shows it.
 const startPi = (path = `${pathbin()}:/usr/bin:/bin`) => {
   deskPid = Number(
     spawnSync("sh", ["-c", "sleep 300 >/dev/null 2>&1 </dev/null & echo $!"], { encoding: "utf8" }).stdout,
@@ -228,7 +229,7 @@ afterEach(() => {
 
 it.skipIf(process.platform !== "linux")(
   "evidence /validate left in the old Pi's scratch fails describe check after a restart, saying why and what to do",
-  (ctx) => {
+  async (ctx) => {
     const { run, env, need, needCompiled } = isolate();
     need(ctx, "git", "jq");
     needCompiled(ctx);
@@ -278,6 +279,8 @@ it.skipIf(process.platform !== "linux")(
     checked(cli, "describe", "stamp");
     checked(cli, "describe", "check");
     checked(cli, "desk", "restart", "t9");
+    // The sweep keeps a zombie's folder.
+    await vi.waitFor(() => expect(existsSync(`/proc/${deskPid}`)).toBe(false), 10_000);
     checked(cli, "scratch", "sweep");
     expect(existsSync(scratch)).toBe(false);
     const result = run([cli, "describe", "check"], { cwd: work });
