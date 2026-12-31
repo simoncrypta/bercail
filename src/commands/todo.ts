@@ -43,7 +43,7 @@ const list = Command.make("list", words, ({ seconds, words }) =>
       return yield* new Failed();
     }
   }),
-).pipe(Command.withDescription("The open todos of every target, or of one"));
+).pipe(Command.withDescription("List open todos: [--target NAME] [--json]"));
 
 const forId = (words: ReadonlyArray<string>, use: "show" | "write") => {
   let id = "";
@@ -73,7 +73,7 @@ const show = Command.make("show", words, ({ seconds, words }) =>
       ? say(todoShow(args.id, args.target, seconds))
       : usage("bercail todo: usage: bercail todo show ID [--target NAME]");
   }),
-).pipe(Command.withDescription("One todo, and what the ledger says of it"));
+).pipe(Command.withDescription("Show a todo and its ledger entry: ID [--target NAME]"));
 
 const done = Command.make("done", words, ({ seconds, words }) =>
   Effect.gen(function* () {
@@ -82,7 +82,7 @@ const done = Command.make("done", words, ({ seconds, words }) =>
       ? say(todoClose(args.id, args.target, seconds))
       : usage("bercail todo: usage: bercail todo done ID [--target NAME]");
   }),
-).pipe(Command.withDescription("Mark a todo done"));
+).pipe(Command.withDescription("Mark a todo done: ID [--target NAME]"));
 
 const supersede = Command.make("supersede", words, ({ seconds, words }) =>
   Effect.gen(function* () {
@@ -113,7 +113,10 @@ const supersede = Command.make("supersede", words, ({ seconds, words }) =>
     const args = forId(rest, "write");
     return yield* args && (by || reason) ? say(todoClose(args.id, args.target, seconds, { by, reason })) : wrong;
   }),
-).pipe(Command.withDescription("Close a todo with a note saying why it is no longer needed"));
+).pipe(
+  Command.withShortDescription("Take a todo off the list without marking it done"),
+  Command.withDescription("supersede ID [--by ID] [--reason TEXT] [--target NAME]\nGive --by, --reason or both."),
+);
 
 const target = Command.make("target", words, ({ seconds, words: [op, ...args] }) =>
   Effect.gen(function* () {
@@ -180,7 +183,7 @@ const route = Command.make("route", words, ({ words }) =>
     }
     yield* Console.log(yield* say(routeTodo(op, value)));
   }),
-).pipe(Command.withDescription("Set or remove the default target or a repo's route"));
+).pipe(Command.withDescription("REPO TARGET | --default TARGET | --rm REPO | --rm --default"));
 
 const quoteFrom = (main: string, ref: string) =>
   Effect.gen(function* () {
@@ -238,7 +241,15 @@ const add = Command.make(
       const quote = doc === undefined ? "" : yield* quoteFrom(main, doc);
       yield* say(todoAdd({ title, notes, quote, due, issue, main, target }, seconds));
     }),
-).pipe(Command.withDescription("Add a todo, optionally linked to a job"));
+).pipe(
+  Command.withShortDescription("Add a todo, optionally linked to a job"),
+  Command.withDescription(
+    `add "TITLE" [--notes TEXT] [--from-doc FILE#STEP] [--due YYYY-MM-DD]
+    [--issue ID|trail:N] [--repo DIR] [--target NAME]
+Shep adds todos. Desks report Todo: "text". Without --target, use the repo's route or the default list.
+Preview --from-doc with todo step.`,
+  ),
+);
 
 // The same text, for an ask in chat or a desk's Todo:.
 const step = Command.make("step", { words: words.words }, ({ words }) =>
@@ -263,7 +274,7 @@ const step = Command.make("step", { words: words.words }, ({ words }) =>
     }
     yield* Console.log(yield* quoteFrom(yield* checkout(repo, "repo"), ref));
   }),
-).pipe(Command.withDescription("A runbook's step, as todo add --from-doc carries it"));
+).pipe(Command.withDescription("FILE#STEP [--repo DIR]: quote a step from the main checkout's HEAD"));
 
 export const todoCommand = Command.make("todo").pipe(
   Command.withDescription("Add, read and close todos, manage targets and routes and quote a runbook step"),

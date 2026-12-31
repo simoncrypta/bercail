@@ -810,11 +810,9 @@ and `--issue` when there is one, and say so in one line with its link:
   it, from the main checkout's commit. In chat, quote `bercail todo step <file>#<step>
   --repo <checkout>` as it prints. Hand steps in order: an earlier step not
   yet done gets its own todo first.
-- `no todo target for …`: ask which list. When they name one, run
-  `bercail todo target add <name> <list URL>` and
-  `bercail todo route <checkout> <name>` (or `--default <name>`). A project's
-  URL lists its lists: ask which, or pass `--create "<name>"` when they want
-  a new one.
+- `no todo target for …`: ask for the Fizzy board's URL. Run
+  `bercail todo target add <name> <board URL>` and
+  `bercail todo route <checkout> <name>` (or `--default <name>`).
 - A board line `done in <backend>; continue <id>, then bercail todo done
   <todo>`, or the person saying they did it: continue that job, then run
   `bercail todo done <todo>`.

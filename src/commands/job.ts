@@ -62,7 +62,7 @@ const comment = Command.make("comment", { id: idArgument, repo: repoFlag }, ({ i
     const main = yield* commentTrail(repo, id, stdin);
     yield* Console.log(`commented on ${id} (on this machine; bercail job show ${id} --repo ${main})`);
   }).pipe(report),
-).pipe(Command.withDescription("Add a comment, its text on stdin"));
+).pipe(Command.withDescription("Save a comment on this machine only, text on stdin"));
 
 const listCommand = Command.make("list", { repo: repoFlag, json: jsonFlag }, ({ repo, json }) =>
   Effect.gen(function* () {
@@ -98,7 +98,7 @@ const merge = Command.make(
         ),
       );
     }).pipe(report),
-).pipe(Command.withDescription("Merge its change and report what merged beneath it and what stays open"));
+).pipe(Command.withDescription("Shep merges the change and cleans up a finished desk where policy allows"));
 
 const supersede = Command.make(
   "supersede",
@@ -111,7 +111,7 @@ const supersede = Command.make(
     Effect.gen(function* () {
       yield* Console.log(yield* supersedeJob(yield* forTrail(repo, id), id, by));
     }).pipe(report),
-).pipe(Command.withDescription("Close it with a pointer to where its work landed"));
+).pipe(Command.withDescription("Record where the work landed. Close only a trail with no changes."));
 
 // Private, for the handoff scripts: what FILE, the log of a headless Pi run, says of it.
 const log = Command.make("log", { file: Argument.String("file") }, ({ file }) =>

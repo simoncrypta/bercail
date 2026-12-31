@@ -184,7 +184,7 @@ const disable = Command.make("disable", editArgs, ({ name, flags }) =>
       );
     });
   }),
-).pipe(Command.withDescription("Take a routine's entry out of config.toml"));
+).pipe(Command.withDescription("Remove a built-in from config.toml. For your own command, use pause."));
 
 // list [--json]: as text, or as data for the Routines panel.
 const list = Command.make("list", { words }, ({ words }) =>
@@ -284,6 +284,12 @@ const run = Command.make("run", { words }, ({ words }) =>
       return yield* new Failed();
     }
   }),
+).pipe(
+  Command.withShortDescription("Run a routine now under its locks"),
+  Command.withDescription(
+    `run NAME [--dry-run] runs the query under its locks. New findings or an automatic pause notify Shep.
+--dry-run still runs the query but prints findings without recording the run.`,
+  ),
 );
 
 // The same command for start, update and Herdr's resume report. Its login
@@ -329,9 +335,9 @@ export const routineCommand = Command.make("routine", {}, () => usage).pipe(
     enable,
     disable,
     run,
-    scheduler("tick"),
-    scheduler("loop"),
-    start,
+    scheduler("tick").pipe(Command.withDescription("Start the routines that are due")),
+    scheduler("loop").pipe(Command.withDescription("Run a scheduler tick every minute")),
+    start.pipe(Command.withDescription("Start the loop in the hidden bercail-routines terminal")),
     restart,
   ]),
 );

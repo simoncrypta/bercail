@@ -299,7 +299,7 @@ export const rootCommand = Command.make(
     ),
     command: Argument.String("command").pipe(
       Argument.variadic(),
-      Argument.withDescription("after --: the program and its arguments, run with no shell"),
+      Argument.withDescription("after --: one system program and its arguments, no shell or script"),
     ),
   },
   ({ issue, why, worker, command }) =>
@@ -363,4 +363,4 @@ export const rootCommand = Command.make(
         (error) => failAs("bercail root")(Effect.fail(error)),
       ),
     ),
-).pipe(Command.withDescription("Run one command as root once the person approves it in Omarchy's polkit dialog"));
+).pipe(Command.withDescription("Run as root after approval in Omarchy's polkit dialog. Allow five minutes to answer."));

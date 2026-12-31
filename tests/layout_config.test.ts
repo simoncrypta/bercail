@@ -319,6 +319,15 @@ it("help job show and both help flags show the leaf's options, not its parent's 
   if (process.platform === "linux") expect((await bash('bash "$ROOT/bin/bercail" help >/dev/full')).status).toBe(1);
 });
 
+it("help resolves verbs whose parent parses its own words", async () => {
+  const { bash } = await fixture();
+  for (const path of ["guard check", "shep mistake group", "todo target add"]) {
+    const leaf = await bash(`bash "$ROOT/bin/bercail" help ${path}`);
+    expect(leaf.status, leaf.output).toBe(0);
+    expect(await bash(`bash "$ROOT/bin/bercail" ${path} --help`)).toEqual(leaf);
+  }
+});
+
 it("a --help or -h before -- runs nothing, even if compiled help is missing or fails", async () => {
   const { bin, dir, direct, stdout, localOut, assignOut, commands, predicate, text, equal } = await fixture();
   await localOut("child");

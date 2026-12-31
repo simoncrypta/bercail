@@ -45,7 +45,7 @@ export const siblingCommand = Command.make(
     candidate: Flag.String("candidate").pipe(Flag.optional, Flag.withDescription("the staged tree to review")),
     afterBlock: Flag.Boolean("after-block").pipe(
       Flag.withDefault(false),
-      Flag.withDescription("bercail's own: a blocked judge's one GLM review"),
+      Flag.withDescription("bercail's own: one paid GLM review if OpenAI blocks the staged judge"),
     ),
     brief: Argument.String("brief").pipe(Argument.withDescription("its task")),
   },

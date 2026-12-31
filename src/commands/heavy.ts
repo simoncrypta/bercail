@@ -36,4 +36,11 @@ export const heavyCommand = Command.make(
         return yield* new ExitWith({ code });
       }
     }),
-).pipe(Command.withDescription("Run a command in the queue for heavy work: heavy [--name WHAT] -- CMD"));
+).pipe(
+  Command.withDescription(
+    `heavy [--name WHAT] -- CMD queues work on this machine. [tests] slots defaults to 2.
+With multiple slots, the last is for checkout lint and known tests estimated at 20s or less in total.
+Leftover processes in the job's systemd scope end with it. heavy.jsonl records timings, not commands or paths.
+Returns CMD's status, or 75 if the queue failed or the wait expired.`,
+  ),
+);

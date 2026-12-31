@@ -52,6 +52,7 @@ const address = {
       () => "a PR number",
     ),
     Argument.optional,
+    Argument.withDescription("PR number (default: the stack's current PR)"),
   ),
   stack: Flag.String("stack").pipe(
     Flag.filter(
@@ -67,7 +68,7 @@ const address = {
       () => "a saved run",
     ),
     Flag.optional,
-    Flag.withDescription("Saved run to read for this PR"),
+    Flag.withDescription("Head SHA of a saved run for this PR"),
   ),
 };
 type Address = Record<keyof typeof address, Option.Option<string>>;
@@ -325,17 +326,28 @@ close N finds the stack holding PR N for the checkout it runs in.`;
 export const reviewPrCommand = Command.make("review-pr", {}, () => Console.log(help)).pipe(
   Command.withDescription("Review a PR stack"),
   Command.withSubcommands([
-    read("dir"),
-    read("card"),
-    read("state"),
-    move("select"),
-    move("checkout"),
-    tuicr,
+    read("dir").pipe(Command.withDescription("Print the PR's run directory")),
+    read("card").pipe(Command.withDescription("Print the PR's review card")),
+    read("state").pipe(Command.withDescription("Print the Stack tab's cards and pass status as JSON")),
+    move("select").pipe(Command.withDescription("Switch the review worktree to the PR's head, detached")),
+    move("checkout").pipe(Command.withDescription("Check out the PR branch without moving an existing branch")),
+    tuicr.pipe(Command.withDescription("Open the PR in tuicr with the review questions")),
     gather,
-    close,
-    ui,
-    run,
-    again,
-    summary,
+    close.pipe(
+      Command.withShortDescription("Remove the review worktree, run directory and space"),
+      Command.withDescription(
+        `close [PR URL | N] [--stack DIR] [--force]
+Remove the worktree, runs and space. --force discards local changes.`,
+      ),
+    ),
+    ui.pipe(Command.withDescription("Show the Stack tab in the Herdr app")),
+    run.pipe(
+      Command.withShortDescription("Review one PR or start the waiting passes"),
+      Command.withDescription(
+        "run [N [--head SHA]] [--stack DIR]\nReview waiting PRs. Thin PRs wait unless named or alone.",
+      ),
+    ),
+    again.pipe(Command.withDescription("Gather the stack again and rerun this PR's pass")),
+    summary.pipe(Command.withDescription("Retry the summary once the whole stack is ready")),
   ]),
 );

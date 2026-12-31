@@ -149,7 +149,7 @@ const show = Command.make("show", { words: Argument.String("word").pipe(Argument
     }
     yield* Console.log(json ? pretty({ ...read.json, ...agentText(read.json) }) : table(read.json));
   }),
-);
+).pipe(Command.withDescription("[--json] [REPO] Show effective values and their sources"));
 
 // Trust records only a hash. Find the newest matching blob on this checkout's HEAD.
 const trustedBlob = (root: string, hash: string) =>
@@ -255,7 +255,7 @@ const preview = Command.make("preview", { words: Argument.String("word").pipe(Ar
       return yield* refuse(`diff failed (exit ${result.exitCode}); nothing to show`);
     }
   }).pipe(Effect.scoped),
-);
+).pipe(Command.withDescription("[REPO] Show the SHA256 and diff against the last trusted policy"));
 
 // The key bercail has always written, from Bash's $(pwd -P): no trailing LFs.
 const chomp = (path: string) => path.replace(/\n+$/, "");
@@ -304,7 +304,7 @@ const untrust = Command.make("untrust", { words: Argument.String("word").pipe(Ar
     yield* replaceRegistry(registry, next);
     yield* Console.log(`untrusted ${main}: the guard asks again`);
   }),
-);
+).pipe(Command.withDescription("[REPO] Forget this repo's policy trust"));
 
 // Trust DIR's policy file; with a pin, only while its sha256 and the main checkout its
 // trust is kept under are still those. One read of the file gives the hash that is
@@ -357,7 +357,7 @@ const grant = (dir: string, pin?: { readonly hash: string; readonly main: string
 
 const trust = Command.make("trust", { words: Argument.String("word").pipe(Argument.variadic()) }, ({ words }) =>
   grant(words[0] || "."),
-);
+).pipe(Command.withDescription("[REPO] Allow looser rules until .bercail/policy.toml changes"));
 
 // A guard card's worker's trust, of the file and main checkout the card showed. Its own
 // verb, so an older bercail refuses it rather than trust whatever the repo holds by then.
@@ -798,6 +798,15 @@ Remaining independent steps:
 No installs, backend configuration, grants, commits, pushes, releases or approvals were performed.
 Preflight is not a multi-file transaction; I/O failures can leave partial files. Hostile concurrent parent swaps are outside this scaffold guarantee.`);
   }),
+).pipe(
+  Command.withShortDescription("Preview or create a repo policy and optional verification skill"),
+  Command.withDescription(
+    `init --repo DIR --profile guarded|branch-pr|branch-trail --backend gh|entire [--verify NAME] [--write]
+Use guarded with either backend, branch-pr with gh, or branch-trail with entire.
+All require human review and leave releases to you. Trail instructions are rules text only.
+Preview by default. --write creates missing files only. Trust and backend settings stay unchanged.
+Finish the verify-NAME starter before using it for /validate.`,
+  ),
 );
 
 export const policyCommand = Command.make("policy").pipe(

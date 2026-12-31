@@ -35,14 +35,27 @@ const tag = Flag.String("tag").pipe(
     () => "a release tag such as v1.2.0 or v1.2.0-rc.1",
   ),
   Flag.withDefault(undefined),
-  Flag.withDescription("Tag the release if the person picks Ship it"),
+  Flag.withDescription("After landing, create and push an annotated release tag like v1.2.0 (not for trails)"),
 );
 const ask = Command.make("ask", { dir, tag }, ({ dir, tag }) => asShep(landAsk(dir, tag))).pipe(
-  Command.withDescription("Put one land card on the panel"),
+  Command.withShortDescription("Put one land card on the panel"),
+  Command.withDescription(
+    `Shep asks for one decision to commit, push, wait for checks and land. Requires trusted policy:
+  gh: integrate = "direct", push = "main" and required_ci.
+  entire: a trail:N job, integrate = "pr" and push = "branch" or "main". Link and merge through the trail.`,
+  ),
 );
 const stack = Command.make("stack", { dirs: dir.pipe(Argument.atLeast(1)) }, ({ dirs }) =>
   asShep(landStack(dirs)),
-).pipe(Command.withDescription("Land several desks' changes as one stack, bottom first"));
+).pipe(
+  Command.withShortDescription("Prepare several desks' changes as one stack, bottom first"),
+  Command.withDescription(
+    `Shep checks all desks, commits bottom first and starts background CI waits on the two ends only.
+It prints the push command without running it.
+Use direct integration without mandatory review or required_ci. Land policy edits alone.
+High stakes need a fresh LGTM to ship the exact patch.`,
+  ),
+);
 const isCardToken = (value: string) => /^Q[1-9][0-9]*@[1-9][0-9]*$/.test(value);
 const token = Argument.String("token").pipe(Argument.filter(isCardToken, () => "a card's Qn@rev token"));
 const run = Command.make("run", { token }, ({ token }) => asShep(landChain(token))).pipe(Command.unlisted);
@@ -55,10 +68,10 @@ const options = {
     Flag.filter(isReviewer, () => "the reviewer's name"),
     Flag.withDefault(""),
   ),
-  ci: Flag.String("ci-branch").pipe(Flag.withDefault(undefined), Flag.withDescription("Push to this branch for CI")),
+  ci: Flag.String("ci-branch").pipe(Flag.withDefault(undefined), Flag.withDescription("CI branch on origin")),
   newBranch: Flag.String("new-branch").pipe(
     Flag.withDefault(undefined),
-    Flag.withDescription("Create this Graphite branch"),
+    Flag.withDescription("Track a new Graphite PR branch at the desk's HEAD. CI must use that branch."),
   ),
   sha: Flag.String("wait").pipe(
     Flag.filter(isCommitId, () => "the full commit id"),
@@ -106,7 +119,9 @@ export const landCommand = Command.make("land", options, ({ dir, reviewer, sha, 
 ).pipe(
   Command.withShortDescription("land WORKTREE commits a desk's described change; land ask WORKTREE puts it on a card"),
   Command.withDescription(
-    `land WORKTREE commits a desk's described change; land ask WORKTREE puts it on a card.
+    `Shep checks the description and commits the staged change. Use the printed push: land WORKTREE never pushes.
+Direct integration defaults to a land-only CI ref. A moved trunk blocks direct commits but only warns on a PR.
+The CI result comes to Shep as a land event. No CI means ready at once. Entire uses trail gates instead.
 --reviewed-by NAME needs the person's LGTM of the staged tree on record:
 their newest answer on that tree, on a review or action card that commits,
 merges or lands, is "LGTM", "LGTM, commit it", "LGTM, merge to <trunk>" or

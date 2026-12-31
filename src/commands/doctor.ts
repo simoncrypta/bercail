@@ -2172,4 +2172,11 @@ const sections = Effect.gen(function* () {
 
 export const doctor = Command.make("doctor", {}, () =>
   sections.pipe(Effect.flatMap((failed) => (failed ? Effect.fail(new DoctorFailed()) : Effect.void))),
-).pipe(Command.withDescription("Check dependencies and integration"));
+).pipe(
+  Command.withShortDescription("Check dependencies and integration"),
+  Command.withDescription(
+    `Check the install, shell and Pi setup, scratch space, test slots and routines.
+Run in a repo to check Entire and Beads, including Dolt in server mode.
+On a client, check the Herdr app and compare versions with the backend.`,
+  ),
+);

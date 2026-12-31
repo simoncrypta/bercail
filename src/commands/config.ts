@@ -38,7 +38,7 @@ const get = Command.make("get", { name: Argument.String("section"), key: Argumen
     }
     yield* Console.log(value);
   }),
-).pipe(Command.withDescription("A config.toml value as bercail reads it"));
+).pipe(Command.withDescription("Read a TOML table and literal key. Put -- before flag-like names."));
 
 // One snapshot for Pi, independent of the repo policy. Neither secret is read here.
 const search = Command.make("search", {}, () =>
@@ -76,7 +76,7 @@ export const editFlags = {
     Flag.withOptionalValue("true"),
     Flag.filter<boolean>(Boolean, () => "true (omit --dry-run to write)"),
     Flag.withDefault(false),
-    Flag.withDescription("Print the diff without writing config.toml"),
+    Flag.withDescription("Preview the diff. Writing config.toml needs your terminal or Shep's card."),
   ),
   // The card worker adds its pair last, just before -- if present.
   expect: Flag.String("expect").pipe(
@@ -213,12 +213,14 @@ const target = { section: editArg("section"), key: editArg("key"), flags: editFl
 const change = (flags: Flags, one: ConfigChange) =>
   editConfigFile(flags, `[${one.section}] ${one.key}`, (text, file) => editConfig(text, file, one));
 
+const editHelp = "Put -- before flag-like names and values. --dry-run and --expect stay reserved after --.";
 const set = Command.make("set", { ...target, value: editArg("value") }, ({ flags, ...args }) =>
   change(flags, { op: "set", ...args }),
-).pipe(Command.withDescription("Change one config.toml key"));
+).pipe(Command.withShortDescription("Change one config.toml key"), Command.withDescription(editHelp));
 
 const unset = Command.make("unset", target, ({ flags, ...args }) => change(flags, { op: "unset", ...args })).pipe(
-  Command.withDescription("Remove one config.toml key"),
+  Command.withShortDescription("Remove one config.toml key"),
+  Command.withDescription(editHelp),
 );
 
 export const configCommand = Command.make("config", {}, () => usage).pipe(

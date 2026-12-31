@@ -396,7 +396,7 @@ const prompt = Command.make("prompt", { desk: deskArg }, ({ desk }) =>
       ),
     );
   }),
-).pipe(Command.withDescription("Print the guard prompt a desk waits on"));
+).pipe(Command.withDescription("Print the guard prompt a desk waits on as JSON"));
 
 // Answers the guard prompt a desk waits on through a file its guard reads, never
 // by typing into it: ID must be the prompt read with desk prompt. One grammar, in
@@ -407,7 +407,7 @@ const answerArgs = {
   desk: deskArg,
   answer: Argument.Literals("answer", ["yes", "no"]),
   id: Flag.String("prompt").pipe(Flag.filter<string>(Boolean, () => "the prompt id")),
-  why: Flag.String("reason").pipe(Flag.withDefault(undefined)),
+  why: Flag.String("reason").pipe(Flag.withDefault(undefined), Flag.withDescription("Required for no")),
   dry: Flag.Boolean("dry-run").pipe(Flag.withoutNegation, Flag.withDefault(false)),
 };
 const answer = Command.make("answer", answerArgs, ({ desk, answer, id, why, dry }) =>
@@ -550,11 +550,7 @@ const answer = Command.make("answer", answerArgs, ({ desk, answer, id, why, dry 
       );
     }
   }).pipe(Effect.scoped),
-).pipe(
-  Command.withDescription(
-    "Answer the guard prompt a desk waits on: DESK yes|no --prompt ID [--reason TEXT] [--dry-run]",
-  ),
-);
+).pipe(Command.withDescription("Answer the guard in this order: DESK yes|no --prompt ID [--reason TEXT] [--dry-run]"));
 
 // Field 22 of /proc/PID/stat, the Pi's start time in clock ticks, or nothing:
 // PID as hc wrote it, digits only (bash's ^[0-9]+$), which must name a process.
@@ -1140,6 +1136,7 @@ const restart = Command.make("restart", { desk: deskArg }, ({ desk }) =>
   Command.withShortDescription("Restart an idle desk's Pi on its session, in its terminal"),
   Command.withDescription(
     `Restart Pi in the same terminal on the same session. The desk must be idle.
+Wait up to 6s for another restart or restore to release the lock.
 Restart and restore keep your model and thinking level, not a temporary stand-in.`,
   ),
 );

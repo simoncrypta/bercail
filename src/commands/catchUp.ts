@@ -12,4 +12,10 @@ const worktree = Argument.String("worktree").pipe(
 
 export const catchUpCommand = Command.make("catch-up", { worktree }, (args) =>
   catchUp(args.worktree).pipe(failAs("error: catch-up")),
-).pipe(Command.withDescription("Fast-forward a desk to its trunk, its change staged"));
+).pipe(
+  Command.withShortDescription("Fast-forward a desk to its trunk, its change staged"),
+  Command.withDescription(
+    `A conflict leaves the desk unchanged. After a fast-forward, check whether additions or removals
+changed, then rerun /validate on the new base.`,
+  ),
+);

@@ -175,58 +175,115 @@ export const helpTree = Effect.gen(function* () {
   const desk = shell("desk", "Restore or restart a desk, switch models or answer the guard").pipe(
     Command.withSubcommands([
       ...verbs("desk", ["resume-plan", "transcript", "gate", "theme", "remember", "report-resume"]),
-      shell("agent", "Start the desk agent"),
+      shell("agent", "Start bercail-desk-agent if installed, otherwise plain Pi"),
     ]),
   );
   const shep = shell("shep", "Run Shep, dispatch work and check the queue").pipe(
     Command.withSubcommands([
-      ...verbs("shep", ["context"]),
+      ...verbs("shep", ["context", "diagram"]),
+      shell(
+        "diagram",
+        "Filter Mermaid links and clicks",
+        "diagram [FILE]: filter click and link statements. Default: stdin.",
+      ),
       shell("run", "Start Shep on Pi"),
       shell(
         "bg",
         "Run a background task under the guard",
-        `bg --issue ID [--cwd DIR] starts a background Shep under the guard.
+        `bg --issue ID [--cwd DIR]: wait on a beads job or trail:N and report to Shep's inbox.
+The worker can run checks, not edit the checkout, commit or push. It reports an
+interruption if the guard cannot load or takes over a minute to resume the wait.
 A fresh matching limit adds limited: {model, resetsAt} to the reply, with an ISO time or null.
 The worker still starts. Use its name or address with bercail desk model.`,
       ),
-      shell("discuss", "Discuss a question on its branch, read-only"),
-      shell("repos", "List known repos"),
-      shell("board", "Show open jobs and what waits on you"),
-      shell("brief", "Summarize one issue and its desk", "brief ISSUE [--repo DIR] [--budget CHARS]"),
-      shell("hold", "Set or clear blockers"),
-      shell("queue", "Show work waiting for review"),
-      shell("remember", "Save a standing rule"),
+      shell("discuss", "Start a read-only Pi on the branch for Qn@rev"),
+      shell("repos", "List known repos [--json]"),
+      shell("board", "Show open jobs, orphaned sessions and what waits on you"),
+      shell(
+        "brief",
+        "Summarize one job and its desk",
+        "brief ISSUE [--repo DIR] [--budget CHARS]\nShow the desk, staged change or report check and latest report for a beads ID or trail:N.",
+      ),
+      shell(
+        "hold",
+        "Set or clear blockers",
+        `hold ISSUE --repo DIR (--reason TEXT BLOCKER... | --clear)
+Use a full beads ID for ISSUE. Each blocker is a beads ID or commit:FULL_SHA.`,
+      ),
+      shell(
+        "queue",
+        "Show work waiting for review",
+        `queue [--repo DIR] [--json]: show work waiting for review.
+UNKNOWN means the check failed or timed out. It doesn't mean empty or block dispatch.`,
+      ),
+      shell(
+        "remember",
+        "Save a standing rule",
+        '"RULE" [--scope all|REPO|ISSUE|DESK] [--replaces "numbered line from shep list"]',
+      ),
       shell("list", "List standing rules"),
-      shell("forget", "Remove a rule by number"),
-      shell("mistake", "Record or list mistakes"),
-      shell("questions", "List pending questions", "questions [--json [--all]]: replies are unverified."),
+      shell("forget", "Remove rule N from shep list"),
+      shell(
+        "mistake",
+        "Record or list mistakes",
+        'mistake KEY "WHAT" [--group ID] [--repo DIR] [--issue ID]\nUse --group for a new key.',
+      ).pipe(
+        Command.withSubcommands([
+          shell("group", "Create or rename a group", 'group ID "NAME" --against process|tool|conduct [KEY...]'),
+          shell("list", "Show mistakes by group [--json]"),
+        ]),
+      ),
+      shell(
+        "questions",
+        "List pending questions",
+        `questions [--json [--all]]: replies are unverified.
+--json includes pending cards, defaults awaiting your OK and land cards still running.
+Add --all for the whole ledger.`,
+      ),
       shell("question", "Manage a question on the panel").pipe(
         Command.withSubcommands([
-          shell("create", "Ask a question"),
-          shell("revise", "Update a question"),
-          shell("advise", "Record advice"),
-          shell("reply", "Record a proposed answer"),
-          shell("answer", "Record the person's answer"),
-          shell("withdraw", "Withdraw a question"),
-          shell("get", "Read one revision"),
-          shell("check", "Check the target and policy"),
-          shell("thread", "Read a thread"),
-          shell("panel", "Print the panel as JSON"),
-          shell("expire", "Record defaults that are due"),
-          shell("waiting", "Show pending decisions"),
-          shell("discuss", "Open a discussion branch"),
-          shell("closed", "Tell Shep the discussion closed"),
-          shell("push-approval", "Claim the answer for one push"),
-          shell("policy-trust", "Trust the approved policy"),
+          shell("create", "Ask a question from JSON on stdin"),
+          shell("revise", "Revise a question from JSON on stdin"),
+          shell("advise", "Add advice to a pending guard or land card without picking (JSON on stdin)"),
+          shell("reply", "Record an unverified reply from JSON on stdin"),
+          shell("answer", "Record the person's answer from JSON on stdin or in one argument"),
+          shell("withdraw", "Withdraw a question from JSON on stdin"),
+          shell("get", "Read revision Qn@rev"),
+          shell(
+            "check",
+            "Check freshness",
+            `check Qn@rev: check freshness only. Rebased means the patch is unchanged.
+If the card includes a push, it can follow a replay only for a policy-only push to origin's trunk.`,
+          ),
+          shell("thread", "Select TOPIC, or use - to clear the selection"),
+          shell("panel", "Print Decisions as JSON. Ask again requests a refresh without answering."),
+          shell("expire", "Record due defaults and sweep land and guard cards"),
+          shell("waiting", "Show cards and defaults waiting on you"),
+          shell("discuss", "Create or find the discussion branch for Qn@rev"),
+          shell("closed", "Qn@rev OPENING: tell Shep the discussion closed"),
+          shell("push-approval", "DIR REMOTE REFSPEC...: spend the approval for this push"),
+          shell("policy-trust", "Qn@rev: trust the policy the approved push put on trunk"),
         ]),
       ),
     ]),
   );
   const scratch = shell("scratch", "Manage leased temporary folders").pipe(
     Command.withSubcommands([
-      shell("run", "Run a command with its own TMPDIR"),
-      shell("dir", "Print a process's temporary folder"),
-      shell("sweep", "Remove unused folders and old temporary files"),
+      shell(
+        "run",
+        "Run a command in scratch space",
+        `run -- CMD: try to give CMD its own TMPDIR and return its exit code.
+If the folder can't be locked, builders and judges stop. Other roles warn and keep the current TMPDIR.`,
+      ),
+      shell("dir", "Create or reuse PID's folder and print its path: /var/tmp/bercail-<uid>/PID"),
+      shell(
+        "sweep",
+        "Remove unused folders and old temporary files",
+        `sweep [--dry-run] [--days N]: remove scratch folders of runs that ended.
+Also remove your /tmp entries that nobody holds, reads or changes for N days
+(default 2, range 1 to 3650). Use --dry-run to preview both. Recorded desks
+sweep at startup and exit.`,
+      ),
     ]),
   );
   const sibling = get("sibling", "Start a builder, judge or autopilot on this desk");
@@ -247,7 +304,28 @@ The worker still starts. Use its name or address with bercail desk model.`,
     Command.withSubcommands(verbs("routine", ["board", "query", "restart"])),
   );
   const land = get("land", "Commit a reviewed change and start a background CI wait (Shep only)").pipe(
-    Command.withSubcommands([...verbs("land"), shell("sweep", "Remove landed CI refs. Only Shep runs this.")]),
+    Command.withSubcommands([
+      ...verbs("land"),
+      shell(
+        "sweep",
+        "Remove landed CI refs (Shep only)",
+        `Shep only. sweep [--dry-run] CHECKOUT deletes the bercail-land/ refs on origin whose
+commit or patch reached trunk. Fetch first. --dry-run lists what would go and why the rest stay.`,
+      ),
+    ]),
+  );
+  const todo = get("todo", "Manage todo lists and routes").pipe(
+    Command.withSubcommands([
+      ...verbs("todo", ["target"]),
+      shell("target", "Manage the Fizzy boards Shep uses for todos").pipe(
+        Command.withSubcommands([
+          shell("add", "NAME URL [--backend fizzy] [--json]: read the Fizzy board before saving it"),
+          shell("list", "Show targets and their routes [--json]"),
+          shell("show", "NAME [--json]: show one target"),
+          shell("rm", "NAME: forget a target and its routes"),
+        ]),
+      ),
+    ]),
   );
   return Command.make("bercail").pipe(
     Command.withSubcommands([
@@ -260,13 +338,17 @@ The worker still starts. Use its name or address with bercail desk model.`,
           shell(
             "cleanup",
             "Retire a finished worktree and its desk",
-            "cleanup [--check] WORKTREE: archive .bercail, stop the desk and remove the worktree.\nUse --check to preview. Use --gone PATH only for an already removed checkout.",
+            `cleanup [--check] WORKTREE: archive .bercail, stop the desk and your processes
+in the worktree, remove the worktree and close its space. Delete the local branch
+only if its work landed on trunk. Use --check to preview or see what blocks removal.
+cleanup --gone PATH: record an already removed checkout so dispatch can start a new desk.
+An empty folder there is removed. A symlink is refused.`,
           ),
         ],
       },
       {
         group: "Shep and jobs",
-        commands: [shep, get("job"), get("todo", "Manage todo lists and routes"), routine, get("notify")],
+        commands: [shep, get("job"), todo, routine, get("notify")],
       },
       {
         group: "Review and land",
@@ -274,7 +356,8 @@ The worker still starts. Use its name or address with bercail desk model.`,
           shell(
             "review-pr",
             "Review a PR stack. Use review-pr close to retire it.",
-            "review-pr <PR URL or branch> [--no-run]",
+            `review-pr <PR URL or branch> [--no-run]: gather the stack in one detached worktree.
+Reviews start in parallel except for thin PRs. --no-run gathers without starting reviews.`,
           ).pipe(Command.withSubcommands(verbs("review-pr", ["gather"]))),
           get("describe", "Write and check a change description"),
           get("catch-up"),
@@ -293,7 +376,9 @@ The worker still starts. Use its name or address with bercail desk model.`,
           shell(
             "update",
             "Refresh the installation and list sessions running older code",
-            `Use --force to replace a changed layout and worktrunk config. A client updates only its app and CLI.\n${modelCheck}`,
+            `Use -f or --force to replace a changed layout and worktrunk config. A client updates only its app and CLI.
+Run npm ci in a clone first: stale dependencies leave no compiled bercail.
+${modelCheck}`,
           ),
           shell(
             "reconfigure",
@@ -320,9 +405,16 @@ The worker still starts. Use its name or address with bercail desk model.`,
           shell(
             "sandbox",
             "Run a command in an isolated HOME",
-            "sandbox DIR -- CMD: HOME, XDG directories and TMPDIR move into DIR.\nStop any core you start with bercail sandbox DIR -- hc server stop.",
+            `sandbox DIR -- CMD: HOME, XDG directories and TMPDIR move into DIR.
+hc uses a separate core via DIR/run (0700). Stop it with bercail sandbox DIR -- hc server stop.`,
           ),
-          shell("guard", "Check and carry out guard decisions"),
+          shell("guard", "Check and carry out guard decisions").pipe(
+            Command.withSubcommands([
+              shell("ask", "TICKET: wait for a decision and run once on Allow. Only the guard starts this worker."),
+              shell("check", "Check a guard card: {op, facts} on stdin, {reasons} out"),
+              shell("decide", "Read {command, cwd} on stdin and report the guard's decision as Shep"),
+            ]),
+          ),
         ],
       },
     ]),

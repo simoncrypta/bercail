@@ -32,7 +32,7 @@ const out = Flag.String("out").pipe(
     () => "a file to write the text to",
   ),
   Flag.withDefault(""),
-  Flag.withDescription("Write the text to this file instead of stdout"),
+  Flag.withDescription("Write here instead of stdout. A refusal removes this file."),
 );
 const message = {
   dir,
@@ -205,13 +205,17 @@ const run =
 export const describeCommand = Command.make("describe").pipe(
   Command.withDescription("A change's description: check, stamp, template, title, body and commit"),
   Command.withSubcommands([
-    Command.make("check", { dir, json }, run("check")).pipe(Command.withDescription("Check .bercail/description.md")),
+    Command.make("check", { dir, json }, run("check")).pipe(
+      Command.withDescription("Check .bercail/description.md, size, stakes and base changes"),
+    ),
     Command.make("stamp", { dir }, run("stamp")).pipe(
       Command.withDescription("Stamp the staged tree into the description"),
     ),
     Command.make("template", { dir, json }, run("template")).pipe(Command.withDescription("The repo's PR template")),
     Command.make("title", { dir, out }, run("title")).pipe(Command.withDescription("The commit subject")),
     Command.make("body", message, run("body")).pipe(Command.withDescription("The body with its provenance")),
-    Command.make("commit", message, run("commit")).pipe(Command.withDescription("The commit message")),
+    Command.make("commit", message, run("commit")).pipe(
+      Command.withDescription("Print the message. Direct commits awaiting review need --reviewed-by."),
+    ),
   ]),
 );

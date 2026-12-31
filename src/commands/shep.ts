@@ -36,7 +36,15 @@ const dispatch = Command.make(
 ).pipe(
   Command.withShortDescription("Start a task's first desk, or queue a follow-up to its desk (JSON on stdin)"),
   Command.withDescription(
-    `Send JSON on stdin to start a task's first desk or queue a follow-up to its desk.
+    `Send JSON on stdin: repo, requestId, message and either issue (beads ID) with target
+(task:ID, pr:N or GitHub PR URL), or a trail:N as issue or target. Retry with the same requestId and payload.
+For a first dispatch, give branch and optionally model (PROVIDER/MODEL[:thinking]).
+To start on unmerged work, give stackReason and stackedOn. For a trail, list exactly the trails it
+still waits on, e.g. ["trail:12","trail:15"]. For beads, name one parent as ["task:ID"].
+A follow-up reaches the desk on its next turn. Give kind: rebase, ci, review, decision or scope.
+Switch a live desk with desk model. A new desk can take over a gone owner's checkout.
+For a closed or complete trail, send only a follow-up to its live desk. Set successor to an open,
+incomplete trail:N in the same repo.
 If a bare desk outlives its space and blocks a retry, next tells you how to end it.
 For a first desk, read each Decided before: reference from --dry-run,
 then list them in "decisionsRead":["Q1083@1","app-2"].`,

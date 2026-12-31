@@ -148,7 +148,7 @@ const restart = Command.make("restart", {}, () =>
       yield* Console.log("Approve 1Password's prompt on this machine within 60 seconds, then run bercail web status.");
     }
   }).pipe(Effect.scoped, failAs("bercail web restart")),
-).pipe(Command.withDescription("Start the web holder afresh, and let it ask 1Password for your Exa key once"));
+).pipe(Command.withDescription("Restart on the backend. If 1Password asks, approve within 60 seconds."));
 
 const status = Command.make("status", {}, () =>
   Effect.gen(function* () {
