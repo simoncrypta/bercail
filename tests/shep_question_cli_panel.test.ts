@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
-import { claim, eventLine } from "../shep/pi/inbox.ts";
+import { claim, eventLine, prune } from "../shep/pi/inbox.ts";
 import {
   dir,
   repo,
@@ -850,6 +850,61 @@ test("a Close after Ask again withdraws the card, and the reask can no longer be
     /stale or closed question revision/,
   );
   expect(ok("json").questions.map((q: any) => q.status)).toEqual(["withdrawn"]);
+});
+
+// Q1@1 asked again, its event saved by Shep's session 31 days ago: older than delivered/ keeps one.
+function oldReask() {
+  ok("create", spec());
+  writeFileSync(join(repo, "file"), "two\n");
+  git("add", "file");
+  expect(reask()).toMatchObject({ accepted: true });
+  const delivered = join(env.BERCAIL_SHEP_STATE!, "delivered");
+  mkdirSync(delivered);
+  const [taken] = claim(inbox(), delivered);
+  json(join(delivered, taken!.name), {
+    ...taken!.ev,
+    persisted_entry_id: "entry-1",
+    persisted_session: "ses-1",
+    persisted_session_file: join(dir, "session.jsonl"),
+    persisted_at: new Date(Date.now() - 31 * 24 * 3600 * 1000).toISOString(),
+  });
+  return delivered;
+}
+
+test("a card pending longer than delivered/ keeps receipts still says it is refreshing, and refuses a second Ask again", () => {
+  const delivered = oldReask();
+  prune(delivered, Date.now());
+  expect(ok("panel").cards).toMatchObject([
+    { token: "Q1@1", status: "stale", refreshing: { since: expect.any(String) } },
+  ]);
+  expect(reask()).toMatchObject({ accepted: false, reason: "already asked again: Shep is refreshing it" });
+  expect(events()).toEqual([]);
+});
+
+test.each([
+  [
+    "answered",
+    () => {
+      writeFileSync(join(repo, "file"), "one\n");
+      git("add", "file");
+      expect(pick("answer", "yes")).toMatchObject({ accepted: true });
+    },
+  ],
+  ["withdrawn", () => ok("answer", { requestId: "x", token: "Q1@1", source: "panel picker", outcome: "closed" })],
+  ["superseded", () => ok("revise", spec({ requestId: "revise", token: "Q1@1" }))],
+])("an old Ask again receipt is pruned once its card is %s", (status, end) => {
+  const delivered = oldReask();
+  end();
+  expect(ok("json").questions[0]).toMatchObject({ revision: 1, status });
+  prune(delivered, Date.now());
+  expect(readdirSync(delivered)).toEqual([]);
+});
+
+test("an old Ask again receipt is kept while the question ledger cannot be read", () => {
+  const delivered = oldReask();
+  writeFileSync(join(env.BERCAIL_SHEP_STATE!, "questions.json"), "{");
+  prune(delivered, Date.now());
+  expect(readdirSync(delivered)).toEqual(["decision-Q1-1-reask.json"]);
 });
 
 test("Ask again on a defaulted card, or one not in the ledger, is refused", () => {

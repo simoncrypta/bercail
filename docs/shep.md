@@ -785,7 +785,7 @@ After a crash, the next consumer recovers unacknowledged claims: a saved entry r
 
 ### Duplicates and limits
 
-One event id gives one message, under any file name, while its receipt is kept: 30 days; uncertain claims never age out. These are process-crash guarantees, not power-loss ones. Persisted does not mean handled or read, and transport deduplication does not make a model report or an outside action exactly once: Shep rechecks state before acting. The follower drops replayed `hc events` by sequence number; without one, a desk's changes of one kind in one second are coalesced.
+One event id gives one message, under any file name, while its receipt is kept: 30 days, or for an **Ask again** as long as its card is pending, since that receipt is what marks the card as refreshing; uncertain claims never age out. These are process-crash guarantees, not power-loss ones. Persisted does not mean handled or read, and transport deduplication does not make a model report or an outside action exactly once: Shep rechecks state before acting. The follower drops replayed `hc events` by sequence number; without one, a desk's changes of one kind in one second are coalesced.
 
 ### Reconciliation after follower gaps
 

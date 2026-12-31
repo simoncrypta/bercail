@@ -1,6 +1,7 @@
 // delivered/ is a recoverable claim store, not proof that Pi saved a message.
 // Only complete session JSONL entries acknowledge events; neither enqueue nor
-// message_end proves persistence. Receipts dedupe for 30 days; unacked claims stay.
+// message_end proves persistence. Receipts dedupe for 30 days, an Ask again's for as
+// long as its card waits; unacked claims stay.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -18,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
-import { ANSWER_SOURCES, DEFAULT_SOURCE, RELEASE_TAG } from "./questions.ts";
+import { ANSWER_SOURCES, DEFAULT_SOURCE, QuestionStore, RELEASE_TAG, tokenOf } from "./questions.ts";
 
 export const TYPE = "bercail-desk-event";
 const FILE = /^[A-Za-z0-9._-]+\.json$/;
@@ -695,6 +696,18 @@ function acknowledge(ev: any, attempt: Attempt, entry: string, at: string) {
   };
 }
 
+// An Ask again's receipt is its card's refreshing mark (reasked, in discuss.ts): it stays
+// while that revision is pending, or while the ledger cannot say.
+function marksPending(state: string, ev: any): boolean {
+  if (ev.decision?.kind !== "reask") return false;
+  try {
+    const { questions } = new QuestionStore(state).snapshot();
+    return questions.some((q) => q.status === "pending" && tokenOf(q) === ev.question?.token);
+  } catch {
+    return true;
+  }
+}
+
 export function prune(delivered: string, now: number) {
   let names: string[];
   try {
@@ -705,7 +718,7 @@ export function prune(delivered: string, now: number) {
   for (const name of names.filter((n) => FILE.test(n))) {
     const path = `${delivered}/${name}`,
       ev = readJSON(path);
-    if (ev && receipt(ev) && now - Date.parse(ev.persisted_at) > KEEP_MS) {
+    if (ev && receipt(ev) && now - Date.parse(ev.persisted_at) > KEEP_MS && !marksPending(dirname(delivered), ev)) {
       try {
         unlinkSync(path);
       } catch {}
