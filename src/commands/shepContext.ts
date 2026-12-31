@@ -1,11 +1,11 @@
 // The shell forwards the original words after --. Keep usage errors distinct
 // from a source that failed after the board or queue started reading.
 import { Buffer } from "node:buffer";
-import { Cause, Console, Effect, Stdio, Stream } from "effect";
+import { Cause, Console, Effect, Schema, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { deskRoom, roomAndCards } from "../deskRoom.ts";
 import { OptionalLocks } from "../git.ts";
-import { compact } from "../json.ts";
+import { compact, parseJson } from "../json.ts";
 import { omarchyTheme } from "../omarchy.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
@@ -128,6 +128,31 @@ const queueSnapshot = (repo: string, json: boolean, seconds: number) =>
 const TODO_WAIT = 10;
 const TODO_SPARE = 3;
 
+// Match JSON.stringify, including escaped surrogates that jq rejects.
+const decisionRecord = (text: string) => parseJson(text).pipe(Effect.orElseSucceed(() => undefined));
+
+// waiting --board writes the unchecked block, then [line number, checked line]
+// as each check finishes. A timeout can cut the last JSON record in two.
+const boardDecisions = (bin: string, seconds: number) =>
+  Effect.gen(function* () {
+    const output = yield* run(bin, ["shep", "question", "waiting", "--board"], undefined, seconds * 1000).pipe(
+      Effect.catch((error) => Effect.succeed(error.status === 124 ? (error.stdout ?? "") : "")),
+    );
+    const [first, ...updates] = output.split("\n");
+    const block: unknown = yield* decisionRecord(first ?? "");
+    if (!Schema.is(Schema.Array(Schema.String))(block) || block[0] !== "Decisions:") {
+      return "";
+    }
+    const lines = [...block];
+    for (const update of updates) {
+      const row = yield* decisionRecord(update);
+      if (Array.isArray(row) && typeof row[0] === "number" && typeof row[1] === "string") {
+        lines[row[0]] = row[1];
+      }
+    }
+    return lines.join("\n");
+  });
+
 const boardSnapshot = (seconds: number) =>
   Effect.gen(function* () {
     const bin = yield* self;
@@ -146,9 +171,7 @@ const boardSnapshot = (seconds: number) =>
     yield* Effect.all(
       [
         Effect.gen(function* () {
-          decisions = yield* run(bin, ["shep", "question", "waiting"], undefined, checks * 1000).pipe(
-            Effect.orElseSucceed(() => ""),
-          );
+          decisions = yield* boardDecisions(bin, checks);
         }),
         Effect.gen(function* () {
           const { home } = yield* Paths;

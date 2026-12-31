@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { parentPort, Worker, workerData } from "node:worker_threads";
 import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
@@ -77,7 +79,8 @@ async function main() {
     return;
   }
   if (op === "waiting") {
-    console.log(await decisions(store.snapshot(), state));
+    const block = await decisions(store.snapshot(), state, args[0] === "--board");
+    if (block !== undefined) console.log(block);
     return;
   }
   if (op === "json") result = store.snapshot();
@@ -710,16 +713,39 @@ function spaceNames(state: string, ids: string[], now: number): Record<string, s
   return Object.fromEntries(ids.map((id) => [id, cache[id]?.name ?? null]));
 }
 
+type Check = Awaited<ReturnType<typeof checkQuestion>>;
+
+// checkQuestion runs its commands synchronously. Give each worker one card at a
+// time so a slow repo holds up neither the other workers nor their next cards.
+async function boardChecks(cards: Question[], checked: (index: number, check: Check) => void) {
+  let next = 0;
+  const work = async () => {
+    const worker = new Worker(new URL(import.meta.url), { workerData: "board" });
+    try {
+      while (next < cards.length) {
+        const index = next++;
+        worker.postMessage(cards[index]);
+        const [check] = await once(worker, "message");
+        checked(index, check);
+      }
+    } finally {
+      await worker.terminate();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(cards.length, 6) }, work));
+}
+
 // "Waiting on you" for the board and Shep's reply, from the ledger alone: one line per
 // card that waits on the person, named by its desk's Herdr space (else its job or folder),
 // with its live check when not fresh and a two-way door's countdown. Its check skips
 // beads (checkQuestion says why).
-export async function decisions(snapshot: { questions: Question[] }, state: string) {
+export async function decisions(snapshot: { questions: Question[] }, state: string, board = false) {
   const now = Date.now();
   const cut = (s: string, max: number) => {
     // eslint-disable-next-line no-control-regex
     const flat = s.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
-    return flat.length > max ? flat.slice(0, max - 1) + "…" : flat;
+    const chars = Array.from(flat);
+    return chars.length > max ? chars.slice(0, max - 1).join("") + "…" : flat;
   };
   const cards = snapshot.questions.filter(waiting);
   const names = spaceNames(
@@ -727,16 +753,15 @@ export async function decisions(snapshot: { questions: Question[] }, state: stri
     cards.flatMap((q) => (q.target.space ? [q.target.space] : [])),
     now,
   );
-  const lines = ["Decisions:"];
-  for (const q of cards) {
-    const check = await checkQuestion(q, { beads: false });
+  const line = (q: Question, check?: Check) => {
     const folder = (q.target.worktree ?? "").split("/").filter(Boolean).pop();
     const where = (q.target.space && names[q.target.space]) || q.target.issue || folder || q.target.topic;
     const parts = [`- ${cut(where, 64)}: ${cut(q.prompt, 100)}`];
-    if (check.status !== "fresh")
+    if (!check) parts.push("unchecked");
+    else if (check.status !== "fresh")
       parts.push(check.status + (check.reasons.length ? `: ${cut(check.reasons.join(", "), 80)}` : ""));
     if (unsettled(q)) parts.push(`defaulted to ${cut(q.answer!.choice, 40)}, waits for your OK or Reverse`);
-    else if (q.deadline && !rebaseNote(check) && door(q, () => mergesIn(check)).door === "two-way") {
+    else if (check && q.deadline && !rebaseNote(check) && door(q, () => mergesIn(check)).door === "two-way") {
       // The panel's countdown (bercail-shep's countdown()): a card that is not fresh never defaults.
       const ms = Date.parse(q.deadline) - now;
       const min = Math.floor(ms / 60000);
@@ -752,8 +777,10 @@ export async function decisions(snapshot: { questions: Question[] }, state: stri
           : `two-way door: ${ms > 0 ? `due in ${left}, but` : "past its deadline;"} it waits for you while it is ${check.status}`,
       );
     }
-    lines.push(parts.join(" · "));
-  }
+    return parts.join(" · ");
+  };
+  const lines = ["Decisions:"];
+  for (const q of cards) lines.push(line(q, board ? undefined : await checkQuestion(q, { beads: false })));
   if (lines.length === 1) lines.push("- nothing");
   // The chains the person started: they wait on no one, so they are listed apart.
   const running = snapshot.questions.filter(landing);
@@ -765,10 +792,17 @@ export async function decisions(snapshot: { questions: Question[] }, state: stri
       lines.push(`- ${cut(q.target.issue ?? q.target.topic, 64)}: ${cut(q.prompt, 100)} · ${what}`);
     }
   }
-  return lines.join("\n");
+  if (!board) return lines.join("\n");
+  // The board keeps stdout up to its deadline. Send the whole unchecked
+  // block first, then one replacement line per completed check, as JSONL.
+  console.log(JSON.stringify(lines));
+  await boardChecks(cards, (index, check) => console.log(JSON.stringify([index + 1, line(cards[index]!, check)])));
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (parentPort && workerData === "board") {
+  const port = parentPort;
+  port.on("message", async (q: Question) => port.postMessage(await checkQuestion(q, { beads: false })));
+} else if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
     console.error(`Shep questions: ${error.message}`);
     process.exitCode = 1;

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
+import { QuestionStore } from "../shep/pi/questions.ts";
 import { cli, read } from "./shep.ts";
 import { ROOT } from "./shell.ts";
 import { json, shepContext, writeJson } from "./shep_context.ts";
@@ -292,8 +293,59 @@ it("shep board and queue over 450 handoff records, 18 desks and 6 staged jobs re
   expect(read(log).match(/^bd .*/gm)).toEqual([expect.stringMatching(/^bd list (.* )?--id /)]);
 });
 
+it("shep board checks 40 Decisions concurrently within the default budget and prints them in ledger order", (ctx) => {
+  const { repo, git, state, env, barrier, beforeRead, ok } = shepContext(ctx);
+  const app = repo("app");
+  const moved = repo("moved");
+  const offline = repo("offline");
+  const base = git(moved, "rev-parse", "HEAD");
+  const store = new QuestionStore(state);
+  const lines = Array.from({ length: 40 }, (_, i) => {
+    const worktree = i === 0 ? moved : i === 39 ? offline : app;
+    const topic = `plan-${i}`;
+    // Cutting the prompt at 99 UTF-16 units splits the emoji in the board's first record.
+    const prompt = i === 1 ? `${"x".repeat(98)}😀?` : `Pick ${i}?`;
+    store.create(topic, {}, () => ({
+      kind: "planning",
+      prompt,
+      options: ["yes", "no"],
+      origin: { event: "chat", session: "shep-1", entry: null },
+      target: {
+        repo: join(worktree, ".git"),
+        worktree,
+        issue: null,
+        topic,
+        desk: null,
+        space: null,
+        session: null,
+        action: null,
+        head: null,
+        stagedTree: null,
+        base: worktree === moved ? base : null,
+        baseRef: worktree === moved ? "HEAD" : null,
+      },
+    }));
+    return `- app: ${prompt}`;
+  });
+  git(moved, "commit", "-q", "--allow-empty", "-m", "advance base");
+  lines[0] = "- moved: Pick 0? · stale: base changed";
+  lines[39] = "- offline: Pick 39? · unavailable: policy unavailable; not checked";
+  barrier();
+  beforeRead(
+    "node",
+    `if [ "$2 $3 $4" = 'policy show --json' ]; then
+      case "$5" in */offline) exit 1 ;; esac
+      meet policies "\${5##*/}" 2 || exit 1
+      printf '{"repo":"%s","root":"%s","policy":{}}' "$5" "$5"
+      exit
+    fi`,
+  );
+  delete env.BERCAIL_SHEP_BOARD_WAIT;
+  expect(ok("board").split("\nDecisions:\n").at(-1)).toBe(lines.join("\n"));
+});
+
 it("shep board lists the ledger's pending cards under Decisions, and nothing once they are answered", (ctx) => {
-  const { repo, checked, ok, state, env, herdr, hc, dir, log } = shepContext(ctx);
+  const { repo, git, checked, ok, state, env, herdr, hc, dir, log } = shepContext(ctx);
   const app = repo("app");
   const card = {
     kind: "planning",
@@ -318,8 +370,7 @@ it("shep board lists the ledger's pending cards under Decisions, and nothing onc
   question("answer", { requestId: "a1", token: "Q1@1", choice: "auth", source: "panel picker" });
   expect(ok("board")).toMatch(/\nDecisions:\n- nothing$/);
 
-  // The check can finish only once the queue has started. If it outlasts 4s,
-  // the board must still print with Decisions marked UNKNOWN.
+  // The check can finish only once the queue has started.
   const issue = join(app, ".beads/fake/app-1");
   writeJson(`${issue}.json`, [{ id: "app-1", title: "Fix the login", status: "in_progress", labels: [] }]);
   mkdirSync(join(state, "../desk-sessions"));
@@ -329,6 +380,8 @@ it("shep board lists the ledger's pending cards under Decisions, and nothing onc
     requestId: "r2",
     prompt: "Login first?",
     options: ["yes", "no"],
+    reversible: true,
+    recommendation: { choice: "yes", why: "It unblocks search" },
     issue: "app-1",
     topic: "login",
     desk: "t5",
@@ -337,25 +390,40 @@ it("shep board lists the ledger's pending cards under Decisions, and nothing onc
 echo '{"spaces":[]}'`);
   const gate = join(hc, "t5.wait");
   writeFileSync(gate, join(hc, "queue-read"));
-  expect(ok("board")).toMatch(/\nDecisions:\n- app-1: Login first\?$/);
-  writeFileSync(gate, join(dir, "never"));
-  delete env.BERCAIL_SHEP_BOARD_WAIT;
-  const unknown =
-    "Decisions: UNKNOWN (the ledger could not be read, or its cards checked within 4s; the Decisions panel shows them)";
-  const slow = ok("board");
-  expect(slow.endsWith(`Waiting on the person:\n- nothing\n${unknown}`), slow).toBe(true);
+  const fresh = /\nDecisions:\n- app-1: Login first\? · two-way door: defaults to yes in \d+ min$/;
+  expect(ok("board")).toMatch(fresh);
   rmSync(gate);
 
   // Only the panel checks the card against Beads.
-  env.BERCAIL_SHEP_BOARD_WAIT = "120";
   writeFileSync(`${issue}.wait`, join(dir, "never"));
-  expect(ok("board")).toMatch(/\nDecisions:\n- app-1: Login first\?$/);
+  expect(ok("board")).toMatch(fresh);
   rmSync(`${issue}.wait`);
   writeFileSync(log, "");
   ok("question", "panel");
   expect(read(log)).toMatch(/^bd show app-1 --json/m);
-  writeFileSync(join(state, "questions.json"), "not json\n");
+
+  // A hung check cannot offer its default or hide a later card's result.
+  question("create", {
+    ...card,
+    requestId: "r3",
+    prompt: "Start search?",
+    options: ["yes", "no"],
+    issue: null,
+    topic: "search",
+    desk: null,
+    base: "HEAD",
+  });
+  git(app, "commit", "-q", "--allow-empty", "-m", "advance base");
+  writeFileSync(gate, join(dir, "never"));
   delete env.BERCAIL_SHEP_BOARD_WAIT;
+  const slow = ok("board");
+  const partial = "Decisions:\n- app-1: Login first? · unchecked\n- app: Start search? · stale: base changed";
+  expect(slow.endsWith(`Waiting on the person:\n- nothing\n${partial}`), slow).toBe(true);
+  rmSync(gate);
+
+  writeFileSync(join(state, "questions.json"), "not json\n");
+  const unknown =
+    "Decisions: UNKNOWN (the ledger could not be read, or its cards checked within 4s; the Decisions panel shows them)";
   const broken = ok("board");
   expect(broken.endsWith(`\n${unknown}`), broken).toBe(true);
   env.BERCAIL_SHEP_BOARD_WAIT = "9";
