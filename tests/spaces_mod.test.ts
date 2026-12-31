@@ -822,6 +822,48 @@ it("Desks groups by machine and repo without a main space, keeping the desk root
   expect(text(v.render()), "no lists in a plain shell").not.toContain("Other spaces");
 });
 
+it("Home shares only changed live assignments, grouped as Git answers, without running sidebar actions", async () => {
+  herdr.props = { role: "home" };
+  herdr.spaces = ["main", "plain", "one", "two"].map((id) => ({ ...S(`box/${id}`, id, `/w/${id}`), machine: "box" }));
+  const lead = DESK("box/t1", "one", "working", "app-1");
+  Object.assign(lead.labels, { "bercail.issue_title": "Export" });
+  const labels = { "bercail.space": "one", "bercail.role": "bstack-judge" };
+  herdr.terminals = [
+    DESK("box/t0", "main", "idle"),
+    { ...DESK("box/t4", "plain", "done", "app-4"), state: "exited" },
+    lead,
+    { state: "live", address: "box/t3", parent: "box/t1", labels },
+    DESK("box/t2", "two", "idle", "app-2"),
+    { state: "live", address: "box/t5", labels: { "herdr.space": "one", "bercail.space_name": "Export" } },
+  ];
+  herdr.exec = (_, args, opts) => {
+    const stdout = args.at(-1) === "--git-common-dir" ? "/w/main/.git" : opts.cwd;
+    return { code: 0, stdout, stderr: "" };
+  };
+  const v = new Spaces();
+  v.init({}, cx());
+  const one = { id: "box/one", terminal: "box/t1", issue: "app-1", title: "Export", roles: ["lead", "judge"] };
+  const two = { id: "box/two", terminal: "box/t2", issue: "app-2", title: "", roles: ["lead"] };
+  const shared = () => herdr.shared["bercail.desks"];
+  v.render();
+  expect(shared()).toEqual([
+    { name: "box · one", repo: null, desks: [one] },
+    { name: "box · two", repo: null, desks: [two] },
+  ]);
+  timer(250)(cx());
+  await tick();
+  expect(text(v.render())).toEqual([]);
+  const groups = shared();
+  expect(groups).toEqual([{ name: "box · main", repo: JSON.stringify(["box", "/w/main/.git"]), desks: [one, two] }]);
+  v.render();
+  expect(shared()).toBe(groups);
+  expect(herdr.calls).toEqual([]);
+  expect(herdr.execs.every(([cmd]) => cmd === "git")).toBe(true);
+  herdr.terminals = [];
+  v.render();
+  expect(shared()).toEqual([]);
+});
+
 it("Other spaces keeps unassigned leads in a worktree and in a main checkout after cd", () => {
   herdr.spaces = [
     { ...S("s1", "Export_App", "/w/app.one"), active: true },

@@ -444,13 +444,13 @@ export function loadDecisions() {
   return D.loading;
 }
 
-// Each header and Decisions copy watches on its own cx, so one closing stops no other;
+// Each Home, header and Decisions copy watches on its own cx, so one closing stops no other;
 // loads in flight are shared. A new question rewrites questions.json; a staged tree or
 // a desk changes elsewhere, and a two-way door's countdown runs down, so the open panel
 // also looks again (and redraws) every 30 seconds. A
 // ledger on the backend can't be watched from here: the count looks every 30 seconds.
 // Data never moves the view or the keyboard: only the count and the cards change.
-function watchDecisions(cx) {
+function watchDecisions(cx, onHome = false) {
   // A clock comes within the header's hour, then its 10 minutes, then runs out, with no
   // ledger change: redraw while one runs, and once more when the last one drawn has run out.
   let ran = false;
@@ -465,7 +465,7 @@ function watchDecisions(cx) {
     }
   });
   cx.timer.every(30000, (cx) => {
-    if (S.backend || decisionsShown()) loadDecisions();
+    if (onHome || S.backend || decisionsShown()) loadDecisions();
     if (!D.loading && (ran || soonest())) redraw(cx); // a load redraws when it ends
   });
   cx.spawn(async (cx) => {
@@ -542,6 +542,42 @@ function soonest(cards = D.view?.cards ?? []) {
     if (ms > 0 && (!next || ms < next.ms)) next = { card, ms, words };
   }
   return next;
+}
+
+// Nav holds the keyboard. Keep the tokens Home actually drew, not a newer ledger order.
+const board = { order: [], selected: null, open: null };
+
+function homeCards() {
+  const needs = [...waiting(), ...defaults()].map((card) => {
+    // Older Guards can expire without a default.
+    const iso = card.guard ? card.guard.defaults && card.guard.expires : card.status === "fresh" && card.deadline;
+    const due = !card.defaulted && iso ? Date.parse(iso) : Infinity;
+    return { card, due, repo: JSON.stringify([S.backend, card.target.repo]) };
+  });
+  needs.sort((a, b) => a.due - b.due || Date.parse(a.card.createdAt) - Date.parse(b.card.createdAt));
+  const groups = shared("bercail.desks");
+  const work = [];
+  let count = 0;
+  let checking = false;
+  for (const { name, repo, desks } of groups ?? []) {
+    const live = [];
+    for (const desk of desks) {
+      const matches = needs.filter(
+        ({ card, repo: key }) =>
+          card.target.issue === desk.issue && (repo ? repo === key : machineOf(desk.terminal) === S.backend),
+      );
+      if (!matches.length) live.push(desk);
+      // Trail numbers in particular repeat across repos. Until Git answers, only an
+      // explicit space can identify the team. Don't show a possible duplicate below.
+      for (const item of matches) {
+        if (repo || qualify(item.card.target.space, S.backend) === desk.id) item.team = desk.roles;
+        else checking = true;
+      }
+    }
+    if (live.length) work.push({ name, live });
+    count += live.length;
+  }
+  return { needs, work, count: groups ? count : null, checking };
 }
 
 // A card's clock, the time of day first, then how long is left. A two-way door waits for
@@ -1110,7 +1146,12 @@ export default class BercailShep extends View {
       this.input.focus();
       return;
     }
-    if (["modal", "discuss", "home", "button"].includes(this.role)) return;
+    if (this.role === "home") {
+      this.scroll = ScrollHandle.new();
+      watchDecisions(cx, true);
+      return;
+    }
+    if (["modal", "discuss", "button"].includes(this.role)) return;
     cx.spawn(async (cx) => {
       await checkBercail();
       cx.notify();
@@ -1213,6 +1254,14 @@ export default class BercailShep extends View {
         break;
       case "show":
         if (view) this.show("shep");
+        break;
+      case "decision":
+        if (view === "home" && board.order.includes(arg))
+          this.show("shep", () => {
+            board.open = arg;
+            if (!decisionsShown()) togglePanel(PANEL_ID, false);
+            decisionsChanged();
+          });
         break;
       case "routines":
         if (view) this.show("shep", showRoutines);
@@ -1360,7 +1409,7 @@ export default class BercailShep extends View {
       case "empty":
         return this.empty(t);
       case "decisions":
-        return this.decisions(t).on_window_mouse_move((e, cx) => {
+        return this.decisions(t, cx).on_window_mouse_move((e, cx) => {
           F.edges.decisions = e.bounds.x + e.bounds.width;
           this.at = e.bounds;
           if (this.pointer && !e.pressed_button) this.endPress(cx);
@@ -1386,7 +1435,7 @@ export default class BercailShep extends View {
         return div()
           .track_focus(this.h)
           .on_key_down((e, cx) => {
-            if (e.keystroke !== "/" && e.keystroke !== "c") return;
+            if (!["/", "c", "n", "enter"].includes(e.keystroke)) return;
             if (
               !this.h.is_focused() ||
               this.pending ||
@@ -1396,7 +1445,14 @@ export default class BercailShep extends View {
             )
               return;
             cx.stop_propagation();
-            this.command(e.keystroke === "/" ? "search" : "show");
+            if (e.keystroke === "n") {
+              const { order, selected } = board;
+              if (!order.length) return;
+              board.selected = order[(order.indexOf(selected) + 1) % order.length];
+              decisionsChanged();
+            } else if (e.keystroke === "enter") {
+              if (board.selected) this.command(`decision:${board.selected}`);
+            } else this.command(e.keystroke === "/" ? "search" : "show");
           });
       }
       case "settings":
@@ -1458,7 +1514,7 @@ export default class BercailShep extends View {
         .text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground).underline())
         .child(title);
-    const card = (id, title, key, action) =>
+    const card = (id, title, key, action, tag = "", selected = false) =>
       control(v_flex(), id, action)
         .flex_none()
         .when(narrow, (el) => el.w_full())
@@ -1467,11 +1523,67 @@ export default class BercailShep extends View {
         .gap(12)
         .rounded(6)
         .border(1)
-        .border_color(t.border)
+        .border_color(selected ? t.ansi6 : t.border)
         .bg(t.raised)
         .hover((s) => s.border_color(t.ansi6).underline())
+        .when(Boolean(tag), (el) =>
+          el.child(
+            h_flex()
+              .gap(8)
+              .text_size(12)
+              .text_color(t.ansi6)
+              .child(div().flex_1().min_w(0).truncate().child(tag))
+              .when(selected, (row) => row.child("Enter")),
+          ),
+        )
         .child(div().font_semibold().child(title))
         .child(div().text_size(12).text_color(t.muted).child(key));
+    const heading = (title, color = t.foreground, size = 18) =>
+      div().w_full().flex_none().text_size(size).font_semibold().text_color(color).child(title);
+    const { needs, work, count, checking } = homeCards();
+    board.order = needs.map(({ card }) => card.token);
+    if (!board.order.includes(board.selected)) board.selected = null;
+    const body = [heading(D.view ? `Needs you · ${needs.length}` : "Needs you")];
+    if (D.error)
+      body.push(heading("Decisions unavailable · Check Shep" + (D.view ? " · Showing last read" : ""), t.ansi3, 13));
+    else if (!D.view) body.push(heading("Checking decisions…", t.muted, 13));
+    for (const { card: c, due, team } of needs) {
+      const selected = c.token === board.selected;
+      if (selected && this.selectedAt !== body.length) this.scroll.scroll_to_item(body.length);
+      if (selected) this.selectedAt = body.length;
+      const left = due - Date.now();
+      const timer = c.defaulted ? "Shep picked" : due === Infinity ? "Waiting" : left > 0 ? timeLeft(left) : "Due";
+      const tag = [KINDS[c.kind], c.target.issue, timer].filter(Boolean).join(" · ");
+      const detail = [c.title ? c.prompt : "", team?.join(" · ")].filter(Boolean).join("\n");
+      body.push(
+        card(
+          `home-${c.token}`,
+          c.title || c.prompt,
+          detail || "Open decision",
+          `bercail-shep.decision:${c.token}`,
+          tag,
+          selected,
+        ),
+      );
+    }
+    if (!board.selected) this.selectedAt = null;
+    const total = checking ? "Project unknown · Find desks with /" : (count ?? "Live desks unavailable");
+    body.push(heading(`Work in progress · ${total}`));
+    for (const { name, live } of work) {
+      body.push(heading(name, t.muted, 14));
+      for (const { id, terminal, issue, title, roles } of live) {
+        body.push(
+          card(
+            `home-desk-${id}`,
+            title || issue,
+            roles.join(" · "),
+            `bercail-shep.pick:${id}:${terminal}`,
+            title && issue,
+          ),
+        );
+      }
+    }
+    body.push(heading("Shortcuts", t.muted, 14));
     const status = h_flex()
       .items_center()
       .gap(8)
@@ -1499,7 +1611,10 @@ export default class BercailShep extends View {
           .child(shep ? "Hand Shep a job…" : "Open Shep"),
       )
       .child(div().px(4).rounded(2).bg(t.raised).text_color(t.ansi6).child("c"));
-    const hints = div().text_size(11).text_color(t.muted).child(`/ search  ·  ${KEY} Shep`);
+    const hints = div()
+      .text_size(11)
+      .text_color(t.muted)
+      .child(`${needs.length ? "n next  ·  Enter open  ·  " : ""}/ search  ·  ${KEY} Shep`);
     return (
       v_flex()
         .id("home-root")
@@ -1542,6 +1657,8 @@ export default class BercailShep extends View {
             .px(narrow ? 16 : 64)
             .py(narrow ? 16 : 32)
             .gap(16)
+            .track_scroll(this.scroll)
+            .children(body)
             .child(card("home-shep", "Open Shep", KEY, "bercail-shep.show"))
             .child(card("home-spaces", "Go to a space", "Ctrl+Space", "bercail-shep.goto"))
             .child(card("home-search", "Find a desk or job", "/ Search desks, jobs and spaces", "bercail-shep.search")),
@@ -2128,7 +2245,15 @@ export default class BercailShep extends View {
   // The Decisions panel: the keyboard is here once the person clicks in it; showing it
   // from the header leaves the keyboard where it was. Keys never come from a command
   // (nextCommand): only this panel.
-  decisions(t) {
+  decisions(t, cx) {
+    if (board.open) {
+      this.choose(board.open);
+      board.open = null;
+      // After the view switch gives Shep focus, show which decision was opened.
+      cx.timer.after(0, () => {
+        if (this.sel && decisionsShown()) this.h.focus();
+      });
+    }
     if (this.advanceTo) {
       const next = D.view.cards.find((c) => c.token === this.advanceTo);
       if (next && available(next) && this.canAdvance()) this.choose(next.token);

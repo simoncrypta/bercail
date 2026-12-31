@@ -807,6 +807,105 @@ function homeControl(id: string) {
   return button;
 }
 
+it("Home puts two decisions above live desks without repeating their job or hiding another repo's", async () => {
+  const target = { repo: "/app/.git", issue: "app-1" };
+  const view = { cards: [card("Q1@1", { target }), card("Q2@1", { target })] };
+  const desk = { issue: "app-1", id: "s1", terminal: "t1", title: "Waiting desk", roles: ["lead", "builder"] };
+  const groups = [
+    { name: "app", repo: '[null,"/app/.git"]', desks: [desk] },
+    { name: "fork", repo: '[null,"/fork/.git"]', desks: [{ ...desk, id: "s2", terminal: "t2", title: "Other" }] },
+  ];
+  setup({ shared: { "bercail.desks": groups }, exec: panelExec(view) });
+  const home = copy("home");
+  await tick();
+  const board = () => text(home.render(cx));
+  const first = board();
+  expect(first).toEqual(expect.arrayContaining(["Needs you · 2", "Work in progress · 1", "fork", "Other"]));
+  expect(first).not.toContain("Waiting desk");
+  expect(first.filter((s) => s.includes("app-1"))).toHaveLength(3);
+  expect(first.join(" ")).toContain("lead · builder");
+  el("home-desk-s2").on.on_click();
+  expect(calls("bercail-shep.pick:s2:t2")).toHaveLength(1);
+  herdr.exec = () => ({ code: 1, stderr: "unreadable", stdout: "" });
+  await loadDecisions();
+  expect(board().join(" ")).toMatch(/Decisions unavailable/);
+  expect(board()).not.toContain("Waiting desk");
+  herdr.exec = panelExec({ cards: [] });
+  await loadDecisions();
+  expect(board()).toEqual(expect.arrayContaining(["Work in progress · 2", "Waiting desk"]));
+});
+
+it("Home withholds an ambiguous job until Git identifies its repo on the ledger's machine", async () => {
+  const target = { repo: "/app/.git", issue: "trail:7" };
+  const group = (id: string, name: string) => ({
+    name,
+    repo: null as string | null,
+    desks: [{ id, terminal: id, issue: target.issue, title: name, roles: ["lead"] }],
+  });
+  const remote = group("box/s1", "Remote");
+  setup({
+    files: { "/home/me/.config/bercail/config.toml": '[herdr]\nbackend = "box"\n' },
+    shared: { "bercail.desks": [remote, group("s1", "Local")] },
+    exec: panelExec({ cards: [card("Q1@1", { target })] }),
+  });
+  const home = copy("home");
+  await tick();
+  const board = () => text(home.render(cx));
+  expect(board()).not.toContain("Remote");
+  expect(board()).toContain("Local");
+  expect(board().join(" ")).toContain("Project unknown");
+  remote.repo = '["box","/other/.git"]';
+  expect(board()).toContain("Remote");
+});
+
+it("Home n follows displayed defaults then oldest waits, keeping the selected revision across a reorder", async () => {
+  const due = (minutes: number) => new Date(start + minutes * 60000).toISOString();
+  const cards = [
+    card("Q1@1", { createdAt: due(-5), target: { topic: "standalone" } }),
+    card("Q2@1", { deadline: due(40) }),
+    card("Q3@1", { deadline: due(2), status: "stale", createdAt: due(-20) }),
+    card("Q4@1", { kind: "guard", guard: { expires: due(10), defaults: true } }),
+    card("Q5@1", { kind: "guard", guard: { expires: due(1), defaults: false }, createdAt: due(-8) }),
+  ];
+  setup({ layout: structuredClone(shipped), terminals: [shep], exec: panelExec({ cards }) });
+  v = nav();
+  const home = copy("home");
+  await tick();
+  const order = () =>
+    under(home.render(cx))
+      .map((e) => e.id)
+      .filter((id) => id?.startsWith("home-Q"));
+  expect(order()).toEqual(["home-Q4@1", "home-Q2@1", "home-Q3@1", "home-Q5@1", "home-Q1@1"]);
+  expect(text(el("home-Q5@1"))).toContain("GUARD · Waiting");
+  herdr.panelFocused = false;
+  stroke(v, "n");
+  herdr.panelFocused = true;
+  stroke(v, "n");
+  const selected = () => under(home.render(cx)).filter((e) => e.id?.startsWith("home-Q") && text(e).includes("Enter"));
+  expect(selected().map((e) => e.id)).toEqual(["home-Q4@1"]);
+  Object.assign(cards[1], { deadline: due(3) });
+  await loadDecisions();
+  expect(order().slice(0, 2)).toEqual(["home-Q2@1", "home-Q4@1"]);
+  expect(selected().map((e) => e.id)).toEqual(["home-Q4@1"]);
+  stroke(v, "n");
+  expect(selected().map((e) => e.id)).toEqual(["home-Q3@1"]);
+  cards.splice(2, 1);
+  await loadDecisions();
+  expect(selected()).toEqual([]);
+  stroke(v, "enter");
+  expect(columns()).toEqual(["home"]);
+  stroke(v, "n");
+  stroke(v, "enter");
+  v.sync();
+  herdr.panelFocused = false; // the switch gave Shep the keyboard
+  const panel = copy("decisions");
+  draw(panel);
+  await tick();
+  draw(panel);
+  expect(chosen()).toEqual(["decision-Q2@1"]);
+  expect(answers()).toEqual([]);
+});
+
 it("a zoomed narrow Home scrolls one column of cards, not its controls", () => {
   windowWidth = 800;
   herdr.settings = { zoom: 1.5 };
@@ -1046,8 +1145,9 @@ it.each([true, false])("Home reports Shep's state and compose only opens the vie
   v = nav();
   v.sync();
   await tick();
-  herdr.execs = [];
   const button = homeControl("compose");
+  await tick(); // Home reads the ledger before the click.
+  herdr.execs = [];
   expect(texts()).toContain(live ? "running" : "stopped");
   if (!live) expect(herdr.els.find((e) => strings(e).includes("stopped")).styles.text_color).toEqual(["ansi3"]);
   expect(under(button).find((e) => strings(e).includes("c"))?.styles.text_color).toEqual(["ansi6"]);

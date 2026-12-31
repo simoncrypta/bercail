@@ -249,8 +249,9 @@ function deskTeams(ts) {
     if (!id || desks.has(id)) continue;
     // Ctrl+Shift+A can start a lead without assigning a job.
     const issue = lead.labels["bercail.issue"];
-    const job = issue && [issue, lead.labels["bercail.issue_title"]].filter(Boolean).join(": ");
-    desks.set(id, { lead, job, roles: ["lead"], states: [lead.status] });
+    const title = lead.labels["bercail.issue_title"] ?? "";
+    const job = issue && [issue, title].filter(Boolean).join(": ");
+    desks.set(id, { lead, issue, title, job, roles: ["lead"], states: [lead.status] });
   }
   for (const t of ts) {
     if (t.state !== "live" || !t.parent) continue;
@@ -268,7 +269,6 @@ export default class Spaces extends View {
   init(_props, cx) {
     this.role = props()?.role ?? "list";
     if (this.role === "reviews") return;
-    this.h = cx.focus_handle();
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away or busy)
@@ -278,6 +278,16 @@ export default class Spaces extends View {
     this.ready = {}; // machine -> its layout was readable at the last look
     this.at = {}; // space -> its where() at the last look
     this.watching = new Map(); // local repos' pending folder watches
+    if (this.role === "home") {
+      this.folded = new Set();
+      cx.timer.every(250, cx => {
+        const desks = deskTeams(terminals());
+        const due = this.due(Date.now(), spaces().filter(s => desks.get(s.id)?.job), panes(), desks);
+        if (due.size) this.refreshGit(due, cx);
+      });
+      return;
+    }
+    this.h = cx.focus_handle();
     // Spaces made while this runs wait (at most a moment) for their git, so a
     // worktree appears under its repo instead of jumping there.
     this.shown = new Set(spaces().map((s) => s.id));
@@ -658,23 +668,50 @@ export default class Spaces extends View {
       .child(div().truncate().text_size(11).text_color(t.muted).child(detail)));
   }
 
-  deskList(t, collapsed, desks, ordered) {
+  deskGroups(desks, ordered) {
     const repos = new Map(), rest = [];
     for (const r of ordered) {
       if (!desks.get(r.w.id)?.job) { rest.push(r); continue; }
       // Git's repo key includes the machine, even without a main checkout space.
       const key = r.g?.repo ?? r.w.id;
-      if (!repos.has(key)) repos.set(key, []);
-      repos.get(key).push(r);
+      if (!repos.has(key)) {
+        const { w, g } = r;
+        const name = [w.machine, g?.name || base(w.folder || "") || w.name].filter(Boolean).join(" · ");
+        repos.set(key, { name, repo: g?.repo ?? null, rows: [] });
+      }
+      repos.get(key).rows.push(r);
     }
+    return { groups: [...repos.values()], rest };
+  }
+
+  // Home reads the current order, never moves spaces to match Git.
+  homeDesks(desks) {
+    const ps = panes();
+    const list = spaces().map(w => ({ w, g: this.git[where(w, ps, desks)] }));
+    const groups = this.deskGroups(desks, list).groups.map(({ name, repo, rows }) => ({
+      name, repo,
+      desks: rows.map(({ w }) => {
+        const { lead, issue, title, roles } = desks.get(w.id);
+        return { id: w.id, terminal: lead.address, issue, title, roles };
+      }),
+    }));
+    const key = JSON.stringify(groups);
+    if (key !== this.published) {
+      this.published = key;
+      setShared("bercail.desks", groups);
+    }
+    return div();
+  }
+
+  deskList(t, collapsed, desks, ordered) {
+    const { groups, rest } = this.deskGroups(desks, ordered);
     const heading = name => h_flex().h(24).flex_none().items_center().text_size(11).text_color(t.dim)
       .when(collapsed, el => el.justify_center().tooltip(name).child(spaceAvatar(name)))
       .when(!collapsed, el => el.px(8).child(div().truncate().child(name)));
     const out = [];
     this.activeAt = -1;
-    for (const rows of repos.values()) {
-      const { w, g } = rows[0];
-      out.push(heading([w.machine, g?.name || base(w.folder || "") || w.name].filter(Boolean).join(" · ")));
+    for (const { name, rows } of groups) {
+      out.push(heading(name));
       for (const r of rows) {
         if (r.w.active) this.activeAt = out.length;
         out.push(this.deskRow(r, desks.get(r.w.id), t, collapsed));
@@ -972,8 +1009,9 @@ export default class Spaces extends View {
   render() {
     const t = theme();
     if (this.role === "reviews") return this.reviewList(t);
-    const collapsed = narrow();
     const desks = deskTeams(terminals());
+    if (this.role === "home") return this.homeDesks(desks);
+    const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
     const ids = new Set(sp.map(p => p.id));

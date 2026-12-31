@@ -4,6 +4,8 @@ Keyboard and mouse both work: `Ctrl+Shift` keys like the rest of the Herdr app, 
 
 The window opens on **Home**. Press `/` to find a desk by name, job ID or title, or to find another space by name. Use `Up` and `Down` to choose a result, then `Enter` to open it. `Esc` closes search and leaves you on Home.
 
+**Needs you** shows one card per decision, soonest default first, then the oldest waits. Press `n` to move through them in order. Press `Enter` or click a card to open it in Shep’s Decisions panel without answering. **Work in progress** groups the other live desks by project. Click a desk to visit its lead. If Home says decisions are unavailable, it keeps the last list until the next successful read.
+
 Click **Settings** for bercail’s read-only page. Herdr’s settings appear beside it when there’s room. Click **Open Herdr Settings** or press `Ctrl+,` to open Herdr’s settings separately.
 
 Click **Routines** to open the panel beside Shep. The bottom line shows whether Shep is running. Press `c` or click the compose line to type in Shep’s terminal. Opening it sends nothing.

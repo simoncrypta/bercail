@@ -81,7 +81,7 @@ Second choice, the layout on its own, when the person says no:
 
 ## What you see
 
-The window opens on **Home**, with launch cards and no sidebar. The **Shep
+The window opens on **Home**, with decision and desk cards and no sidebar. The **Shep
 view** puts the sidebar to the right of Shep. The **space view** puts it to
 the left of the work column. All three use `titlebar: "none"` (macOS traffic
 lights at 12,16).
@@ -184,7 +184,9 @@ lights at 12,16).
 - **Views.** The app opens on Home once per app session, whatever view was
   shown when it closed. Clicking a space (or making one with +) selects it.
   Click Home to return. Hidden terminals keep running.
-- **Home.** Routines opens the panel beside Shep. Settings shows bercail’s
+- **Home.** `n` selects the next decision in Needs you. Enter or a click opens
+  it in Decisions. Work in progress groups the remaining live desks by project.
+  Click a desk to visit its lead. Routines opens the panel beside Shep. Settings shows bercail’s
   read-only page beside Herdr’s settings. In a narrow window, click Open Herdr
   Settings to see them separately. Cards stack. Shep’s status and the compose
   line stay at the bottom. Click the line or press `c` to type in Shep’s
@@ -244,7 +246,8 @@ lights at 12,16).
 ## Built from
 
 - `layouts/bercail.json`, based on Herdr's `main` (0.1.21). Node tree:
-  `root` row → `desks-nav`, `home` column (launch cards and desk keys),
+  `root` row → `desks-nav`, `home` column (cards, a zero-width `bercail-spaces`
+  block sharing desk groups as `bercail.desks`, and desk keys),
   `shep` column (padding 8; `shep-card` column: `shep-header`
   block = `bercail-shep` with `props: {role: "header"}`, `window_drag`;
   `shep-body` row: the hidden `shep-side` column of the hidden blocks

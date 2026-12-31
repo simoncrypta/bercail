@@ -206,6 +206,19 @@
           }
         },
         {
+          "id": "home-desks",
+          "type": "block",
+          "content": {
+            "mod": "bercail-spaces",
+            "props": {
+              "role": "home"
+            }
+          },
+          "size": {
+            "px": 0
+          }
+        },
+        {
           "id": "home-keys",
           "type": "block",
           "content": {
