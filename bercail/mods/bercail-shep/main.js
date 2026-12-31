@@ -2680,6 +2680,7 @@ export default class BercailShep extends View {
     const button = (id, label, enabled, onClick, tip = null) =>
       div()
         .id(id)
+        .min_w_0()
         .when(Boolean(tip), (el) => el.tooltip(tip))
         .px(10)
         .py(3)
@@ -2696,6 +2697,8 @@ export default class BercailShep extends View {
     const chip = (o, j) =>
       div()
         .id(`decision-choice-${c.token}-${j}`)
+        .min_w_0()
+        .tooltip(o)
         .px(9)
         .py(2)
         .rounded(5)
@@ -2857,6 +2860,7 @@ export default class BercailShep extends View {
                 busy === "answer" ? "Answering…" : at === null ? "Pick a choice" : `Answer ${c.options[at]}`,
                 can && at !== null && takes(c, c.options[at]),
                 (_e, cx) => this.accept(c, cx),
+                at === null ? null : c.options[at],
               ),
             ),
           ),

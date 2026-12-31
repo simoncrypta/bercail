@@ -1984,6 +1984,21 @@ it("a push question's card names the choice that approves the push, its remote a
   );
 });
 
+it("a long choice can wrap on its chip and Answer button, with the full choice on hover", async () => {
+  const choice = "Keep the current ordering for all six cards";
+  const d = await shown([card("Q1@1", { options: ["LGTM", choice] })]);
+  const chip = "decision-choice-Q1@1-1";
+  const answer = "decision-accept-Q1@1";
+  clickOn(chip);
+  draw(d);
+  for (const id of [chip, answer]) {
+    expect(el(id).styles, id).toMatchObject({ min_w_0: [], tooltip: [choice] });
+  }
+  clickOn(answer);
+  await tick();
+  expect(answers().map((a) => a.choice)).toEqual([choice]);
+});
+
 it("Enter answers with Shep's pick, keys move between cards and choices, and a stale card answers nothing", async () => {
   setup({ terminals: [shep], exec: panelExec(PANEL_VIEW) });
   const d = copy("decisions");
