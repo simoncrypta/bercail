@@ -382,7 +382,7 @@ const landWorker =
 const productionAsk = (what: string) =>
   `This changes production or reads its secrets: ${what}. Allow it? No leaves it for the person.`;
 const productionHeadless =
-  "A headless run does not change production or read its secrets (a wrangler deploy, delete, secret or --remote command, a cf command that acts on Cloudflare, a script run with --remote, or one the repo's production_scripts lists). Put the command in your report, and Shep or the person runs it.";
+  "A headless run does not change production or read its secrets (a wrangler or cf command that may act on Cloudflare, a script run with --remote, or one the repo's production_scripts lists). Put the command in your report, and Shep or the person runs it.";
 const rootAsk =
   "This runs as root (sudo, sudoedit, doas, pkexec or run0). Allow it? No leaves it for the person. (bercail root asks in the polkit dialog instead, with a reason.)";
 const rootHeadless =
@@ -4372,25 +4372,168 @@ function runWords(words: string[]): Started | undefined {
 }
 
 const scriptFile = /\.(?:[cm]?[jt]sx?|sh|bash|py)$/;
-const wranglerValue = new Set(["-c", "--config", "-e", "--env", "--cwd", "--env-file"]);
+const wranglerValue = new Set(["-c", "--config", "-e", "--env", "--cwd", "--env-file", "--profile"]);
 
-// wrangler that acts on Cloudflare rather than its local store: a deploy, publish, rollback
-// or secret (versions deploy and pages deploy too), a delete of a resource, and any data
-// command with --remote (d1 execute, d1 migrations apply, kv, r2), which Wrangler 4 needs
-// to leave the local store. Its --help asks too: the guard does not read which of its
-// options wrangler takes. A deploy --dry-run in the one shape below does not, unless the
-// shell may pass other words than these (hiddenArgs).
-function wranglerWrites(args: string[], hidden?: boolean): boolean {
+// Wrangler 4.175.0, by command group: its --help, and the commands that hides. Only reads and local leaves: even a list
+// of secrets and a local delete (by that name, not rm) still ask.
+const wranglerReads = new Map([
+  ["", ["build", "complete", "dev", "docs", "help", "setup", "tail", "types", "whoami"]],
+  ["agent-memory namespace", ["get", "list"]],
+  ["ai finetune", ["list"]],
+  ["ai models", ["list", "schema"]],
+  ["ai-search", ["get", "list", "search", "stats"]],
+  ["ai-search jobs", ["get", "list", "logs"]],
+  ["ai-search namespace", ["get", "list"]],
+  ["artifacts namespaces", ["get", "list"]],
+  ["artifacts repos", ["get", "list"]],
+  ["auth", ["activate", "deactivate", "keyring", "list"]],
+  ["basin catalog", ["get"]],
+  ["basin pipelines", ["get", "list"]],
+  ["basin pipelines sinks", ["get", "list"]],
+  ["basin pipelines streams", ["get", "list"]],
+  ["browser", ["list", "view"]],
+  ["cert", ["list"]],
+  ["check", ["startup"]],
+  ["cloudchamber", ["build", "list"]],
+  ["cloudchamber images", ["list"]],
+  ["cloudchamber registries", ["list"]],
+  ["cloudchamber ssh", ["list"]],
+  ["containers", ["build", "info", "instances", "list"]],
+  ["containers images", ["list"]],
+  ["containers registries", ["list"]],
+  ["d1", ["execute", "export", "info", "insights", "list"]],
+  ["d1 migrations", ["apply", "create", "list"]],
+  ["d1 time-travel", ["info"]],
+  ["deployments", ["list", "status"]],
+  ["dispatch-namespace", ["get", "list"]],
+  ["email routing", ["list", "settings"]],
+  ["email routing addresses", ["get", "list"]],
+  ["email routing dns", ["get"]],
+  ["email routing rules", ["get", "list"]],
+  ["email sending", ["list", "settings"]],
+  ["email sending dns", ["get"]],
+  ["flagship apps", ["get", "list", "ls"]],
+  ["flagship flags", ["changelog", "eval", "evaluate", "get", "history", "inspect", "list", "ls", "pull"]],
+  ["flagship flags rules", ["list"]],
+  ["hello-world", ["get", "set"]],
+  ["hyperdrive", ["get", "list"]],
+  ["k2 streams", ["get", "list"]],
+  ["kv bulk", ["get", "put"]],
+  ["kv key", ["get", "list", "put"]],
+  ["kv namespace", ["list"]],
+  ["metrics", ["disable", "enable", "status"]],
+  ["mtls-certificate", ["list"]],
+  ["pages", ["dev"]],
+  ["pages deployment", ["list", "tail"]],
+  ["pages download", ["config"]],
+  ["pages functions", ["build", "build-env", "optimize-routes"]],
+  ["pages project", ["list", "validate"]],
+  // The old name of basin pipelines.
+  ["pipelines", ["get", "list"]],
+  ["pipelines sinks", ["get", "list"]],
+  ["pipelines streams", ["get", "list"]],
+  ["queues", ["info", "list"]],
+  ["queues consumer", ["list"]],
+  ["queues consumer http", ["list"]],
+  ["queues consumer worker", ["list"]],
+  ["queues subscription", ["get", "list"]],
+  ["r2 bucket", ["info", "list"]],
+  ["r2 bucket catalog", ["get"]],
+  ["r2 bucket cors", ["list"]],
+  ["r2 bucket dev-url", ["get"]],
+  ["r2 bucket domain", ["get", "list"]],
+  ["r2 bucket lifecycle", ["list"]],
+  ["r2 bucket local-uploads", ["get"]],
+  ["r2 bucket lock", ["list"]],
+  ["r2 bucket notification", ["get", "list"]],
+  ["r2 bucket sippy", ["get"]],
+  ["r2 bulk", ["put"]],
+  ["r2 object", ["get", "put"]],
+  ["secrets-store store", ["list"]],
+  ["telemetry", ["disable", "enable", "status"]],
+  ["tunnel", ["info", "list"]],
+  // Unlike list, get prints the widget secret.
+  ["turnstile widget", ["list"]],
+  ["vectorize", ["get", "get-vectors", "info", "list", "list-metadata-index", "list-vectors", "query"]],
+  ["versions", ["list", "view"]],
+  ["vpc service", ["get", "list"]],
+  ["workflows", ["describe", "list"]],
+  ["workflows instances", ["describe", "list"]],
+]);
+
+// Writes that act on the account unless --local sends them to the local store or dev session.
+const wranglerLocal = new Map([
+  ["flagship flags", ["create", "disable", "enable", "rm", "rollout", "set", "split", "update"]],
+  ["flagship flags rules", ["reorder", "update"]],
+  ["workflows", ["trigger"]],
+  ["workflows instances", ["pause", "restart", "resume", "send-event", "terminate"]],
+]);
+
+// Ask by default: preview needs no verb, and a write can take a resource named list.
+// Skip only known global options on the way to a leaf. ADDED: a wrapper such as xargs can
+// give it more words, a mode flag for a command that is local by default included.
+function wranglerWrites(args: string[], hidden?: boolean, added?: boolean): boolean {
   if (!hidden && wranglerDryRun(args)) return false;
-  if (args.some((word) => word === "--remote" || (word.startsWith("--remote=") && word !== "--remote=false")))
-    return true;
-  const subs: string[] = [];
-  for (let i = 0; i < args.length && subs.length < 3; i++)
-    if (wranglerValue.has(args[i])) i++;
-    else if (!args[i].startsWith("-")) subs.push(args[i]);
-  if (subs[0] === "preview" && subs[1] === "base-config" && subs[2] === "secret") return true;
-  const deploys = ["deploy", "publish", "rollback", "secret"];
-  return subs.slice(0, 2).some((sub) => deploys.includes(sub)) || subs.includes("delete");
+  const expands = (word: string) => /[$`]/.test(word) || (!/\s/.test(word) && /[*?[\]{}]/.test(word));
+  const end = args.indexOf("--");
+  const opts = end === -1 ? args : args.slice(0, end);
+  const keys = new Set<string>();
+  for (const [i, word] of args.entries()) {
+    if (!word.startsWith("--")) continue;
+    const key = optionKey(word).split(".")[0];
+    if (key === "temporary" || key === "eventcode") return true;
+    if (key === "remote" && (!["--remote=false", "--no-remote"].includes(word) || keys.has(key))) return true;
+    if (key === "local" && keys.has(key)) return true;
+    if (key === "tunnel" || key === "push") {
+      if (word === `--no-${key}` || word === `--${key}=false` || (word === `--${key}` && args[i + 1] === "false"))
+        continue;
+    }
+    keys.add(key);
+  }
+  const short = (letter: string) =>
+    opts.some((word, i) => {
+      if (word === `-${letter}=false` || (word === `-${letter}` && opts[i + 1] === "false")) return false;
+      return /^-[^-]/.test(word) && word.split("=")[0].includes(letter);
+    });
+  const local = opts.includes("--local=true") || cfFlag(opts, "local");
+  const noRemote = opts.includes("--remote=false") || opts.includes("--no-remote");
+  const help = opts.some((word, i) => ["--help", "-h"].includes(word) && !/^(true|false)$/.test(opts[i + 1] ?? ""));
+  let group = "";
+  for (let i = 0; i < opts.length; i++) {
+    const word = opts[i];
+    const flag = word.split("=")[0];
+    if (wranglerValue.has(flag)) {
+      if (!word.includes("=") && (opts[++i] ?? "-").startsWith("-")) return true;
+      if (expands(opts[i])) return true;
+      // yargs can take the following command words as more files.
+      if (flag === "--env-file" && !opts[i + 1]?.startsWith("-")) return true;
+      continue;
+    }
+    if (["--help", "-h", "--version", "-v", "--install-skills=false", "--no-install-skills"].includes(word)) continue;
+    if (!/^\w[\w-]*$/.test(word)) return true;
+    if (wranglerReads.get(group)?.includes(word)) {
+      if (!group && word === "dev") return !!added || short("r") || keys.has("r") || keys.has("tunnel");
+      if ((group === "containers" || group === "cloudchamber") && word === "build")
+        return !!added || short("p") || keys.has("p") || keys.has("push");
+      if (group === "d1" && ["execute", "export"].includes(word)) return !!added;
+      if (group === "d1 migrations" && word !== "create") return !!added;
+      // KV and R2 default to local, but --no-local and --local=false select the account.
+      if (["kv key", "kv bulk", "r2 object", "r2 bulk"].includes(group))
+        return !!added || (keys.has("local") && !local);
+      return false;
+    }
+    // Never trust a runner that might take --local for itself, or one after the option
+    // terminator. Workflows reads --local alone, not --remote=false.
+    if (!help && wranglerLocal.get(group)?.includes(word))
+      return !!hidden || !(local || (group.startsWith("flagship") && noRemote));
+    group = group ? `${group} ${word}` : word;
+  }
+  if (added || !group) return !!added;
+  // A group alone, or with help after it, prints its usage.
+  const usage = group.replace(/ help$/, "");
+  if ([...wranglerReads.keys()].some((name) => name === usage || name.startsWith(`${usage} `))) return false;
+  // Only bare words and global options got here, so nothing else can undo the help.
+  return !help || /\b(delete|deploy|publish|rollback|secret)\b/.test(group);
 }
 
 // A path the shell passes as written, or one under the desk's $TMPDIR.
@@ -4612,8 +4755,11 @@ function decideProduction(words: string[], input: GuardInput): GuardDecision {
   const asks = (what: string) =>
     noChange(input.role) ?? askOr(input, productionAsk(what), productionHeadless, "publish");
   // npx wrangler@4 runs wrangler.
-  if (basename(program).replace(/@[^@]*$/, "") === "wrangler" && wranglerWrites(args, input.hiddenArgs))
-    return asks("a wrangler deploy, delete, secret or --remote command");
+  if (
+    basename(program).replace(/@[^@]*$/, "") === "wrangler" &&
+    wranglerWrites(args, input.hiddenArgs, input.wrapperArgs)
+  )
+    return asks("a wrangler command that may act on Cloudflare");
   // cf installs itself as cloudflare too.
   if (["cf", "cloudflare"].includes(basename(program).replace(/@[^@]*$/, "")) && cfWrites(args, input.hiddenArgs))
     return asks(
