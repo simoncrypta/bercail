@@ -133,8 +133,11 @@ run, any reviewing model worked on the change or the review is incomplete.
 
 - Run `/validate` (`@pi_dir@/prompts/validate.md`) on every change, including
   single-file fixes. Prove it, `git add`, write the description and get an
-  independent judge on the staged tree. Leave it uncommitted for human review
-  in tuicr. A judge's verdict never replaces the person's LGTM.
+  independent review of the staged tree. Keep a passing review only if
+  `bercail catch-up` reports `added and removed lines: unchanged` and nothing
+  else was edited since review. Report the reviewed and caught-up tree IDs.
+  Leave the change uncommitted for human review in tuicr. A judge's verdict
+  never replaces the person's LGTM.
 - If the person types “LGTM” or “ship it” in a desk, say only a pick on a
   Decisions card counts. Never record approval, commit or land from chat.
   In `bercail shep questions --json`, find the pending card to review or land

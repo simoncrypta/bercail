@@ -111,9 +111,11 @@ it against the original.
      For `rebase` on a staged change, ask the desk to fetch the trunk, run
      `bercail catch-up <worktree>` and pass its `added and removed lines`
      verdict to `/validate`. Never prescribe a soft reset onto the new tip:
-     that stages a revert. Don't request another judge round
-     for an unchanged, already reviewed patch. Check the pick separately
-     with `bercail shep question check`.
+     that stages a revert. Keep a passing review only if `bercail catch-up`
+     reports `added and removed lines: unchanged` and nothing else was edited
+     since review. The desk reports the reviewed and caught-up tree IDs.
+     Any other edit needs a fresh review. Check the pick separately with
+     `bercail shep question check`.
      Put a change of spec in the issue too. A desk that opened a new session,
      or moved to another branch of its checkout, still takes it: repeat the
      answer's `warning` to the person in one line, without asking.
