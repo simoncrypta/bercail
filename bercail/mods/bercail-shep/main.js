@@ -1990,6 +1990,7 @@ export default class BercailShep extends View {
       .child(this.decisionsToggle(t))
       .child(
         div()
+          .truncate()
           .text_size(11)
           .text_color(t.dim)
           .child(`${KEY} ${find(layout(), "home") ? "Home" : "spaces"}`),

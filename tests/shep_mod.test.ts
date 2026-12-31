@@ -2907,6 +2907,21 @@ it("a two-way door counts down on its card and ticks; a defaulted one says so, o
   );
 });
 
+it.each(["Home", "spaces"])("a narrow Shep header truncates the %s hint before the Decisions clock", async (hint) => {
+  windowWidth = 900;
+  const deadline = new Date(Date.now() + 8 * 60000).toISOString();
+  const cards = [card("Q1@1", { deadline, recommendation: { choice: "By source" } })];
+  setup({ exec: panelExec({ ...PANEL_VIEW, cards }) });
+  if (hint === "spaces") herdr.layout.children = herdr.layout.children.filter((c: any) => c.id !== "home");
+  const header = copy("header");
+  await tick();
+  const row = under(header.render(cx));
+  const toggle = el("shep-decisions-toggle");
+  expect(strings(toggle)).toEqual([`Decisions 1 · By source after ${hhmm(deadline)}`]);
+  expect(toggle.styles).toHaveProperty("flex_none");
+  expect(row.find((e) => strings(e).includes(`Ctrl+Shift+H ${hint}`))?.styles).toHaveProperty("truncate");
+});
+
 it("the Next line names the soonest running clock with Show; n and Show choose and reveal its card; the header names it within the hour, in ansi3 under 10 minutes", async () => {
   const at = (min: any) => new Date(Date.now() + min * 60000).toISOString();
   const door = {
