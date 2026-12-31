@@ -3,7 +3,7 @@
 import { Effect, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import type { ConfigChange } from "../platform/configEdit.ts";
-import { editConfig } from "../platform/configEdit.ts";
+import { editConfig, visible } from "../platform/configEdit.ts";
 import { text as configText } from "../platform/config.ts";
 import { records } from "../platform/toml.ts";
 import { routineDeps } from "../routineDeps.ts";
@@ -99,8 +99,6 @@ const at = Flag.String("at").pipe(
   Flag.withDescription("Replace the schedule with a time such as 09:00 or 'Mon 08:00'"),
 );
 
-// The card must show each argument as written, without line breaks or direction controls.
-const visible = (word: string) => !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(word);
 const argv = Flag.String("command").pipe(
   Flag.filter(visible, () => "a one-line JSON array"),
   Flag.withSchema(Schema.fromJsonString(Schema.Array(Schema.String))),

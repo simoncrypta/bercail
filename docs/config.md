@@ -71,7 +71,15 @@ After you edit it, `bercail reconfigure` re-reads it, refreshes the skills and b
 
 Those are all the keys bercail reads. `bercail doctor` names any other key in the file (`unknown  [shep] session (nothing reads it)`), a `[git]` value that is not a backend, and a line it cannot read; none of them counts as a failure. `bercail config get <section> <key>` prints one value as bercail reads it. `bercail config set <section> <key> <value>` and `unset <section> <key>` change one of those keys and print the lines they changed ([cli](cli.md)); Shep's goes to a [guard card](shep.md#guard-asks) that waits for your Allow, and other agents may not run them. bercail itself writes only from a terminal or with the card's `--expect`, so from a shell with no terminal, such as an agent's, a command an older guard let through prints its diff and changes nothing. That stops a mistake, not an agent set on it: `--expect` pins the diff, not who runs it. The file is read as a subset of TOML: quoted and `"""` strings, `true` and `false`, whole numbers, and one-line arrays.
 
-`config set` does not write arrays. To add a [command routine](routines.md#declare-one), `bercail routine enable <name> --at <when> --command '<json>'` writes the command and time together in a new table. Shep can propose it on one card. You decide what runs by checking every argument and choosing Allow.
+Two keys take a list, as a one-line JSON array of strings: a routine's `skip` and `source_command`.
+
+```bash
+bercail config set routine.models skip '["claude:except=shep", "gemini"]'
+```
+
+It replaces the whole list. `config set` checks the array's form, not whether the [models routine](routines.md#the-models-routine) accepts each `skip` rule. A list written over several lines in the file is yours to change by hand.
+
+`config set` does not write a routine's `command`. To add a [command routine](routines.md#declare-one), `bercail routine enable <name> --at <when> --command '<json>'` writes the command and time together in a new table. Shep can propose it on one card. You decide what runs by checking every argument and choosing Allow.
 
 ## Heavy work
 

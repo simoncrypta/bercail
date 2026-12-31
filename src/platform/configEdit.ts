@@ -2,7 +2,8 @@
 // had through 5b0933c7 (tests/fixtures/config-edit.json holds what it made): set or
 // unset one key of config.toml's text, line for line as its awk rewrote it. No
 // I/O: the caller reads and writes.
-import { json, knownKeys, tableName } from "./config.ts";
+import { Option, Schema } from "effect";
+import { json, knownKeys, listKeys, tableName } from "./config.ts";
 import type { TomlRecord } from "./toml.ts";
 import { get, records, section, tables } from "./toml.ts";
 
@@ -66,12 +67,28 @@ const dropTable = (text: string, h: number, n: number) => {
   return join(l.filter((_, i) => keep || i + 1 < from || i + 1 > to));
 };
 
+// The card must show each word as written, without line breaks or direction controls.
+export const visible = (word: string) => !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(word);
+
+const readList = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.String)));
+
+// A list key's VALUE as given to set, or what is wrong with it.
+const listValue = (value: string) => {
+  const list = Option.getOrUndefined(readList(value));
+  if (list === undefined) {
+    return `takes a one-line JSON array of strings, like '["one", "two"]'`;
+  }
+  return visible(value) && list.every(visible)
+    ? list
+    : "would hold a line break, a control character or an invisible one; leave it out";
+};
+
 // Set or unset one key of TEXT, config.toml as read (FILE names it in errors):
 // only a key bercail reads, and only its line. true, false and whole numbers go
-// in bare, anything else as a string. A new key goes at the end of its table, a
-// new table at the end of the file; an unset drops a table left with nothing in
-// it. The error names the fix, for a key it cannot place, or when the file
-// would read differently anywhere else.
+// in bare, a list key's JSON array as a one-line array, anything else as a
+// string. A new key goes at the end of its table, a new table at the end of the
+// file; an unset drops a table left with nothing in it. The error names the fix,
+// for a key it cannot place, or when the file would read differently anywhere else.
 export const editConfig = (
   text: string,
   file: string,
@@ -87,13 +104,25 @@ export const editConfig = (
   if (!same(path, ["git"]) && !knownKeys.has(`${tableName(path)} ${key}`)) {
     return { error: `bercail reads no [${header}] ${key}; docs/config.md lists the keys it reads` };
   }
+  const isList = change.op === "set" && listKeys.has(`${tableName(path)} ${key}`);
+  if (isList && key === "command") {
+    return {
+      error:
+        "config set does not write a routine's command: bercail routine enable <name> --at <when> --command '<json>' adds a new routine; change an existing one's by hand",
+    };
+  }
+  const value = change.op === "unset" ? "" : isList ? listValue(change.value) : change.value;
+  if (isList && typeof value === "string") {
+    return { error: `[${header}] ${key} ${value}` };
+  }
   const keytext = name(key);
   const want =
     change.op === "unset"
       ? ""
-      : change.op === "set" && /^(true|false|-?(0|[1-9][0-9]*))$/.test(change.value)
-        ? change.value
-        : json(change.value);
+      : typeof value === "string" && /^(true|false|-?(0|[1-9][0-9]*))$/.test(value)
+        ? value
+        : json(value);
+  const written = typeof value === "string" ? want : `[${value.map(json).join(", ")}]`;
   const read = records(text);
   const before = others(read, path, key);
   const headers = tables(text).filter((t) => same(t.section, path));
@@ -112,21 +141,24 @@ export const editConfig = (
     if ((alone && "key" in alone ? alone.key : "") !== key) {
       return { error: `[${header}] ${key} is a multi-line value in ${file}; change it by hand` };
     }
-    if (change.op === "set" && alone && "value" in alone && Array.isArray(alone.value)) {
+    // Its first line reads as the key alone, and the lines under it would stay.
+    if (isList && alone && "raw" in alone && alone.raw.startsWith("[")) {
+      return { error: `[${header}] ${key} is a list bercail cannot read as one line in ${file}; change it by hand` };
+    }
+    if (change.op === "set" && !isList && alone && "value" in alone && Array.isArray(alone.value)) {
       return { error: `[${header}] ${key} is an array in ${file}; change it by hand` };
     }
     if (change.op === "set") {
-      lines[at[0].line - 1] = `${/^[ \t]*/.exec(line)?.[0] ?? ""}${keytext} = ${want}${comment(line)}`;
+      lines[at[0].line - 1] = `${/^[ \t]*/.exec(line)?.[0] ?? ""}${keytext} = ${written}${comment(line)}`;
     } else {
       lines.splice(at[0].line - 1, 1);
     }
     next = join(lines);
   } else if (change.op === "set" && headers[0] !== undefined) {
     const last = read.findLast((r) => same(r.section, path))?.line ?? headers[0].line;
-    lines.splice(last, 0, `${keytext} = ${want}`);
+    lines.splice(last, 0, `${keytext} = ${written}`);
     next = join(lines);
   } else if (change.op !== "unset") {
-    const written = change.op === "add" ? `[${change.value.map(json).join(", ")}]` : want;
     // A blank line after what is there, which ends in a newline first.
     next = next === "" ? "" : `${next.replace(/([^\n])$/, "$1\n")}\n`;
     next += `[${path.map(name).join(".")}]\n${keytext} = ${written}\n`;

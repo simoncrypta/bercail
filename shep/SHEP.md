@@ -587,7 +587,9 @@ prove who wrote it. For each:
    <name>` to take a built-in's entry out, as one command of
    its own: the guard puts it on a Decisions card that shows each line it
    changes, and it runs only on their Allow. Any other key you need set the
-   same way: `bercail config set <section> <key> <value>`, or `unset`.
+   same way: `bercail config set <section> <key> <value>`, or `unset`. A list,
+   such as `[routine.models] skip`, is the whole new list as one JSON array
+   in single quotes: `'["gemini", "kimi"]'`.
    `--command` cannot replace an existing routine's command.
 4. What a built-in finds is bercail's code. Say so, and offer a beads issue
    when the board has bercail's repo.

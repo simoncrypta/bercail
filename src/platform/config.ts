@@ -94,9 +94,10 @@ export const ConfigFile = Schema.Struct({
 export type ConfigFile = typeof ConfigFile.Type;
 
 // The tables that take a name ([policy."<repo>"]), and every "table key" a
-// table reads. [git]'s keys are paths.
+// table reads, those that hold a list too. [git]'s keys are paths.
 const keyed = new Set<string>();
 const known = new Set<string>();
+const lists = new Set<string>();
 const walk = (ast: SchemaAST.AST, table: string) => {
   if (!SchemaAST.isObjects(ast)) {
     return;
@@ -111,11 +112,15 @@ const walk = (ast: SchemaAST.AST, table: string) => {
       walk(each, key);
     } else if (table) {
       known.add(`${table} ${key}`);
+      if (SchemaAST.isArrays(type)) {
+        lists.add(`${table} ${key}`);
+      }
     }
   }
 };
 walk(ConfigFile.ast, "");
 export const knownKeys: ReadonlySet<string> = known;
+export const listKeys: ReadonlySet<string> = lists;
 
 // A named table goes by its kind; a bare [policy] or one
 // nested deeper names nothing a key could belong to.

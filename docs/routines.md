@@ -284,7 +284,7 @@ skip = ["claude:except=shep", "gemini"]
 go_plan = "go-plus" # go, go-plus or go-teams
 ```
 
-`skip` filters suggestions only. Without it, all eligible models compete. A family matches the start of the model name up to a word boundary (`bolt` matches `bolt-2`, not `bolted`). Use `provider:acme` for an exact provider. Either form accepts `:except=` and one role name, including a fallback. Current models, fallback steps and the list of models that couldn't be compared stay visible.
+`skip` filters suggestions only. [`bercail config set`](config.md) writes it from a one-line JSON array. Without it, all eligible models compete. A family matches the start of the model name up to a word boundary (`bolt` matches `bolt-2`, not `bolted`). Use `provider:acme` for an exact provider. Either form accepts `:except=` and one role name, including a fallback. Current models, fallback steps and the list of models that couldn't be compared stay visible.
 
 `bercail routine enable models` refuses while `aa_key_ref` is not an `op://` reference. The key is read with the service account in `[bstack] op_service_account` only ([web search](config.md#web-search) says how to set it up), so a run never raises a 1Password prompt: without that account it fails and says so. Each run reads the key anew and keeps it in memory. It reads the whole model list, a request a page: 5 in December 2026, of the 100 a day a free key gets.
 

@@ -1344,6 +1344,35 @@ it("Shep's config change shows each line on its card, runs as bercail on an Allo
   );
 });
 
+it("Shep's list value shows its one line on the card, an Allow writes exactly that, and an edit by the person withdraws it", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  ln -s "$ROOT/bin/bercail" "$BATS_TEST_TMPDIR/bin/bercail"
+  config="$HOME/.config/bercail/config.toml"
+  mkdir -p "${"${config%/*}"}"
+  skip='["claude:except=shep", "gemini", "kimi"]'
+  printf '[routine.models]\nskip = ["bolt"]\n' >"$config"
+  propose() {
+    id="$(ticket "cd $REPO && bercail config set routine.models skip '$skip'")"
+    BERCAIL_GUARD_ASK_POLL_MS=200 worker "$id"
+    token="$(card "$id")"
+  }
+
+  propose
+  printf '[routine.models]\nskip = ["bolt", "comet"]\n' >"$config.tmp" && mv -f "$config.tmp" "$config"
+  event "$id" | jq -e '.outcome == "changed"' >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  printf '[routine.models]\nskip = ["bolt", "comet"]\n' | diff -u - "$config" || fail "overwrote the person's edit"
+
+  propose
+  ledger "$id" | jq -e --arg skip "$skip" '(.guard | has("defaults") | not) and
+    (.brief | contains("\n-skip = [\"bolt\", \"comet\"]\n+skip = \($skip)\n"))' >/dev/null || fail "card: $(ledger "$id")"
+  pick "$token" Allow >/dev/null
+  event "$id" | jq -e '.outcome == "ran" and .exit == 0' >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  printf '[routine.models]\nskip = %s\n' "$skip" | diff -u - "$config"`,
+  );
+});
+
 it("Shep's command routine needs one Allow for the whole entry, and a Deny or an unrelated edit writes nothing", async (ctx) => {
   await askCase(
     ctx,

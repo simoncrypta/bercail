@@ -214,9 +214,10 @@ const change = (flags: Flags, one: ConfigChange) =>
   editConfigFile(flags, `[${one.section}] ${one.key}`, (text, file) => editConfig(text, file, one));
 
 const editHelp = "Put -- before flag-like names and values. --dry-run and --expect stay reserved after --.";
+const listHelp = `A list key such as [routine.models] skip takes a one-line JSON array: '["claude:except=shep", "gemini"]'.`;
 const set = Command.make("set", { ...target, value: editArg("value") }, ({ flags, ...args }) =>
   change(flags, { op: "set", ...args }),
-).pipe(Command.withShortDescription("Change one config.toml key"), Command.withDescription(editHelp));
+).pipe(Command.withShortDescription("Change one config.toml key"), Command.withDescription(`${listHelp} ${editHelp}`));
 
 const unset = Command.make("unset", target, ({ flags, ...args }) => change(flags, { op: "unset", ...args })).pipe(
   Command.withShortDescription("Remove one config.toml key"),

@@ -189,6 +189,78 @@ withFlock(
   },
 );
 
+const SKIP = '["claude:except=shep", "gemini", "kimi"]';
+
+posixOnly(
+  "set writes a list as one line: in a new table, after a table's last key, or over the list there",
+  async () => {
+    const cfg = configFile();
+    expect(await fromTerminal("set", "routine.models", "skip", SKIP)).toMatchObject({ stderr: "", ok: true });
+    expect(read(), "a new table").toBe(`[routine.models]\nskip = ${SKIP}\n`);
+    writeFileSync(cfg, '[routine.models]\nrun = "models"\n\n[shep]\nrollover = true\n');
+    const added = await fromTerminal("set", "routine.models", "skip", '["claude:except=shep","gemini",  "kimi"]');
+    expect(added.stdout, "the diff").toContain(`\n+skip = ${SKIP}\n`);
+    expect(read()).toBe(`[routine.models]\nrun = "models"\nskip = ${SKIP}\n\n[shep]\nrollover = true\n`);
+    writeFileSync(cfg, '[routine.models]\nskip = ["a # b"] # mine\ngo_plan = "go"\n');
+    await fromTerminal("set", "routine.models", "skip", '["a \\"b\\"", "c\\\\d"]');
+    expect(read(), "the comment kept").toBe(
+      '[routine.models]\nskip = ["a \\"b\\"", "c\\\\d"] # mine\ngo_plan = "go"\n',
+    );
+    await fromTerminal("set", "routine.models", "skip", "[]");
+    expect(read(), "an empty list").toBe('[routine.models]\nskip = [] # mine\ngo_plan = "go"\n');
+    expect((await fromTerminal("set", "routine.issues", "source_command", '["~/bin/issues", "--json"]')).ok).toBe(true);
+    expect(read()).toContain('\n[routine.issues]\nsource_command = ["~/bin/issues", "--json"]\n');
+    await fromTerminal("set", "bstack", "claude", '["a"]');
+    expect(read(), "a key that is no list keeps its text a string").toContain('\nclaude = "[\\"a\\"]"\n');
+  },
+);
+
+posixOnly(
+  "set refuses a bad list, a routine's command, and a list written over several lines, before any diff",
+  async () => {
+    const cfg = configFile();
+    const text = '[routine.models]\nrun = "models"\nskip = ["bolt"]\n';
+    const shape = `[routine.models] skip takes a one-line JSON array of strings, like '["one", "two"]'`;
+    const hidden =
+      "[routine.models] skip would hold a line break, a control character or an invisible one; leave it out";
+    const command =
+      "config set does not write a routine's command: bercail routine enable <name> --at <when> --command '<json>' adds a new routine; change an existing one's by hand";
+    const multi = '[routine.models]\nskip = [\n  "bolt",\n]\n';
+    for (const [was, section, key, value, error] of [
+      [text, "routine.models", "skip", "gemini", shape],
+      [text, "routine.models", "skip", "", shape],
+      [text, "routine.models", "skip", '"gemini"', shape],
+      [text, "routine.models", "skip", '["gemini",]', shape],
+      [text, "routine.models", "skip", "['gemini']", shape],
+      [text, "routine.models", "skip", '["gemini", 1]', shape],
+      [text, "routine.models", "skip", '[["gemini"]]', shape],
+      [text, "routine.models", "skip", '["gemini"] # mine', shape],
+      [text, "routine.models", "skip", '["gemini",\n"kimi"]', hidden],
+      [text, "routine.models", "skip", '["gem\\nini"]', hidden],
+      [text, "routine.models", "skip", '["gemini\\u202e"]', hidden],
+      [text, "routine.mine", "command", '["/bin/true"]', command],
+      ['[routine.mine]\ncommand = ["x"]\n', "routine.mine", "command", '["y"]', command],
+      [
+        multi,
+        "routine.models",
+        "skip",
+        '["kimi"]',
+        `[routine.models] skip is a list bercail cannot read as one line in ${cfg}; change it by hand`,
+      ],
+    ] as const) {
+      writeFileSync(cfg, was);
+      expect(await noTerminal("set", section, key, value, "--dry-run"), `${section} ${key} ${value}`).toEqual({
+        stdout: "",
+        stderr: `error: ${error}\n`,
+        ok: false,
+        status: 1,
+      });
+      expect((await fromTerminal("set", section, key, value)).ok).toBe(false);
+      expect(read(), `${value} wrote`).toBe(was);
+    }
+  },
+);
+
 posixOnly(
   "set and unset reject malformed arguments without writing and take --expect HASH only as the final option",
   async () => {
@@ -247,7 +319,10 @@ posixOnly(
         `a..b is not a table name; write it as a header names it: shep, routine.deps, 'policy."~/Work/a"'`,
       ],
       [["policy", "push", "main"], "bercail reads no [policy] push; docs/config.md lists the keys it reads"],
-      [["routine.mine", "command", "x"], `[routine.mine] command is an array in ${cfg}; change it by hand`],
+      [
+        ["routine.mine", "command", "x"],
+        "config set does not write a routine's command: bercail routine enable <name> --at <when> --command '<json>' adds a new routine; change an existing one's by hand",
+      ],
       [
         ['policy."~/Work/a.b"', "rules", "x"],
         `[policy."~/Work/a.b"] rules is a multi-line value in ${cfg}; change it by hand`,
