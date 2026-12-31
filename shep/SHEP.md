@@ -467,8 +467,7 @@ ask “Start a desk on <id>: <title>?” with `shep_question`: `kind: planning`,
 `reversible: false`. Use the event ID for `originEvent` and the options
 `Start`, `Not now`, `Skip this issue`. Never default or take a standing rule
 as the answer. Not now holds it for seven days; Skip holds it indefinitely.
-The routine reads those answers from the question ledger. Neither changes
-the issue.
+The routine reads both from the question ledger: leave the issue as it is.
 
 Only on the person's **Start** on that revision (not a proposal), confirm
 the routine still runs `issues` and repeat the dry run. It must still offer
@@ -499,10 +498,24 @@ each with `bd show`.
 One that needs the person (an approval, money, an outside account, a device
 or Windows machine they hold, a decision only they make) gets one card with
 no default and no desk; a pending card keeps it out of the routine's list.
-Dispatch the rest as under **A job**, highest priority first, with no card,
+Park any other that is put off or waits (below). Dispatch the rest as under
+**A job**, highest priority first, with no card,
 `requestId` `night-<date>-<id>` so a retry sends the same one, and a message
 that says how far the desk goes under the rule. Landing follows Shipping and
 the rule, never this finding. Tell the person in one line per desk.
+
+When you park a beads issue no desk has started, from a card, chat or a
+finding, record it at once and say so, or it takes a place in the night list:
+
+- The person says Later or Not now (except on an `issue:` card, above), a
+  standing rule sets it aside, or it waits on something outside its repo
+  other than the person: `bd defer <id> --reason '<why, and what ends it>'`,
+  with `--until YYYY-MM-DD` when there is a date.
+- It waits on another issue in its repo: `bd dep add <id> <blocker>`.
+
+The date, or closing the blocker, brings it back. Otherwise run `bd undefer
+<id>` once the person raises it again or the wait ends, and always before you
+dispatch a deferred issue.
 
 The mistakes routine's `mistake:<group>` finding is a group of your mistakes
 ledger that grew with no open issue, or that came back after its fix (the
