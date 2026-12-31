@@ -298,6 +298,8 @@ class World {
           hook?.();
         },
         notify() {},
+        getEditorText: () => "",
+        onTerminalInput: () => () => {},
       },
       sessionManager: {
         getSessionId: () => `ses-${s}`,

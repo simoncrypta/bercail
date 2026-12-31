@@ -25,6 +25,11 @@ const FILE = /^[A-Za-z0-9._-]+\.json$/;
 export const KEEP_MS = 30 * 24 * 3600 * 1000;
 const POLL_MS = 15000;
 const GUARD_WAIT_MS = 30000;
+// News waits for this long a pause in the person's talk, or until one item is this old.
+const TALK_QUIET_MS = 3 * 60 * 1000;
+const NEWS_WAIT_MS = 10 * 60 * 1000;
+// A message a hook handled or Pi refused starts no turn: stop putting it first after this.
+const TYPED_WAIT_MS = 30000;
 type Taken = { name: string; ev: any; line: string };
 type Attempt = { session_id: string; session_file: string; session_file_existed: boolean; attempted_at: string };
 type Evidence = { entry?: string; error?: string };
@@ -551,7 +556,10 @@ function batch(all: Taken[], pending: Set<string>) {
   }
   // Stamp every copy of a sent ID, but never reset its wait on a later copy.
   const ready = eligible.filter((t) => unique.has(id(t.ev)));
-  return { ready, unique: [...unique.values()], deadline };
+  // Every writer stamps its event; one with no readable time makes this NaN, which never waits.
+  const oldest = Math.min(...ready.map(({ ev }) => Date.parse(ev.at ?? ev.observed_at)));
+  const waiting = new Set(eligible.map((t) => id(t.ev))).size;
+  return { ready, unique: [...unique.values()], deadline, oldest, waiting };
 }
 
 // An event a notice can already have: a finish, by hc's turn, or a block, by its
@@ -768,26 +776,58 @@ export default function (pi: ExtensionAPI) {
   // As in the follower, leave any .. after a symlink for the kernel to resolve.
   const state = dirname(inbox);
   const delivered = `${state}/delivered`;
+  const talkFile = `${state}/talked-at`;
   let ctx: ExtensionContext;
   let watcher: ReturnType<typeof watch> | null = null;
   let poll: ReturnType<typeof setInterval> | null = null;
   let soon: ReturnType<typeof setTimeout> | null = null;
-  let guardWake: ReturnType<typeof setTimeout> | null = null;
+  let wake: ReturnType<typeof setTimeout> | null = null;
+  let unwatchEditor: (() => void) | null = null;
   let helper: ReturnType<typeof spawn> | null = null;
   let closed: Promise<void> = Promise.resolve();
   let active = false;
   let rollingOver = false;
+  let talkedAt = NaN; // the person's last edit or sent message, or Shep's reply; on disk, so a restart keeps it
+  let typedAt = 0; // a message they sent that has not joined a turn yet
+  let answering = false; // this run holds a message of theirs, so its end is a reply
+  let shown = 0;
   const pending = new Set<string>();
   const status = (text?: string) => {
     if (ctx?.hasUI) ctx.ui.setStatus("shep-inbox", text);
   };
+  const showWaiting = (count: number) => {
+    if (count === shown) return;
+    shown = count;
+    if (ctx.hasUI) ctx.ui.setStatus("shep-news", count ? `${count} news waiting` : undefined);
+  };
+  const talked = () => {
+    talkedAt = Date.now();
+    try {
+      writeFileSync(talkFile, new Date(talkedAt).toISOString(), { mode: 0o600 });
+    } catch {} // only a restart reads it
+  };
+  // Only a change to the text counts: not a draft left there, an arrow key or a click on a card.
+  const watchEditor = () => {
+    if (!ctx.hasUI) return;
+    let text = ctx.ui.getEditorText();
+    unwatchEditor = ctx.ui.onTerminalInput(() => {
+      // Pi hands the key to the editor after this returns.
+      setTimeout(() => {
+        if (!active || ctx.ui.getEditorText() === text) return;
+        text = ctx.ui.getEditorText();
+        talked();
+      }, 0);
+      return undefined;
+    });
+  };
   const stopWatching = () => {
     active = false;
+    unwatchEditor?.();
     watcher?.close();
     if (poll) clearInterval(poll);
     if (soon) clearTimeout(soon);
-    if (guardWake) clearTimeout(guardWake);
-    watcher = poll = soon = guardWake = null;
+    if (wake) clearTimeout(wake);
+    watcher = poll = soon = wake = unwatchEditor = null;
   };
   const stop = async () => {
     stopWatching();
@@ -795,6 +835,8 @@ export default function (pi: ExtensionAPI) {
     await closed;
     helper = null;
     pending.clear();
+    typedAt = shown = 0;
+    answering = false;
   };
   const checkReceipts = () => {
     let uncertain = 0;
@@ -870,10 +912,21 @@ export default function (pi: ExtensionAPI) {
       if (!active) return;
       prune(delivered, Date.now());
       reconcile(delivered, snapshot);
-      const { ready, unique, deadline } = batch(records(delivered), pending);
-      // A guard deadline must neither defer a 200 ms drain nor wait for the next poll.
-      if (guardWake) clearTimeout(guardWake);
-      guardWake = Number.isFinite(deadline) ? setTimeout(settled, Math.max(0, deadline - Date.now())) : null;
+      const { ready, unique, deadline, oldest, waiting } = batch(records(delivered), pending);
+      const now = Date.now();
+      if (ctx.isIdle() && now - typedAt >= TYPED_WAIT_MS) typedAt = 0;
+      const talking = now - talkedAt < TALK_QUIET_MS && now - oldest < NEWS_WAIT_MS;
+      const due = Math.min(
+        deadline,
+        typedAt && ctx.isIdle() ? typedAt + TYPED_WAIT_MS : Infinity,
+        talking && ready.length ? Math.min(talkedAt + TALK_QUIET_MS, oldest + NEWS_WAIT_MS) : Infinity,
+      );
+      // A deadline must neither defer a 200 ms drain nor wait for the next poll.
+      if (wake) clearTimeout(wake);
+      wake = Number.isFinite(due) ? setTimeout(settled, Math.max(0, due - now)) : null;
+      showWaiting(waiting);
+      // Their message goes first. While they talk, news waits for a pause or its age limit.
+      if (typedAt || talking) return;
       // While Shep's run goes, hold what is ready for one message at agent_settled,
       // so a burst of picks costs one model call, not one each in the middle of other work.
       if (rollingOver || !ready.length || !ctx.isIdle()) return;
@@ -891,6 +944,7 @@ export default function (pi: ExtensionAPI) {
       // All locators must be durable before any message can reach Pi.
       for (const taken of ready) save(`${delivered}/${taken.name}`, { ...taken.ev, delivery_attempt: attempt });
       for (const taken of unique) pending.add(id(taken.ev));
+      showWaiting(waiting - unique.length);
       try {
         pi.sendMessage(
           {
@@ -964,6 +1018,10 @@ export default function (pi: ExtensionAPI) {
     });
     active = true;
     try {
+      talkedAt = Date.parse(readFileSync(talkFile, "utf8"));
+    } catch {} // nothing said yet
+    watchEditor();
+    try {
       watcher = watch(inbox, later);
     } catch {}
     poll = setInterval(later, POLL_MS);
@@ -974,6 +1032,20 @@ export default function (pi: ExtensionAPI) {
   pi.on("message_end", later);
   pi.on("context", verify);
   pi.on("turn_end", verify);
-  pi.on("agent_settled", settled);
+  pi.on("input", (event) => {
+    // Not Shep's own sendUserMessage, nor a program's prompt over RPC.
+    // Sending empties the editor, which already counts as talk.
+    if (event.source === "interactive") typedAt = Date.now();
+  });
+  pi.on("message_start", (event) => {
+    if (!typedAt || event.message.role !== "user") return;
+    typedAt = 0;
+    answering = true;
+  });
+  pi.on("agent_settled", () => {
+    if (answering) talked();
+    answering = false;
+    settled();
+  });
   pi.on("session_shutdown", stop);
 }

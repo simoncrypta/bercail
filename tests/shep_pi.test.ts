@@ -557,7 +557,8 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
   let file: string;
   let handlers: Record<string, (...args: any[]) => any>;
   let send: ReturnType<typeof vi.fn>;
-  let ui: { setStatus: ReturnType<typeof vi.fn>; notify: ReturnType<typeof vi.fn> };
+  let ui: any;
+  let editor: { text: string; key?: () => void };
   let ctx: any;
   let idle: boolean;
   const runtimes: { handlers: typeof handlers; context: typeof ctx }[] = [];
@@ -613,7 +614,16 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
     ])
       vi.stubEnv(key, dir);
     vi.stubEnv("BERCAIL_SHEP_INBOX", inbox);
-    ui = { setStatus: vi.fn(), notify: vi.fn() };
+    editor = { text: "" };
+    ui = {
+      setStatus: vi.fn(),
+      notify: vi.fn(),
+      getEditorText: () => editor.text,
+      onTerminalInput: (fn: () => void) => {
+        editor.key = fn;
+        return () => (editor.key = undefined);
+      },
+    };
     idle = true;
     ctx = {
       hasUI: true,
@@ -634,6 +644,170 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  describe("while the person talks", () => {
+    const MIN = 60_000;
+    const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+    // Pi calls the listener first, then hands the key to the editor.
+    const press = async (text = editor.text) => {
+      editor.key?.();
+      editor.text = text;
+      await wait(1);
+    };
+    const news = (n: number, extra = {}) =>
+      put(`news-${n}.json`, { ...ev(), event_id: `t${n}:finished:1`, at: new Date().toISOString(), ...extra });
+    const sent = () => send.mock.calls.map(([m]) => m.details.events);
+    const enter = async () => {
+      await press("hi");
+      await press("");
+      handlers.input({ type: "input", text: "hi", source: "interactive" }, ctx);
+    };
+    const joins = () => {
+      idle = false;
+      handlers.message_start({ message: { role: "user" } }, ctx);
+    };
+    const settles = async () => {
+      idle = true;
+      await handlers.agent_settled({}, ctx);
+    };
+    beforeEach(async () => {
+      header();
+      await start();
+    });
+
+    test("news waits for 3 quiet minutes after the last edit, then goes as one message", async () => {
+      await press("a");
+      news(1);
+      news(2, { kind: "blocked", event_id: "t2:blocked:1" });
+      await wait(2 * MIN);
+      await press("ab");
+      await wait(3 * MIN - 100);
+      expect(sent()).toEqual([]);
+      expect(ui.setStatus).toHaveBeenCalledWith("shep-news", "2 news waiting");
+      await wait(200);
+      expect(sent()).toEqual([["t1:finished:1", "t2:blocked:1"]]);
+      expect(ui.setStatus).toHaveBeenLastCalledWith("shep-news", undefined);
+    });
+
+    test("a draft left alone does not extend the wait, whatever other keys do", async () => {
+      await press("draft");
+      news(1);
+      await wait(2 * MIN);
+      await press();
+      expect(sent()).toEqual([]);
+      await wait(MIN + 100);
+      expect(sent()).toEqual([["t1:finished:1"]]);
+    });
+
+    test("news goes together once the oldest item is 10 minutes old, by its own time", async () => {
+      await press("0");
+      news(1, { at: new Date(Date.now() - 4 * MIN).toISOString() });
+      for (let i = 1; i <= 5; i++) {
+        await wait(MIN);
+        await press(`${i}`);
+      }
+      news(2);
+      await wait(MIN - 100);
+      expect(sent()).toEqual([]);
+      await wait(200);
+      expect(sent()).toEqual([["t1:finished:1", "t2:finished:1"]]);
+    });
+
+    test("10-minute-old news waits for the run to end", async () => {
+      await enter();
+      joins();
+      news(1);
+      await wait(11 * MIN);
+      expect(sent()).toEqual([]);
+      await settles();
+      expect(sent()).toEqual([["t1:finished:1"]]);
+    });
+
+    test("a typed message goes before news that is already due, and its reply starts the 3 minutes again", async () => {
+      await enter();
+      news(1, { at: new Date(Date.now() - 11 * MIN).toISOString() });
+      await wait(5000);
+      expect(sent()).toEqual([]);
+      joins();
+      await settles();
+      expect(sent()).toEqual([["t1:finished:1"]]);
+      await enter();
+      joins();
+      await wait(4 * MIN);
+      await settles();
+      news(2);
+      await wait(3 * MIN - 100);
+      expect(sent()).toHaveLength(1);
+      await wait(200);
+      expect(sent()[1]).toEqual(["t2:finished:1"]);
+    });
+
+    test("a message sent during a run counts its reply, even when it joins minutes later", async () => {
+      idle = false;
+      await enter();
+      news(1);
+      await wait(4 * MIN);
+      joins();
+      await settles();
+      await wait(3 * MIN - 100);
+      expect(sent()).toEqual([]);
+      await wait(200);
+      expect(sent()).toEqual([["t1:finished:1"]]);
+    });
+
+    test("the end of a run Shep started itself is not the person talking", async () => {
+      await enter();
+      joins();
+      await settles();
+      await wait(3 * MIN);
+      handlers.input({ type: "input", text: "check the desks", source: "extension" }, ctx);
+      joins();
+      await wait(MIN);
+      await settles();
+      news(1);
+      await wait(200);
+      expect(sent()).toEqual([["t1:finished:1"]]);
+    });
+
+    test("a typed message that starts no turn stops blocking due news after 30 seconds", async () => {
+      await enter();
+      news(1, { at: new Date(Date.now() - 11 * MIN).toISOString() });
+      await wait(29_000);
+      expect(sent()).toEqual([]);
+      await wait(1000);
+      expect(sent()).toEqual([["t1:finished:1"]]);
+    });
+
+    test.each(["extension", "rpc"])("a message from %s is not the person talking", async (source) => {
+      handlers.input({ type: "input", text: "hi", source }, ctx);
+      news(1);
+      await wait(200);
+      expect(sent()).toEqual([["t1:finished:1"]]);
+    });
+
+    test.each([
+      ["the quiet time", 1, 0],
+      ["the 10 minutes", 0, 9],
+    ])("a restart while news waits keeps %s and sends each event once", async (_, quiet, age) => {
+      news(1, { at: new Date(Date.now() - age * MIN).toISOString() });
+      await press("a");
+      await wait(quiet * MIN + 500);
+      expect(sent()).toEqual([]);
+      await handlers.session_shutdown({}, ctx);
+      expect(editor.key).toBeUndefined();
+      await start();
+      expect(ui.setStatus).toHaveBeenLastCalledWith("shep-news", "1 news waiting");
+      await wait((quiet ? 2 : 1) * MIN - 1000);
+      expect(sent()).toEqual([]);
+      await wait(1000);
+      expect(sent()).toEqual([["t1:finished:1"]]);
+      persist(["t1:finished:1"]);
+      await handlers.session_shutdown({}, ctx);
+      await start();
+      await wait(15 * MIN);
+      expect(sent()).toEqual([]);
+    });
   });
 
   test("a symlink before .. keeps claims and reconciliation in the same state directory across restarts", async () => {
