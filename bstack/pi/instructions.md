@@ -146,6 +146,13 @@ run, any reviewing model worked on the change or the review is incomplete.
   single-file fixes. Prove it, `git add`, write the description and get an
   independent judge on the staged tree. Leave it uncommitted for human review
   in tuicr. A judge's verdict never replaces the person's LGTM.
+- If the person types “LGTM” or “ship it” in a desk, say only a pick on a
+  Decisions card counts. Never record approval, commit or land from chat.
+  In `bercail shep questions --json`, find the pending card to review or land
+  this job's worktree. Point them to it only if its `target.stagedTree` matches
+  `git write-tree` and `bercail shep question check Qn@rev` says fresh. Say if
+  the pick also ships. If none matches, ask Shep in your end-of-turn report
+  for a card on that tree.
 - Only commit, push, open a PR or release when asked. `autopilot` authorizes
   commits and pushes to that PR branch, never a merge. Never force-push or
   pass `--no-verify`. Follow `bercail_git_policy` (`bercail policy show <repo>`
