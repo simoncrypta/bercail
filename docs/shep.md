@@ -113,11 +113,10 @@ Dispatch, `job show` and `job comment` check that the trail is scoped to the che
 
 ## The Shep view
 
-The bercail layout opens on Home. Press `Ctrl+Shift+H` there to see Shep's terminal, with the spaces and agents on the right.
+The bercail layout opens on Home. Press `Ctrl+Shift+H` there to see Shep's terminal, with **Home** and **/ Search** on the right.
 
 - **Start.** The app starts Shep once per session as one hc terminal, `bercail-shep` (label `bercail.role=shep`), outside every space, running `bercail shep run`. A running Shep is shown again, never started twice. Quit it and it stays quit until **Start Shep**.
-- **Spaces.** Click a space, or `Ctrl+Space` and search, to fill the window with it. Click **Home** or press `Ctrl+Shift+H` to go Home. Switching views leaves the terminals running. `Esc` in either Pi interrupts its turn in place.
-- **Agents.** Click an agent to open its terminal in a dialog; what you type goes to it, and nothing is sent for you. **Show in space** goes to its space.
+- **Spaces.** Click **/ Search** or press `Ctrl+Space` to find a space. Inside a desk, click a role above the terminal to switch agents. Click **Home** or press `Ctrl+Shift+H` to go Home. Switching views leaves the terminals running. `Esc` in either Pi interrupts its turn in place.
 - **Decisions.** **Decisions N** shows or hides the [Decisions panel](#the-decisions-panel), in a column left of Shep's terminal that it shares with the Routines panel. With neither shown, the terminal takes the full width; drag the column's edge to widen it (280 to 520px).
 - **Routines.** **Routines** shows or hides the [Routines panel](routines.md#the-routines-panel): each routine's state, its last run and findings, and **Ask Shep** to send Shep your request about one.
 - **Authority.** The view only shows things. The same guard applies the repo's trusted [push policy](config.md#git-policy-per-repo) to Shep and its desks. A foreground Shep commit in any repo runs with a [guard warning](config.md#warnings-and-refusals); a background Shep cannot commit. Shep repeats guard warnings in its report. Warnings and refusals, including your “no”, go in `~/.local/state/bercail/guard-warnings.jsonl`. It runs `bercail policy show <repo>` before it commits, merges, pushes or releases, ships with the desk's `/validate` description, and holds a change that needs [review](config.md#review-by-stakes-and-size) for your LGTM. A trail merge (`bercail job merge`, or `entire trail merge`) needs your Allow, unless the repo lists it in [`shep_may_run`](#where-the-repo-opts-in) or its card [defaults](#when-nobody-answers-a-guard-card). Shep's session never waits on a guard question: what the guard would ask you goes to a [guard card](#guard-asks). An intent-only trail (`entire trail create --no-branch`) and `entire trail update` (and `bercail job supersede`) run with a warning, since you are fine with the team seeing trails. A push the guard asks about is named in its question (`Allow this push to origin: 1a2b3c4 as master?`), so a command that also commits asks about its push alone. A push you already approved on a Decisions card runs without that second question, once: see [A push your answer approves](#a-push-your-answer-approves).
@@ -249,12 +248,9 @@ The guard does not wait for a restart. Each tool call, it hashes its own file (`
 
 ### Review in the Herdr app
 
-The spaces list reads that JSON every five minutes, and after a desk's status changes (at most every 30 seconds). Nothing it reads moves your view or keyboard.
-
-- A space whose work waits has a mark: `◆` and its lines, `?` when unknown. It is red when a change needs your LGTM, the accent color otherwise; the tooltip says "needs your LGTM" too. Superseded work is dim.
-- The Spaces header counts what waits (`◆ 3 to review`, or `2 to clean up`), with `(stale)` when the last good read is over 15 minutes old or the last read failed. A failed read clears the list and shows the error, never "nothing waits".
+The sidebar reads the queue every five minutes, and after a desk's status changes (at most every 30 seconds). Nothing it reads moves your view or keyboard. A failed read clears the list and shows the error.
 - `Ctrl+Shift+J` goes to the next space that waits, in queue order ([keys](keys.md)).
-- A click on the count opens the **Review** list: each item's space, issue, lines, stakes, LGTM, age and state, then what does not count, then stale worktrees under a cleanup heading. A trail change shows its open findings in place of lines, and its gates. **Open space**, **Open review** (its Review tab), **Open PR** and **Open trail** (a trail change's page) are its only actions: no merge, commit or LGTM button.
+- Click **Reviews** beside **Desks** to see the queue: each item's space, issue, lines, stakes, LGTM, age and state, then what does not count, then stale worktrees under a cleanup heading. A trail change shows its open findings in place of lines, and its gates. **Open space**, **Open review** (its Review tab), **Open PR** and **Open trail** (a trail change's page) are its only actions: no merge, commit or LGTM button.
 
 ### Todos for the person
 

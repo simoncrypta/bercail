@@ -70,10 +70,10 @@ const firstCopy = () => vi.stubGlobal("bercailShep", undefined);
 const calls = (name: string) => herdr.calls.filter(([n]) => n === name);
 const tick = () => new Promise((r) => setImmediate(r));
 const SHEP = (address: string, state = "live") => ({ address, state, labels: { "bercail.role": "shep" } });
-const DESK = (address: string, space: string) => ({
+const DESK = (address: string, space: string, issue?: string) => ({
   address,
   state: "live",
-  labels: { "bercail.role": "agent", "bercail.space": space },
+  labels: { "bercail.role": "agent", "bercail.space": space, ...(issue && { "bercail.issue": issue }) },
 });
 function showDesk(terminal: string) {
   const stack = find(herdr.layout, "agent-stack");
@@ -1488,10 +1488,60 @@ it("the dialog's bar closes back to where the keyboard was, or shows the space",
   }
 });
 
-it("clicking a space shows it in the space view; other layouts only select", async () => {
-  // bercail-spaces: a click on a space selects it and shows the space view; while Shep
-  // shows, no space reads as selected.
-  setup({ spaces: [{ id: "s1", name: "one", tabs: [], active: true, machine: null }] });
+it("the sidebar has one list, only in a desk, and takes / only with focus", () => {
+  const sidebar = find(shipped, "sidebar");
+  expect(sidebar.children.map((n: any) => n.content?.mod)).toEqual([
+    "sheet-side",
+    "bercail-shep",
+    "bercail-spaces",
+    "sheet-side",
+  ]);
+  const lead = DESK("box/t1", "s1", "app-1");
+  setup({
+    spaces: [{ id: "box/s1", machine: "box", name: "task", tabs: [], active: true }],
+    terminals: [lead],
+  });
+  const sp = new Spaces();
+  sp.init({}, cx);
+  const showsList = () => text(sp.render()).includes("Desks");
+  expect(showsList(), "Shep").toBe(false);
+  herdr.layout = withView(herdr.layout, "space");
+  expect(showsList()).toBe(true);
+  const side = under(sp.render()).find((e) => e.styles.track_focus);
+  const key = (keystroke: string) => side.on.on_key_down({ keystroke }, cx);
+  key("/");
+  side.on["on_mouse_down:left"]();
+  key("escape");
+  expect(herdr.calls).toEqual([]);
+  key("/");
+  expect(herdr.calls).toEqual([["bercail-shep.search", undefined]]);
+  lead.labels["bercail.role"] = "explore";
+  expect(showsList(), "main checkout").toBe(false);
+  herdr.terminals = [DESK("t1", "s1", "app-1")];
+  expect(showsList(), "plain shell, same space id elsewhere").toBe(false);
+});
+
+it.each(["/w/app.two", "/w/app"])("a live lead without a job in %s cannot show the desk list", (folder) => {
+  setup({
+    layout: withView(structuredClone(shipped), "space"),
+    spaces: [{ ...SPACES[0], folder, name: "scratch", active: true }],
+    panes: [{ ...PANES[0], cwd: "/w/app.two" }],
+    terminals: [DESK("t3", "s1")],
+  });
+  const sp = new Spaces();
+  sp.init({}, cx);
+  expect(text(sp.render())).not.toContain("Desks");
+});
+
+it("clicking Other spaces shows the space; other layouts only select", async () => {
+  setup({
+    layout: withView(structuredClone(shipped), "space"),
+    spaces: [
+      { id: "s1", name: "one", tabs: [] },
+      { id: "s2", name: "two", tabs: [], active: true },
+    ],
+    terminals: [DESK("t2", "s2", "app-2")],
+  });
   const sp = new Spaces();
   sp.init({}, cx);
   herdr.els.length = 0;

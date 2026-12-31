@@ -527,7 +527,9 @@ it("a new shipped layout keeps the live desk blocks", async () => {
         {id: "desk-t5p", type: "block", content: {terminal: "t5p"}, padding: [6, 6]}] | .active = "desk-t5p")' "$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json" >"$APP/layouts/bercail.json"`);
   await deploy();
   // The old nav remembers adding Shep. Reusing its id leaves the new, empty Shep stack blank.
-  expect(await layout('.children[] | select(.content.props.role == "nav") | .id != "shep-nav"')).toBe(true);
+  expect(
+    await layout('.children[] | select(.content.props.role == "nav") | .id != "shep-nav" and .id != "sheet-nav"'),
+  ).toBe(true);
   expect(
     await layout(`.. | objects | select(.id == "sheet") | .. | objects | select(.id == "agent-stack")
       | [.children[].id] == ["empty", "desk-t2x", "desk-t5p"]

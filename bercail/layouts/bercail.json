@@ -178,7 +178,7 @@
   "type": "row",
   "children": [
     {
-      "id": "sheet-nav",
+      "id": "desks-nav",
       "type": "block",
       "content": {
         "mod": "bercail-shep",
@@ -386,38 +386,15 @@
           }
         },
         {
-          "id": "sidebar-lists",
-          "type": "column",
-          "divider": {
-            "width": 1,
-            "color": "border",
-            "hover": "accent",
-            "active": "accent"
+          "id": "desks",
+          "type": "block",
+          "content": {
+            "mod": "bercail-spaces"
           },
-          "children": [
-            {
-              "id": "spaces",
-              "type": "block",
-              "content": {
-                "mod": "bercail-spaces"
-              },
-              "size": {
-                "weight": 1
-              },
-              "min": 90
-            },
-            {
-              "id": "agents",
-              "type": "block",
-              "content": {
-                "mod": "bercail-agents"
-              },
-              "size": {
-                "weight": 1
-              },
-              "min": 90
-            }
-          ]
+          "size": {
+            "weight": 1
+          },
+          "min": 90
         },
         {
           "id": "sidebar-footer",

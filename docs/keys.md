@@ -15,30 +15,31 @@ Press `Ctrl+Shift+H` on Home to open the **Shep view**: Shep's terminal (Pi) on 
 ```
 ┌──────────────────────────────────────────┬─────────────┐
 │ Shep: bercail shep run (Pi)              │ Home        │
-│                                          │ spaces      │
-│                                          │ agents      │
+│                                          │ / Search    │
 └──────────────────────────────────────────┴─────────────┘
 ```
 
 If the installer kept a pre-Home `bercail.json`, `Ctrl+Shift+H` still switches between the space and Shep, where you can open Decisions. To get Home, back up your customizations before replacing the old layout with `bercail update --force`.
 
-Click a space and the **space view** shows it: the navigator moves to the left, beside that space's desk, tabs and panels. Click **Home** to return without interrupting the desk.
+Choose a space in **/ Search** to open the **space view**: the navigator moves to the left, beside that space's desk, tabs and panels. Click **Home** to return without interrupting the desk.
 
 ```
 ┌─────────────┬─────────────────────────────────────────────────────┐
 │ Home        │ tabs: Shell | Review* | …     Ctrl+Shift+S / R      │
 │             ├──────────────┬────────────────────────┬─────────────┤
-│ spaces      │ desk agent   │ the tab's panes        │ changes     │
-│ agents      │ Ctrl+Shift+A │ (tuicr on agent done)  │ or files    │
+│ Desks       │ desk agent   │ the tab's panes        │ changes     │
+│ Other spaces│ Ctrl+Shift+A │ (tuicr on agent done)  │ or files    │
 │             │              │                        │ +G / +F     │
 └─────────────┴──────────────┴────────────────────────┴─────────────┘
 ```
 
 Switching views starts and stops nothing. Shep, the desks and every shell keep running while hidden, and each view comes back as you left it, the keyboard included. Shep is one terminal for every desk, not part of any space; it is found again after a restart, so no second one starts. It starts on its own once per app session; quit it and it stays quit until **Start Shep**. See [Shep](shep.md#the-shep-view).
 
-The desk (bstack's Pi lead) sits under the tab bar, beside the current tab's panes. It is an hc terminal, so it keeps running when the window closes or the Shell's program ends. Supported sessions [come back after a reboot](config.md#desks-after-a-reboot). The agents list (bercail's `bercail-agents` mod) has a row for each desk. Click any agent, desk or not, to open its own terminal in a dialog over either view: while it is open, what you type goes to that agent. ✕ or a click beside the dialog closes it and puts the keyboard back; **Show in space** goes to its space instead.
+The desk (bstack's Pi lead) sits under the tab bar, beside the current tab's panes. It is an hc terminal, so it keeps running when the window closes or the Shell's program ends. Supported sessions [come back after a reboot](config.md#desks-after-a-reboot). Click a role above the terminal to type in that agent’s terminal.
 
-**On a repo's main checkout** a space opens on a plain shell, with no agent, for as long as you leave it so. `Ctrl+Shift+A` there starts an *explore session*: the same Pi lead, to look around the trunk. It has no job and is not a desk. The agents list shows it, and Shep's board and `bercail doctor` name it apart; the stale-code list, the desk count, the routines and Shep's notices leave it out. It ends when you quit it, and comes back after a reboot only if it holds a conversation. Work you find there becomes a job through Shep, in its own worktree.
+Only a desk shows **Desks**. Click a row to visit its lead. Under each repo, the row shows the job, space and team. If any agent is blocked, the row says blocked. Otherwise it shows working, done or idle, in that order, or nothing until a state arrives. **Other spaces** includes main checkouts, plain shells and agents without a job. Click **/ Search** or press `/` with the sidebar focused to search as on Home.
+
+**On a repo's main checkout** a space opens on a plain shell, with no agent, for as long as you leave it so. `Ctrl+Shift+A` there starts an *explore session*: the same Pi lead, to look around the trunk. It has no job and is not a desk. Shep's board and `bercail doctor` name it apart; the stale-code list, the desk count, the routines and Shep's notices leave it out. It ends when you quit it, and comes back after a reboot only if it holds a conversation. Work you find there becomes a job through Shep, in its own worktree.
 
 In the bercail layout (`~/.config/herdr-app/keys.json`, section `layout:bercail`):
 
@@ -52,8 +53,8 @@ In the bercail layout (`~/.config/herdr-app/keys.json`, section `layout:bercail`
 | `Ctrl+Shift+F` / `G` | Show or hide files / changes |
 | `Ctrl+Alt+Left` / `Right` | Move between panes; left from the leftmost pane reaches the desk |
 | `Alt+Up` / `Down` | Previous/next space: repos and other spaces, skipping worktree spaces nested under their repo's main checkout |
-| `Ctrl+Alt+Up` / `Down` | Previous/next space of this repo: its main checkout and worktrees, as the sidebar nests them |
-| `Alt+Shift+Up` / `Down` | Previous/next agent, desks included, in sidebar order |
+| `Ctrl+Alt+Up` / `Down` | Previous/next space of this repo: its main checkout and worktrees |
+| `Alt+Shift+Up` / `Down` | Previous/next agent, desks included, in space order |
 | `Ctrl+Shift+J` | Next space whose work waits on your review, in the review queue's order ([Review in the Herdr app](shep.md#review-in-the-herdr-app)) |
 | `Ctrl+Shift+Q` | Close this space |
 

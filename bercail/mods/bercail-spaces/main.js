@@ -1,17 +1,7 @@
-// Workspace spaces: stable colored avatars, worktrees under their checkout,
-// grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
-// switch, right-click for its menu, drag to reorder.
-//
-// bercail's copy of Herdr's spaces mod 0.1.18 (mod.clone). Rebase it when Herdr ships a
-// newer spaces mod: take Herdr's file and put these back. bercail's changes, all of them:
-// - shepShown, spaceView, select, newSpace: in the bercail layout a click on a space, or
-//   a new space, also leaves the Shep view for the space view.
-// - while Shep shows, no space reads as selected (row and the narrow rail's cell).
-// - review marks, from `bercail shep queue --json` (see "review marks" below): a mark
-//   after a space's name, a count in the header that opens the Review list (this mod
-//   with props.role "reviews", as a dialog), and review-next (Ctrl+Shift+J). With a
-//   backend in config.toml ([herdr] backend), the queue is read there and names its spaces.
+// Desks, based on Herdr's spaces mod 0.1.18. Only a desk shows the list:
+// one row per live team under its repo, then Herdr's rows for Other spaces.
+// The sidebar uses Shep's search and the desk's visit command, not a separate picker.
+// - review-next (Ctrl+Shift+J) and Reviews use `bercail shep queue --json`.
 // - adoptedNames: a space bercail made with no window on its machine gets the name
 //   on its Shell's bercail.space_name label, and its first tab is called Shell.
 // - ordered: a repo's worktrees nest under the space made in its checkout, not the first
@@ -37,8 +27,7 @@ function find(node, id) {
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
-// The bercail layout's two views: `shep` (Shep's TUI) or `work` (the shown space) is hidden.
-const shepShown = () => { const n = find(layout(), "shep"); return Boolean(n && !n.hidden); };
+// New space and review-next also work from Shep.
 function spaceView() {
   if (!find(layout(), "shep")) return;
   run("layout.hide", { id: "shep" });
@@ -59,7 +48,8 @@ const RAIL_CELL = 32;
 // stays readable instead of turning into an ellipsis next to a long branch.
 const SIDE_MIN = 48;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
-const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
+// A desk belongs to the worktree it was made in, even when its Shell moves.
+const where = (s, ps, desks) => JSON.stringify([s.machine ?? null, (desks.has(s.id) && s.folder) || place(s, ps)]);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // A repo's name from its git folder: the folder holding .git, a bare repo's own
 // name, or the folder holding a hidden bare repo (<project>/.bare).
@@ -172,7 +162,7 @@ export function bercailArgv(on = null) {
   return launchers.get(on);
 }
 
-// --- review marks ---------------------------------------------------------------
+// --- review queue ---------------------------------------------------------------
 // bercail's queue is the source: this reads `bercail shep queue --json` (about eight
 // seconds of bd and gh), on the backend when there is one, every five minutes, and
 // after a desk's status changes at most every 30 seconds, and shares it as REVIEW for
@@ -213,24 +203,6 @@ export function reviewRows(q, sp, ps, backend = null) {
   }));
 }
 
-// space id -> what waits there: counted lines and changes, whether one needs an LGTM
-// or has an unknown state; else `quiet`, the state of what does not count.
-export function marks(rows) {
-  const out = {};
-  for (const { item, space } of rows) {
-    if (!space) continue;
-    const m = (out[space.id] ??= { lines: 0, waits: 0, lgtm: false, unknown: false, quiet: null, items: [] });
-    m.items.push(item);
-    if (item.counts) {
-      m.waits++;
-      m.lines += lines(item);
-      m.lgtm ||= lgtm(item);
-      m.unknown ||= item.state === "unknown";
-    } else m.quiet ??= item.state;
-  }
-  return out;
-}
-
 // The space after `current` among the spaces with work that waits, in queue order;
 // the first when `current` has none. null when nothing waits in a space.
 export function nextReview(rows, current) {
@@ -238,27 +210,10 @@ export function nextReview(rows, current) {
   return ids.length ? ids[(ids.indexOf(current) + 1) % ids.length] : null;
 }
 
-// The color of what waits: red when one item needs your LGTM, else the accent.
-// Not by color alone: the tooltip and the list say "needs your LGTM".
-const waitColor = (t, needsLgtm) => (needsLgtm ? t.ansi1 : t.accent);
-
 // A trail change's open findings, shortly: "3 findings", "1 finding".
 const findings = (item) => `${item.findings.open} finding${item.findings.open === 1 ? "" : "s"}`;
 
-// One line on an item, for tooltips and the list. A trail change brings no lines: its
-// findings and gates wait.
-export function itemLabel(item) {
-  if (item.kind === "trail")
-    return `Trail ${item.trail}${item.title ? `: ${item.title}` : ""} · ${findings(item)} · gates: ${item.gates.text}`;
-  const head = item.kind === "pr" ? `PR #${item.number}` : item.issue ?? item.path;
-  const title = item.title ? `: ${item.title}` : "";
-  const state = [lgtm(item) && "needs your LGTM", item.state === "unknown" ? `state unknown: ${item.why}` : item.why]
-    .filter(Boolean)
-    .join(" · ");
-  return `${head}${title} · ${size(lines(item))} lines${state ? ` · ${state}` : ""}`;
-}
-
-// Where the queue stands, for the header and the list: "as of 14:02", stale, or the error.
+// Where the queue stands: "as of 14:02", stale, or the error.
 export function reviewStatus(r, now) {
   if (!r?.q) return { text: r?.error ? `queue unread: ${r.error}` : "queue not read yet", bad: Boolean(r?.error) };
   const at = Date.parse(r.q.at);
@@ -283,10 +238,37 @@ export function adoptedNames(sp, ts) {
   return out;
 }
 
+// Match bercail-desk's strip: the first live lead and its direct children,
+// even when none of them has a pane in the space's tabs.
+function deskTeams(ts) {
+  const desks = new Map();
+  const space = t => qualify(t.labels?.["bercail.space"], machineOf(t.address));
+  for (const lead of ts) {
+    if (lead.state !== "live" || lead.labels?.["bercail.role"] !== "agent") continue;
+    const id = space(lead);
+    if (!id || desks.has(id)) continue;
+    // Ctrl+Shift+A can start a lead without assigning a job.
+    const issue = lead.labels["bercail.issue"];
+    const job = issue && [issue, lead.labels["bercail.issue_title"]].filter(Boolean).join(": ");
+    desks.set(id, { lead, job, roles: ["lead"], states: [lead.status] });
+  }
+  for (const t of ts) {
+    if (t.state !== "live" || !t.parent) continue;
+    const desk = desks.get(space(t));
+    const role = /^bstack-(builder|judge|autopilot)(?:-|$)/.exec(t.labels?.["bercail.role"])?.[1];
+    if (role && desk?.lead.address === t.parent) {
+      desk.roles.push(role);
+      desk.states.push(t.status);
+    }
+  }
+  return desks;
+}
+
 export default class Spaces extends View {
   init(_props, cx) {
     this.role = props()?.role ?? "list";
     if (this.role === "reviews") return;
+    this.h = cx.focus_handle();
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away or busy)
@@ -378,7 +360,8 @@ export default class Spaces extends View {
   checkNew(cx) {
     const now = Date.now();
     const sp = spaces();
-    for (const { space, name } of adoptedNames(sp, terminals())) {
+    const ts = terminals();
+    for (const { space, name } of adoptedNames(sp, ts)) {
       if (now - (this.naming[space.id] ?? 0) < 5000) continue;
       this.naming[space.id] = now;
       run("space.rename", { id: space.id, name });
@@ -386,9 +369,9 @@ export default class Spaces extends View {
       if (first && !first.named) run("tab.rename", { id: first.id, name: "Shell" });
     }
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
-    const due = this.due(now, sp, panes());
+    const due = this.due(now, sp, panes(), deskTeams(ts));
     if (due.size) this.refreshGit(due, cx);
-    const desks = terminals().filter((t) => t.labels?.["bercail.role"] === "agent").map((t) => `${t.address}:${t.status}`).join(" ");
+    const desks = ts.filter((t) => t.labels?.["bercail.role"] === "agent").map((t) => `${t.address}:${t.status}`).join(" ");
     if (desks !== this.desks) {
       this.desks = desks;
       this.reviewDue = true;
@@ -403,10 +386,10 @@ export default class Spaces extends View {
   // Places whose git could have changed: new ones (a new space, a cd), where a
   // command or an agent's turn just ended (a checkout, a commit, edits), those on
   // a machine that is back, and repos in view whose fallback is due.
-  due(now, sp, ps) {
+  due(now, sp, ps, desks) {
     // Moved there: what it knew of that place may be old.
     const at = {};
-    for (const s of sp) at[s.id] = where(s, ps);
+    for (const s of sp) at[s.id] = where(s, ps, desks);
     const keys = new Set(Object.values(at).filter((k) => JSON.parse(k)[1]));
     for (const k of Object.keys(this.git)) if (!keys.has(k)) {
       delete this.git[k];
@@ -602,11 +585,12 @@ export default class Spaces extends View {
   }
 
   // Spaces in order, each worktree space moved under its main checkout's.
-  ordered() {
+  ordered(desks = deskTeams(terminals())) {
     const sp = spaces(), ps = panes();
-    const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
+    const at = w => where(w, ps, desks);
+    const ready = (w) => this.shown.has(w.id) || at(w) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
-    const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null }));
+    const list = sp.map((w, i) => ({ w, i, g: this.git[at(w)] ?? null }));
     // A repo's worktrees go under one of its main checkout's spaces: the first made at its
     // top, else in a folder below it (which may be a worktree nested there), else the
     // first there now (another space's shell may have cd'd in).
@@ -632,7 +616,7 @@ export default class Spaces extends View {
       const [on, cwd] = JSON.parse(k);
       return on && cwd && (!(k in this.git) || (!this.git[k] && this.unsure.has(k) && RETRY * 2 ** this.tries[k] < FALLBACK));
     };
-    const unknown = new Set(list.filter((r) => waiting(where(r.w, ps))).map((r) => r.w.machine));
+    const unknown = new Set(list.filter((r) => waiting(at(r.w))).map((r) => r.w.machine));
     const kept = sp.filter((w) => unknown.has(w.machine ?? null)).map((w) => w.id);
     // Simulate the batch so later indexes include earlier moves. An attempted
     // write can lose a sync conflict: allow the echo to settle before retrying.
@@ -656,14 +640,54 @@ export default class Spaces extends View {
     return out.filter(r => this.shown.has(r.w.id));
   }
 
-  // The rows, under a header per machine once one isn't this computer.
-  grouped(t, collapsed) {
-    const rows = this.ordered();
-    const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
-    // Where the active space's row lands among the children this returns: the list scrolls by its direct
-    // children, and machine headers, login notes and loading rows count too.
+  deskRow({ w, i }, { lead, job, roles, states }, t, collapsed) {
+    const detail = [w.name, ...roles].join(" · ");
+    const status = ["blocked", "error", "working", "done", "idle"].find(s => states.includes(s));
+    const state = status === "error" ? "blocked" : status;
+    const row = h_flex().id(`desk-${w.id}`).flex_none().items_center().rounded(6).cursor_pointer()
+      .when(w.active, el => el.bg(t.selected)).when(!w.active, el => el.hover(s => s.bg(t.hover)))
+      .tooltip([job, detail, state].filter(Boolean).join(" · "))
+      .on_click(() => run(`bercail-desk.visit:${w.id}:${lead.address}`));
+    if (collapsed) return railCell(row.w(RAIL_CELL).h(26).justify_center().relative()
+      .child(String(i + 1))
+      .when(Boolean(state), el => el.child(div().absolute().right(5).text_color(tone(t, state)).child(glyph(state)))));
+    return row.h(44).px(8).child(v_flex().flex_1().min_w(0)
+      .child(h_flex().items_center().gap(5)
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(job))
+        .when(Boolean(state), el => el.child(div().flex_none().text_size(11).text_color(tone(t, state)).child(state))))
+      .child(div().truncate().text_size(11).text_color(t.muted).child(detail)));
+  }
+
+  deskList(t, collapsed, desks, ordered) {
+    const repos = new Map(), rest = [];
+    for (const r of ordered) {
+      if (!desks.get(r.w.id)?.job) { rest.push(r); continue; }
+      // Git's repo key includes the machine, even without a main checkout space.
+      const key = r.g?.repo ?? r.w.id;
+      if (!repos.has(key)) repos.set(key, []);
+      repos.get(key).push(r);
+    }
+    const heading = name => h_flex().h(24).flex_none().items_center().text_size(11).text_color(t.dim)
+      .when(collapsed, el => el.justify_center().tooltip(name).child(spaceAvatar(name)))
+      .when(!collapsed, el => el.px(8).child(div().truncate().child(name)));
+    const out = [];
     this.activeAt = -1;
-    let before = 0;
+    for (const rows of repos.values()) {
+      const { w, g } = rows[0];
+      out.push(heading([w.machine, g?.name || base(w.folder || "") || w.name].filter(Boolean).join(" · ")));
+      for (const r of rows) {
+        if (r.w.active) this.activeAt = out.length;
+        out.push(this.deskRow(r, desks.get(r.w.id), t, collapsed));
+      }
+    }
+    const other = this.grouped(t, collapsed, rest);
+    if (other.length) out.push(heading("Other spaces"));
+    return out.concat(other);
+  }
+
+  // The rows, under a header per machine once one isn't this computer.
+  grouped(t, collapsed, rows) {
+    const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
     const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
     const loading = m => {
       const layout = machines().find(k => k.name === m)?.layout;
@@ -673,7 +697,6 @@ export default class Spaces extends View {
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
-      this.activeAt = rows.findIndex(r => r.w.active);
       return rows.map(draw);
     }
     const machineNames = [null, ...remote];
@@ -721,7 +744,7 @@ export default class Spaces extends View {
           .child(h_flex().size(18).rounded(5).border_1().border_color(t.dim).items_center().justify_center()
             .child(svg("mods/workspace-chrome/plus.svg").size(10))))
         .when(!collapsed, el => el.child(svg("mods/workspace-chrome/plus.svg").size(12)).child("New space there"));
-      if (!collapsed && rebuilt) { before += 1; return [head]; }
+      if (!collapsed && rebuilt) return [head];
       const cell = collapsed ? railCell : (el) => el;
       const guidance = !collapsed && login ? [v_flex().px(8).pb(6).gap(3).flex_none()
         .child(div().text_size(11).text_color(t.blocked).child("needs a login: run"))
@@ -731,11 +754,7 @@ export default class Spaces extends View {
             .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
-      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
-      const first = folded ? -1 : mine.findIndex(r => r.w.active);
-      if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
-      before += items.length;
-      return items;
+      return [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
     });
   }
 
@@ -769,7 +788,6 @@ export default class Spaces extends View {
   }
 
   row({ w, i, g, tree }, t) {
-    const on = w.active && !shepShown();
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
@@ -782,8 +800,7 @@ export default class Spaces extends View {
       .flex_none()
       .justify_center()
       .rounded(8)
-      .when(on, (el) => el.bg(t.selected))
-      .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
+      .hover((s) => s.bg(t.hover))
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
       .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) => el.child(
         div().absolute().left(0).right(0).h(2).bg(t.accent)
@@ -821,17 +838,8 @@ export default class Spaces extends View {
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(w.name))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
-          .when(Boolean(this.marks?.[w.id]), (el) => el.child(this.reviewMark(w.id, this.marks[w.id], t))),
+          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
-  }
-
-  // After the name: what waits on review here and its size, red when it needs your
-  // LGTM (waitColor); a cleanup candidate or superseded work, quietly.
-  reviewMark(id, m, t) {
-    const mark = div().id(`review-${id}`).flex_none().text_size(11).tooltip(m.items.map(itemLabel).join("\n"));
-    if (!m.waits) return mark.text_color(t.dim).child(m.quiet);
-    return mark.font_medium().text_color(waitColor(t, m.lgtm)).child(`◆ ${size(m.lines)}${m.unknown ? "?" : ""}`);
   }
 
   compact({ w, i }, t) {
@@ -843,38 +851,11 @@ export default class Spaces extends View {
       .rounded(6)
       .justify_center()
       .items_center()
-      .when(w.active && !shepShown(), (el) => el.bg(t.selected))
-      .when(!w.active || shepShown(), (el) => el.hover((s) => s.bg(t.hover)))
+      .hover((s) => s.bg(t.hover))
+      .tooltip(w.name)
       .on_click(() => select(w.id))
-      .when(Boolean(this.marks?.[w.id]?.waits), (el) => el.tooltip(this.marks[w.id].items.map(itemLabel).join("\n")))
-      .child(div().text_color(this.marks?.[w.id]?.waits ? waitColor(t, this.marks[w.id].lgtm) : w.active && !shepShown() ? t.foreground : t.muted).child(String(i + 1)))
+      .child(div().text_color(t.muted).child(String(i + 1)))
       .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
-  }
-
-  // The header's count of what waits on review; a click opens the Review list.
-  reviewBadge(r, rows, t) {
-    const box = h_flex().flex_1().min_w(0).justify_end().pr(4);
-    if (!r || r.missing) return box;
-    const waits = rows.filter((x) => x.item.counts);
-    const quiet = rows.length - waits.length;
-    const st = reviewStatus(r, Date.now());
-    const text = waits.length ? `◆ ${waits.length} to review` : quiet ? `${quiet} to clean up` : r.q ? "" : "review ?";
-    if (!text) return box;
-    const total = waits.reduce((n, x) => n + lines(x.item), 0);
-    return box.child(
-      div()
-        .id("review-list")
-        .px(6)
-        .py(2)
-        .rounded(5)
-        .truncate()
-        .cursor_pointer()
-        .text_color(waits.length ? waitColor(t, waits.some((x) => lgtm(x.item))) : t.dim)
-        .hover((s) => s.bg(t.hover))
-        .tooltip(`${size(total)} lines wait on your review, ${st.text}. Click for the list; Ctrl+Shift+J goes to the next.`)
-        .on_click(() => openOverlay({ mod: "bercail-spaces", kind: "dialog", width: 780, height: 480, props: { role: "reviews" } }))
-        .child(text + (st.bad ? " (stale)" : "")),
-    );
   }
 
   // The Review list (props.role "reviews", a dialog): the queue across repos, read-only.
@@ -992,9 +973,7 @@ export default class Spaces extends View {
     const t = theme();
     if (this.role === "reviews") return this.reviewList(t);
     const collapsed = narrow();
-    const review = shared(REVIEW);
-    const rows = reviewRows(review?.q, spaces(), panes(), review?.backend);
-    this.marks = marks(rows);
+    const desks = deskTeams(terminals());
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
     const ids = new Set(sp.map(p => p.id));
@@ -1007,25 +986,40 @@ export default class Spaces extends View {
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
-    const list = this.grouped(t, collapsed);
-    // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find(p => p.active)?.id;
+    const work = find(layout(), "work");
+    const inside = work && !work.hidden && Boolean(desks.get(active)?.job);
+    const side = v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
+      .track_focus(this.h)
+      .on_mouse_down("left", () => this.h.focus())
+      .on_key_down(({ keystroke }, cx) => {
+        if (keystroke !== "/" || !this.h.is_focused()) return;
+        cx.stop_propagation();
+        run("bercail-shep.search");
+      })
+      .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
+        .when(collapsed, el => el.pl(0).pr(0).justify_center())
+        .when(!collapsed && inside, el => el.child(div().text_color(t.foreground).font_medium().child("Desks")))
+        .when(!collapsed, el => el.child(div().id("desk-search").cursor_pointer().hover(s => s.text_color(t.foreground))
+          .when(this.h.is_focused(), s => s.underline().text_color(t.accent))
+          .on_click(() => run("bercail-shep.search")).child("/ Search")))
+        .when(!collapsed && inside, el => el.child(div().id("review-list").cursor_pointer().hover(s => s.text_color(t.foreground))
+          .on_click(() => openOverlay({ mod: "bercail-spaces", kind: "dialog", width: 780, height: 480, props: { role: "reviews" } }))
+          .child("Reviews")))
+        .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
+          .on_click(() => newSpace()).child(svg("mods/workspace-chrome/plus.svg").size(14))));
+    // New spaces still need to settle into Herdr's order while the list is hidden.
+    const rows = this.ordered(desks);
+    if (!inside) return side;
+    const list = this.deskList(t, collapsed, desks, rows);
     if (active !== this.revealed || this.activeAt !== this.revealedAt) {
       this.revealed = active;
       this.revealedAt = this.activeAt;
       if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
     }
-    return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
-      .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
-        .when(collapsed, el => el.pl(0).pr(0).justify_center())
-        .when(!collapsed, el => el.child("Spaces"))
-        .when(!collapsed, el => el.child(this.reviewBadge(review, rows, t)))
-        .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click(() => newSpace()).child(svg("mods/workspace-chrome/plus.svg").size(14))))
-      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
-        // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
-        .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
-        .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
-        .children(list));
+    return side.child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
+      .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
+      .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
+      .children(list));
   }
 }

@@ -1,13 +1,10 @@
-// bercail-spaces' review marks, against tests/herdr-stub.ts and a fixed
-// `bercail shep queue --json`: the marks and header count, review-next's order, the
-// Review list, and that reading the queue never moves the view or the keyboard.
+// The desk sidebar and Review list, against tests/herdr-stub.ts and a fixed queue.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import Spaces, {
   reviewRows,
   nextReview,
-  marks,
   ago,
   STALE,
   adoptedNames,
@@ -124,11 +121,11 @@ const core = (e: any[]) =>
   e[0] === "hc" && e[1] === "exec"
     ? { argv: e.slice(e.indexOf("--") + 1).join(" "), on: e.includes("--on") ? e[e.indexOf("--on") + 1] : null }
     : { argv: "", on: null };
-const DESK = (address: string, space: string, status: string) => ({
+const DESK = (address: string, space: string, status: string, issue?: string) => ({
   address,
   state: "live",
   status,
-  labels: { "bercail.role": "agent", "bercail.space": space },
+  labels: { "bercail.role": "agent", "bercail.space": space, ...(issue && { "bercail.issue": issue }) },
 });
 const S = (id: string, name: string, folder = `/w/${id}`): any => ({ id, name, folder, tabs: [{ id: `tab-${id}` }] });
 const views =
@@ -145,6 +142,7 @@ const cx = (): any => ({
   timer: { every: (ms: number, f: (cx: any) => void) => timers.push({ ms, f }) },
   spawn: (f: (cx: any) => unknown) => f(cx()),
   notify() {},
+  focus_handle: () => ({ is_focused: () => false }),
   open_url: (u: string) => herdr.calls.push(["open_url", u]),
 });
 // The callback the mod gave timer.every for this period.
@@ -163,8 +161,10 @@ beforeEach(() => {
     },
   });
   timers = [];
+  const layout = structuredClone(shipped);
+  for (const n of layout.children) n.hidden = n.id !== "work" && n.id !== "sidebar";
   herdr = setHerdr({
-    layout: structuredClone(shipped),
+    layout,
     shared: {},
     spaces: [
       S("s0", "home"),
@@ -176,7 +176,7 @@ beforeEach(() => {
       { ...S("s6", "far-box", "/w/far"), machine: "box" },
     ],
     focused: { space: "s0", pane: "p0" },
-    terminals: [DESK("t1", "s1", "done"), DESK("t2", "s2", "idle")],
+    terminals: [DESK("t1", "s1", "done", "app-1"), DESK("t2", "s2", "idle", "app-2")],
     window: { active: true },
     exec: (cmd, args) =>
       core([cmd, ...args]).argv === "bercail shep queue --json"
@@ -203,27 +203,10 @@ it("review-next order: spaces whose work waits, in queue order, wrapping; cleanu
     nextReview(reviewRows({ items: Q.items.filter((i) => !i.counts) }, herdr.spaces, []), "s0"),
     "nothing waits",
   ).toEqual(null);
-  const m = marks(rows);
-  expect(
-    [
-      m.s1.lines,
-      m.s1.lgtm,
-      m.s2.lines,
-      m.s2.lgtm,
-      m.s3.unknown,
-      m.s3.lgtm,
-      m.s4.waits,
-      m.s4.lgtm,
-      m.s4.quiet,
-      m.s5.quiet,
-      "s0" in m,
-    ],
-    "marks",
-  ).toEqual([6, true, 1234, false, true, true, 0, false, "cleanup", "superseded", false]);
   expect(ago("2026-11-14T09:00:00Z", NOW), "waited").toEqual("3h");
 });
 
-it("reading the queue marks spaces and the header, and never moves the view or the keyboard", async () => {
+it("reading the queue adds no marks or count and never moves the view or keyboard", async () => {
   const v = new Spaces();
   v.init({}, cx());
   const tick250 = timer(250);
@@ -235,7 +218,7 @@ it("reading the queue marks spaces and the header, and never moves the view or t
   tick250(cx());
   await tick();
   expect(reads(), "no desk changed: no read").toEqual(1);
-  herdr.terminals = [DESK("t1", "s1", "idle"), DESK("t2", "s2", "working")];
+  herdr.terminals = [DESK("t1", "s1", "idle", "app-1"), DESK("t2", "s2", "working", "app-2")];
   tick250(cx());
   await tick();
   expect(reads(), "a desk changed within 30s of a read: not yet").toEqual(1);
@@ -252,36 +235,13 @@ it("reading the queue marks spaces and the header, and never moves the view or t
   now = NOW;
   expect(viewCalls(), "reading the queue ran commands").toEqual([]);
 
+  herdr.spaces[1].active = true;
   const tree = v.render();
-  const mark = (id: string) => views(`review-${id}`)(tree);
-  const look = (id: string) => [text(mark(id)), elementRecord(mark(id)).styles.text_color[0]];
-  expect(look("s1"), "s1: needs your LGTM, red").toEqual([["◆ 6"], "ansi1"]);
-  expect(look("s2"), "s2: optional review, the accent").toEqual([["◆ 1.2k"], "accent"]);
-  expect(look("s3"), "s3: unknown state, still high-stakes").toEqual([["◆ 7?"], "ansi1"]);
-  expect(
-    text(tree).some((s) => /LGTM/.test(s)),
-    "the sidebar says LGTM",
-  ).toBeFalsy();
-  expect([text(mark("s4")), elementRecord(mark("s4")).styles.text_color[0]], "s4: quiet cleanup mark").toEqual([
-    ["cleanup"],
-    "dim",
-  ]);
-  expect(text(mark("s5")), "s5: quiet superseded mark").toEqual(["superseded"]);
-  expect(mark("s0"), "s0: nothing waits, no mark").toEqual(undefined);
-  expect(elementRecord(mark("s1")).styles.tooltip[0], "s1 tooltip").toContain(
-    "app-1: Export · 6 lines · needs your LGTM",
-  );
-  const badge = views("review-list")(tree);
-  expect(
-    [text(badge), elementRecord(badge).styles.text_color[0]],
-    "header count, red while one needs your LGTM",
-  ).toEqual([["◆ 5 to review"], "ansi1"]);
-  elementRecord(badge).on.on_click();
-  expect(herdr.calls.at(-1)![1].props, "the badge opens the Review list").toEqual({ role: "reviews" });
-
-  // Shown three missed reads later, the queue reads as stale.
-  now = NOW + STALE + 60000;
-  expect(text(views("review-list")(v.render())), "stale header").toEqual(["◆ 5 to review (stale)"]);
+  expect(text(tree).join(" ")).not.toMatch(/◆|to review|cleanup|superseded/);
+  const reviews = views("review-list")(tree);
+  expect(text(reviews)).toEqual(["Reviews"]);
+  reviews.on.on_click();
+  expect(herdr.calls.at(-1)![1].props).toEqual({ role: "reviews" });
   expect(viewCalls(), "rendering ran commands").toEqual([]);
 });
 
@@ -727,6 +687,29 @@ it("worktrees nest under the space made in their checkout, not an earlier space 
   ]);
 });
 
+it("a worktree arriving outside a desk still moves under its repo and stops requesting redraws", async () => {
+  herdr.spaces = [S("app", "app"), S("plain", "plain")];
+  herdr.exec = (cmd, args, opts) => {
+    if (cmd === "git" && opts.cwd !== "/w/plain") {
+      if (args.at(-1) === "--show-toplevel") return { code: 0, stdout: opts.cwd, stderr: "" };
+      if (args.at(-1) === "--git-common-dir") return { code: 0, stdout: "/w/app/.git", stderr: "" };
+    }
+    return { code: 1, stdout: "", stderr: "" };
+  };
+  const v = new Spaces();
+  v.init({}, cx());
+  herdr.spaces.push({ ...S("new", "new"), active: true });
+  const poll = timer(250);
+  poll(cx());
+  await tick();
+  expect(text(v.render())).not.toContain("Desks");
+  const notify = vi.fn();
+  now += 250;
+  poll({ ...cx(), notify });
+  expect(herdr.calls).toContainEqual(["space.move", { id: "new", index: 2 }]);
+  expect(notify).not.toHaveBeenCalled();
+});
+
 it("a rejected git run keeps its global worker slot until its sibling finishes", async () => {
   herdr.spaces = Array.from({ length: 5 }, (_, i) => ({
     ...S(`s${i}`, `s${i}`, `/w/${i}`),
@@ -782,8 +765,130 @@ it("spaces recover corrupt persisted machine reconnect and fold state", async ()
   }
 });
 
+it("Desks groups by machine and repo without a main space, keeping the desk root when a shell moves", async () => {
+  herdr.spaces = [
+    S("s1", "Export_App", "/w/app.one"),
+    { ...S("box/s1", "Far_App", "/w/app.one"), machine: "box", active: true },
+    S("s2", "Sessions_App", "/w/app.two"),
+    S("main", "Main"),
+    S("plain", "Plain"),
+  ];
+  herdr.focused = { space: "box/s1" };
+  herdr.panes = [
+    { tab: "tab-s1", terminal: "shell", cwd: "/moved" },
+    { tab: "tab-plain", terminal: "plain", cwd: "/moved" },
+  ];
+  herdr.terminals = [
+    DESK("t1", "s1", "done", "app-1"),
+    DESK("t2", "s2", "idle", "app-2"),
+    DESK("box/t1", "s1", "working", "app-3"),
+    {
+      ...DESK("t3", "main", "done"),
+      labels: { "bercail.role": "explore", "bercail.space": "main", "bercail.issue": "app-4" },
+    },
+    { ...DESK("t4", "plain", "done", "app-5"), state: "exited" },
+  ];
+  herdr.machineList = [{ name: "box", state: "connected" }];
+  herdr.machines = [{ name: "box", layout: "ready" }];
+  herdr.exec = (cmd, args, opts) => {
+    if (cmd !== "git") return { code: 1, stdout: "", stderr: "" };
+    const top = opts.cwd;
+    const repo = top.replace(/\.(one|two)$/, "");
+    const out = args.at(-1) === "--git-common-dir" ? `${repo}/.git` : top;
+    return { code: 0, stdout: args[0] === "rev-parse" ? out : "", stderr: "" };
+  };
+  const v = new Spaces();
+  v.init({}, cx());
+  timer(250)(cx());
+  await tick();
+  const tree = v.render();
+  const list = all(tree).find((e) => e.styles.track_scroll);
+  const labels = list.kids.map((k: any) => text(k)[0]);
+  expect(labels.slice(0, 5)).toEqual(["app", "app-1", "app-2", "box · app", "app-3"]);
+  expect(text(views("desk-s1")(tree))).toContain("Export_App · lead");
+  expect(text(views("desk-s2")(tree))).toContain("Sessions_App · lead");
+  expect(text(views("desk-box/s1")(tree))).toContain("Far_App · lead");
+  expect(labels.slice(5)).toEqual(["Other spaces", "This computer", "M", "P", "box", "New space there"]);
+  expect(text(views("space-plain")(tree))).toContain("moved");
+  expect(views("desk-box/s1")(tree).styles.bg).toEqual(["selected"]);
+  expect(herdr.scrolls).toEqual([4]);
+  herdr.layout.children.find((n: any) => n.id === "sidebar").size = { px: 44 };
+  const rail = views("desk-box/s1")(v.render());
+  expect(rail.styles.tooltip[0]).toContain("Far_App");
+  rail.on.on_click();
+  expect(herdr.calls.at(-1)).toEqual(["bercail-desk.visit:box/s1:box/t1", undefined]);
+  herdr.spaces[1].active = false;
+  herdr.spaces[4].active = true;
+  expect(text(v.render()), "no lists in a plain shell").not.toContain("Other spaces");
+});
+
+it("Other spaces keeps unassigned leads in a worktree and in a main checkout after cd", () => {
+  herdr.spaces = [
+    { ...S("s1", "Export_App", "/w/app.one"), active: true },
+    S("worktree", "Scratch", "/w/app.two"),
+    S("main", "Main", "/w/app"),
+  ];
+  herdr.panes = [{ tab: "tab-main", terminal: "shell", cwd: "/w/app.two" }];
+  herdr.terminals = [DESK("t1", "s1", "done", "app-1"), DESK("t2", "worktree", "idle"), DESK("t3", "main", "working")];
+  const v = new Spaces();
+  v.init({}, cx());
+  const tree = v.render();
+  expect(text(tree)).toContain("Other spaces");
+  for (const id of ["worktree", "main"]) {
+    expect(views(`space-${id}`)(tree)).toBeTruthy();
+    expect(views(`desk-${id}`)(tree)).toBeUndefined();
+  }
+});
+
+it("one desk state comes only from its live lead and direct bstack children in that space", () => {
+  herdr.spaces = [{ ...S("s1", "Export_App"), active: true }];
+  herdr.focused = { space: "s1" };
+  const lead = DESK("t1", "s1", "done");
+  Object.assign(lead.labels, { "bercail.issue": "app-1", "bercail.issue_title": "Export" });
+  const helper = (role: string, parent = "t1", space = "s1") => ({
+    ...DESK(`${role}-${parent}-${space}`, space, "error"),
+    parent,
+    labels: { "bercail.role": role, "bercail.space": space },
+  });
+  const builder = helper("bstack-builder-gpt");
+  herdr.terminals = [
+    lead,
+    builder,
+    helper("bstack-judge", builder.address),
+    helper("bstack-judge", "t1", "s2"),
+    helper("shell"),
+    { ...helper("bstack-judge"), address: "box/child" },
+    { ...helper("bstack-judge"), state: "exited" },
+  ];
+  const v = new Spaces();
+  v.init({}, cx());
+  const row = () => views("desk-s1")(v.render());
+  for (const [status, state] of [
+    ["error", "blocked"],
+    ["blocked", "blocked"],
+    ["working", "working"],
+    ["idle", "done"],
+  ]) {
+    builder.status = status;
+    expect(text(row())).toEqual(["app-1: Export", state, "Export_App · lead · builder"]);
+  }
+  lead.status = "idle";
+  expect(text(row())).toContain("idle");
+  herdr.terminals = [{ ...lead, status: undefined }];
+  expect(text(row())).toEqual(["app-1: Export", "Export_App · lead"]);
+  row().on.on_click();
+  expect(herdr.calls).toEqual([["bercail-desk.visit:s1:t1", undefined]]);
+});
+
 it("a space's avatar is its leading emoji, whole, else its first letter", async () => {
-  herdr.spaces = [S("s0", "🚀 deploy"), S("s1", "👍🏽 ok"), S("s2", "🇨🇦 flag"), S("s3", "work")];
+  herdr.terminals = [DESK("t1", "s4", "idle", "app-3")];
+  herdr.spaces = [
+    S("s0", "🚀 deploy"),
+    S("s1", "👍🏽 ok"),
+    S("s2", "🇨🇦 flag"),
+    S("s3", "work"),
+    { ...S("s4", "desk"), active: true },
+  ];
   const v = new Spaces();
   v.init({}, cx());
   const shown = text(v.render());
@@ -792,69 +897,63 @@ it("a space's avatar is its leading emoji, whole, else its first letter", async 
 });
 
 it("active space is revealed on selection and list resize but unchanged renders keep scroll position", async () => {
-  herdr.spaces = [{ ...S("s0", "home"), active: true }, S("s1", "work")];
+  herdr.spaces = [{ ...S("s1", "one"), active: true }, S("s2", "two")];
   const v = new Spaces();
   v.init({}, cx());
   const list = () => all(v.render()).find((e) => e.styles.track_scroll);
   let shown = list();
   expect(shown, "spaces list does not track a ScrollHandle").toBeTruthy();
-  expect(shown.styles.track_scroll[0].revealed, "initial active row").toEqual([0]);
+  expect(shown.styles.track_scroll[0].revealed, "initial active row").toEqual([1]);
   list();
-  expect(shown.styles.track_scroll[0].revealed, "unchanged render leaves scrolling alone").toEqual([0]);
+  expect(shown.styles.track_scroll[0].revealed, "unchanged render leaves scrolling alone").toEqual([1]);
   herdr.spaces[0].active = false;
   herdr.spaces[1].active = true;
   shown = list();
-  expect(shown.styles.track_scroll[0].revealed, "new active row").toEqual([0, 1]);
+  expect(shown.styles.track_scroll[0].revealed, "new active row").toEqual([1, 3]);
   expect(shown.on.on_size_change, "list resize does not reveal the active row").toBeTruthy();
   shown.on.on_size_change({ width: 100, height: 30 }, cx());
-  expect(shown.styles.track_scroll[0].revealed, "resize reveals active row again").toEqual([0, 1, 1]);
+  expect(shown.styles.track_scroll[0].revealed, "resize reveals active row again").toEqual([1, 3, 3]);
   expect(viewCalls(), "reveal never selects, focuses or switches views").toEqual([]);
 });
 
-it("active reveal counts machine headers and login notes and skips folded or rebuilt rows in wide and rail layouts", async () => {
+it("Other spaces includes machine headers and login notes and skips folded or rebuilt rows in wide and rail layouts", async () => {
   herdr.spaces = [
+    { ...S("s1", "desk"), active: true },
     S("local", "home"),
     { ...S("box/one", "one"), machine: "box" },
-    { ...S("box/two", "two"), machine: "box", active: true },
+    { ...S("box/two", "two"), machine: "box" },
   ];
   herdr.machineList = [{ name: "box", state: "needs_login" }];
   const v = new Spaces();
   v.init({}, cx());
   await tick();
-  const list = () => all(v.render()).find((e) => e.styles.track_scroll);
-  let shown = list();
-  expect(shown, "grouped spaces list does not track a ScrollHandle").toBeTruthy();
-  expect(shown.styles.track_scroll[0].revealed.at(-1), "local header/row, box header/login note, box rows").toEqual(5);
-  const clickHeader = (id: any) => views(`machine-${id}`)(v.render()).on.on_click({}, cx());
-  clickHeader("local"); // The local header's id is machine-local, folding key null.
-  shown = list();
-  expect(shown.styles.track_scroll[0].revealed.at(-1), "folded local group loses its row").toEqual(4);
+  const pos = () =>
+    all(v.render())
+      .find((e) => e.styles.track_scroll)
+      .kids.findIndex((k: any) => views("space-box/two")(k));
+  expect(pos(), "desk, Other spaces, local header/row, box header/login note, box rows").toEqual(8);
+  const clickHeader = (id: string) => views(`machine-${id}`)(v.render()).on.on_click({}, cx());
+  clickHeader("local");
+  expect(pos(), "folded local group loses its row").toEqual(7);
   clickHeader("box");
-  shown = list();
-  const count = shown.styles.track_scroll[0].revealed.length;
-  shown.on.on_size_change({}, cx());
-  expect(shown.styles.track_scroll[0].revealed, "folded active machine has no row to reveal").toHaveLength(count);
+  expect(pos(), "folded machine has no rows").toEqual(-1);
   clickHeader("box");
   herdr.layout.children.find((n: any) => n.id === "sidebar").size = { px: 44 };
-  shown = list();
-  expect(shown.styles.track_scroll[0].revealed.at(-1), "rail has no login guidance and local remains folded").toEqual(
-    3,
-  );
+  expect(pos(), "rail has no login guidance and local remains folded").toEqual(6);
   herdr.layout.children.find((n: any) => n.id === "sidebar").size = { px: 268 };
   herdr.machineList.unshift({ name: "a", state: "unreachable", why: 'a different core answers there ("new")' });
   // The scheduled machine-list read supplies the changed snapshot.
   timer(15000)(cx());
   await tick();
-  shown = list();
-  expect(
-    shown.styles.track_scroll[0].revealed.at(-1),
-    "rebuilt machine contributes only its header before box",
-  ).toEqual(5);
+  expect(pos(), "rebuilt machine contributes only its header before box").toEqual(8);
   expect(viewCalls(), "reveal and folding never switch views").toEqual([]);
 });
 
 it("logout warning opens the machine fix dialog without folding or switching views", async () => {
-  herdr.spaces = [{ ...S("box/one", "one"), machine: "box" }];
+  herdr.spaces = [
+    { ...S("s1", "desk"), active: true },
+    { ...S("box/one", "one"), machine: "box" },
+  ];
   herdr.machineList = [{ name: "box", state: "connected", keeps_running_after_logout: false }];
   const v = new Spaces();
   v.init({}, cx());

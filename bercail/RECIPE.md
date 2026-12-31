@@ -8,7 +8,9 @@ the commit to you or Shep. When one is done, Review opens on its change in tuicr
 the next time you look at its space. What Shep needs from you waits as a card
 in the Decisions panel, with Shep's recommendation and why when it has one.
 
-![Shep's view: the Decisions and Routines panels left of Shep's terminal, and the spaces and agents on the right, with one desk done, one working and one blocked](preview.png)
+![Shep's earlier layout with Decisions and Routines to the left of the terminal](preview.png)
+
+This screenshot predates the Desks sidebar.
 
 bercail is built for its author's setup: Omarchy, Pi on Claude and ChatGPT
 plans, Basecamp for todos. It expects the Herdr app and a Claude plan, and runs on
@@ -156,9 +158,8 @@ lights at 12,16).
   the send was on its way.
 - **Sidebar**, 268px wide (min 44, max 480, not resizable), `chrome`
   background. Herdr's sidebar controls (46px), then **Home** (44px),
-  then the spaces list and the agents list sharing the rest
-  equally (min 90px each), then the footer (32px, machine and Settings).
-  While Shep shows, no space reads as selected.
+  then search and, only in a desk, Desks grouped by repo and Other spaces.
+  The footer (32px) has machine controls and Settings.
 - **Work column**: Herdr's tab bar (46px) above a single sheet. In
   Settings → Look, choose pane gaps and whether the sidebar folds or hides.
   - **The desk**, weight 1 (min 320px): a card with `background` fill, 1px
@@ -187,7 +188,7 @@ lights at 12,16).
   read-only page beside Herdr’s settings. In a narrow window, click Open Herdr
   Settings to see them separately. Cards stack. Shep’s status and the compose
   line stay at the bottom. Click the line or press `c` to type in Shep’s
-  terminal. Like `/`, `c` is a Home key, not a global binding.
+  terminal. `c` works on Home, `/` on Home or with sidebar focus.
 - **Shep** is one hc terminal, `bercail-shep` (label `bercail.role=shep`),
   in no space, running `bercail shep run`, which runs Shep on Pi in the
   terminal. It starts on its
@@ -196,13 +197,8 @@ lights at 12,16).
   "Start Shep". When Pi exits with an error, its message stays until Enter.
 - **The keyboard** goes into Shep when the Shep view shows, and back where it
   was in the space (a pane, or the desk) when the space view returns.
-- **Agents.** Clicking an agent, a desk or a sub-agent in the agents list
-  opens its own terminal in a dialog (86% of the window) over either view,
-  with a 34px bar: status dot, icon, name ("Desk" for a desk), space, title,
-  status, "Show in space" and ✕. Keys go to that terminal while it is open;
-  Esc is the program's. ✕ or a click beside it closes it and puts the
-  keyboard back where it was; "Show in space" selects the space, shows the
-  space view and, for a pane agent, focuses it.
+- **Desks.** Click a desk to focus its lead. Click a role above the terminal
+  to switch between the lead and its helpers in place.
 - **The desk agent** belongs to the shown space. Switching spaces points the
   desk at that space's agent, or shows the empty desk.
 - **Statuses** show in the header dot and word: working `working`, blocked
@@ -227,13 +223,13 @@ lights at 12,16).
   - `ctrl-alt-left/right` move between panes. Left from the leftmost
     pane enters the desk; right from the desk returns to the pane you came
     from. (`alt-h/j/k/l`, Herdr's `pane.go`, still move up and down.)
-  - Spaces go by the sidebar's order: a space's repo is git's common dir
+  - Space keys keep Herdr's space order with worktrees nested: a space's repo is git's common dir
     where its first terminal is, and a linked worktree's space sits under
     the first space on its repo's main checkout. `alt-up/down` step through
     the spaces not nested that way (from a worktree, its repo's neighbors);
     `ctrl-alt-up/down` step through the current repo's spaces, main checkout
     and worktrees, wrapping. Outside a repo they do nothing.
-  - `alt-shift-up/down` step through the agents: spaces in sidebar order,
+  - `alt-shift-up/down` step through the agents: spaces in that order,
     each space's desk first, then its pane agents. A desk is focused in its
     space's desk column.
   - From Home or Shep these keys (and `ctrl-space`, `ctrl-shift-a`, `-r`, `-s`,
@@ -248,7 +244,7 @@ lights at 12,16).
 ## Built from
 
 - `layouts/bercail.json`, based on Herdr's `main` (0.1.21). Node tree:
-  `root` row → `sheet-nav`, `home` column (launch cards and desk keys),
+  `root` row → `desks-nav`, `home` column (launch cards and desk keys),
   `shep` column (padding 8; `shep-card` column: `shep-header`
   block = `bercail-shep` with `props: {role: "header"}`, `window_drag`;
   `shep-body` row: the hidden `shep-side` column of the hidden blocks
@@ -259,7 +255,7 @@ lights at 12,16).
   the mod adds;
   `shep-keys` block, 0px = `bercail-desk` with
   `props: {role: "keys"}`), `sidebar` column (`sheet-side` top, the
-  Home button, `sidebar-lists` column of `spaces` and `agents`, `sheet-side`
+  Home button, `desks` block of `bercail-spaces`, `sheet-side`
   foot) and `work` column (shipped `hidden: true`; `sheet-tabs`, `work-body`,
   `work-bottom`). Between the margins in `work-body`, `sheet` holds the
   `desk` column (`desk-header`
@@ -270,7 +266,7 @@ lights at 12,16).
   (the ids Herdr's `sheet-tabs` mod uses). `panel` is a stack: Herdr
   has saved the layout with the one-child `panel` column gone, keeping the
   one-child stacks. The navigator has a new id so Herdr mounts it afresh
-  when upgrading from `shep-nav`. Otherwise it remembers adding Shep's
+  when upgrading from `shep-nav` or `sheet-nav`. Otherwise it remembers adding Shep's
   terminal to a stack the upgrade just replaced.
 - Shipped mods used: `sheet-side`, `sheet-tabs`, `files`, `changes`, and
   icons from `workspace-chrome` and `pane`.
@@ -285,14 +281,10 @@ lights at 12,16).
   is Herdr's header. The desk and Shep blocks have no pane header: their
   own headers follow the pointer for them (below).
 - `mods/bercail-spaces`: Herdr's `spaces` mod (0.1.18) copied with
-  `mod.clone {"name":"spaces","as":"bercail-spaces"}`. Changed only so a
-  click on a space, + or a machine's + also runs `layout.hide {id: "shep"}`
-  and `layout.show {id: "work"}` (in a layout with both), and so no space
-  reads as selected while `shep` shows. bercail's review marks are added on
-  top: it reads `bercail shep queue --json`, marks the spaces whose work
-  waits on review, counts them in its header (a click opens the Review list,
-  the same mod with `props.role: "reviews"`, as a dialog), and takes
-  `review-next` (`Ctrl+Shift+J`).
+  `mod.clone {"name":"spaces","as":"bercail-spaces"}`. Match a live lead
+  to its space by machine and label. Use the space's original folder for
+  Git, even after a shell changes directory. **Reviews** opens the queue
+  (`props.role: "reviews"`), `Ctrl+Shift+J` goes to the next review.
 - `mods/bercail-shep` (`place: "none"`), one script, several roles:
   - `nav` (default): always mounted, even with the sidebar hidden.
     On its first render of the app session (a flag on `globalThis`, which a
@@ -322,14 +314,13 @@ lights at 12,16).
     30 s while shown; Ask Shep runs `bercail routine ask <routine> <the
     person's words>`. Nothing else.
   - `modal`: the bar of an agent dialog, `props: {terminal, back}`.
-- Agent dialogs: `openOverlay({kind: "dialog", width: 0.86, height: 0.86,
+- Older layouts only, agent dialogs: `openOverlay({kind: "dialog", width: 0.86, height: 0.86,
   layout: {type: "column", children: [{size: {px: 34}, content: {mod:
   "bercail-shep", props: {role: "modal", terminal, back: {pane,
   terminal}}}}, {content: {terminal}, padding: [6, 6]}]}})`. Its `close()`
   runs `pane.focus` back to `back`.
 - `mods/bercail-agents`: Herdr's `agents` mod (0.1.18) copied with
-  `mod.clone {"name":"agents","as":"bercail-agents"}`, in the `agents`
-  block. Changed only so it lists desks: a live terminal labelled
+  `mod.clone {"name":"agents","as":"bercail-agents"}`, for older layouts. Changed only so it lists desks: a live terminal labelled
   `bercail.role=agent` (or `explore`, an agent opened on a main checkout)
   that is not in `agents()` and whose parent is not either (a desk under a
   bash Shell) gets a top-level row in its space, before that space's agents, with its `terminals()` status (done reads
@@ -354,8 +345,7 @@ lights at 12,16).
   that bercail starts `~/.local/bin/bercail-desk-agent` there (plain `pi`
   when there is no bercail). As a sub-agent
   of the Shell it has no pane or tab of its own: the desk column is the one
-  place it shows. (Herdr's agents list shows sub-agents only under a parent
-  that is an agent; `bercail-agents` lists the desk itself.) With
+  place it shows. With
   no Shell terminal, the mod warns and starts nothing.
   The wrapper runs bstack's Pi lead. The mod finds the desk again by its
   labels in `terminals()`.
@@ -485,15 +475,14 @@ lights at 12,16).
 - Restarting the app from a space opens Home again. `hc ls` shows the same
   single `bercail-shep` terminal.
 - Switching views keeps Shep's session and restores keyboard focus in the space.
-- Clicking an agent in the agents list, from either view, opens its terminal
-  in a dialog; typing reaches that agent; ✕ closes it with the keyboard back
-  where it was.
+- Click a desk, then a helper above the terminal. Typing reaches that helper
+  without a dialog. Plain shells and main checkouts open from Other spaces.
 - With no `bercail` on herdr-core's PATH, the Shep view says "bercail is
   not installed" and the spaces work.
 - In the space view, in a space with no desk agent, clicking "Start the agent" starts
   `bercail-desk-agent` as an hc sub-agent of the space's Shell, labelled
   `bercail.role=agent` and `bercail.space=<id>`; the desk shows it with its
-  status, the agents list has a row for it, and the space gets no tab for it.
+  status and the space gets no tab for it. Without a job it stays in Other spaces.
 - Switching to another space shows that space's desk (or the empty desk);
   switching back shows the first agent, still running.
 - `ctrl-shift-a` from a pane puts the keyboard in the desk;
