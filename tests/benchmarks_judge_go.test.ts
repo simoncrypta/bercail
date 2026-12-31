@@ -18,7 +18,7 @@ const setup = (scenario: string, extra: string[] = [], model = "glm-5.3") => {
   writeFileSync(join(home, "pi"), `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o700 });
   const cli = join(import.meta.dirname, "../benchmarks/judge/run.ts");
   const args = ["--import", fake, cli, "--archive", home, "--model", `opencode-go/${model}`, ...extra];
-  if (scenario !== "balance") args.push("--go-balance-off");
+  if (scenario !== "balance" && !extra.includes("--go-balance-ok")) args.push("--go-balance-off");
   const vars = "HOME TMPDIR PATH XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_RUNTIME_DIR";
   const env = { ...Object.fromEntries(vars.split(" ").map((name) => [name, home])), SCENARIO: scenario };
   return { home, args, env };
@@ -26,7 +26,7 @@ const setup = (scenario: string, extra: string[] = [], model = "glm-5.3") => {
 
 const run = (scenario: string, extra?: string[], model?: string) => {
   const { home, args, env } = setup(scenario, extra, model);
-  const input = scenario === "stdin" || scenario === "pilot" ? "" : "fake-private-key\n";
+  const input = ["stdin", "pilot", "balance", "conflict"].includes(scenario) ? "" : "fake-private-key\n";
   const { status, stdout, stderr } = spawnSync(process.execPath, args, { encoding: "utf8", input, env });
   expect(stdout + stderr).not.toContain("fake-private-key");
   return { status, stdout, stderr, trace: readFileSync(join(home, "trace"), "utf8").trim() };
@@ -44,6 +44,13 @@ it.each(models)("runs %s through a tool turn at 74 percent and stops the next re
   expect(r.trace, r.stderr).toBe("meter pi toolUse stop meter");
   expect(r.stdout).toContain(`silent opencode-go/${model}`);
   expect(r.status).toBe(2);
+});
+
+it("keeps the Go hold with --go-balance-ok", () => {
+  const r = run("next", ["--go-balance-ok"]);
+  expect(r.trace, r.stderr).toBe("meter pi toolUse stop meter");
+  expect(r.status).toBe(2);
+  expect(r.stderr).toContain("75% used, at or above --hold 0.75");
 });
 
 it("skips reviews another runner finished while a piped key was pending", async () => {
@@ -80,6 +87,7 @@ it.each([
   ["pilot", "unknown --pilot case: typo", "--pilot", "a", "--pilot", "typo"],
   ["mixed", "run Go separately", "--model", "claude-bridge/claude-sonnet-5-6"],
   ["balance", "--go-balance-off"],
+  ["conflict", "exactly one", "--go-balance-off", "--go-balance-ok"],
   ["stdin", "stdin", "--key", "ignored"],
 ])("rejects bad Go setup before the first meter read: %s", (scenario, message, ...args) => {
   const r = run(scenario, args);

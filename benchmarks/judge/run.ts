@@ -391,6 +391,7 @@ const main = async () => {
       cap: { type: "string", default: "0" },
       hold: { type: "string", default: "0.75" },
       "go-balance-off": { type: "boolean" },
+      "go-balance-ok": { type: "boolean" },
       key: { type: "string" },
     },
   });
@@ -438,7 +439,10 @@ const main = async () => {
   let todo = pending();
   const go = todo.some((t) => isGo(t.model));
   if (go) {
-    if (!values["go-balance-off"]) throw new Error("turn off Use balance in Go, then confirm with --go-balance-off");
+    if (values["go-balance-off"] === values["go-balance-ok"])
+      throw new Error(
+        "give exactly one: --go-balance-off if Use balance is off or --go-balance-ok if the person accepts possible charges",
+      );
     if (!process.stdin.isTTY) setup.key = (await text(process.stdin)).trim();
     if (!setup.key) throw new Error("supply the Go key on stdin");
   }
