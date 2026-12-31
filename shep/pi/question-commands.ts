@@ -215,7 +215,7 @@ export default function (pi: ExtensionAPI) {
     name: "shep_question",
     label: "Shep question",
     description:
-      "Create or revise a durable targeted question, bound to the repo and issue. Captures the candidate (staged tree and base) and the desk when there is one; a desk that is gone, elsewhere or another job's is a warning on the card, not a refusal. Never grants authority. A reversible two-way door with a recommendation takes it at its deadline. Returns the token, status, deadline, door and the live check's status, reasons and warnings; `bercail shep question get <token>` prints the whole revision and `question check <token>` the policy. For a pending guard or land card use `bercail shep question advise` instead, with JSON on stdin: {requestId, token, title, effects, advice: {choice, why}}. Advice never changes the worker's default.",
+      "Create or revise a durable targeted question, bound to the repo and issue. Captures the candidate (staged tree and base) and the desk when there is one; a desk that is gone, elsewhere or another job's is a warning on the card, not a refusal. Never grants authority. A reversible two-way door with a recommendation takes it at its deadline. Returns the token, status, deadline, door and the live check's status, reasons and warnings; `bercail shep question get <token>` prints the whole revision and `bercail policy show <repo>` the policy. For a pending guard or land card use `bercail shep question advise` instead, with JSON on stdin: {requestId, token, title, effects, advice: {choice, why}}. Advice never changes the worker's default.",
     parameters: Type.Object({
       requestId: Type.String(),
       kind: Type.Union([Type.Literal("planning"), Type.Literal("review"), Type.Literal("action")]),

@@ -125,8 +125,12 @@ async function main() {
     // A reversible question's door with the policy just read: act on its default only
     // while it is fresh and still two-way.
     const note = rebaseNote(check);
+    // Shep runs this on every pick: of the policy, its trust and one-line brief. The whole
+    // of it is bercail policy show's.
+    const read = check.policy.status === "checked" && (check.policy.current as { trusted: boolean; brief: string });
     result = {
       ...check,
+      ...(read ? { policy: { status: "checked", current: { trusted: read.trusted, brief: read.brief } } } : {}),
       ...(note ? { note } : {}),
       ...(question.reversible ? { door: door(question, () => mergesIn(check)) } : {}),
     };

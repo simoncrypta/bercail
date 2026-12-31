@@ -587,17 +587,52 @@ test("a base moved by other work is stale even when head and candidate stay unch
   expect(ok("check", undefined, [`${q.id}@${q.revision}`])).toMatchObject({ fresh: false, authority: false });
 });
 
-test("reports current policy without granting authority, and never calls unavailable policy checked", () => {
-  const q = ok("create", spec());
-  json(join(dir, "policy.json"), { repo, root: repo, sha256: "policy-two", trusted: false, policy: {} });
-  expect(ok("check", undefined, [`${q.id}@${q.revision}`])).toMatchObject({
+test("a check prints what Shep acts on, with the policy cut to its trust and brief", () => {
+  const brief = "push main, integrate direct, releases are the person's";
+  const policy = (trusted: boolean) =>
+    json(join(dir, "policy.json"), {
+      repo,
+      root: repo,
+      sha256: "policy-two",
+      trusted,
+      policy: { integrate: "direct", merge_reversible: true, high_stakes: "lib/" },
+      sources: { high_stakes: "repo" },
+      brief,
+      prompt: "Git policy for this repo",
+    });
+  policy(true);
+  const recommendation = { choice: "yes", why: "It passed." };
+  const q = ok("create", spec({ kind: "action", action: "merge", reversible: true, recommendation }));
+  const check = () => ok("check", undefined, ["Q1@1"]);
+  const fresh = {
+    token: "Q1@1",
+    fresh: true,
+    status: "fresh",
     authority: false,
-    policy: { status: "checked", current: { sha256: "policy-two", trusted: false } },
-  });
+    reasons: [],
+    warnings: [],
+    current: q.target,
+    policy: { status: "checked", current: { trusted: true, brief } },
+    // Read from the whole policy, which the check still sees.
+    door: { door: "two-way", row: "a merge where the policy says merge_reversible", hit: "merge" },
+  };
+  expect(check()).toEqual(fresh);
+  policy(false);
+  const untrusted = { status: "checked", current: { trusted: false, brief } };
+  expect(check()).toEqual({ ...fresh, policy: untrusted });
+  writeFileSync(join(repo, "file"), "two\n");
+  git("commit", "-qam", "later");
+  const reasons = ["head changed", "stagedTree changed", "base changed"];
+  expect(check()).toMatchObject({ fresh: false, status: "stale", reasons, policy: untrusted });
   rmSync(env.BERCAIL_SHEP_BIN!);
-  const result = ok("check", undefined, [`${q.id}@${q.revision}`]);
-  expect(result).toMatchObject({ fresh: false, authority: false });
-  expect(JSON.stringify(result)).toContain("unavailable");
+  expect(check()).toMatchObject({
+    fresh: false,
+    status: "unavailable",
+    authority: false,
+    reasons: [...reasons, "policy unavailable; not checked"],
+    policy: { status: "unavailable", reason: expect.stringContaining("ENOENT") },
+    door: { door: "one-way" },
+  });
 });
 
 test.each([
