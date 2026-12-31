@@ -134,15 +134,17 @@ git_backend_entire_remote() {
   [[ "$url" =~ ^entire://[^/]+/et/[^/]+/[^/]+$ ]]
 }
 
-# Entire captures agent sessions in the checkout at ROOT: .entire/settings.json
-# that does not say enabled: false, where settings.local.json, when it says
-# either, has the last word.
+# Entire captures agent sessions in the checkout at ROOT: settings.local.json's
+# enabled, when it says either, has the last word (entire enable --local writes
+# that file alone). Else settings.json is there and does not say enabled: false.
 git_backend_entire_capture() {
   local dir="$1/.entire" enabled=""
-  [[ -f "$dir/settings.json" ]] || return 1
   [[ ! -f "$dir/settings.local.json" ]] \
     || enabled="$(jq -r '.enabled | select(type == "boolean")' "$dir/settings.local.json" 2>/dev/null)" || true
-  [[ -n "$enabled" ]] || enabled="$(jq -r '.enabled != false' "$dir/settings.json" 2>/dev/null)" || return 1
+  if [[ -z "$enabled" ]]; then
+    [[ -f "$dir/settings.json" ]] || return 1
+    enabled="$(jq -r '.enabled != false' "$dir/settings.json" 2>/dev/null)" || return 1
+  fi
   [[ "$enabled" == true ]]
 }
 

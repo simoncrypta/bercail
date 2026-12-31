@@ -1,5 +1,6 @@
 // A stray gt command initializes a repo. Write its files by hand: detection
 // needs evidence of a stack, not just the config that command left behind.
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, onTestFinished } from "vite-plus/test";
@@ -336,8 +337,8 @@ it("an origin hosted on Entire (et/) is entire, offline; a GitHub mirror on Enti
   expect(await backend(path)).toBe("entire");
 });
 
-it("Entire capture: .entire/settings.json unless it says enabled false; settings.local.json has the last word", async () => {
-  const { dir, ok } = await fixture();
+it("Entire capture: settings.local.json's enabled, else a settings.json that does not say false", async () => {
+  const { dir, direct, ok } = await fixture();
   const root = join(dir, "cap");
   mkdirSync(join(root, ".entire"), { recursive: true });
   const project = join(root, ".entire/settings.json");
@@ -355,4 +356,17 @@ it("Entire capture: .entire/settings.json unless it says enabled false; settings
   expect(await capture()).toBe(false);
   writeFileSync(local, '{"log_level": "debug"}\n');
   expect(await capture()).toBe(true);
+  // As entire enable --local leaves it: no settings.json.
+  rmSync(project);
+  expect(await capture()).toBe(false);
+  writeFileSync(local, '{"enabled": true}\n');
+  expect(await capture()).toBe(true);
+  writeFileSync(local, '{"enabled": false}\n');
+  expect(await capture()).toBe(false);
+  // A pipe is never read. The writer lets a read that happens end.
+  rmSync(local);
+  await direct('mkfifo "$1"', project);
+  const writer = spawn("sh", ["-c", "printf '{}' >\"$1\"", "sh", project]);
+  onTestFinished(() => void writer.kill());
+  expect(await capture()).toBe(false);
 });

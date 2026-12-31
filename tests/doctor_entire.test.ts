@@ -158,6 +158,21 @@ it("the settings bercail recommends are hints; enabled: false is off", (ctx) => 
   expect(doctor()).toContain("ok  off here (enabled: false)");
 });
 
+it("a repo on in settings.local.json alone is checked by that file, and new worktrees are not captured", (ctx) => {
+  const { doctor, settings, local } = enabled(ctx);
+  const alone = "warning  only .entire/settings.local.json turns Entire on";
+  expect(doctor("PRIVATE")).not.toContain(alone);
+  rmSync(settings);
+  writeFileSync(local, '{"enabled": true, "telemetry": true, "strategy_options": {"push_sessions": false}}\n');
+  const output = doctor("PRIVATE");
+  expect(output).toContain(alone);
+  expect(output).toContain('Set "commit_linking": "always" in .entire/settings.local.json');
+  expect(output).toContain('hint  telemetry is on. Set "telemetry": false in .entire/settings.local.json');
+  expect(output).toContain("ok  checkpoints stay in this clone (push_sessions: false)");
+  writeFileSync(local, "{}\n");
+  expect(doctor()).toBe("");
+});
+
 function brain(ctx: TestContext) {
   const fixture = enabled(ctx);
   const { repo, home } = fixture;

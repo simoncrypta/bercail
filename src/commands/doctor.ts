@@ -1431,20 +1431,33 @@ const sections = Effect.gen(function* () {
   const entire = Effect.fn(function* (agent: string) {
     const git = yield* found("git");
     const toplevel = git === undefined ? undefined : yield* said(git, ["rev-parse", "--show-toplevel"]);
-    if (git === undefined || !toplevel?.ok || !(yield* regular(`${toplevel.out}/.entire/settings.json`))) {
+    if (git === undefined || !toplevel?.ok) {
       return;
     }
     const top = toplevel.out;
+    const [own, local] = [`${top}/.entire/settings.json`, `${top}/.entire/settings.local.json`] as const;
+    const shared = yield* regular(own);
+    const on = yield* entireCapture(top);
+    if (!shared && !on) {
+      return;
+    }
     yield* log("");
     yield* log(`Entire (${top}):`);
     // git_backend_entire_capture; with no jq, bash's reads nothing, so off too.
     const jq = yield* found("jq");
-    if (jq === undefined || !(yield* entireCapture(top))) {
+    if (jq === undefined || !on) {
       return yield* log("  ok  off here (enabled: false)");
     }
     const read = (...args: ReadonlyArray<string>) => jqOn(jq, args);
-    const [own, local] = [`${top}/.entire/settings.json`, `${top}/.entire/settings.local.json`] as const;
-    const files = (yield* regular(local)) ? [own, local] : [own];
+    // entire enable --local writes settings.local.json alone. A settings.json
+    // made for a hint would turn Entire on for everyone who clones.
+    const files = [...(shared ? [own] : []), ...((yield* regular(local)) ? [local] : [])];
+    const file = shared ? ".entire/settings.json" : ".entire/settings.local.json";
+    if (!shared) {
+      yield* log(
+        `  warning  only ${file} turns Entire on, and new worktrees do not get that file: desks there go uncaptured`,
+      );
+    }
     const cli = yield* found("entire");
     if (cli === undefined) {
       return yield* log(
@@ -1502,15 +1515,17 @@ const sections = Effect.gen(function* () {
     const is = (filter: string) => ask("-e", filter).pipe(Effect.map((ran) => ran.ok));
     if (!(yield* is('.commit_linking == "always"'))) {
       yield* log(
-        `  hint  commit_linking is ${(yield* ask("-r", '.commit_linking // "prompt"')).out}: a person's commit waits 15 s on Entire's prompt. Set "commit_linking": "always" in .entire/settings.json`,
+        `  hint  commit_linking is ${(yield* ask("-r", '.commit_linking // "prompt"')).out}: a person's commit waits 15 s on Entire's prompt. Set "commit_linking": "always" in ${file}`,
       );
     }
     if (!(yield* is(".telemetry != true"))) {
-      yield* log('  hint  telemetry is on, for everyone who clones. Set "telemetry": false in .entire/settings.json');
+      yield* log(
+        `  hint  telemetry is on${shared ? ", for everyone who clones" : ""}. Set "telemetry": false in ${file}`,
+      );
     }
     if (!(yield* is(".redaction.pii.enabled == true"))) {
       yield* log(
-        "  hint  PII redaction is off: emails and phone numbers stay in transcripts. Set redaction.pii.enabled in .entire/settings.json",
+        `  hint  PII redaction is off: emails and phone numbers stay in transcripts. Set redaction.pii.enabled in ${file}`,
       );
     }
     if (yield* is(".strategy_options.push_sessions == false")) {

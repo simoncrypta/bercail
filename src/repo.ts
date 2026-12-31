@@ -101,9 +101,10 @@ const readJsonFile = (path: string) =>
     Effect.orElseSucceed(() => ({ ok: false, value: undefined })),
   );
 
-// git_backend_entire_capture: Entire's settings.json is there, and enabled is
-// not false. settings.local.json's enabled, when it says either, has the last
-// word. Settings it cannot read are off.
+// git_backend_entire_capture: settings.local.json's enabled, when it says
+// either, has the last word: entire enable --local writes that file alone. Else
+// settings.json is there, and its enabled is not false. Settings it cannot read
+// are off.
 export const entireCapture = (root: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -113,15 +114,15 @@ export const entireCapture = (root: string) =>
         Effect.orElseSucceed(() => false),
       );
     const [own, local] = [`${root}/.entire/settings.json`, `${root}/.entire/settings.local.json`];
-    if (!(yield* file(own))) {
-      return false;
-    }
     if (yield* file(local)) {
       const read = yield* readJsonFile(local);
       // jq's .enabled | select(type == "boolean").
       if (isJsonObject(read.value) && typeof read.value.enabled === "boolean") {
         return read.value.enabled;
       }
+    }
+    if (!(yield* file(own))) {
+      return false;
     }
     const read = yield* readJsonFile(own);
     // jq's .enabled != false: null has none, any other kind of value is an error.

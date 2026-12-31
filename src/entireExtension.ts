@@ -63,13 +63,15 @@ export const projectTrust = (dir: string, given: string) =>
     return fallback === "always" || fallback === "never" ? fallback : "ask";
   });
 
-// Entire is on in ROOT, and both of its settings files say so in a way bercail
-// reads. entireCapture alone, which the policy shares, passes over a
-// settings.local.json it cannot read.
+// Entire is on in ROOT, and each of its settings files that may be there says so
+// in a way bercail reads. entireCapture alone, which the policy shares, passes
+// over one it cannot read when the other says on.
 const entireOn = (root: string) =>
   Effect.gen(function* () {
-    const [own, local] = [`${root}/.entire/settings.json`, `${root}/.entire/settings.local.json`];
-    for (const file of (yield* mayBe(local)) ? [own, local] : [own]) {
+    for (const file of [`${root}/.entire/settings.json`, `${root}/.entire/settings.local.json`]) {
+      if (!(yield* mayBe(file))) {
+        continue;
+      }
       const settings = yield* jsonIn(file);
       if (!isJsonObject(settings) || !["boolean", "undefined"].includes(typeof settings.enabled)) {
         return false;

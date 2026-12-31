@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "@effect/vitest";
@@ -282,7 +283,10 @@ posixOnly("Entire's capture setting, from settings.json and settings.local.json"
     ["null", undefined, true],
     ["[]", undefined, false],
     ["not json", undefined, false],
-    [undefined, '{"enabled": true}', false],
+    [undefined, '{"enabled": true}', true],
+    [undefined, '{"enabled": false}', false],
+    [undefined, "{}", false],
+    [undefined, "not json", false],
   ];
   for (const [own, local, on] of cases) {
     sh("rm -rf .entire", f.repo);
@@ -293,6 +297,14 @@ posixOnly("Entire's capture setting, from settings.json and settings.local.json"
       write(join(entire, "settings.local.json"), local);
     }
     expect((await effective(f.repo)).entire, `settings.json ${own}, settings.local.json ${local}`).toBe(on);
+  }
+  // A pipe is never read. The writer lets a read that happens end.
+  sh("rm -rf .entire && mkdir .entire && mkfifo .entire/settings.json", f.repo);
+  const writer = spawn("sh", ["-c", "printf '{}' >.entire/settings.json"], { cwd: f.repo });
+  try {
+    expect((await effective(f.repo)).entire, "settings.json a pipe").toBe(false);
+  } finally {
+    writer.kill();
   }
 });
 

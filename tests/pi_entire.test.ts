@@ -120,7 +120,17 @@ it("Entire's settings that bercail cannot read, or whose enabled is no boolean, 
     writeFileSync(settings, text);
     expect(extension(), text).toBe("");
   }
+  writeJson(local, { enabled: true });
+  expect(extension(), "a project file that is off, under a local one that is on").toBe(file);
+  writeFileSync(settings, "{ broken");
+  expect(extension(), "a broken project file under a local one that is on").toBe("");
   rmSync(settings);
+  expect(extension(), "on in the local file alone").toBe(file);
+  for (const text of [...bad, "{}", '{"enabled": false}']) {
+    writeFileSync(local, text);
+    expect(extension(), `the local file alone, ${text}`).toBe("");
+  }
+  rmSync(local);
   expect(extension(), "no settings").toBe("");
 });
 

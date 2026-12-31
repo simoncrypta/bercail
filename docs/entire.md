@@ -29,7 +29,10 @@ and `.pi/extensions/entire/index.ts`, so every worktree has them:
 ```
 
 `.entire/settings.local.json` is per worktree: a new desk worktree never sees
-it, so anything desks need goes in `settings.json`.
+it, so anything desks need goes in `settings.json`. Of the two,
+`entire enable --local` writes only this one. bercail counts Entire as on in
+that checkout, as `entire status` does, and doctor warns that new worktrees go
+uncaptured.
 
 bercail's roles start Pi with `--no-extensions`, and Entire's is the one project
 extension their launchers add back (`-e`). They add it only when Entire is on,
