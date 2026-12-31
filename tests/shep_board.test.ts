@@ -80,6 +80,66 @@ function held(id: string, ...blockers: string[]) {
   return { id, title: "Slice", status: "open", metadata: { bercail_hold: { reason: "shared file", blockers } } };
 }
 
+it("shep board --json lists exactly the text board's jobs, not the backlog or repos without beads", (ctx) => {
+  const { repo, repos, worktree, desk, ok } = shepContext(ctx);
+  const app = repo("app");
+  const tools = repo("tools");
+  rmSync(join(tools, ".beads"), { recursive: true });
+  writeFileSync(repos, `${tools}\n`);
+  desk("t9", worktree(app, "login"), "working", { "bercail.issue": "app-5" });
+  writeJson(join(app, ".beads/fake/list.json"), [
+    { id: "app-1", title: "Backlog", status: "open" },
+    held("app-2", "app-1"),
+    { id: "app-3", status: "blocked" },
+    { id: "app-4", title: "Export", status: "in_progress" },
+    { id: "app-5", title: "Login", status: "open" },
+  ]);
+  const text = ok("board");
+  const { jobs, ...rest } = JSON.parse(ok("board", "--json"));
+  const project = { repo: join(app, ".git"), project: app };
+  expect(rest).toEqual({});
+  expect(jobs).toEqual([
+    { ...project, issue: "app-2", title: "Slice" },
+    { ...project, issue: "app-3", title: null },
+    { ...project, issue: "app-4", title: "Export" },
+    { ...project, issue: "app-5", title: "Login" },
+  ]);
+  expect(text).toContain("~/Work/app: 4 jobs, 1 other open issue");
+  for (const { issue } of jobs) expect(text).toContain(`\n- ${issue}:`);
+});
+
+it.for(["beads", "hc", "git", "discovery", "worktree"])(
+  "shep board --json refuses a partial list when %s fails",
+  (source, ctx) => {
+    const { repo, repos, issues, desk, stub, fail } = shepContext(ctx);
+    const app = repo("app");
+    const docs = repo("docs");
+    if (source === "discovery") mkdirSync(repos);
+    else writeFileSync(repos, `${app}\n${docs}\n`);
+    issues(app, ["app-1", "Login", "in_progress"]);
+    issues(docs, ["docs-1", "Guide", "blocked"]);
+    desk("t9", app, "working", { "bercail.issue": "app-1" });
+    if (source === "beads") writeJson(join(docs, ".beads/fake/list.json"), null);
+    if (source === "hc") stub("hc", "exit 1");
+    if (source === "git" || source === "worktree") {
+      const pattern = source === "git" ? "--git-common-dir" : "worktree*list";
+      stub("git", `case "$*" in *docs*${pattern}*) exit 1 ;; esac\nPATH=\${PATH#*:} exec git "$@"`);
+    }
+    const said = fail("board", "--json");
+    expect(said).toMatch(/^Board incomplete: UNKNOWN/m);
+    expect(said, "names the cause").toMatch(/^bercail shep: ./m);
+  },
+);
+
+it("shep board --json drops a handoff whose worktree lost its repo", (ctx) => {
+  const { work, record, ok } = shepContext(ctx);
+  const gone = join(work, "gone");
+  mkdirSync(gone);
+  writeFileSync(join(gone, ".git"), `gitdir: ${work}/moved/.git/worktrees/gone\n`);
+  record({ path: gone, issue: "old-1" });
+  expect(JSON.parse(ok("board", "--json"))).toEqual({ jobs: [] });
+});
+
 it("shep hold: board shows deskless jobs and waits for every issue without writing", (ctx) => {
   const { repo, repos, log, ok } = shepContext(ctx);
   const app = repo("app");

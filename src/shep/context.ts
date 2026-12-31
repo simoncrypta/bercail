@@ -1,5 +1,5 @@
 import { dirname } from "node:path";
-import { Console, Effect, FileSystem, Schema } from "effect";
+import { Console, Context, Effect, FileSystem, Schema } from "effect";
 import { bdEnv, isBdRead, readEnv, retryBdRead } from "../bd.ts";
 import { ExitWith, usage } from "../commands/failed.ts";
 import { descState } from "../describe.ts";
@@ -12,6 +12,11 @@ import { writeWhole } from "../notify/inbox.ts";
 import { Env, Paths, Proc } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { mainCheckout } from "../repo.ts";
+
+// The text board can show what it found. Home cannot count a partial list.
+export const RequireComplete = Context.Reference<boolean>("bercail/shep/RequireComplete", {
+  defaultValue: () => false,
+});
 
 export interface Desk {
   address: string;

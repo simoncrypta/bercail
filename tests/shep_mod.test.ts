@@ -807,6 +807,93 @@ function homeControl(id: string) {
   return button;
 }
 
+it("Home opens Shep’s board without counting a desk in Needs you or matching another machine or repo", async () => {
+  const job = { repo: "/app/.git", project: "/app", issue: "trail:7", title: "On a desk" };
+  const other = { ...job, repo: "/fork/.git", project: "/fork", title: "Plan the fork" };
+  const group = (machine: string | null, repo: string) => ({
+    name: repo,
+    repo: JSON.stringify([machine, repo]),
+    desks: [{ issue: job.issue, id: "s1", terminal: machine ? "box/t1" : "t1", roles: ["lead"] }],
+  });
+  const remote = group("box", job.repo);
+  setup({
+    layout: structuredClone(shipped),
+    files: { "/home/me/.config/bercail/config.toml": '[herdr]\nbackend = "box"\n' },
+    machines: [{ name: "box", layout: "ready" }],
+    shared: { "bercail.desks": [remote, group(null, other.repo)] },
+    exec: (cmd, args) =>
+      said([cmd, ...args]) === "shep board --json"
+        ? { ...okExec(), stdout: JSON.stringify({ jobs: [job, other] }) }
+        : panelExec({ cards: [card("Q1@1", { target: job })] })(cmd, args),
+  });
+  const home = copy("home");
+  await tick();
+  draw(home);
+  expect(texts()).toContain("Without a desk · 1");
+  expect(texts()).not.toContain(other.title);
+  expect(coreOn(herdr.execs.find((e) => said(e) === "shep board --json")!)).toBe("box");
+  el("home-board").on.on_click(null, cx);
+  draw(home);
+  expect(texts().join(" ")).toContain("trail:7: Plan the fork");
+  expect(texts().join(" ")).not.toContain(job.title);
+  herdr.shared["bercail.desks"].push(group("box", other.repo));
+  draw(home);
+  expect(texts()).toContain("No jobs without a desk");
+  el("board-back").on.on_click(null, cx);
+  draw(home);
+  expect(texts()).toContain("Without a desk · 0");
+  expect(herdr.calls).toEqual([]);
+  expect(herdr.panelFocused).toBeFalsy();
+  expect(herdr.execs.every((e) => e[1] === "exec")).toBe(true);
+});
+
+it("Home shows unknown on a failed board read or missing desk identity, then refreshes the open board", async () => {
+  const job = { repo: "/app/.git", project: "/app", issue: "app-1", title: "Follow up" };
+  let result = { ...okExec(), stdout: JSON.stringify({ jobs: [job] }) };
+  setup({
+    layout: structuredClone(shipped),
+    machines: [{ name: null, layout: "ready" }],
+    shared: {},
+    exec: (cmd, args) => (said([cmd, ...args]) === "shep board --json" ? result : okExec()),
+  });
+  const home = copy("home");
+  await tick();
+  const read = () => text(home.render(cx));
+  const unknown = "Without a desk · unknown";
+  expect(read()).toContain(unknown);
+  const group = { repo: null as string | null, desks: [{ issue: job.issue, terminal: "t1", roles: [] }] };
+  herdr.shared["bercail.desks"] = [group];
+  expect(read()).toContain(unknown);
+  group.repo = '[null,"/fork/.git"]';
+  expect(read()).toContain("Without a desk · 1");
+  const refresh = async (stdout: string, code = 0) => {
+    result = { ...okExec(), stdout, code };
+    later += 30000;
+    herdr.timers.forEach((timer: any) => timer(cx));
+    await tick();
+  };
+  await refresh('{"jobs":[]}', 1);
+  expect(read()).toContain(unknown);
+  await refresh('{"jobs":[{}]}');
+  draw(home);
+  expect(texts()).toContain(unknown);
+  el("home-board").on.on_click(null, cx);
+  expect(read()).toContain("Jobs unavailable · Checking again soon");
+  await refresh(JSON.stringify({ jobs: [{ ...job, title: "New plan" }] }));
+  expect(read().join(" ")).toContain("app-1: New plan");
+  herdr.machines[0].layout = "unavailable";
+  expect(read()).toContain("Jobs unavailable · Checking again soon");
+  const reads = () => herdr.execs.filter((e) => said(e) === "shep board --json").length;
+  const before = reads();
+  herdr.layout = withView(herdr.layout, "shep");
+  await refresh('{"jobs":[]}');
+  expect(reads(), "no reads while Home is hidden").toBe(before);
+  herdr.layout = withView(herdr.layout, "home");
+  herdr.timers.forEach((timer: any) => timer(cx));
+  await tick();
+  expect(reads(), "an old count is read again as Home shows").toBe(before + 1);
+});
+
 it("Home puts two decisions above live desks without repeating their job or hiding another repo's", async () => {
   const target = { repo: "/app/.git", issue: "app-1" };
   const view = { cards: [card("Q1@1", { target }), card("Q2@1", { target })] };
@@ -1213,9 +1300,87 @@ it("only bare / on focused Home opens search, and Esc returns the keyboard for a
   expect(text(copy("home").render(cx)).join(" ")).toMatch(/\/.*search/i);
 });
 
+it.each(["background click", "header click", "palette dismissal", "hidden pane refocus"])(
+  "Home takes the keyboard back after %s without a view switch",
+  async (path) => {
+    let overlays = path === "palette dismissal" ? ["frame-palette"] : [];
+    setup({
+      layout: structuredClone(shipped),
+      terminals: [shep],
+      exec: (cmd, args) =>
+        cmd === "herdr-app" && args[0] === "status" ? { ...okExec(), stdout: JSON.stringify({ overlays }) } : okExec(),
+    });
+    v = nav();
+    v.render(cx);
+    await tick();
+    expect(herdr.panelFocused).toBe(true);
+    leave(); // Losing GPUI focus doesn't necessarily cause a render.
+    const poll = async () => {
+      for (const timer of herdr.timers ?? []) timer(cx);
+      await tick();
+    };
+    if (overlays.length) {
+      await poll();
+      expect(herdr.panelFocused).toBe(false);
+      overlays = [];
+    }
+    if (path === "hidden pane refocus") {
+      herdr.focused = f({ pane: "p2", terminal: "t2" });
+      v.render(cx);
+    }
+    await poll();
+    expect(herdr.panelFocused).toBe(true);
+    stroke(v, "/");
+    expect(calls("openOverlay").at(-1)?.[1].props.role).toBe("search");
+    leave();
+    await poll();
+    expect(herdr.panelFocused).toBe(false);
+    expect(calls("pane.focus")).toEqual([]);
+  },
+);
+
+it.each(["the status fails", "the window is inactive"])("Home leaves the keyboard alone while %s", async (why) => {
+  setup({
+    layout: structuredClone(shipped),
+    terminals: [shep],
+    exec: () => ({ ...okExec(), stdout: '{"overlays":[]}', code: why === "the status fails" ? 1 : 0 }),
+  });
+  v = nav();
+  v.render(cx);
+  await tick();
+  leave();
+  windowActive = why !== "the window is inactive";
+  for (const timer of herdr.timers) timer(cx);
+  await tick();
+  expect(herdr.panelFocused).toBe(false);
+});
+
+it("Home takes the keyboard back only if a terminal hasn't opened during the check", async () => {
+  let finish!: (answer: ReturnType<typeof okExec>) => void;
+  setup({
+    layout: structuredClone(shipped),
+    terminals: [shep],
+    exec: (cmd) =>
+      cmd === "herdr-app" ? new Promise<ReturnType<typeof okExec>>((resolve) => (finish = resolve)) : okExec(),
+  });
+  v = nav();
+  v.render(cx);
+  await tick();
+  leave();
+  for (const timer of herdr.timers ?? []) timer(cx);
+  await tick();
+  expect(finish).toBeTypeOf("function");
+  await v.command("toggle");
+  v.render(cx);
+  finish({ ...okExec(), stdout: '{"overlays":[]}' });
+  await tick();
+  expect(columns()).toEqual(["shep", "sidebar"]);
+  expect(herdr.panelFocused).toBe(false);
+});
+
 it("Home takes / back when Herdr restores the first pane after launch", async () => {
   firstCopy();
-  setup({ layout: structuredClone(shipped), focused: null });
+  setup({ layout: structuredClone(shipped), focused: null, exec: () => ({ ...okExec(), stdout: '{"overlays":[]}' }) });
   v = nav();
   v.render(cx);
   await tick();
@@ -1223,6 +1388,7 @@ it("Home takes / back when Herdr restores the first pane after launch", async ()
   herdr.focused = f({ pane: "p1" });
   herdr.terminals = [shep];
   v.render(cx);
+  for (const timer of herdr.timers) timer(cx);
   await tick();
   stroke(v, "/");
   expect(calls("openOverlay")).toHaveLength(1);

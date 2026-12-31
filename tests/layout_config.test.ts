@@ -288,9 +288,9 @@ it("a bash usage error is its one line on stderr, with its command's prefix, and
     ["describe nope --out", "bercail describe: --out takes the file to write the text to"],
     ["policy init --repo", "bercail policy: --repo requires a value"],
     ["scratch sweep --days 0", "error: --days takes a whole number of days, 1 to 3650: 0"],
-    ["shep board x", "bercail shep: usage: bercail shep board"],
+    ["shep board x", "bercail shep: usage: bercail shep board [--json]"],
     ["shep queue --json x", "bercail shep: usage: bercail shep queue [--repo DIR] [--json]"],
-    ["shep board-snapshot x", "bercail shep: usage: bercail shep board"],
+    ["shep board-snapshot x", "bercail shep: usage: bercail shep board [--json]"],
     ["review-pr run --stack", "error: --stack needs a value"],
     [
       "review-pr ui --head",

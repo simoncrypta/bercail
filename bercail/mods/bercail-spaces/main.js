@@ -522,7 +522,6 @@ export default class Spaces extends View {
   async check(key, cx) {
     const [on, cwd] = JSON.parse(key);
     this.checked[key] = Date.now();
-    this.unsure.delete(key);
     try {
       // Ref-only reads avoid scanning the worktree or waking its index watch.
       // Two reads: a folder name may itself contain a newline.
@@ -535,6 +534,7 @@ export default class Spaces extends View {
         // what it showed and is asked again.
         if (/not a git repository/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
           this.git[key] = null;
+          this.unsure.delete(key);
         } else {
           this.git[key] ??= null;
           this.unsure.add(key);
@@ -551,6 +551,7 @@ export default class Spaces extends View {
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
       const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), top, linked: repo !== `${top}/.git` };
       this.git[key] = info;
+      this.unsure.delete(key);
       if (!on) this.watch(repo, cx);
     } catch {
       // Couldn't ask (the machine is away): keep what it showed, look again later.
@@ -687,7 +688,11 @@ export default class Spaces extends View {
   // Home reads the current order, never moves spaces to match Git.
   homeDesks(desks) {
     const ps = panes();
-    const list = spaces().map(w => ({ w, g: this.git[where(w, ps, desks)] }));
+    const list = spaces().map(w => {
+      const key = where(w, ps, desks);
+      // The sidebar can keep an old branch. Home needs a confirmed repo to count jobs.
+      return { w, g: this.unsure.has(key) ? null : this.git[key] };
+    });
     const groups = this.deskGroups(desks, list).groups.map(({ name, repo, rows }) => ({
       name, repo,
       desks: rows.map(({ w }) => {

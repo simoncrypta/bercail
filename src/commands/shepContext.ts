@@ -4,18 +4,22 @@ import { Buffer } from "node:buffer";
 import { Cause, Console, Effect, Schema, Stdio, Stream } from "effect";
 import { Argument, Command } from "effect/cli";
 import { deskRoom, roomAndCards } from "../deskRoom.ts";
+import { FileError } from "../files.ts";
 import { OptionalLocks } from "../git.ts";
 import { compact, parseJson } from "../json.ts";
 import { omarchyTheme } from "../omarchy.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
+import { commonDir } from "../reviewSource.ts";
 import { startBackground } from "../shep/background.ts";
 import { brief } from "../shep/brief.ts";
 import {
+  RequireComplete,
   atomic,
   badUsage,
   bd,
   bdIssue,
+  deskRepo,
   directory,
   flat,
   mainOf,
@@ -153,6 +157,42 @@ const boardDecisions = (bin: string, seconds: number) =>
     return lines.join("\n");
   });
 
+const boardSources = Effect.gen(function* () {
+  const live = yield* desks();
+  const rows = yield* handoffs;
+  return { live, all: yield* repos({ live, rows }), rec: yield* recordsOf(rows) };
+});
+
+// Home needs the board's job identities, not its todos, decisions or review queue.
+const boardJobs = Effect.gen(function* () {
+  const { live, all, rec } = yield* boardSources.pipe(Effect.provideService(RequireComplete, true));
+  const desksByJob = new Set(live.filter((d) => d.issue !== null).map((d) => `${deskRepo(d, rec)}\u001f${d.issue}`));
+  const groups = yield* Effect.forEach(
+    all,
+    ({ path, issues, backend, beads, entire }) =>
+      Effect.gen(function* () {
+        if (!backend || (issues === null && (beads || entire))) {
+          return yield* new FileError({ message: `cannot read the jobs of ${path}` });
+        }
+        // Match boardText: a gone desk alone doesn't make a backlog issue a job.
+        const jobs = (issues ?? []).filter(
+          (i) =>
+            i.hold || i.status === "in_progress" || i.status === "blocked" || desksByJob.has(`${path}\u001f${i.id}`),
+        );
+        if (!jobs.length) {
+          return [];
+        }
+        const common = yield* commonDir(path, false);
+        if (!common.ok || !common.out.startsWith("/")) {
+          return yield* new FileError({ message: `cannot read the Git folder of ${path}` });
+        }
+        return jobs.map(({ id, title }) => ({ repo: common.out, project: path, issue: id, title }));
+      }),
+    { concurrency: 8 },
+  );
+  yield* Console.log(compact({ jobs: groups.flat() }));
+}).pipe(failAs("bercail shep"));
+
 const boardSnapshot = (seconds: number) =>
   Effect.gen(function* () {
     const bin = yield* self;
@@ -177,16 +217,7 @@ const boardSnapshot = (seconds: number) =>
           const { home } = yield* Paths;
           // The todos beside the desks and repos: neither waits on the other's time.
           const [{ live, all, rec }, todos, explore, web] = yield* Effect.all(
-            [
-              Effect.gen(function* () {
-                const live = yield* desks();
-                const rows = yield* handoffs;
-                return { live, all: yield* repos({ live, rows }), rec: yield* recordsOf(rows) };
-              }),
-              todoBoard(Math.max(1, Math.min(TODO_WAIT, seconds - TODO_SPARE))),
-              explorers,
-              webNotice,
-            ],
+            [boardSources, todoBoard(Math.max(1, Math.min(TODO_WAIT, seconds - TODO_SPARE))), explorers, webNotice],
             { concurrency: "unbounded" },
           );
           const room = yield* deskRoom(live.filter((desk) => desk.issue !== null).length);
@@ -221,8 +252,8 @@ const boardSnapshot = (seconds: number) =>
 const snapshot = (verb: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const board = verb.startsWith("board");
-    if (board && args.length) {
-      return yield* badUsage("usage: bercail shep board");
+    if (board && args.length && !(verb === "board" && args.length === 1 && args[0] === "--json")) {
+      return yield* badUsage("usage: bercail shep board [--json]");
     }
     let json = false;
     let repo = "";
@@ -241,7 +272,7 @@ const snapshot = (verb: string, args: ReadonlyArray<string>) =>
     const seconds = board ? Number((yield* variable("BERCAIL_SHEP_BOARD_WAIT")) ?? 10) : yield* queueWait;
     const read = Effect.gen(function* () {
       if (board) {
-        return yield* boardSnapshot(seconds);
+        return yield* json ? boardJobs : boardSnapshot(seconds);
       }
       return yield* queueSnapshot(repo, json, seconds);
     }).pipe(Effect.mapError(() => new Failed()));

@@ -859,6 +859,29 @@ it("Home shares only changed live assignments, grouped as Git answers, without r
   expect(shared()).toBe(groups);
   expect(herdr.calls).toEqual([]);
   expect(herdr.execs.every(([cmd]) => cmd === "git")).toBe(true);
+  const good = herdr.exec;
+  herdr.exec = () => ({ code: 1, stdout: "", stderr: "busy" });
+  now += 61000;
+  timer(250)(cx());
+  await tick();
+  v.render();
+  expect(shared().map((g: any) => g.repo)).toEqual([null, null]);
+  let answer!: () => void;
+  const asked = new Promise<void>((resolve) => (answer = resolve));
+  herdr.exec = async (...args: any) => (await asked, (good as any)(...args));
+  now += 3000;
+  timer(250)(cx());
+  await tick();
+  v.render();
+  expect(
+    shared().map((g: any) => g.repo),
+    "still unknown while Git is asked again",
+  ).toEqual([null, null]);
+  herdr.exec = good;
+  answer();
+  await tick();
+  v.render();
+  expect(shared()).toEqual(groups);
   herdr.terminals = [];
   v.render();
   expect(shared()).toEqual([]);

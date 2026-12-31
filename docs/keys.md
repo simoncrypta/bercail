@@ -8,9 +8,11 @@ The window opens on **Home**. Press `/` to find a desk by name, job ID or title,
 
 Click **Settings** for bercail’s read-only page. Herdr’s settings appear beside it when there’s room. Click **Open Herdr Settings** or press `Ctrl+,` to open Herdr’s settings separately.
 
+Click **Without a desk** in the top bar to open Shep’s board filtered to those jobs. **Back to Home** returns to the cards. The count says **unknown** if Home can’t read the jobs or match them to live desks. Home checks the board every 30 seconds while it shows. This view never types in Shep’s terminal.
+
 Click **Routines** to open the panel beside Shep. The bottom line shows whether Shep is running. Press `c` or click the compose line to type in Shep’s terminal. Opening it sends nothing.
 
-If `/` or `c` stops working after you close Settings or Herdr’s command palette, click **Find a desk or job** and press `Esc` to give Home the keyboard again.
+Home’s `/`, `c`, `n` and `Enter` shortcuts pause while search, Settings, Herdr’s command palette or any other Herdr dialog or window is open. In a terminal those keys go to the program.
 
 Press `Ctrl+Shift+H` on Home to open the **Shep view**: Shep's terminal (Pi) on the left and the navigator on the right.
 

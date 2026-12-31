@@ -1,6 +1,7 @@
+import { resolve } from "node:path";
 import { Effect } from "effect";
 import { atShell, samePid } from "../desk/resume.ts";
-import { readText } from "../files.ts";
+import { FileError, entryAt, readText, sourceExists } from "../files.ts";
 import { list } from "../jobs/show.ts";
 import { at, byBytes, isJsonObject, jsonOf, parseJson } from "../json.ts";
 import { Paths, Processes } from "../platform/capabilities.ts";
@@ -8,7 +9,7 @@ import { variable } from "../platform/env.ts";
 import { records as toml } from "../platform/toml.ts";
 import { policyJson } from "../policy.ts";
 import { configFile, gitBackend, mainCheckout, tilde } from "../repo.ts";
-import { bd, directory, mainOf, quiet, run, self, state, stateDir } from "./context.ts";
+import { RequireComplete, bd, directory, mainOf, quiet, run, self, state, stateDir } from "./context.ts";
 import type { Desk, Handoff, Issue, Repo } from "./context.ts";
 import type { Hold } from "./hold.ts";
 import { holdOf, holdStatus } from "./hold.ts";
@@ -16,11 +17,22 @@ import { holdOf, holdStatus } from "./hold.ts";
 const string = (v: unknown) => (typeof v === "string" ? v : null);
 const optional = (file: string) => readText(file).pipe(Effect.orElseSucceed(() => ""));
 
+const discovery = (file: string) =>
+  Effect.gen(function* () {
+    if (!(yield* RequireComplete)) {
+      return yield* optional(file);
+    }
+    return (yield* sourceExists(file)) ? yield* readText(file) : "";
+  });
+
 // Keep non-job rows too: a later handoff to the same path invalidates a report.
 export const handoffs = Effect.gen(function* () {
   const rows: Array<Handoff> = [];
-  for (const line of (yield* optional(`${yield* state}/handoffs.jsonl`)).split("\n")) {
+  for (const line of (yield* discovery(`${yield* state}/handoffs.jsonl`)).split("\n")) {
     const row = yield* jsonOf(line);
+    if (line.trim() && !isJsonObject(row) && (yield* RequireComplete)) {
+      return yield* new FileError({ message: "invalid handoff" });
+    }
     if (isJsonObject(row) && typeof row.path === "string" && row.path) {
       rows.push({
         path: row.path,
@@ -38,6 +50,12 @@ export const handoffs = Effect.gen(function* () {
 });
 
 // A checkout can occur hundreds of times. Resolve each surviving path once.
+const orphaned = (path: string) =>
+  Effect.gen(function* () {
+    const gitdir = /^gitdir: (.+)/.exec(yield* optional(`${path}/.git`))?.[1];
+    return gitdir !== undefined && !(yield* sourceExists(resolve(path, gitdir)));
+  });
+
 const checkouts = (input: ReadonlyArray<{ path: string; repo?: string }>) =>
   Effect.gen(function* () {
     const paths = yield* Effect.forEach(
@@ -53,7 +71,12 @@ const checkouts = (input: ReadonlyArray<{ path: string; repo?: string }>) =>
         new Set(paths),
         (path) =>
           Effect.gen(function* () {
-            return [path, yield* mainOf(path)] as const;
+            const main = yield* mainOf(path);
+            // Past handoffs include folders that are no longer checkouts, or whose repo is gone.
+            if (!main && (yield* RequireComplete) && (yield* entryAt(`${path}/.git`)) && !(yield* orphaned(path))) {
+              return yield* new FileError({ message: `cannot identify checkout ${path}` });
+            }
+            return [path, main] as const;
           }),
         { concurrency: 8 },
       ),
@@ -92,7 +115,7 @@ export const desks = (seconds = 2) =>
   Effect.gen(function* () {
     const rows = at(yield* parseJson(yield* hc(["ls", "--json", "--label", "bercail.role=agent"])), "terminals");
     if (!Array.isArray(rows)) {
-      return yield* Effect.fail("invalid desk list");
+      return yield* new FileError({ message: "invalid desk list" });
     }
     const live = rows.filter((row) => at(row, "state") === "live");
     const details = yield* Effect.forEach(
@@ -101,11 +124,11 @@ export const desks = (seconds = 2) =>
         Effect.gen(function* () {
           const address = at(row, "address");
           if (typeof address !== "string" || !address) {
-            return yield* Effect.fail("missing desk address");
+            return yield* new FileError({ message: "missing desk address" });
           }
           const data = yield* parseJson(yield* hc(["get", address, "--json"], seconds));
           if (!isJsonObject(data) || data.address !== address) {
-            return yield* Effect.fail("missing desk detail");
+            return yield* new FileError({ message: "missing desk detail" });
           }
           return { address, data };
         }),
@@ -174,7 +197,7 @@ export const repoList = (live?: ReadonlyArray<Desk>, history?: ReadonlyArray<Han
   Effect.gen(function* () {
     const { home } = yield* Paths;
     const candidates: Array<{ path: string; from: string; repo?: string }> = [];
-    for (const r of toml(yield* optional(yield* configFile))) {
+    for (const r of toml(yield* discovery(yield* configFile))) {
       if (r.section?.length === 1 && r.section[0] === "git" && "key" in r) {
         candidates.push({ path: r.key, from: "config" });
       }
@@ -182,7 +205,11 @@ export const repoList = (live?: ReadonlyArray<Desk>, history?: ReadonlyArray<Han
         candidates.push({ path: r.section[1], from: "config" });
       }
     }
-    const trust = yield* jsonOf(yield* optional(`${yield* state}/policy-trust.json`));
+    const raw = yield* discovery(`${yield* state}/policy-trust.json`);
+    const trust = yield* jsonOf(raw);
+    if (raw && !isJsonObject(trust) && (yield* RequireComplete)) {
+      return yield* new FileError({ message: "invalid policy trust" });
+    }
     if (isJsonObject(trust)) {
       for (const path of Object.keys(trust)) {
         candidates.push({ path, from: "trust" });
@@ -196,7 +223,7 @@ export const repoList = (live?: ReadonlyArray<Desk>, history?: ReadonlyArray<Han
         candidates.push({ path: cwd, from: "desks" });
       }
     }
-    for (const line of (yield* optional(`${yield* stateDir}/repos`)).split("\n")) {
+    for (const line of (yield* discovery(`${yield* stateDir}/repos`)).split("\n")) {
       const path = line.trim();
       if (path && !path.startsWith("#")) {
         candidates.push({ path, from: "extras" });
@@ -288,6 +315,9 @@ export const repos = (board?: { live: ReadonlyArray<Desk>; rows: ReadonlyArray<H
           const p = yield* policyJson(path);
           const policy = "error" in p ? null : !p.json.file ? "none" : p.json.trusted ? "trusted" : "untrusted";
           const beads = yield* directory(`${path}/.beads`);
+          if (!beads && (yield* RequireComplete) && (yield* entryAt(`${path}/.beads`))) {
+            return yield* new FileError({ message: `cannot read ${path}/.beads` });
+          }
           const entire = backend === "entire";
           const [local, trails] = yield* Effect.all(
             [beads ? openIssues(path, !!board) : Effect.succeed([]), entire ? openTrails(path) : Effect.succeed(null)],

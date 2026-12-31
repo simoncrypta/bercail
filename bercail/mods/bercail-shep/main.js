@@ -41,6 +41,7 @@ import {
   focused,
   home,
   layout,
+  machines,
   nextCommand,
   notify,
   openOverlay,
@@ -545,9 +546,25 @@ function soonest(cards = D.view?.cards ?? []) {
 }
 
 // Nav holds the keyboard. Keep the tokens Home actually drew, not a newer ledger order.
-const board = { order: [], selected: null, open: null };
+const board = { order: [], selected: null, open: null, showingJobs: false };
 
-function homeCards() {
+const jobKey = (repo, issue) => `${repo}\u001f${issue}`;
+
+async function readJobs() {
+  await readBackend();
+  const r = await bercail(["shep", "board", "--json"], { timeout: 20000, on: S.backend });
+  if (r.code !== 0) return null;
+  const { jobs } = JSON.parse(r.stdout);
+  if (!Array.isArray(jobs)) return null;
+  const byId = new Map();
+  for (const job of jobs) {
+    if (![job.repo, job.issue, job.project].every((s) => typeof s === "string" && s)) return null;
+    byId.set(jobKey(JSON.stringify([S.backend, job.repo]), job.issue), job);
+  }
+  return byId;
+}
+
+function homeCards(jobs) {
   const needs = [...waiting(), ...defaults()].map((card) => {
     // Older Guards can expire without a default.
     const iso = card.guard ? card.guard.defaults && card.guard.expires : card.status === "fresh" && card.deadline;
@@ -556,12 +573,17 @@ function homeCards() {
   });
   needs.sort((a, b) => a.due - b.due || Date.parse(a.card.createdAt) - Date.parse(b.card.createdAt));
   const groups = shared("bercail.desks");
+  const ready = machines().some((m) => m.name === S.backend && m.layout === "ready");
+  let without = groups && ready && jobs ? new Map(jobs) : null;
   const work = [];
   let count = 0;
   let checking = false;
   for (const { name, repo, desks } of groups ?? []) {
     const live = [];
     for (const desk of desks) {
+      // A desk in Needs you still counts. Don't guess while Git is identifying its project.
+      if (!repo && machineOf(desk.terminal) === S.backend) without = null;
+      else without?.delete(jobKey(repo, desk.issue));
       const matches = needs.filter(
         ({ card, repo: key }) =>
           card.target.issue === desk.issue && (repo ? repo === key : machineOf(desk.terminal) === S.backend),
@@ -577,7 +599,7 @@ function homeCards() {
     if (live.length) work.push({ name, live });
     count += live.length;
   }
-  return { needs, work, count: groups ? count : null, checking };
+  return { needs, work, count: groups ? count : null, checking, without };
 }
 
 // A card's clock, the time of day first, then how long is left. A two-way door waits for
@@ -1149,6 +1171,20 @@ export default class BercailShep extends View {
     if (this.role === "home") {
       this.scroll = ScrollHandle.new();
       watchDecisions(cx, true);
+      let readAt = 0;
+      // Each read asks every repo, so none run while Home is hidden.
+      const refresh = (cx) => {
+        if (this.readingJobs || viewOf(layout()) !== "home" || Date.now() - readAt < 30000) return;
+        this.readingJobs = true;
+        readAt = Date.now();
+        cx.spawn(async (cx) => {
+          this.jobs = await readJobs().catch(() => null);
+          this.readingJobs = false;
+          cx.notify();
+        });
+      };
+      refresh(cx);
+      cx.timer.every(1000, refresh);
       return;
     }
     if (["modal", "discuss", "button"].includes(this.role)) return;
@@ -1223,6 +1259,23 @@ export default class BercailShep extends View {
     }
     if (this.role !== "nav") return;
     this.h = cx.focus_handle();
+    // A click, a popup closing or a hidden pane taking focus needn't redraw Home.
+    // Only Herdr's local status lists overlays such as its command palette.
+    cx.timer.every(150, (cx) => {
+      if (this.checkingFocus || this.view !== "home" || this.h.is_focused() || !this.homeKeys()) return;
+      this.checkingFocus = true;
+      cx.spawn(async () => {
+        try {
+          const r = await exec("herdr-app", ["status"], { timeout: 1000 });
+          const overlays = r.code === 0 && JSON.parse(r.stdout).overlays;
+          if (Array.isArray(overlays) && !overlays.length && !this.h.is_focused() && this.homeKeys()) this.h.focus();
+        } catch {
+          // Leave the keyboard alone while the app can't confirm who's using it.
+        } finally {
+          this.checkingFocus = false;
+        }
+      });
+    });
     this.added = new Set(); // Shep block ids this copy added
     this.back = {}; // space id -> { pane } or { terminal }: where the keyboard was
     this.pending = null; // view is in flight; target is the latest request
@@ -1239,6 +1292,12 @@ export default class BercailShep extends View {
         cx.notify();
       }
     });
+  }
+
+  homeKeys() {
+    if (this.pending || this.searchOverlay || this.settingsOverlay || !window.is_window_active()) return false;
+    const tree = layout();
+    return viewOf(tree) === "home" && find(tree, "work").hidden && find(tree, "shep").hidden;
   }
 
   async command(raw) {
@@ -1278,7 +1337,7 @@ export default class BercailShep extends View {
       case "settings-closed":
         this.settingsOverlay = null;
         if (arg === "compact") return this.command("settings");
-        if (!arg && !this.pending && !this.searchOverlay && view === "home") this.h.focus();
+        if (!arg && this.homeKeys()) this.h.focus();
         break;
       case "search":
         this.searchOverlay ??= openOverlay({
@@ -1291,7 +1350,7 @@ export default class BercailShep extends View {
         break;
       case "search-closed":
         this.searchOverlay = null;
-        if (!this.pending && view === "home") this.h.focus();
+        if (this.homeKeys()) this.h.focus();
         break;
       case "pick":
         if (!arg) break;
@@ -1323,6 +1382,7 @@ export default class BercailShep extends View {
 
   // Defer the action until the requested view shows.
   show(view, after = null) {
+    board.showingJobs = false;
     if (view === "home" && !find(layout(), "home")) view = "shep";
     if (this.pending) {
       this.pending.target = view;
@@ -1423,27 +1483,16 @@ export default class BercailShep extends View {
       case "nav": {
         const was = this.view;
         this.sync();
-        // On launch Herdr may restore the first pane after Home took the keyboard.
-        // Reclaim it once, outside render, without interrupting a search.
-        const restored = !this.hadSpace && focused()?.space;
-        if (restored) this.hadSpace = true;
-        if (!this.pending && this.view === "home" && (was !== "home" || restored)) {
+        if (!this.pending && this.view === "home" && was !== "home") {
           cx.timer.after(0, () => {
-            if (!this.searchOverlay && !this.settingsOverlay && viewOf(layout()) === "home") this.h.focus();
+            if (this.homeKeys()) this.h.focus();
           });
         }
         return div()
           .track_focus(this.h)
           .on_key_down((e, cx) => {
             if (!["/", "c", "n", "enter"].includes(e.keystroke)) return;
-            if (
-              !this.h.is_focused() ||
-              this.pending ||
-              this.searchOverlay ||
-              this.settingsOverlay ||
-              viewOf(layout()) !== "home"
-            )
-              return;
+            if (!this.h.is_focused() || !this.homeKeys()) return;
             cx.stop_propagation();
             if (e.keystroke === "n") {
               const { order, selected } = board;
@@ -1505,7 +1554,7 @@ export default class BercailShep extends View {
         .id(id)
         .cursor_pointer()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click(() => run(action));
+        .on_click(typeof action === "function" ? action : () => run(action));
     const link = (id, title, action) =>
       control(div(), id, action)
         .py(6)
@@ -1540,7 +1589,49 @@ export default class BercailShep extends View {
         .child(div().text_size(12).text_color(t.muted).child(key));
     const heading = (title, color = t.foreground, size = 18) =>
       div().w_full().flex_none().text_size(size).font_semibold().text_color(color).child(title);
-    const { needs, work, count, checking } = homeCards();
+    const { needs, work, count, checking, without } = homeCards(this.jobs);
+    const toggleJobs = (_e, cx) => {
+      board.showingJobs = !board.showingJobs;
+      cx.notify();
+    };
+    if (board.showingJobs) {
+      board.order = [];
+      board.selected = null;
+      const rows = [];
+      if (!without) rows.push(heading("Jobs unavailable · Checking again soon", t.ansi3, 14));
+      else if (!without.size) rows.push(heading("No jobs without a desk", t.muted, 14));
+      let last;
+      for (const { project, issue, title } of without?.values() ?? []) {
+        if (project !== last) rows.push(heading(project, t.muted, 14));
+        last = project;
+        rows.push(
+          div()
+            .flex_none()
+            .child(title ? `${issue}: ${title}` : issue),
+        );
+      }
+      return v_flex()
+        .size_full()
+        .bg(t.background)
+        .text_color(t.foreground)
+        .child(
+          h_flex()
+            .bg(t.chrome)
+            .p(10)
+            .child(link("board-back", "Back to Home", toggleJobs)),
+        )
+        .child(
+          v_flex()
+            .id("board-jobs")
+            .flex_1()
+            .min_h(0)
+            .overflow_y_scrollbar()
+            .p(24)
+            .gap(12)
+            .child(heading("Shep’s board · Without a desk"))
+            .children(rows),
+        );
+    }
     board.order = needs.map(({ card }) => card.token);
     if (!board.order.includes(board.selected)) board.selected = null;
     const body = [heading(D.view ? `Needs you · ${needs.length}` : "Needs you")];
@@ -1639,6 +1730,11 @@ export default class BercailShep extends View {
             .border_color(t.border)
             .text_size(12)
             .child(div().pl(8).flex_grow(1).text_size(14).font_semibold().child("bercail"))
+            .child(
+              link("home-board", `Without a desk · ${without?.size ?? "unknown"}`, toggleJobs).tooltip(
+                "Open Shep’s board",
+              ),
+            )
             .child(link("home-routines", "Routines", "bercail-shep.routines"))
             .child(
               link(
