@@ -129,9 +129,9 @@ export const skillCopy = (source: string, dir: string, ids: ReadonlyArray<string
       const plan = yield* skillPlan(dir, source, id);
       if (!plan) {
         yield* Console.error(
-          id === "statechart"
-            ? `warning: keeping ${dest}: another statechart skill is there; move it to use bercail's`
-            : `warning: keeping ${dest}: linked path or unrecognized handoff skill`,
+          id === "handoff"
+            ? `warning: keeping ${dest}: linked path or unrecognized handoff skill`
+            : `warning: keeping ${dest}: another ${id} skill is there; move it to use bercail's`,
         );
         continue;
       }

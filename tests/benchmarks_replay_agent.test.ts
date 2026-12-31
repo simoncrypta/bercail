@@ -251,6 +251,26 @@ echo approve
   }
 });
 
+it("the skills arm adds trial copies of the checkout's skills to the full lead without exposing the checkout", () => {
+  const repo = mkdtempSync(join(homedir(), "checkout-"));
+  const trial = mkdtempSync(join(homedir(), "trial-"));
+  const names = ["design-principles", "project-goals", "empirical-research", "code-review"];
+  for (const name of names) {
+    const dir = join(repo, ".agents/skills", name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "SKILL.md"), `local ${name}`);
+  }
+  const lead = ["pi", "--append-system-prompt", "/share/pi/instructions.md", "--skill", "/skills/bstack"];
+  const argv = armArgv(lead, "skills", repo, trial);
+  expect(argv.slice(0, lead.length)).toEqual(lead);
+  expect(argv.join(" ")).not.toContain(repo);
+  const added = argv.slice(lead.length);
+  const copies = added.flatMap((arg, i) => (arg === "--skill" ? [added[i + 1]!] : []));
+  expect(copies).toEqual(names.map((name) => join(trial, "skills", name, "SKILL.md")));
+  expect(copies.map((file) => readFileSync(file, "utf8"))).toEqual(names.map((name) => `local ${name}`));
+  expect(added).toContain("--append-system-prompt");
+});
+
 it("the minimal arm swaps bstack's instructions for its own and drops the skills, prompt templates and reply style", () => {
   const lead = [
     "pi",
@@ -267,17 +287,17 @@ it("the minimal arm swaps bstack's instructions for its own and drops the skills
     "--skill",
     "/skills/bstack",
   ];
-  expect(armArgv(lead, "full", "/m.md")).toEqual(lead);
-  expect(armArgv(lead, "minimal", "/m.md")).toEqual([
+  expect(armArgv(lead, "full", "/repo", "/trial")).toEqual(lead);
+  expect(armArgv(lead, "minimal", "/repo", "/trial")).toEqual([
     "pi",
     "--model",
     "claude-bridge/opus:high",
     "-e",
     "/share/pi/extensions/guard.ts",
     "--append-system-prompt",
-    "/m.md",
+    "/repo/benchmarks/replay/minimal.md",
     "--no-skills",
     "--no-prompt-templates",
   ]);
-  expect(() => armArgv(lead.slice(0, 9), "minimal", "/m.md")).toThrow(/instructions\.md/);
+  expect(() => armArgv(lead.slice(0, 9), "minimal", "/repo", "/trial")).toThrow(/instructions\.md/);
 });

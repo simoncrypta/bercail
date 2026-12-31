@@ -179,7 +179,11 @@ it("a healthy host passes, and says what its config.toml, keys, copies, logins a
   expect(output).toContain(`\n  ok  skill link for pi [${skills}/why]`);
   expect(output).toContain(`\n  warning  skill path exists but is not our symlink [${skills}/how]`);
   expect(output).toContain(`
-  ok  skill link for pi [${skills}/describe]${onLinux("ok  hypr SUPER+ALT+RETURN launches the Herdr app")}
+  ok  skill link for pi [${skills}/describe]
+  ok  skill link for pi [${skills}/design-principles]
+  ok  skill link for pi [${skills}/project-goals]
+  ok  skill link for pi [${skills}/empirical-research]
+  ok  skill link for pi [${skills}/code-review]${onLinux("ok  hypr SUPER+ALT+RETURN launches the Herdr app")}
   ok  pi ${piMin()}
   ok  bridge ${bridgePin()}
   ok  Claude auth (claude auth status --json)

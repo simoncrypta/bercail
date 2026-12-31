@@ -96,7 +96,15 @@ Call by name. Skills install to `~/.agents/skills`, with a link to each in `~/.p
 | `desk-restore` | Put a desk with no record back on its session by hand, matched by folder and content |
 | `unit-testing` | F.I.R.S.T. rules for writing and reviewing tests: a temp HOME, fakes on PATH, a run that fails without the change |
 | `describe` | Write, check and ship a change's description (the PR body or the commit message) to one standard and the repo's template |
+| `design-principles` | Weigh a design against decisions the project has already made |
+| `project-goals` | Check the job against the project's priorities and flag unclear intent |
+| `empirical-research` | Try to disprove a new idea before recommending it |
+| `code-review` | Review the staged change against the job, principles and goals |
 | `statechart` | Model a stateful change in TLA+, check it with tla-ts, chart it for the owner, and replay it on the real code. Only with `[bstack] statechart = true`. See [statecharts](bstack.md#statecharts) |
+
+For the four judgment skills, put a project version in `.agents/skills/<name>/SKILL.md`. In a trusted project Pi gives it precedence on desks and in sibling roles. Without project trust or with `--no-approve`, Pi uses the global copy. Shep reads `project-goals` and, for new ideas or forks, `empirical-research` directly from the job repo, falling back to the global files.
+
+If you already have a personal skill under one of those names in `~/.agents/skills`, bercail warns and leaves it in place without adding a Pi link. To use the shipped default, move your copy aside and run `bercail update`.
 
 autopilot's PR snapshot, `pr-state.sh`, is in [Ship with autopilot](bstack/06-autopilot.md#what-it-does).
 

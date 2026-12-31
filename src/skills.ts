@@ -1,6 +1,8 @@
 import { Effect, FileSystem, Option } from "effect";
 import { Proc, Which } from "./platform/capabilities.ts";
 
+export const judgmentSkills = ["design-principles", "project-goals", "empirical-research", "code-review"];
+
 // lib/common.sh's BERCAIL_SKILL_IDS, in its order. tests/doctor_compiled.test.ts
 // fails when the two lists differ.
 const SKILL_IDS = [
@@ -13,6 +15,7 @@ const SKILL_IDS = [
   "desk-restore",
   "unit-testing",
   "describe",
+  ...judgmentSkills,
 ];
 
 export const skillIds = (statechart: boolean): ReadonlyArray<string> =>

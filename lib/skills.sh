@@ -117,6 +117,12 @@ deploy_skills() {
           fi
           if ((${#stale[@]})); then run rm -f "${stale[@]}" || return; fi
           ;;
+        design-principles|project-goals|empirical-research|code-review)
+          if ! _deployable_judgment_skill "$skill_id"; then
+            warn "keeping $AGENTS_SKILLS_DIR/$skill_id: another $skill_id skill is there; move it to use bercail's"
+            continue
+          fi
+          ;;
         statechart)
           if ! _deployable_statechart "$src"; then
             warn "keeping $AGENTS_SKILLS_DIR/statechart: another statechart skill is there; move it to use bercail's"
@@ -157,6 +163,14 @@ _canonical_skills_unlinked() {
     root="${root%/*}"
   done
   return 0
+}
+
+# The four judgment defaults share names with personal skills. Only update ours.
+_deployable_judgment_skill() {
+  local dest="$AGENTS_SKILLS_DIR/$1"
+  _canonical_skills_unlinked && [[ ! -L "$dest" ]] || return 1
+  [[ -e "$dest" ]] || return 0
+  [[ ! -L "$dest/SKILL.md" && -f "$dest/SKILL.md" ]] && grep -qxF '# managed by bercail (bstack)' -- "$dest/SKILL.md"
 }
 
 # Check the old marker even if both documents were edited. An older source

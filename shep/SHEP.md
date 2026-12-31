@@ -74,6 +74,8 @@ it against the original.
    present) and trail or issue history, especially jobs closed as dropped.
    A doc's list of unfinished work can be stale. If the job would reverse a
    decision, ask the person first.
+   Check the ask against `project-goals` in priority order. For a new idea or design fork, use `empirical-research` first.
+   Read each from the job repo's `.agents/skills/<name>/SKILL.md`, falling back to `~/.agents/skills/<name>/SKILL.md` if absent.
    Write a beads issue (`bd create`) in the repo it belongs to, or a trail in
    an Entire repo (below); ask only when no known repo fits, or two could.
    Cite the decisions you found. The job holds the ask, links, constraints, the

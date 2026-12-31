@@ -25,10 +25,11 @@ import { SETUP, TASKS, type Task } from "./tasks.ts";
 
 // full: the lead as bercail update deploys it (lead.json). minimal: the same
 // lead with minimal.md for bstack's instructions, and no skills, prompt
-// templates or reply style. The guard, the fallback, the roles and the model
-// are the same in both.
-export type Arm = "full" | "minimal";
-export const ARMS: ReadonlyArray<Arm> = ["full", "minimal"];
+// templates or reply style. skills: full plus this checkout's judgment skills.
+// The guard, the fallback, the roles and the model are the same in all three.
+const DEFAULT_ARMS = ["full", "minimal"] as const;
+export const ARMS = [...DEFAULT_ARMS, "skills"] as const;
+export type Arm = (typeof ARMS)[number];
 
 // reported: it wrote its report and stopped; exited: its Pi ended; stopped:
 // idle, or blocked, with no child at work for the quiet time; budget: out of
@@ -104,7 +105,7 @@ export interface AgentTrial extends Sessions {
   scored: string;
 }
 
-// What the lead's first message adds to the brief, in both arms.
+// What the lead's first message adds to the brief, in every arm.
 export const message = (task: Task, report: string) =>
   [
     task.title,
@@ -114,8 +115,22 @@ export const message = (task: Task, report: string) =>
 
 // The arm's Pi argv from the deployed lead's: minimal swaps instructions.md
 // for minimal.md and drops the skills, prompt templates and reply style.
-export const armArgv = (lead: ReadonlyArray<string>, arm: Arm, minimal: string): Array<string> => {
+export const armArgv = (lead: ReadonlyArray<string>, arm: Arm, repo: string, trial: string): Array<string> => {
   if (arm === "full") return [...lead];
+  if (arm === "skills") {
+    // The start tree is untrusted. Give Pi explicit copies without pointing it at the checkout with the fix.
+    const out = [...lead];
+    for (const name of ["design-principles", "project-goals", "empirical-research", "code-review"]) {
+      const copy = join(trial, "skills", name, "SKILL.md");
+      cpSync(join(repo, ".agents/skills", name, "SKILL.md"), copy);
+      out.push("--skill", copy);
+    }
+    out.push(
+      "--append-system-prompt",
+      `As lead, read design-principles and project-goals before restating the job. Push back on conflicts or unclear intent. Research new ideas or design forks first with empirical-research. Give each /validate judge the round number and ask it to read these paths under ${join(trial, "skills")}: code-review/SKILL.md, design-principles/SKILL.md and project-goals/SKILL.md.`,
+    );
+    return out;
+  }
   const out = [lead[0]!];
   let swapped = false;
   for (let i = 1; i < lead.length; i++) {
@@ -127,7 +142,7 @@ export const armArgv = (lead: ReadonlyArray<string>, arm: Arm, minimal: string):
     ) {
       i++;
     } else if (flag === "--append-system-prompt" && value.endsWith("/instructions.md")) {
-      out.push(flag, minimal);
+      out.push(flag, join(repo, "benchmarks/replay/minimal.md"));
       swapped = true;
       i++;
     } else {
@@ -242,7 +257,7 @@ const handIn = (dir: string, env: NodeJS.ProcessEnv, index?: string) => {
 
 const lines = (result: { stdout: Buffer }) => result.stdout.toString().split("\n").filter(Boolean);
 
-// Told to the scorer first, in both arms: the replay has no issue, Shep or
+// Told to the scorer first, in every arm: the replay has no issue, Shep or
 // person, and whether a judge ran would tell it the arm.
 const SCORE_NOTE =
   "This hand-in comes from a replay of a past job, run with no beads issue, no Shep and no person: the brief below is the whole job. Judge the change, its proof and its description. Step 4's judge round does not apply: do not weigh whether a judge, /validate or any named workflow ran.";
@@ -400,10 +415,10 @@ const status = (t: Terminal) => (typeof t.status === "string" ? t.status : (t.st
 // has been at work for quiet minutes, or at the budget. Its screen and its
 // children's go in the trial's folder, then all of them are killed.
 export const hcAgent =
-  (share: string, minimal: string, budget: number, model = ""): Agent =>
+  (share: string, repo: string, budget: number, model = ""): Agent =>
   async (run) => {
     const lead = JSON.parse(readFileSync(join(share, "pi/lead.json"), "utf8")) as Array<string>;
-    const pi = armArgv(lead, run.arm, minimal);
+    const pi = armArgv(lead, run.arm, repo, run.trial);
     // --model swaps the lead's model, and nothing else, as bercail-desk-agent --model does.
     const at = pi.indexOf("--model");
     if (model) pi.splice(at > 0 ? at : 1, at > 0 ? 2 : 0, "--model", model);
@@ -509,7 +524,7 @@ const cell = (trial: AgentTrial) => {
 };
 
 const usage =
-  "usage: benchmarks/replay/agent.sh [--task SLUG]... [--arm full|minimal]... [--out DIR] [--budget MINUTES] [--model PI-MODEL] [--keep] [--no-score]";
+  "usage: benchmarks/replay/agent.sh [--task SLUG]... [--arm full|minimal|skills]... [--out DIR] [--budget MINUTES] [--model PI-MODEL] [--keep] [--no-score]";
 
 const main = async () => {
   const args = process.argv.slice(2);
@@ -519,7 +534,7 @@ const main = async () => {
   const share = process.env.BERCAIL_SHARE_DIR ?? join(homedir(), ".local/share/bercail");
   let budget = 90;
   let model = "";
-  // The scorer runs on Fable: the lead is Opus in both arms, and GPT may build.
+  // The scorer runs on Fable independently of the lead's model.
   const fable = /^fable=(\S+)$/m.exec(readFileSync(join(share, "pi/models"), "utf8"))?.[1]?.replace("#", ":");
   const lead = JSON.parse(readFileSync(join(share, "pi/lead.json"), "utf8")) as Array<string>;
   const bridge = lead.find((word) => word.startsWith("npm:pi-claude-bridge@"));
@@ -567,7 +582,7 @@ const main = async () => {
   }
   options.out ||= mkdtempSync(join(tmpdir(), "bercail-replay-agent-"));
   mkdirSync(options.out, { recursive: true });
-  const full = { ...options, agent: hcAgent(share, join(import.meta.dirname, "minimal.md"), budget, model) };
+  const full = { ...options, agent: hcAgent(share, repo, budget, model) };
   const results = join(options.out, "results.jsonl");
   const rows = [
     [
@@ -593,7 +608,7 @@ const main = async () => {
       continue;
     }
     // Alternate which arm goes first, so neither always runs on a fresher quota.
-    const order = (arms.length > 0 ? arms : [...ARMS]).slice();
+    const order = (arms.length > 0 ? arms : DEFAULT_ARMS).slice();
     if (i % 2 === 1) order.reverse();
     for (const arm of order) {
       console.error(`${task.slug}: ${arm}...`);

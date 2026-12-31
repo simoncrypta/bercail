@@ -21,11 +21,9 @@ function installed() {
       mkdir -p "$BERCAIL_CONFIG_DIR" "$WORKTRUNK_CONFIG_DIR" "$BERCAIL_SHARE_DIR" "$HOME/.pi/agent/skills"
       printf '%s\\n' '[layout]' 'review = "tuicr"' >"$BERCAIL_USER_CONFIG"
       cp "$ROOT/config/worktrunk/herdr-layout.sh" "$WORKTRUNK_CONFIG_DIR/herdr-layout.sh"
-      for id in handoff bstack autopilot how why unslop desk-restore unit-testing describe; do
+      for id in "\${BERCAIL_SKILL_IDS[@]}"; do
         mkdir -p "$AGENTS_SKILLS_DIR/$id"
         cp "$ROOT/skills/$id/SKILL.md" "$AGENTS_SKILLS_DIR/$id/SKILL.md"
-      done
-      for id in "\${BERCAIL_SKILL_IDS[@]}"; do
         ln -s "$AGENTS_SKILLS_DIR/$id" "$HOME/.pi/agent/skills/$id"
       done
       record_install_source`,

@@ -58,6 +58,8 @@ async function fixture() {
   return { dir, direct, predicate, deploy, quietDeploy, uninstall, council, review };
 }
 
+const judgmentSkills = ["code-review", "design-principles", "project-goals", "empirical-research"];
+
 it("deploy_skills installs canonical skills and links them for pi", async () => {
   const { direct, deploy, predicate } = await fixture();
   await direct(`rm -rf "$HOME/.agents" "$HOME/.pi"
@@ -69,6 +71,9 @@ it("deploy_skills installs canonical skills and links them for pi", async () => 
     [[ -L "$HOME/.pi/agent/skills/$id" ]] || { _sc_out="pi link for $id missing"; break; }
   done`);
   expect(failure).toBe("");
+  for (const id of judgmentSkills) {
+    expect(await predicate(`[[ -f "$PI_SKILLS_DIR/${id}/SKILL.md" ]]`), id).toBe(true);
+  }
   expect(await predicate(`[[ -z "$(find "$AGENTS_SKILLS_DIR" -path '*/scripts/*' -type f ! -perm -u+x)" ]]`)).toBe(
     true,
   );
@@ -517,6 +522,44 @@ for (const [mode, setup] of [
   ["compiled", ":"],
   ["without a CLI", withoutCli],
 ] as const) {
+  it(`deploy ${mode} keeps personal judgment skills and warns how to install the defaults`, async () => {
+    const { direct, predicate } = await fixture();
+    await direct(
+      String.raw`${setup}
+      mkdir -p "$PI_SKILLS_DIR"
+      for id do
+        mkdir -p "$AGENTS_SKILLS_DIR/$id"
+        printf -- '---\nname: %s\n---\nMy own skill.\n' "$id" >"$AGENTS_SKILLS_DIR/$id/SKILL.md"
+      done
+      ln -s "$AGENTS_SKILLS_DIR/code-review" "$PI_SKILLS_DIR/code-review"
+      cp -R "$AGENTS_SKILLS_DIR" "$HOME/before"`,
+      ...judgmentSkills,
+    );
+    const warnings = await direct('_sc_out="$(deploy_skills 2>&1 >/dev/null)"');
+    for (const id of judgmentSkills) {
+      expect(await predicate('diff -qr "$HOME/before/$1" "$AGENTS_SKILLS_DIR/$1"', id), id).toBe(true);
+      expect(warnings).toContain(id);
+      expect(await predicate('[[ -L "$PI_SKILLS_DIR/$1" ]]', id)).toBe(id === "code-review");
+    }
+    expect(warnings).toContain("move");
+  });
+
+  it(`deploy ${mode} updates a judgment default it installed`, async () => {
+    const { direct, deploy, predicate } = await fixture();
+    await direct(setup);
+    await deploy();
+    await direct(
+      `INSTALL_SRC="$HOME/next"
+      mkdir "$INSTALL_SRC"; cp -R "$ROOT/skills" "$INSTALL_SRC/"
+      for id do echo next >>"$INSTALL_SRC/skills/$id/SKILL.md"; done`,
+      ...judgmentSkills,
+    );
+    await deploy();
+    for (const id of judgmentSkills) {
+      expect(await predicate('grep -qx next "$PI_SKILLS_DIR/$1/SKILL.md"', id), id).toBe(true);
+    }
+  });
+
   it(`deploy ${mode} protects handoff below a linked ancestor and dot component`, async () => {
     const { direct, deploy, predicate } = await fixture();
     await direct(`${setup}

@@ -16,7 +16,9 @@ system prompt overrides this.
   remember`. Report `Memory: "<text>" --path <p>` for Shep to record.
   On Brain 0.7.0+, Shep records it after the final commit and, when possible,
   before the push. If you made that commit, include its SHA in the report.
-- Restate non-trivial goals in one sentence. Ask once for missing details and
+- As lead, read `design-principles` and `project-goals` before restating the job.
+  Push back on conflicts or unclear intent. Test new ideas and design forks first with `empirical-research`.
+  Restate non-trivial goals in one sentence. Ask once for missing details and
   do what you can. Make reversible choices and say why. Ask before deletes,
   publishing, spending money or anything hard to undo.
 - Read skills as needed, just the relevant sections. For non-trivial work use

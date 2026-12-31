@@ -310,6 +310,8 @@ What it does not show:
 
 The `full` arm is the lead as deployed: `instructions.md`, the prompt templates, the skills and the pi-emphasis reply style. The `minimal` arm swaps `instructions.md` for `benchmarks/replay/minimal.md` and drops the rest. `minimal.md` covers the runtime, the sibling roles and their models, the guard and approval rules, and the hand-in contract. Both arms keep the guard and its git policy, the roles, and the tree's own `AGENTS.md`. In both arms the siblings start from the installed roles, so only the lead's instructions differ.
 
+To compare the deployed lead with this checkout's judgment skills, pass `--arm full --arm skills` before deploying the new defaults. The `skills` arm copies bercail's four `.agents/skills` overrides outside the historical tree and passes them to Pi by path. It asks the lead to pass the review paths and round number to the installed judge. Neither arm changes project trust. The default pair remains `full` and `minimal`.
+
 Two pilots, on 2026-12-14, ran the billing-stop task in both arms with GPT-6.3 Astra as the lead (`--model openai/gpt-6.3-astra:high`), because the Claude plan's weekly limit read 95% used. The second ran the final code:
 
 | Arm | Staged check | Scorer | Time | Lead turns, output tokens | Siblings | Lead system prompt |
@@ -328,6 +330,10 @@ What the agent run does not show:
 - Wall time includes waits in the queue for heavy work, behind other desks' suites.
 - A flagged tool call is not proof of a leak: read it. Every flag in the pilots was a look at pi-claude-cli, not at bercail's fix.
 - Every lead, builder, judge and score spends plan quota.
+
+#### Result: full against judgment skills
+
+On 2026-12-30 both Astra leads fixed both billing-stop targets and broke none. Full took 869 seconds, 11,193 output tokens and $1.70 at list prices against 1,210 seconds, 14,526 tokens and $2.56 with skills (all roles, no scorer, queue waits included). The skills lead read principles and goals, but the scratch guard denied its judge the copies. We stopped during the conflicting brief when the shared weekly meter rose from 48% to 58%. One pair is noisy and tells us nothing about comparative push-back. See the private archive `judgment-skills-2026-12-30/MANIFEST.md`.
 
 #### Result: full against minimal, GPT-6.3 Astra leads
 

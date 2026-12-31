@@ -605,6 +605,10 @@ describe("doctor", () => {
     "desk-restore",
     "unit-testing",
     "describe",
+    "design-principles",
+    "project-goals",
+    "empirical-research",
+    "code-review",
   ];
   // Earlier checks still assert their own lines, without the skills and the
   // Pi lines after them.
@@ -2009,8 +2013,7 @@ esac
         after?.();
         const lines = yield* TestConsole.logLines;
         expect(lines.slice(-9)).toEqual([
-          ...(line === undefined ? [notOurs(home.pi, "unit-testing")] : []),
-          notOurs(home.pi, "describe"),
+          ...SKILL_IDS.slice(line === undefined ? -2 : -1).map((id) => notOurs(home.pi, id)),
           ...(line === undefined ? [] : [line]),
           PI_OK,
           BRIDGE_OK,
@@ -2131,7 +2134,7 @@ esac
         const exit = yield* Effect.exit(run.pipe(Effect.provide(host(linux, home.env))));
         const ok = line.startsWith("  ok  ");
         expect((yield* TestConsole.logLines).slice(ok ? -8 : -7)).toEqual([
-          notOurs(home.pi, "describe"),
+          notOurs(home.pi, SKILL_IDS.at(-1)!),
           line,
           BRIDGE_OK,
           CLAUDE_NONE,

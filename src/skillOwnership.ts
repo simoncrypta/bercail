@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { Console, Effect, FileSystem, Stream } from "effect";
 import inventory from "../lib/retired-skills.json" with { type: "json" };
 import { Env, Proc } from "./platform/capabilities.ts";
+import { judgmentSkills } from "./skills.ts";
 
 const { handoff, statechart, ...retired } = inventory;
 export { retired };
@@ -105,7 +106,7 @@ const statechartOurs = Effect.fn(function* (dest: string, source: string | undef
 export const skillPlan = Effect.fn(
   function* (dir: string, source: string | undefined, id: string) {
     const stale: Array<string> = [];
-    if (id !== "handoff" && id !== "statechart") {
+    if (id !== "handoff" && id !== "statechart" && !judgmentSkills.includes(id)) {
       return { stale };
     }
     // lstat follows a link spelled link/ or link/.; never resolve link/.. lexically.
@@ -133,6 +134,13 @@ export const skillPlan = Effect.fn(
       return (yield* statechartOurs(dest, source && `${source}/${id}`)) ? { stale } : undefined;
     }
     const marker = `${dest}/SKILL.md`;
+    if (id !== "handoff") {
+      if ((yield* kind(marker)) !== "File") {
+        return;
+      }
+      const { exitCode } = yield* (yield* Proc).run("grep", ["-qxF", "# managed by bercail (bstack)", "--", marker]);
+      return exitCode === 0 ? { stale } : undefined;
+    }
     if ((yield* kind(`${dest}/resources`)) === "SymbolicLink" || (yield* kind(marker)) === "SymbolicLink") {
       return;
     }
