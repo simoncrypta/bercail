@@ -130,15 +130,7 @@ const failed = (reason: string, session: string) =>
 
 // The pass of PR NUMBER at SHA, and its run.json on stdout. It holds the stack's lock only
 // until it has the PR's own, which also keeps a gather out.
-export const runPass = (
-  helper: string,
-  profile: string,
-  stack: string,
-  wt: string,
-  self: string,
-  number: number,
-  sha: string,
-) =>
+export const runPass = (profile: string, stack: string, wt: string, self: string, number: number, sha: string) =>
   Effect.gen(function* () {
     const at = `pr-${number}/${sha}`;
     const dir = `${stack}/${at}`;
@@ -150,7 +142,7 @@ export const runPass = (
     const drop = (name: string) => Effect.ignore(remove(`${dir}/${name}`));
 
     yield* need("pi");
-    const argv = yield* reviewerArgv(helper, profile);
+    const argv = yield* reviewerArgv(profile);
     yield* withReviewLock(
       `${stack}/context`,
       15,
@@ -169,7 +161,7 @@ export const runPass = (
       return yield* new Failed();
     }
 
-    const session = (yield* hasDesk) ? yield* deskSession(helper, profile, stack, wt, "") : undefined;
+    const session = (yield* hasDesk) ? yield* deskSession(profile, stack, wt, "") : undefined;
     const turn = Effect.gen(function* () {
       const began = yield* Clock.currentTimeMillis;
       yield* inPlace(out, "");
@@ -189,7 +181,7 @@ export const runPass = (
       const prompt = `Review the PR in ${at}/ (a bercail review-pr run dir). Files at that head that this PR changes are in ${at}/source/ (text only; a symlink is the link target as text, not a link). Follow your instructions and end with the one JSON block.`;
       const rc = yield* session === undefined
         ? piTurn(argv, stack, out, err, prompt)
-        : deskTurn(helper, profile, stack, session, out, err, prompt);
+        : deskTurn(profile, stack, session, out, err, prompt);
       return { began, rc };
     });
     const { began, rc } = yield* session === undefined
@@ -219,7 +211,6 @@ const Placed = Schema.Struct({ ...Stack.fields, worktree: nullable(Schema.String
 // The stack gathered again from the checkout SOURCE (heads, CI, bodies), by its root PR's
 // URL, then the pass of PR NUMBER, even if it was ready.
 export const rereview = (
-  helper: string,
   profile: string,
   stack: string,
   wt: string,
@@ -230,7 +221,7 @@ export const rereview = (
 ) =>
   Effect.gen(function* () {
     if (yield* hasDesk) {
-      yield* deskSession(helper, profile, stack, wt, "");
+      yield* deskSession(profile, stack, wt, "");
     }
     const file = `${stack}/stack.json`;
     if (!source || !url) {
@@ -265,14 +256,14 @@ export const rereview = (
     if (!sha) {
       return yield* die(`PR #${number} is not in the stack at ${stack}`);
     }
-    yield* runPass(helper, profile, stack, now.worktree ?? "", self, number, sha);
+    yield* runPass(profile, stack, now.worktree ?? "", self, number, sha);
   });
 
 // Prints what each pass printed, in stack order.
-export const runWaiting = (helper: string, profile: string, stack: string, wt: string, self: string) =>
+export const runWaiting = (profile: string, stack: string, wt: string, self: string) =>
   Effect.gen(function* () {
     if (yield* hasDesk) {
-      yield* stoppable(deskSession(helper, profile, stack, wt, ""));
+      yield* stoppable(deskSession(profile, stack, wt, ""));
     }
     const passes = yield* eligiblePasses(stack).pipe(
       Effect.catch(() => die(`could not select passes for ${stack}; check stack.json and retry`)),

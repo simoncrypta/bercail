@@ -29,8 +29,8 @@ const planWindows = new Set(["five_hour", "seven_day", "seven_day_overage_includ
 const claudeProviders = new Set(["claude-bridge", "pi-claude-cli"]);
 const gpt = /^openai(?:-codex)?\/gpt-/;
 // Each role's fallback on a plan usage limit, in order, after its own model (Sol, for a GPT lead's
-// judge). Each names a line of pi/models, the profile's resolved pick. review-pr's reviewer,
-// GPT-only mode and roles not listed wait for the reset.
+// judge). Each names a line of pi/models, the profile's resolved pick. review-pr's reviewer
+// and roles not listed wait for the reset.
 const work = ["gpt", "claude"];
 const chains: Record<string, string[]> = {
   lead: work,
@@ -153,14 +153,6 @@ function routes() {
 
 export default function (pi: ExtensionAPI) {
   modelPin(pi);
-  const start = routes();
-  const gptOnly = start.get("gpt_only") === "true";
-  // review.ts needs the original reviewer identity across /reload to verify
-  // new passes. It does not restrict the model used by the session.
-  if (gptOnly && process.env.BERCAIL_GPT_SEAT === "judge") {
-    const globals = globalThis as Record<symbol, string | undefined>;
-    globals[Symbol.for("bercail.fallback.pin")] ??= start.get("judge") ?? "";
-  }
   // The desk's own model and thinking level: what it started with, or what the person picked since.
   let desk: { name: string; level: Level } | undefined;
   let switching = false;
@@ -331,7 +323,7 @@ export default function (pi: ExtensionAPI) {
       return "Human attention is needed; no automatic continuation for this stop.";
     const { BERCAIL_REVIEW_RECORD: record, BERCAIL_REVIEW_BINDING: binding } = process.env;
     const judge = failure.role === "judge" && /^(openai|openai-codex)$/.test(failure.provider);
-    if (judge && !gptOnly && failure.candidate !== "unknown" && record && binding) {
+    if (judge && failure.candidate !== "unknown" && record && binding) {
       const [first, later] = requests(ctx);
       const text = typeof first === "string" ? first : first?.length === 1 && first[0].type === "text" && first[0].text;
       if (later !== undefined || !text || !reviewTask(text)) return "Not the launched review. Stop and ask Simon.";
@@ -783,8 +775,7 @@ export default function (pi: ExtensionAPI) {
     if (replacement) return [];
     const models = routes();
     const steps = chains[role];
-    if (!desk || !steps || gptOnly || models.get("gpt_only") === "true" || process.env.BERCAIL_GPT_SEAT === "judge")
-      return [];
+    if (!desk || !steps || process.env.BERCAIL_GPT_SEAT === "judge") return [];
     const seen = new Set<string>();
     return [desk.name, ...steps.map((step) => models.get(step))].filter(
       (name): name is string => !!name && !seen.has(id(name)) && !!seen.add(id(name)),

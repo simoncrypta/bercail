@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { expect, it, type TestContext, vi } from "vite-plus/test";
 import { cli, read, shep } from "./shep.ts";
 import { ROOT } from "./shell.ts";
@@ -146,10 +146,9 @@ for (const [signal, phase] of [
   });
 }
 
-it("compiled Discuss keeps the deployed GPT-only pin, gives Pi stdin and shows its exit before closing", (ctx) => {
-  const { home, config, lead, run, pi } = savedBranch(ctx);
+it("compiled Discuss uses Shep's model, gives Pi stdin and shows its exit before closing", (ctx) => {
+  const { home, config, run, pi } = savedBranch(ctx);
   writeFileSync(config, '[shep]\nmodel = "fake/other"\n');
-  writeFileSync(join(dirname(lead), "models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra#high\n");
   pi('read -r line; echo "$PWD $1 $2 $line"; exit 17');
   const result = run(["node", join(ROOT, "src/main.ts"), "shep", "context", "--", "discuss", "Q1@1"], {
     env: { BERCAIL_ROOT: ROOT, BERCAIL_SELF: cli[0] },
@@ -157,7 +156,7 @@ it("compiled Discuss keeps the deployed GPT-only pin, gives Pi stdin and shows i
   });
   expect(result).toEqual({
     status: 0,
-    output: `${home} --model openai/gpt-6.3-astra:high hello\n\nShep (pi) exited with code 17. Press Enter to close.\n`,
+    output: `${home} --model fake/other hello\n\nShep (pi) exited with code 17. Press Enter to close.\n`,
   });
 });
 

@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
-import { bstack, configured } from "./bstack_fixture.ts";
+import { bstack, configured, roleIs } from "./bstack_fixture.ts";
 import { json, ROOT, writeJson } from "./shell.ts";
 
 const read = (file: string) => readFileSync(file, "utf8");
@@ -42,6 +42,19 @@ model = "${old}"
   expect(statSync(join(home, ".agents/skills/bstack/SKILL.md")).isFile()).toBe(true);
   expect(existsSync(join(agent, "skills/bstack"))).toBe(false);
   expect(read(join(home, ".config/tuicr/config.toml"))).toMatch(/^diff_watch_interval_ms = 1000$/m);
+});
+
+it.for([true, false])("reconfigure ignores legacy gpt_only = %s and launches the configured lead", (value, ctx) => {
+  const { home, config, profile, stub, run } = configured(ctx, "claude-bridge openai", "basename", "ln", "cut");
+  stub("tuicr", "echo 99.0.0");
+  config(`gpt_only = ${value}\nlead = "claude"\n`);
+  const log = join(home, "launched");
+  run('"$ROOT/bin/bercail" reconfigure');
+  run('"$ROOT/bin/bercail-desk-agent"', { FAKE_PI_LAUNCH_LOG: log });
+  const launched = read(log).split("\n");
+  expect(launched.filter((_, i) => launched[i - 1] === "--model")).toEqual(["claude-bridge/claude-opus-5-5:high"]);
+  roleIs(profile, "bstack-judge", "openai/gpt-6.3-astra:high");
+  roleIs(profile, "bstack-judge-sol", "openai/gpt-6.1-sol:high");
 });
 
 it.for([
@@ -87,7 +100,7 @@ it("a new install's config names the roles and has no switch, desk command, or h
   const roles = run(`default_user_config >"$HOME/new.toml"
     for role in lead build judge; do toml_value "$HOME/new.toml" bstack "$role"; echo; done`);
   expect(roles.stdout).toBe("gpt\ngpt\ngpt\n");
-  expect(read(join(home, "new.toml"))).not.toMatch(/^(grok|fallback|\[agent\]|harness|enabled)/m);
+  expect(read(join(home, "new.toml"))).not.toMatch(/^(gpt_only|grok|fallback|\[agent\]|harness|enabled)/m);
 });
 
 it("the installed CLI reads files from the tree it was installed from", (ctx) => {

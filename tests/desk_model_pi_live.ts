@@ -68,15 +68,11 @@ async function main(run: string): Promise<void> {
     { mode: 0o755 },
   );
   symlinkSync(PI, join(fake, "pi"));
-  // A manual session on a model outside the GPT-only dispatch pair.
+  // No stand-in models: a limit pauses the run until the person switches.
   const profile = join(home, ".local/share/bercail/pi");
   mkdirSync(join(profile, "extensions"));
   for (const file of ["fallback.ts", "model-pin.ts", "provider-error.ts"])
     copyFileSync(join(ROOT, "bstack/pi/extensions", file), join(profile, "extensions", file));
-  writeFileSync(
-    join(profile, "models"),
-    "gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n",
-  );
   writeFileSync(join(profile, "lead.json"), JSON.stringify(["pi", "--model", "fake/opus:high", "-e", PROVIDER]));
   const env: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(process.env).filter(

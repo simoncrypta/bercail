@@ -8,7 +8,7 @@ import { modelId, shepModel } from "./bstack.ts";
 import { claudeLogin, listModels } from "./bstackLogins.ts";
 import { searchAccount } from "./deskSecret.ts";
 import { readJson, readText } from "./files.ts";
-import { Argv, eligible, GPT_ONLY_STALE, gptOnlyReady, isGpt, modelOf, solRole } from "./judges.ts";
+import { Argv, eligible, isGpt, modelOf, solRole } from "./judges.ts";
 import { at, compact, jsonOf } from "./json.ts";
 import type { Role } from "./modelCompare.ts";
 import { modelContext } from "./modelContext.ts";
@@ -109,24 +109,19 @@ const scoreList = Effect.gen(function* () {
 });
 
 // What Pi lists has a login or a key, but the bridge's Claude models are there without one.
-const runnable = Effect.fn(function* (gptOnly: boolean) {
+const runnable = Effect.gen(function* () {
   const pi = yield* (yield* Which).find("pi");
-  const { rows, complete } = Option.isSome(pi) ? yield* listModels(pi.value, gptOnly) : { rows: [], complete: false };
+  const { rows, complete } = Option.isSome(pi) ? yield* listModels(pi.value) : { rows: [], complete: false };
   if (!complete || rows.length === 0) {
     return yield* failed("Pi did not list its models (pi --offline --list-models)");
   }
-  const claude = !gptOnly && (yield* claudeLogin);
+  const claude = yield* claudeLogin;
   if (claude === undefined) {
     return yield* failed("Claude Code did not say whether it is logged in (claude auth status --json)");
   }
   const ids = rows
     .map(({ id }) => id)
-    .filter(
-      (id) =>
-        (claude || !id.startsWith("claude-bridge/")) &&
-        !(id.startsWith("opencode") && /free/i.test(id)) &&
-        (!gptOnly || /^openai(-codex)?\//.test(id)),
-    );
+    .filter((id) => (claude || !id.startsWith("claude-bridge/")) && !(id.startsWith("opencode") && /free/i.test(id)));
   return { rows, ids };
 });
 
@@ -161,8 +156,7 @@ export const routineModels = Effect.fn(function* (routine: string) {
       return name && model ? [[name, model] as const] : [];
     }),
   );
-  const gptOnly = steps.get("gpt_only") === "true" || configValue(records, ["bstack"], "gpt_only") === "true";
-  const { rows, ids } = yield* runnable(gptOnly);
+  const { rows, ids } = yield* runnable;
 
   // A model with no level of its own runs at Pi's default.
   const settings = paths.piAgent === undefined ? undefined : `${paths.piAgent}/settings.json`;
@@ -185,15 +179,12 @@ export const routineModels = Effect.fn(function* (routine: string) {
   const author = modelOf(leads.model);
   const name = isGpt(author) ? solRole(siblings) : "bstack-judge";
   const own = Option.getOrElse(Schema.decodeUnknownOption(Argv)(at(siblings, name)), () => []);
-  const started =
-    gptOnly && !gptOnlyReady(name, own, models)
-      ? { refused: GPT_ONLY_STALE }
-      : eligible(siblings, name, own, new Set([author]), isGpt(author));
+  const started = eligible(siblings, name, own, new Set([author]), isGpt(author));
   if ("refused" in started) {
     return yield* failed(`no judge may start for a lead on ${leads.model}: ${started.refused}`);
   }
   const judge = yield* pinned("judge", started.argv);
-  const shep = gptOnly ? (steps.get("gpt") ?? "") : shepModel(configValue(records, ["shep"], "model") ?? "", rows);
+  const shep = shepModel(configValue(records, ["shep"], "model") ?? "", rows);
   const roles = [roleOf("shep", shep), leads, yield* pinned("builder", at(siblings, "bstack-builder")), judge];
 
   // A role on a model that cannot run is a login that failed, not one model less
@@ -208,12 +199,10 @@ export const routineModels = Effect.fn(function* (routine: string) {
   // A step stands in when a login before it hits its limit, so another model for
   // it comes from its own provider, or one that no other step of its chain is on.
   // It runs at the level of the session it takes over.
-  for (const [chain, first] of gptOnly
-    ? []
-    : ([
-        [WORK, leads],
-        [REVIEW, judge],
-      ] as const)) {
+  for (const [chain, first] of [
+    [WORK, leads],
+    [REVIEW, judge],
+  ] as const) {
     const inChain = [first.model, ...chain.flatMap((name) => modelId(steps.get(name) ?? "") || [])];
     for (const name of chain) {
       const model = modelId(steps.get(name) ?? "");

@@ -1,7 +1,6 @@
 // Which judge may review a lead's work, for bercail sibling, which starts it,
 // and the models routine, which compares its model: no model judges its own work.
 import { Option, Schema } from "effect";
-import { gptPair, modelPins } from "../bstack/pi/extensions/model-pin.ts";
 import { at } from "./json.ts";
 
 // A role's argv in roles.json: its program, then its words.
@@ -23,17 +22,9 @@ export const modelOf = (pin: string) => pin.slice(pin.lastIndexOf("/") + 1).spli
 // an older one's work (line in bstack's fallback.ts).
 const lineOf = (model: string) => model.replaceAll(/-?\d+(?:\.\d+)*/g, "");
 
-// Work by a GPT model goes to Sol alone. GPT-only publishes Sol as bstack-judge.
+// Work by a GPT model goes to Sol alone.
 export const isGpt = (model: string) => model.startsWith("gpt-");
 export const solRole = (roles: unknown) => (at(roles, "bstack-judge-sol") ? "bstack-judge-sol" : "bstack-judge");
-
-// Whether ROLE's argv is on the pair MODELS, the GPT-only profile's file, names:
-// as in pi_profile_ready, the old argv can outlive a failed deploy.
-export const gptOnlyReady = (role: string, argv: ReadonlyArray<string>, models: string) => {
-  const pair = gptPair(modelPins(models));
-  return pair !== undefined && pinOf(argv) === (role === "bstack-judge" ? pair.sol : pair.astra);
-};
-export const GPT_ONLY_STALE = "GPT-only profile is not ready; run bercail reconfigure";
 
 // The argv that starts for ROLE, whose own is ARGV, on work by AUTHORS: its own,
 // a stand-in's, or why none may.

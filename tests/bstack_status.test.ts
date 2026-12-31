@@ -29,8 +29,6 @@ openai-codex gpt-6.1 272K 128K no yes
 `;
 const LIMITS =
   "  on a plan limit: desks Astra > Opus, Shep and Discuss Opus only, background Shep Astra only, the judge Sol > Sonnet > GLM; all limited: wait for the first reset";
-const PAIR =
-  "warning: GPT-only needs a GPT Astra and a GPT Sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure";
 
 let home: string;
 let bin: string;
@@ -52,7 +50,7 @@ const login = (...ready: Array<string>) => {
   const auth = ready.map((id) => `'auth check --provider ${id} --no-refresh --json') echo '{"status":"ready"}';;`);
   script(
     "pi",
-    `case "$*" in --version) echo 1.6.0;; '--offline -ne -e ${BRIDGE} --list-models'|'--offline -ne --list-models') /bin/cat "\${0%/*}/catalog";; ${auth.join(" ")} *) exit 1;; esac`,
+    `case "$*" in --version) echo 1.6.0;; '--offline -ne -e ${BRIDGE} --list-models') /bin/cat "\${0%/*}/catalog";; ${auth.join(" ")} *) exit 1;; esac`,
   );
   script(
     "claude",
@@ -159,25 +157,6 @@ posixOnly("without Pi, a ready Claude Code login is no login of Pi's", async () 
   expect(out).toContain("  Claude auth: ready (claude auth status --json)");
   expect(out).toContain("    --  claude  Claude plan (Claude Code via pi-claude-bridge)  log in: claude auth login");
   expect([roles(out), ok]).toEqual([same(DEFAULT), true]);
-});
-
-posixOnly("GPT-only ignores pins and never asks Claude Code; without its pair it exits 1", async () => {
-  config('gpt_only = true\nlead = "claude"\ngpt = "x/y"\n');
-  const { out, err, ok } = await status();
-  expect(out).toEqual([
-    "bstack:",
-    `  pi: ${bin}/pi (1.6.0)`,
-    "  GPT-only dispatch ignores pins and role overrides. Sessions can switch models manually.",
-    "    lead = openai/gpt-6.10-astra:high",
-    "    build = openai/gpt-6.10-astra:high",
-    "    judge = openai/gpt-7-sol:high",
-  ]);
-  expect([err, ok]).toEqual([[], true]);
-  expect(() => readFileSync(join(bin, "claude.argv"))).toThrow("ENOENT");
-  // Codex lists neither an Astra nor a Sol.
-  login("openai-codex");
-  const missing = await status();
-  expect([missing.out.at(-1), missing.err, missing.ok]).toEqual([out[2], [PAIR], false]);
 });
 
 posixOnly("status says what it ignores, a pin without its login, and an environment it cannot pass on", async () => {

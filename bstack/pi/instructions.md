@@ -77,16 +77,6 @@ Use read-only `bstack-judge` for hard calls and independent review of the whole
 staged change, and `bstack-autopilot` for an open PR. Explain any disagreement
 with the judge.
 
-@gpt_only@
-GPT-only, at all stakes: dispatch work to GPT Astra (`bstack-builder`
-or `bstack-autopilot`) and independent review to GPT Sol (`bstack-judge`).
-If Sol cannot run, worked on the change or did not perform the whole review,
-report review blocked. Never substitute another session or your own approval.
-
-This guides dispatch, not the person's choice of model. Keep their selection
-when continuing or resuming a session. Do not switch models on your own or
-use `/bug`: Pi can send a conversation summary to the selected model.
-@mixed@
 Default to `bstack-builder-deepseek` (DeepSeek Flash on OpenCode Go). Judge
 stakes per brief, not per job. Use `bstack-builder` (normally Astra) for the
 policy file, `high_stakes` paths (`bercail policy show`), design decisions,
@@ -120,7 +110,6 @@ as Simon chose; you start nothing. The judge's stop notice names it: wait for
 its report and count its complete verdict as the independent review. If the
 notice says none is confirmed, or GLM stops too, tell Simon, with any report
 that still comes: no retry or third judge. Name both exact models in the report and description.
-@end@
 
 No model judges its own work. Report review blocked if no eligible judge can
 run, any reviewing model worked on the change or the review is incomplete.

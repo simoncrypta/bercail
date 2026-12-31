@@ -72,12 +72,12 @@ async function fixture() {
 }
 
 it(
-  "GPT-only full deploy reports a failed profile instead of continuing past it",
+  "a legacy bstack setting does not turn a missing Pi into a failed update",
   async () => {
     const { config, log, predicate, ok } = await fixture();
     mkdirSync(join(config, "bercail"));
     writeFileSync(join(config, "bercail/config.toml"), "[bstack]\ngpt_only = true\n");
-    expect(await predicate('deploy_configs >"$1" 2>&1', log)).toBe(false);
+    expect(await predicate('deploy_configs >"$1" 2>&1', log)).toBe(true);
     expect(await ok("grep", "-F", "bstack needs Pi", log)).toBe(true);
   },
   timeout,

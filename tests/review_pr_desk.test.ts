@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { expect, it, type TestContext, vi } from "vite-plus/test";
 import { absent, cli, gather, launcher, noRun, pulls, size, text } from "./review_pr_launcher.ts";
 import { json, ROOT, writeJson } from "./shell.ts";
@@ -16,8 +16,7 @@ const records = (path: string) =>
 function desk(ctx: TestContext) {
   const f = launcher(ctx, "up");
   const { env, home, invoke, log, ok, stack, sha } = f;
-  const profile = `${home}/.local/share/bercail/pi`;
-  const argv = `${profile}/review.json`;
+  const argv = `${home}/.local/share/bercail/pi/review.json`;
   const pi = `${stack}/desk/pi.json`;
   const summary = `${stack}/stack-summary.json`;
   const hc = `${log}/hc`;
@@ -47,13 +46,6 @@ function desk(ctx: TestContext) {
     space();
     call("run");
     await f.settle();
-  }
-  function publishSol() {
-    mkdirSync(`${home}/.config/bercail`, { recursive: true });
-    writeFileSync(`${home}/.config/bercail/config.toml`, "[bstack]\ngpt_only = true\n");
-    writeFileSync(`${profile}/models`, `gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=${sol}#high\n`);
-    for (const ext of ["fallback", "provider-error", "model-pin"]) clear(`${profile}/extensions/${ext}.ts`);
-    edit(argv, `.[2] = "${sol}:high" | . + ["-e", "${profile}/extensions/fallback.ts"]`);
   }
   function unverified(changes: string[]) {
     const identity = text(pi);
@@ -87,11 +79,7 @@ function desk(ctx: TestContext) {
     echo "$PWD" >"$LOG/desk.pwd"
     printf '%s\\n' "$@" >"$LOG/desk.argv"
     mkdir -p desk/inbox
-    seat=""
-    models="$HOME/.local/share/bercail/pi/models"
-    if [[ -f $models ]] && grep -qx gpt_only=true "$models"; then seat="$BERCAIL_GPT_SEAT"; fi
-    jq -n --argjson pid "$$" --arg s "$sid" --arg model "$model" --arg seat "$seat" \\
-      '{pid:$pid,session:$s,model:$model,pin:(if $seat=="judge" then $model else null end)}' >desk/pi.json
+    jq -n --argjson pid "$$" --arg s "$sid" --arg model "$model" '{pid:$pid,session:$s,model:$model}' >desk/pi.json
     ev() { jq -cn --arg text "$1" '{type:"message_end",message:{role:"assistant",content:[{type:"text",text:$text}],stopReason:"stop"}}'; }
     live() { [[ -f $LOG/desk.json && ! -f $LOG/quit.$$ && $SECONDS -lt 120 ]]; }
     while live; do
@@ -145,7 +133,6 @@ function desk(ctx: TestContext) {
     refused,
     space,
     ready,
-    publishSol,
     unverified,
     quit,
   };
@@ -253,23 +240,24 @@ it("checkout puts the PR branch in the review worktree, never moves yours; rerev
   expect(json(file).current).toBe(7);
 });
 
-it("a mixed Pi-default reviewer serves passes and summaries only with a known live identity", async (ctx) => {
+it("a Pi-default reviewer serves passes and summaries only with a known live identity", async (ctx) => {
   const { argv, edit, log, ready, requests, summary, unverified } = desk(ctx);
   edit(argv, "del(.[1:3])");
   await ready();
   expect(json(summary).status).toBe("ready");
   const reviewers = records(`${log}/reviewers`);
   expect(reviewers).toHaveLength(2);
-  for (const reviewer of reviewers) expect(reviewer).toMatchObject({ model: "local/default", pin: null });
+  for (const reviewer of reviewers) expect(reviewer.model).toBe("local/default");
   clear(requests);
-  unverified(["del(.model)", '.model = ""', `.pin = "${sol}"`, '.session = "other"']);
+  unverified(["del(.model)", '.model = ""', '.session = "other"']);
 });
 
-it("a mixed review desk cannot take new passes or summaries after switching to GPT-only; quitting resumes on Sol", async (ctx) => {
-  const { call, hc, log, pi, publishSol, quit, ready, refused, requests, settle, summary } = desk(ctx);
+it("a changed reviewer stops passes and summaries until quitting resumes the old session on the new model", async (ctx) => {
+  const { argv, call, edit, hc, log, pi, quit, ready, refused, requests, settle, summary } = desk(ctx);
   await ready();
   const { session } = json(pi);
-  publishSol();
+  edit(pi, ".pin = null"); // A review desk started before the update.
+  edit(argv, `.[2] = "${sol}:high"`);
   rmSync(summary);
   clear(requests);
   clear(hc);
@@ -282,16 +270,15 @@ it("a mixed review desk cannot take new passes or summaries after switching to G
   call("run", "7");
   await settle();
   expect(json(summary)).toMatchObject({ status: "ready", session_id: session });
-  expect(json(pi).pin).toBe(sol);
+  expect(json(pi)).toMatchObject({ session, model: sol });
   expect(records(`${log}/reviewers`)).toEqual([json(pi), json(pi)]);
 });
 
-it("a review desk must prove the live model and pin", (ctx) => {
-  const { hc, publishSol, space, unverified } = desk(ctx);
-  publishSol();
+it("a review desk must prove the live model and session", (ctx) => {
+  const { hc, space, unverified } = desk(ctx);
   space();
   clear(hc);
-  unverified(["del(.pin)", ".pin = null", '.model = "openai/gpt-6.3-astra"', '.session = "other"', "del(.pid)"]);
+  unverified(['.model = "openai/gpt-6.3-astra"', '.session = "other"', "del(.pid)"]);
   expect(text(hc)).not.toMatch(/^(kill|rm|run) /m);
 });
 

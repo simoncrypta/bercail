@@ -35,7 +35,6 @@ PI_LEAD="$HOME/.local/share/bercail/pi/lead.json"
 # or review-pr's review.ts, which allows nothing but reads in Pi's folder.
 PI_GUARD="$HOME/.local/share/bercail/pi/extensions/guard.ts"
 PI_REVIEW_GATE="$HOME/.local/share/bercail/pi/extensions/review.ts"
-PI_FALLBACK="$HOME/.local/share/bercail/pi/extensions/fallback.ts"
 # Every Pi desk loads it: it tells the record which session runs there.
 PI_DESK_EXTENSION="$HOME/.local/share/bercail/pi-extensions/bercail-desk.ts"
 # This script, absolute: what a resume report names, and a resume runs from the desk's folder.
@@ -107,7 +106,6 @@ resume_desk() {
   export TERM=xterm-256color COLORTERM=truecolor
 }
 
-dispatch=0
 argv=("$@")
 if [[ "${1:-}" == --resume ]]; then
   ((nargs == 1)) || { printf 'bercail-desk-agent: --resume takes no other argument\n' >&2; exit 1; }
@@ -115,7 +113,6 @@ if [[ "${1:-}" == --resume ]]; then
   source "$lib/common.sh"
   resume_desk
 elif [[ ${#argv[@]} -eq 0 ]]; then
-  dispatch=1
   while IFS= read -r -d '' arg; do
     argv+=("$arg")
   done < <(jq -j '.[] | ., "\u0000"' "$PI_LEAD" 2>/dev/null)
@@ -221,39 +218,13 @@ if [[ "$(basename "${argv[0]}")" == pi ]]; then
     fi
     break
   done
-  GATE="${flags[0]}" PI_MODEL_ARG="${flags[1]}" HAS_FALLBACK="${flags[2]}" HAS_NO_EXTENSIONS="${flags[3]}"
+  GATE="${flags[0]}" HAS_NO_EXTENSIONS="${flags[3]}"
   NO_PROJECT="${flags[4]}" PI_AGENT_DIR_ARG="${flags[5]}" THEME_DIR="${flags[6]}"
   [[ -n "$GATE" ]] || { GATE="$PI_GUARD"; ADD_GUARD=1; }
   # Remove explicit desk flag/value pairs before recording or prepending flags.
   if [[ -f "$PI_DESK_EXTENSION" && ${#flags[@]} -gt 8 ]]; then
     for index in "${flags[@]:8}"; do unset "argv[$index]"; done
     argv=("${argv[@]}")
-  fi
-  # Only a new lead uses the published dispatch profile. A restore may
-  # replay any saved model, either via --resume or an explicit Pi command.
-  if [[ $dispatch == 1 && -f "$HOME/.config/bercail/config.toml" ]]; then
-    # shellcheck source=lib/pi-log.sh
-    source "$lib/pi-log.sh"
-    pi_profile_ready "${PI_LEAD%/*}" || exit 1
-  fi
-  models="${PI_LEAD%/*}/models"
-  if [[ -f "$models" ]] && grep -qxF gpt_only=true "$models"; then
-    export BERCAIL_GPT_SEAT=gpt
-    if [[ $dispatch == 1 ]]; then
-      pin="$(awk -F '[=#]' '$1 == "gpt" { print $2 }' "$models")"
-      if [[ -z "$pin" || "${PI_MODEL_ARG%%:*}" != "$pin" ]]; then
-        printf 'bercail-desk-agent: GPT-only dispatch needs %s; check bercail bstack status\n' "${pin:-a ready profile}" >&2
-        exit 1
-      fi
-    fi
-    # Saved and custom commands may not load the quota handler.
-    for file in "$PI_FALLBACK" "${PI_FALLBACK%/*}/model-pin.ts" "${PI_FALLBACK%/*}/provider-error.ts"; do
-      if [[ ! -f "$file" || ! -r "$file" ]]; then
-        printf 'bercail-desk-agent: GPT-only needs %s; run bercail reconfigure\n' "$file" >&2
-        exit 1
-      fi
-    done
-    [[ -n "$HAS_FALLBACK" ]] || argv=("${argv[0]}" -e "$PI_FALLBACK" "${argv[@]:1}")
   fi
   [[ "$GATE" != "$PI_REVIEW_GATE" ]] || export BERCAIL_GPT_SEAT=judge
   if [[ ! -f "$GATE" || ! -r "$GATE" ]]; then

@@ -2,40 +2,6 @@
 
 bstack is opinions in files. Change the ones that don't fit.
 
-## GPT-only desks
-
-A handoff's `--model` changes one lead. To exclude Claude from bercail's
-routing, set `gpt_only = true` under `[bstack]`, run `bercail reconfigure`,
-then check `bercail bstack status` and `bercail doctor`. Reconfigure does
-not replace the code in a running Pi. If an older Shep reports `GPT-only
-requires …`, wait until it is idle, quit its terminal and choose **Start
-Shep** after deploying the fix. See [stale code](../shep.md#stale-code)
-for restarting desks on the same session.
-
-This overrides the pins, role choices and lead trial below. One signed-in
-provider (`openai`, then `openai-codex`) must list a GPT Astra for
-work and a GPT Sol for `bstack-judge` and `review-pr`; an update takes the
-newest of each. Launchers refuse
-an old mixed profile or an incomplete GPT-only install, even if reconfigure
-could not replace the old files. Check `/login` in Pi, `pi --offline --list-models`
-and the reported install error, then reconfigure again.
-
-`bercail sibling` starts the builder on Astra and the independent judge on
-Sol through `hc`. If Sol is unavailable, review stays blocked. An old
-[review desk](../review.md) must match the published model and pin before
-bercail sends it another pass or summary. Switching back to Sol cannot turn
-another model's work into independent review.
-
-**GPT-only guides dispatch, not the session.** Pi can resume a saved model
-or use one you pick. A limit pauses the run without an automatic Claude
-fallback. You can use [`bercail desk model`](../config.md#a-desks-model)
-to continue on another available model without resending the request.
-Even an export-only `/bug` report can send conversation content directly
-to the selected model for a summary.
-
-To restore the normal routing below, set `gpt_only = false`, reconfigure
-and start fresh sessions.
-
 ## Models and roles
 
 Everything lives under `[bstack]` in `~/.config/bercail/config.toml`:
@@ -46,7 +12,7 @@ Everything lives under `[bstack]` in `~/.config/bercail/config.toml`:
 claude = ""
 fable = ""
 gpt = "openai/gpt-6.3-astra"
-# Only the web reader uses this step in mixed mode. Empty: the newest Kimi Pro.
+# Only the web reader uses this step. Empty: the newest Kimi Pro.
 opencode = ""
 # Reasoning effort of auto models: low, medium, high (default), xhigh, max, none.
 effort = "xhigh"
@@ -63,7 +29,7 @@ each model as `auto` or `pinned`. A pin stays until you clear it, is used even
 when you are not signed in to its plan, and skips every new release;
 auto picks again on every update.
 
-In mixed mode, setup and updates also pick the newest plain DeepSeek Flash
+Setup and updates also pick the newest plain DeepSeek Flash
 that Pi lists on `opencode-go` with a ready login. This separate builder takes
 [small, well-defined briefs](02-the-bstack-agent.md#the-roles). Without the
 model or login, the lead uses `build`. Neither `build` nor `opencode` pins Flash
@@ -102,7 +68,7 @@ providers, select a model, or intercept `tool_call`: a `pi` you start loads it.
 
 ### Rate limits
 
-After Pi's retries, a plan usage limit in mixed mode moves desks from Astra
+After Pi's retries, a plan usage limit moves desks from Astra
 to Opus and the judge from Sol to Sonnet to GLM. Shep and Discuss wait on
 Opus, background Shep on Astra. The DeepSeek builder starts on Flash before
 trying Astra and Opus. With [Use balance](https://opencode.ai/docs/console/go/#usage-beyond-limits)

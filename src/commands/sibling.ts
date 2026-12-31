@@ -11,10 +11,9 @@ import { stagedTree } from "../describe.ts";
 import { bin, git, run } from "../dispatch/host.ts";
 import { entireExtension } from "../entireExtension.ts";
 import { entryAt, makeDirectory, readJson, readText, writeText } from "../files.ts";
-import { Argv, eligible, GPT_ONLY_STALE, gptOnlyReady, isGpt, modelOf, pinOf, solRole } from "../judges.ts";
+import { Argv, eligible, isGpt, modelOf, pinOf, solRole } from "../judges.ts";
 import { at, isJsonObject, parseJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
-import { configValue, UserConfig } from "../platform/config.ts";
 import { variable } from "../platform/env.ts";
 import { failAs } from "./failed.ts";
 
@@ -72,13 +71,6 @@ export const siblingCommand = Command.make(
       let argv: ReadonlyArray<string> = yield* Schema.decodeUnknownEffect(Argv)(at(roles, role)).pipe(
         Effect.mapError(() => new SiblingError({ message: `no bstack role ${role} in ${file} (it has: ${known})` })),
       );
-      const { records } = yield* UserConfig;
-      if (Option.isSome(records) && configValue(records.value, ["bstack"], "gpt_only") === "true") {
-        const models = yield* readText(`${profile}/models`).pipe(Effect.orElseSucceed(() => ""));
-        if (!gptOnlyReady(role, argv, models)) {
-          return yield* new SiblingError({ message: GPT_ONLY_STALE });
-        }
-      }
       const hc = yield* bin("hc");
       const get = (address: string) =>
         run(hc, ["get", address, "--json"], undefined, 30_000).pipe(Effect.flatMap(parseJson));
@@ -166,7 +158,7 @@ export const siblingCommand = Command.make(
             const models = yield* readText(`${profile}/models`);
             const replacement = /^blocked_review=(opencode-go\/glm-\d+(?:\.\d+)*)$/m.exec(models)?.[1];
             const workedOnChange = [...authors].some((model) => /^glm(?:-|\d|$)/i.test(model));
-            if (!replacement || !pinOf(argv) || workedOnChange || /^gpt_only=true$/m.test(models)) {
+            if (!replacement || !pinOf(argv) || workedOnChange) {
               return yield* new SiblingError({ message: "no independent paid reviewer on GLM; review blocked" });
             }
             // Claim before hc run. A crash or an ambiguous start must not buy a second review.

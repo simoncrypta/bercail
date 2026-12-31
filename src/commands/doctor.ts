@@ -785,18 +785,15 @@ const sections = Effect.gen(function* () {
     yield* piExtensions(dir);
     // Pi's offline catalog, listed once at most, for the bridge and the
     // automatic picks; a signal keeps its rows, as $(...) does.
-    const gptOnly = setting("bstack", "gpt_only") === "true";
-    const listing = yield* Effect.cached(listModels(pi, gptOnly));
+    const listing = yield* Effect.cached(listModels(pi));
     const claude = yield* Effect.cached(claudeReady);
-    if (!gptOnly) {
-      const listed = (yield* bridgeDeclared(dir)) && (yield* listing).bridge;
-      yield* listed ? log(`  ok  bridge ${BRIDGE}`) : fail(`  missing  bridge ${BRIDGE} (bercail bstack setup)`);
-      yield* log(
-        (yield* claude)
-          ? "  ok  Claude auth (claude auth status --json)"
-          : "  --  Claude auth: no subscription login (claude auth login)",
-      );
-    }
+    const bridge = (yield* bridgeDeclared(dir)) && (yield* listing).bridge;
+    yield* bridge ? log(`  ok  bridge ${BRIDGE}`) : fail(`  missing  bridge ${BRIDGE} (bercail bstack setup)`);
+    yield* log(
+      (yield* claude)
+        ? "  ok  Claude auth (claude auth status --json)"
+        : "  --  Claude auth: no subscription login (claude auth login)",
+    );
     // lib/bstack.sh's BSTACK_PI_DIR, under the share root, not Pi's own folder.
     const profile = paths.join(paths.data, "pi");
     for (const rel of bstackProfileFiles) {
@@ -829,36 +826,6 @@ const sections = Effect.gen(function* () {
     };
     const ready = (provider: Provider) => answers[provider];
     const effort = value("effort") || "high";
-    if (gptOnly) {
-      const { rows } = yield* listing;
-      const pin = (id: string) => {
-        const level = variant(rows, id, effort);
-        return level ? `${id}#${level}` : id;
-      };
-      for (const provider of providers("gpt")) {
-        // One provider's rows, so newestOf cannot take the other login's release.
-        const [lead, judge] = ["astra", "sol"].map((family) => {
-          const plain = rows.filter((row) => releases(family, provider).some((re) => re.test(row.id)));
-          return plain.length > 0 ? newestOf(plain, family) : undefined;
-        });
-        if (lead === undefined || judge === undefined || !(yield* ready(provider))) {
-          continue;
-        }
-        const expected = modelsText(rows, { lead: pin(lead), judge: pin(judge) });
-        const file = paths.join(profile, "models");
-        if ((yield* regular(file)) && !(yield* readsAs(file, Buffer.from(expected)))) {
-          return yield* fail("  stale  bstack models (a login or model changed since the last deploy; bercail update)");
-        }
-        if (before === failures) {
-          const astra = pin(lead).replace("#", ":");
-          yield* log(`  ok  bstack (lead=${astra}, shep=${astra})`);
-        }
-        return;
-      }
-      return yield* fail(
-        "  missing  GPT-only needs a GPT Astra and a GPT Sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure",
-      );
-    }
     const pick = (family: Family) =>
       Effect.cached(value(family) === "" ? automatic(family, ready, listing, effort) : Effect.succeed(value(family)));
     const picks = { claude: yield* pick("claude"), fable: yield* pick("fable"), gpt: yield* pick("gpt") };

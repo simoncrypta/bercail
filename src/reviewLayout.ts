@@ -55,9 +55,7 @@ const update = (stack: string, args: ReadonlyArray<string>) =>
     );
   });
 
-type Layout = Readonly<
-  Record<"helper" | "profile" | "stack" | "worktree" | "self", string> & { run: boolean; start: number }
->;
+type Layout = Readonly<Record<"profile" | "stack" | "worktree" | "self", string> & { run: boolean; start: number }>;
 
 export const reviewLayout = ({ stack, worktree, self }: Layout) =>
   Effect.gen(function* () {
@@ -70,11 +68,11 @@ export const reviewLayout = ({ stack, worktree, self }: Layout) =>
     return space;
   });
 
-export const reviewPasses = ({ helper, profile, stack, worktree, start, run }: Layout, space: string | void) =>
+export const reviewPasses = ({ profile, stack, worktree, start, run }: Layout, space: string | void) =>
   Effect.gen(function* () {
     let ready = false;
     if (space) {
-      ready = yield* orSay(deskSession(helper, profile, stack, worktree, space)).pipe(Effect.isSuccess);
+      ready = yield* orSay(deskSession(profile, stack, worktree, space)).pipe(Effect.isSuccess);
       if (!ready) {
         yield* Console.error("warning: the review desk is unavailable; passes not started");
       }

@@ -17,8 +17,7 @@ const CLAUDE_OUT =
   "2026-12-15 [all] While Claude is out of capacity use no Claude models, including Fable judges. Use GPT for all roles, including builders and judges; keep reviews independent of the author. Simon switched the judge to GPT (2026-12-15).";
 const OPUS_OUT =
   "2026-12-15 [all] While Opus is out of capacity, continue with GPT 6.3 Astra for Shep and all desks, including new desks (Simon, 2026-12-15).";
-const CLAUDE_BACK =
-  "2026-12-16 [all] Claude capacity has reset: return to default routing. GPT-only should guide Shep and desks to dispatch only GPT models, not prevent any model from working in a session.";
+const CLAUDE_BACK = "2026-12-16 [all] Claude capacity has reset: return to default routing.";
 const UNTIL_23 =
   "2026-12-19 [all] Until 2026-12-23 (4 days from 2026-12-19), Claude usage is nearly out: desks use GPT Astra (continue the ts-effect desk on it), and Claude stays only for Shep.";
 const UNTIL_23_OVER =

@@ -4,7 +4,6 @@
 // sends its prompt when Pi is idle, and appends the turn to the request's out
 // file in Pi's json-mode shape (a session line, each assistant message_end, then
 // agent_settled), so one parser reads a desk turn and a headless `pi -p`.
-import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -22,7 +21,6 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { onDisk, toolPaths } from "./guard.ts";
-import { gptPair, modelPins } from "./model-pin.ts";
 
 const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const FILE = /^[A-Za-z0-9._-]+\.json$/;
@@ -57,35 +55,20 @@ export function decide(cwd: string, toolName: string, input: unknown): string | 
 }
 
 function identity(ctx: ExtensionContext) {
-  const pin = (globalThis as Record<symbol, string | undefined>)[Symbol.for("bercail.fallback.pin")];
   return {
     pid: process.pid,
     session: ctx.sessionManager.getSessionId(),
     model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
-    pin: pin ?? null,
   };
 }
 
-// Reconfigure can finish while the desk is busy. Read the published argv and
-// pin now, not when the extension loaded or the caller queued the request.
+// Reconfigure can finish while the request waits. Read the published argv now.
 const profile = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-function matchesProfile({ model, pin }: ReturnType<typeof identity>): boolean {
-  // A failed first write can leave both files mixed. Recheck the requested
-  // mode with the same installed helper as the CLI before trusting either.
-  const ready = spawnSync("bash", ["-c", 'source "$1/../lib/pi-log.sh" && pi_profile_ready "$1"', "review", profile], {
-    stdio: "ignore",
-    timeout: 5000,
-  });
-  if (ready.status !== 0) throw new Error("Reviewer profile is not ready; run bercail reconfigure.");
+function matchesProfile(model: string | null): boolean {
   const argv = JSON.parse(readFileSync(join(profile, "review.json"), "utf8"));
   if (!model || !Array.isArray(argv) || argv[0] !== "pi") return false;
-  const explicit = argv[1] === "--model" && argv[2]?.split(":")[0] === model;
-  const models = modelPins(readFileSync(join(profile, "models"), "utf8"));
-  if (pin !== null) {
-    return explicit && pin === model && gptPair(models)?.sol === model;
-  }
-  // The mixed profile omits --model when Pi should choose its default.
-  return /^claude=.*\nfable=.*\ngpt=/.test(models) && (explicit || argv[1] === "-e");
+  // The profile omits --model when Pi should choose its default.
+  return argv[1] === "-e" || (argv[1] === "--model" && argv[2]?.split(":")[0] === model);
 }
 
 export type Request = {
@@ -155,7 +138,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   let poll: ReturnType<typeof setInterval> | null = null;
-  let current: (Request & { wrongReviewer?: boolean }) | null = null;
+  let current: Request | null = null;
   let ctxNow: ExtensionContext | null = null;
 
   const publish = () => {
@@ -184,7 +167,7 @@ export default function (pi: ExtensionAPI) {
     try {
       // The picker can change the model while a request waits in the inbox.
       const live = identity(ctx);
-      if (!isDeepStrictEqual(req.reviewer, live) || !matchesProfile(live)) {
+      if (!isDeepStrictEqual(req.reviewer, live) || !matchesProfile(live.model)) {
         throw new Error("Review desk changed; /quit Pi when idle and reopen the stack.");
       }
       line(req.out, { type: "session", id: live.session });
@@ -216,20 +199,13 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_end", (event) => {
     if (!current) return;
     for (const message of (event as { messages?: any[] }).messages ?? []) {
-      if (message?.role !== "assistant") continue;
-      // A manual switch is allowed, but switching back cannot turn another
-      // model's work into an independent Sol pass.
-      const pin = current.reviewer?.pin;
-      if (pin && `${message.provider}/${message.model}` !== pin) current.wrongReviewer = true;
-      if (!current.wrongReviewer) line(current.out, { type: "message_end", message });
+      if (message?.role === "assistant") line(current.out, { type: "message_end", message });
     }
   });
   pi.on("agent_settled", (event) => {
     if (!current) return;
-    const { out, wrongReviewer } = current;
+    const { out } = current;
     current = null;
-    if (wrongReviewer)
-      reviewError(out, "A different model contributed to the review. Rerun with an independent Sol reviewer.");
     line(out, { type: "agent_settled", aborted: (event as { aborted?: boolean }).aborted === true });
     try {
       unlinkSync(`${out}.cancel`);

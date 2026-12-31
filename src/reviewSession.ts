@@ -76,9 +76,9 @@ const start = (stack: string, space: string, session: string, argv: ReadonlyArra
 
 // The session's id, once the desk's Pi runs it as the deployed reviewer. GIVEN is the
 // review space, or "" for the one on the worktree WT.
-export const deskSession = (helper: string, profile: string, stack: string, wt: string, given: string) =>
+export const deskSession = (profile: string, stack: string, wt: string, given: string) =>
   Effect.gen(function* () {
-    const argv: ReadonlyArray<string> = yield* reviewerArgv(helper, profile);
+    const argv: ReadonlyArray<string> = yield* reviewerArgv(profile);
     const open = Effect.gen(function* () {
       const space = given || (yield* reviewSpace(stack, wt));
       const old = yield* spaceDesk(space);
@@ -102,7 +102,7 @@ export const deskSession = (helper: string, profile: string, stack: string, wt: 
         }
         yield* start(stack, space, session, argv);
       }
-      yield* deskReviewer(helper, profile, stack, session);
+      yield* deskReviewer(profile, stack, session);
       return session;
     });
     return yield* withReviewLock(`${stack}/desk-init`, 30, "the review desk is busy starting", open);

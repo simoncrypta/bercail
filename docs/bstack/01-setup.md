@@ -19,7 +19,7 @@ sign-ins that are still missing:
 | ChatGPT (Plus or Pro) | `/login openai` inside Pi, choose Sign in with ChatGPT |
 
 By default ChatGPT runs the lead, `bstack-builder`, autopilot, reviewer and
-background Shep. In mixed mode with an OpenCode Go login,
+background Shep. With an OpenCode Go login,
 [DeepSeek Flash](02-the-bstack-agent.md#the-roles) takes clear, low-stakes
 briefs. GPT leads need a separate Sol model for review. Shep and Discuss use
 Opus. Run `bercail update` after a new sign-in.

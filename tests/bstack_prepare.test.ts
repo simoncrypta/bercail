@@ -56,14 +56,14 @@ it("Pi preparation accepts a version line followed by non-UTF-8 output", (ctx) =
     String.raw`[ "$1" = --version ] || exit 2
 printf 'Pi 1.5.2\n\377\n'`,
   );
-  const result = run(`${prepare} --gpt-only`);
-  expect(result.stdout).toBe("");
+  const result = run(`${prepare} --dry-run`);
+  expect(result.stdout).toContain(`pi install ${pin}`);
   expect(result.stderr).toBe("");
 });
 
-it("GPT-only preparation checks the first version in Pi's banner but never installs the bridge", (ctx) => {
+it("Pi preparation checks the first version in Pi's banner", (ctx) => {
   const { pi, run } = bstack(ctx);
-  const command = `${prepare} --gpt-only`;
+  const command = `${prepare} --dry-run`;
   run(command, { FAKE_PI_VERSION: "Pi 1.5.1 (node 22.1)" });
   const old = run(command, { FAKE_PI_VERSION: "Pi 1.5.0 (node 22.1)" }, 1);
   expect(old.stdout).toBe("");

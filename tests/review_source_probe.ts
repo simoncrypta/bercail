@@ -46,7 +46,7 @@ Effect.gen(function* () {
     return;
   }
   if (check === "space") return yield* Console.log(yield* endedBySignal(gatherSpace(a, b, c)));
-  if (check === "session") return yield* Console.log(yield* orSay(stoppable(deskSession(a, b, c, d, ""))));
+  if (check === "session") return yield* Console.log(yield* orSay(stoppable(deskSession(a, b, c, ""))));
   if (check === "spawn-summary") return yield* spawnSummary(a, b);
   if (check === "report") return yield* printReport(a, b, process.argv.slice(5));
   if (check === "eligible") {

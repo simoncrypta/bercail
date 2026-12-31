@@ -477,7 +477,7 @@ function closeFixture(ctx: TestContext, app: "up" | "down") {
         [[ $prev != --model ]] || model="\${arg%%:*}"
         prev="$arg"
       done
-      jq -n --argjson pid "$$" --arg s "$sid" --arg model "$model" '{pid:$pid,session:$s,model:$model,pin:null}' >desk/pi.json
+      jq -n --argjson pid "$$" --arg s "$sid" --arg model "$model" '{pid:$pid,session:$s,model:$model}' >desk/pi.json
       while [[ -f "$LOG/desk.json" && -f desk/pi.json && $SECONDS -lt 120 ]]; do sleep .05; done`,
     );
   } else {

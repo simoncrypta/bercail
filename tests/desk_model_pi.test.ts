@@ -246,31 +246,6 @@ describe("a model request file", () => {
     expect(args()[1]).toBe("fake/fable:high");
   });
 
-  test("GPT-only accepts a manual switch and saves it for resume", async () => {
-    const s = session();
-    const profile = join(dir, "home/.local/share/bercail/pi");
-    mkdirSync(profile, { recursive: true });
-    writeFileSync(join(profile, "models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
-    ask("fake/fable");
-    await modelWatch(s.pi, s.ctx)();
-    expect(answer()).toMatchObject({ status: "switched", model: "fake/fable:high" });
-    expect(args()[1]).toBe("fake/fable:high");
-  });
-
-  test("a pin left in memory by a previous extension cannot veto a switch after reload", async () => {
-    const s = session();
-    const key = Symbol.for("bercail.fallback.pin");
-    Reflect.set(globalThis, key, "fake/opus");
-    try {
-      ask("fake/fable");
-      await modelWatch(s.pi, s.ctx)();
-      expect(answer().status).toBe("switched");
-      expect(args()[1]).toBe("fake/fable:high");
-    } finally {
-      Reflect.deleteProperty(globalThis, key);
-    }
-  });
-
   test("an unknown model is refused and changes nothing", async () => {
     const s = session();
     ask("fake/nope:high");

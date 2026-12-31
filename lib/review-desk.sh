@@ -25,7 +25,7 @@ _review_pause() {
 # There it is a job in a group of its own, which a Ctrl-C does not reach.
 _review_take_over() {
   local previous="${!:-}" command="${1:-}" input output paused status
-  export BERCAIL_SELF BERCAIL_REVIEW_LIB="${BASH_SOURCE[0]%/*}"
+  export BERCAIL_SELF
   set -- exec_compiled review-pr "$@"
   if ! (kill -INT "$BASHPID"); then
     "$@"

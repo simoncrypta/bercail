@@ -57,9 +57,8 @@ const atDesk = ({ dir, home, stub, run, start, stack, read }: ReturnType<typeof 
   for (const path of [wt, profile, inbox]) mkdirSync(path, { recursive: true });
   writeJson(join(stack, "stack.json"), { ...json(join(stack, "stack.json")), worktree: wt });
   writeJson(join(profile, "review.json"), ["pi", "--model", "openai/sol:high"]);
-  writeFileSync(join(profile, "models"), "claude=x\n");
   writeJson(join(stack, "desk.json"), { session_id: "sid" });
-  writeJson(join(stack, "desk/pi.json"), { pid: process.pid, session: "sid", model: "openai/sol", pin: null });
+  writeJson(join(stack, "desk/pi.json"), { pid: process.pid, session: "sid", model: "openai/sol" });
   writeJson(join(dir, "spaces.json"), { spaces: [{ id: "s1", folder: wt, tabs: [] }] });
   writeJson(join(dir, "facts.json"), { status: { state: "idle" }, labels: { "bercail.review.session": "sid" } });
   stub("herdr-app", `[ ! -e "${dir}/down" ] || exit 1; [ "$1" != ls ] || cat "${dir}/spaces.json"`);

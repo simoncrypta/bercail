@@ -9,7 +9,6 @@ import { waiting } from "./heavy.ts";
 import { at } from "./json.ts";
 import { Host, Paths, Which } from "./platform/capabilities.ts";
 import type { Memory } from "./platform/capabilities.ts";
-import { UserConfig } from "./platform/config.ts";
 import { lockFd, openLock } from "./platform/flock.ts";
 
 // One signal's room, with its figures. by is its name in a routine's title.
@@ -159,8 +158,7 @@ const tokenRoom = (jobs: number) =>
     }
     const files = yield* readDirectory(dir);
     const now = yield* Clock.currentTimeMillis;
-    const gptOnly = (yield* UserConfig).config.bstack?.gpt_only === true;
-    const rooms = yield* Effect.forEach(gptOnly ? PLANS.slice(0, 1) : PLANS, ([file, name]) =>
+    const rooms = yield* Effect.forEach(PLANS, ([file, name]) =>
       Effect.gen(function* () {
         const usage = files.includes(`${file}.json`) ? yield* readUsage(dir, file) : undefined;
         return planRoom(name, usage, jobs, now);

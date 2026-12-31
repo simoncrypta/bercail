@@ -156,20 +156,6 @@ it("a deploy that stops after the extensions leaves the judge its fallback steps
   ]);
 });
 
-it("GPT-only takes the newest Astra and Sol of one login, and needs both", (ctx) => {
-  const { env, config, deploy, run, profile } = configured(ctx, "openai", "cut");
-  env.FAKE_GPT_MODELS = "gpt-6.3-astra gpt-6.10-astra gpt-7-astra-fast gpt-6.2-sol gpt-6.4-sol";
-  config("gpt_only = true\n");
-  deploy();
-  const models = join(profile, "models");
-  expect(read(models)).toBe("gpt_only=true\ngpt=openai/gpt-6.10-astra#high\njudge=openai/gpt-6.4-sol#high\n");
-  const ready = 'source "$ROOT/lib/pi-log.sh"; pi_profile_ready "$BSTACK_PI_DIR"';
-  run(ready);
-  writeFileSync(models, "gpt_only=true\ngpt=openai/gpt-6.10-astra\njudge=openai-codex/gpt-6.4-sol\n");
-  run(ready, {}, 1);
-  deploy({ FAKE_GPT_MODELS: "gpt-6.10-astra" }, 1);
-});
-
 it("Pi families resolve from the catalog and auth check; variants map to :level", (ctx) => {
   const { config, run, resolve, profile } = configured(ctx, "claude-bridge openai xai");
   run("_bstack_install_pi");

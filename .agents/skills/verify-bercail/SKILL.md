@@ -51,13 +51,13 @@ files that call `deploy_bstack` keep these offline checks in the local
 plan even when CI needs the full suite:
 
 - Standalone `bstack setup`, `reconfigure` and partial installs, including
-  failures on the first invalidation and during rollback.
+  failures while withdrawing old launchers and publishing new ones.
 - Custom and resumed desks: compare launch flags with runtime parsing. Keep
   extension discovery off. The only project extension allowed alongside
   bercail's own is a trusted repo's Entire extension.
 - Model pins on reload, reviewer reuse, compaction and branch summaries.
-  Queued reviews and summaries must stop when the profile changes or its
-  first invalidation fails. They still run with unchanged mixed defaults.
+  Queued reviews and summaries must stop when the reviewer changes.
+  They still run with an unchanged profile, including Pi's default model.
 
 ## The whole suite on GitHub
 

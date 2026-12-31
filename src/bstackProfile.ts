@@ -46,7 +46,6 @@ export const retiredTemplates = Effect.fn(function* (
 });
 
 const Resolved = Schema.Struct({
-  gptOnly: Schema.Boolean,
   models: Schema.String,
   lead: Schema.String,
   build: Schema.String,
@@ -70,7 +69,7 @@ const launchers = Effect.fn(function* (dir: string, resolved: typeof Resolved.Ty
   const cli = !packaged && Option.isSome(yield* (yield* Which).find(local)) ? local : "bercail";
   const records = Option.getOrElse((yield* UserConfig).records, () => []);
   const ids = skillIds(configValue(records, ["bstack"], "statechart") === "true");
-  const { gptOnly, models } = resolved;
+  const { models } = resolved;
   const lead = pin(resolved.lead);
   const judge = pin(resolved.judge);
   const gpt = pin(resolved.gpt);
@@ -79,7 +78,8 @@ const launchers = Effect.fn(function* (dir: string, resolved: typeof Resolved.Ty
   const pi = (model: string) => [
     "pi",
     ...(model ? ["--model", shown(model)] : []),
-    ...(gptOnly ? [] : ["-e", BRIDGE]),
+    "-e",
+    BRIDGE,
     "--no-extensions",
     ...load("fallback.ts"),
   ];
@@ -127,7 +127,7 @@ const launchers = Effect.fn(function* (dir: string, resolved: typeof Resolved.Ty
   }
   for (const family of ["sol", "claude"] as const) {
     const model = resolved[family];
-    if (!gptOnly && model) {
+    if (model) {
       add("judge", pin(model), `-${family}`);
     }
   }
@@ -160,49 +160,32 @@ const launchers = Effect.fn(function* (dir: string, resolved: typeof Resolved.Ty
   return { "lead.json": agent(lead), "review.json": review, "web-reader.json": reader, "roles.json": roles };
 });
 
-export const profile = Effect.fn(function* (work: string, dry: boolean) {
-  const { data, herdrTemplates } = yield* Paths;
-  const dir = `${data}/pi`;
-  if (!herdrTemplates || [dir, work, herdrTemplates].some((path) => path.includes("\uFFFD"))) {
-    return yield* new FileError({ message: "check HOME, XDG_CONFIG_HOME and TMPDIR before deploying bstack" });
-  }
-  const { copy, run, paths } = yield* copier(dry);
-  const change = (cmd: string, ...args: Array<string>) =>
-    dry ? Console.log(`→ [dry-run] ${cmd} ${args.join(" ")}`) : run(cmd, ...args).pipe(Effect.asVoid);
-  const install = (name: string, rel = name) => copy(`${work}/${name}`, `${dir}/${rel}`);
-  const fs = yield* FileSystem.FileSystem;
-  const unlink = Effect.fn(function* (path: string) {
-    if ((yield* kind(path, false)) === "SymbolicLink") {
-      yield* change("rm", "-f", path);
+export const publishProfile = (work: string, source: string, retired: ReadonlyArray<string>, dry: boolean) =>
+  Effect.gen(function* () {
+    const { data, herdrTemplates } = yield* Paths;
+    const dir = `${data}/pi`;
+    if (!herdrTemplates || [dir, work, herdrTemplates].some((path) => path.includes("\uFFFD"))) {
+      return yield* new FileError({ message: "check HOME, XDG_CONFIG_HOME and TMPDIR before deploying bstack" });
     }
-  });
-  const disable = Effect.gen(function* () {
-    yield* writeText(`${work}/disabled`, "gpt_only=true\n");
-    yield* writeText(`${work}/empty-roles`, "{}\n");
-    yield* writeText(`${work}/empty-command`, "[]\n");
-    yield* unlink(dir);
-    // Block dispatch before touching even the first launcher.
-    yield* unlink(`${dir}/models`);
-    yield* install("disabled", "models");
-    for (const file of ["roles.json", ...commands]) {
-      yield* unlink(`${dir}/${file}`);
-      yield* install(file === "roles.json" ? "empty-roles" : "empty-command", file);
-    }
-  });
-
-  const publish = Effect.fn(function* (source: string, retired: ReadonlyArray<string>) {
     if (source.includes("\uFFFD")) {
       return yield* new FileError({ message: "ambiguous bstack source path" });
     }
+    const { copy, run, paths } = yield* copier(dry);
+    const change = (cmd: string, ...args: Array<string>) =>
+      dry ? Console.log(`→ [dry-run] ${cmd} ${args.join(" ")}`) : run(cmd, ...args).pipe(Effect.asVoid);
+    const install = (name: string, rel = name) => copy(`${work}/${name}`, `${dir}/${rel}`);
+    const fs = yield* FileSystem.FileSystem;
     const resolved = yield* decode(yield* readText(`${work}/resolved.json`));
-    const { models, gptOnly, lead, build, judge } = resolved;
-    yield* unlink(dir);
+    const { models, lead, build, judge } = resolved;
+    if ((yield* kind(dir, false)) === "SymbolicLink") {
+      yield* change("rm", "-f", dir);
+    }
     const entries = [...commands, inventory.roles];
-    // Mixed mode has no readiness marker. Take all dispatchers offline before
-    // pruning even one dependency. A refusal restores the complete old set.
+    // Take all dispatchers offline before pruning even one dependency.
+    // A refusal restores the complete old set.
     const stageName = `.bc-${randomBytes(6).toString("hex")}`;
-    const stage = !gptOnly && !dry ? `${dir}/${stageName}` : undefined;
-    // Reserve the receipt before withdrawing a working mixed profile.
+    const stage = dry ? undefined : `${dir}/${stageName}`;
+    // Reserve the receipt before withdrawing a working profile.
     const tmp = `${data}/${stageName}`;
     if (!dry) {
       yield* fs.makeDirectory(data, { recursive: true });
@@ -249,12 +232,7 @@ export const profile = Effect.fn(function* (work: string, dry: boolean) {
         const exclude = stage ? ["!", "-name", stageName] : [];
         yield* change("find", dir, "-mindepth", "1", "-depth", "-type", "d", ...exclude, "-empty", "-delete");
       }
-      const render = `
-        /^@gpt_only@$/ { skip = !only; next }
-        /^@mixed@$/ { skip = only; next }
-        /^@end@$/ { skip = 0; next }
-        !skip { gsub("@pi_dir@", pi_dir); print }`;
-      const args = ["-v", `pi_dir=${dir}`, "-v", `only=${Number(gptOnly)}`, render];
+      const args = ["-v", `pi_dir=${dir}`, '{ gsub("@pi_dir@", pi_dir); print }'];
       // Hash our inputs, never an edit made to a file after it was installed.
       const hashes: Array<string> = [];
       const record = Effect.fn(function* (rel: string, src: string) {
@@ -268,12 +246,10 @@ export const profile = Effect.fn(function* (work: string, dry: boolean) {
         yield* record(rel, "pi-rendered");
         yield* install("pi-rendered", rel);
       }
-      // Even a stopped mixed deploy must leave fallback.ts its judge steps.
+      // Even a stopped deploy must leave fallback.ts its judge steps.
       yield* writeText(`${work}/models`, `${models}\n`);
       yield* record("models", "models");
-      if (!gptOnly) {
-        yield* install("models");
-      }
+      yield* install("models");
       for (const rel of copied) {
         yield* record(rel, `src/pi/${rel}`);
         yield* install(`src/pi/${rel}`, rel);
@@ -302,19 +278,10 @@ export const profile = Effect.fn(function* (work: string, dry: boolean) {
           yield* fs.rename(`${stage}/${file}`, `${dir}/${file}`);
         }
       }
-      // GPT-only launchers cannot run until this marker contains both pins.
-      if (gptOnly) {
-        yield* install("models");
-      }
     });
-    const blocked = "warning: could not clear all launch commands; GPT-only remains blocked until reconfigure succeeds";
-    const rollback = gptOnly
-      ? Effect.catch(disable.pipe(failAs("error")), () => Console.error(blocked))
-      : change("rm", "-f", ...entries.map((file) => `${dir}/${file}`));
+    const rollback = change("rm", "-f", ...entries.map((file) => `${dir}/${file}`));
     yield* Effect.tapError(deploy.pipe(failAs("error")), () => rollback);
     yield* Console.log(
       `→ bstack (pi): lead=${pin(lead)} build=${pin(build)} judge=${pin(judge)} (empty: Pi's default model)`,
     );
-  }, Effect.scoped);
-  return { disable, publish };
-});
+  }).pipe(Effect.scoped);

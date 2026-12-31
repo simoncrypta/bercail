@@ -59,7 +59,7 @@ export const removeProfile = Effect.fn(function* (retired: ReadonlyArray<string>
         yield* outsideShare(target);
       }
     }
-    // One rename withdraws all commands, even in mixed mode.
+    // One rename withdraws all commands.
     if (!dry) {
       yield* fs.makeDirectory(backup, { mode: 0o700 });
       yield* fs.rename(dir, `${backup}/pi`).pipe(Effect.tapError(() => run("rmdir", backup)));

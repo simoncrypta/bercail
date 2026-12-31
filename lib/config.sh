@@ -16,7 +16,7 @@ restart_update() {
   # A lib/ that is a link names a folder no deploy changes, and it has them all.
   lib="$(dirname "${BASH_SOURCE[0]}")"
   if [[ ! -L "$lib" ]]; then
-    for rel in skills/handoff/scripts/toml.sh skills/handoff/scripts/pi-log.sh lib/shep-context.sh lib/desk-secret.sh lib/deps.json; do
+    for rel in skills/handoff/scripts/toml.sh lib/shep-context.sh lib/desk-secret.sh lib/deps.json; do
       deploy_install_file "$rel" "$lib/${rel##*/}" || warn "could not fetch $rel; run bercail update again"
     done
   fi
@@ -47,8 +47,6 @@ auto_review = true
 
 [bstack]
 # Pi with your own logins. `bercail bstack setup` shows what's missing.
-# true: Astra for work, Sol for review. Overrides the pins and roles below.
-gpt_only = false
 # A model per provider. Empty: auto, the newest model of each connected plan
 # (re-picked on bercail update). Set a provider/model id to pin one; :high sets its level.
 claude = ""
@@ -472,10 +470,10 @@ deploy_lib_folder() {
   fi
   ensure_dir "$share"
   new="$(mktemp -d "$share/lib-XXXXXX")" || return 1
-  # The three links into the skills tree go in as files: there is no skills
+  # The links into the skills tree go in as files: there is no skills
   # tree beside the installed lib/.
   if ! (cp -R "$src/lib/." "$new/" && find "$new" -type l -delete \
-    && for rel in git-backend.sh pi-log.sh toml.sh; do cp "$src/skills/handoff/scripts/$rel" "$new/$rel" || exit 1; done \
+    && for rel in git-backend.sh toml.sh; do cp "$src/skills/handoff/scripts/$rel" "$new/$rel" || exit 1; done \
     && find "$new" -name '*.sh' -exec chmod +x {} + \
     && tree_build_id "$src" >"$new/build-id" && mkdir -p "$new/libexec" && _lib_link_in "$share/libexec" "$new/libexec"); then
     rm -rf "$new"
@@ -1066,7 +1064,7 @@ deploy_configs() {
   fi
   deploy_herdr_app
   deploy_skills
-  if ! deploy_bstack && _bstack_gpt_only; then return 1; fi
+  deploy_bstack || true
   deploy_shep
   if [[ ! -f "$WORKTRUNK_CONFIG_DIR/config.toml" ]] || [[ "$FORCE" -eq 1 ]]; then
     deploy_install_file "config/worktrunk/config.toml" "$WORKTRUNK_CONFIG_DIR/config.toml"

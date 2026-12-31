@@ -49,13 +49,6 @@ case "$1" in
       jq -r '.openai.models[] | "openai \(.id) 272K 128K yes yes"' "$PI_CODING_AGENT_DIR/models-store.json" 2>/dev/null
       exit 0
     fi
-    if [[ "$*" == '--offline -ne --list-models' ]]; then
-      printf 'provider model context max-out thinking images\n'
-      for id in ${FAKE_GPT_MODELS-gpt-6.3-astra gpt-6.2-sol}; do
-        printf 'openai %s 272K 128K yes yes\n' "$id"
-      done
-      exit 0
-    fi
     # Like real Pi, it lists the bridge's models from any installed version.
     [[ "$*" == '--offline -ne -e npm:pi-claude-bridge@0.13.4 --list-models' ]] || exit 2
     [[ -f "$HOME/.pi/bridge-installed" && -z "${FAKE_PI_BRIDGE_MISSING:-}" ]] || exit 3
@@ -111,13 +104,13 @@ SH
   chmod +x "$FAKE_BIN/pi"
 }
 
-# Fail a publish copy and, optionally, every copy during rollback too.
+# Fail a publish copy.
 fail_copy() {
-  export FAIL_SOURCE="$1" FAIL_AGAIN="${2:-}"
+  export FAIL_SOURCE="$1"
   cat >"$FAKE_BIN/cp" <<'SH'
 #!/usr/bin/env bash
 [[ $1 != -- ]] || shift
-[[ $1 == */"$FAIL_SOURCE" || ( -n $FAIL_AGAIN && -f $HOME/failed ) ]] || exec /bin/cp "$@"
+[[ $1 == */"$FAIL_SOURCE" ]] || exec /bin/cp "$@"
 touch "$HOME/failed"
 exit 1
 SH

@@ -18,7 +18,7 @@ setup() {
   DEST="$BERCAIL_SHARE_DIR/libexec"
   mkdir -p "$INSTALL_SRC/lib" "$INSTALL_SRC/skills/handoff/scripts"
   cp "$ROOT/lib/common.sh" "$INSTALL_SRC/lib/"
-  touch "$INSTALL_SRC/skills/handoff/scripts/"{git-backend,pi-log,toml}.sh
+  touch "$INSTALL_SRC/skills/handoff/scripts/"{git-backend,toml}.sh
 }
 
 # What the installed CLI runs for `bercail version`.

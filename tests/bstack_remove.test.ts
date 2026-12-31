@@ -172,9 +172,9 @@ it("uninstall previews in order, then keeps edits outside the share tree it dele
   }
 });
 
-it("a key removal failure leaves neither mixed nor GPT-only launchers online", (ctx) => {
+it("a key removal failure leaves no launchers online", (ctx) => {
   const fixture = configured(ctx, "");
-  const { home, profile, config, deploy, stub } = fixture;
+  const { home, profile, deploy, stub } = fixture;
   const { file, record } = keyPaths(fixture);
   const rejected = join(home, "rejected");
   stub(
@@ -183,16 +183,12 @@ it("a key removal failure leaves neither mixed nor GPT-only launchers online", (
 case "$path" in */keybindings.json) printf '%s' "$path" >"$HOME/rejected"; exit 1;; esac
 exec "$FAKE_BIN/../tools/rm" "$@"`,
   );
-  for (const mode of [false, true]) {
-    config(`  gpt_only = ${mode}\n`);
-    deploy(login);
-    nonempty(join(profile, "lead.json"), join(profile, "roles.json"));
-    refused(fixture);
-    expect(read(rejected)).toBe(file);
-    unlinkSync(rejected);
-    nonempty(file, record);
-    for (const name of ["lead", "roles", "review", "web-reader"]) absent(join(profile, `${name}.json`));
-  }
+  deploy(login);
+  nonempty(join(profile, "lead.json"), join(profile, "roles.json"));
+  refused(fixture);
+  expect(read(rejected)).toBe(file);
+  nonempty(file, record);
+  for (const name of ["lead", "roles", "review", "web-reader"]) absent(join(profile, `${name}.json`));
 });
 
 it("uninstall without a current compiled CLI still keeps personal files and keys", (ctx) => {
@@ -451,7 +447,7 @@ it("uninstall detects an undecodable filename before Effect withdraws the lead",
   nonempty(lead);
 });
 
-it("receipt refusal does not take a working mixed profile offline", (ctx) => {
+it("receipt refusal does not take a working profile offline", (ctx) => {
   if (process.geteuid?.() === 0) ctx.skip("root can write mode 500");
   const { share, profile, deploy, run } = configured(ctx, "");
   deploy(login);

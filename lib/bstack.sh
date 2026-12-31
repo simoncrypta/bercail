@@ -27,10 +27,6 @@ BSTACK_PI_RETIRED=(bstack-builder bstack-judge bstack-autopilot bstack-builder-f
 # shellcheck source=lib/toml.sh
 source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
 
-_bstack_gpt_only() {
-  [[ "$(toml_value "$BERCAIL_USER_CONFIG" bstack gpt_only false)" == true ]]
-}
-
 # Keys and values from before v0.18, when Grok and a fallback list existed:
 # each one is ignored, and said so, rather than refused.
 bstack_warn_old_config() {
@@ -55,10 +51,8 @@ bstack_guard_worker() {
 
 # mise must update PATH in this shell: the rest of deploy calls Pi too.
 _bstack_install_pi() {
-  local -a flags=("$@")
   dep_present pi || { ! deps_asked && maybe_mise_install pi pi; } || return 1
-  _bstack_gpt_only && flags+=(--gpt-only)
-  run_compiled bstack prepare-pi "$(dep_min pi)" "${flags[@]}"
+  run_compiled bstack prepare-pi "$(dep_min pi)" "$@"
 }
 
 bstack_status() { run_compiled bstack status; }
@@ -69,7 +63,6 @@ bstack_setup() {
   deploy_bstack || return 1
   # A failed status report does not undo a successful deploy.
   bstack_status || true
-  [[ $BSTACK_GPT_ONLY == 0 ]] || return 0
   log ""
   log "next: run claude auth login for Claude; type the /login lines above in pi for other missing logins, then run: bercail update"
 }
@@ -81,11 +74,7 @@ deploy_bstack() {
   local -a flags=()
   [[ "$DRY_RUN" -ne 1 ]] || flags+=(--dry-run)
   work="$(mktemp -d)" || return 1
-  if _bstack_gpt_only; then
-    run_compiled bstack disable-profile "$work" "${flags[@]}" || { rm -rf "$work"; return 1; }
-  else
-    bstack_warn_old_config
-  fi
+  bstack_warn_old_config
   _bstack_install_pi "${flags[@]}" || { rm -rf "$work"; return 1; }
   if ! cp -R "$(install_src_dir)/bstack" "$work/src"; then
     warn "could not read bstack/ from $(install_src_dir)"
@@ -95,8 +84,7 @@ deploy_bstack() {
   # Before the catalog is read, so the families see these models. TMPDIR: without
   # one, Node looks for a scratch folder in places mktemp does not.
   TMPDIR="$work" run_compiled bstack pi-models "$work/src/pi-models.json" "${flags[@]}" || true
-  if ! run_compiled bstack resolve-models >"$work/resolved.json" ||
-      ! BSTACK_GPT_ONLY="$(jq -er 'if .gptOnly then 1 else 0 end' "$work/resolved.json")"; then
+  if ! run_compiled bstack resolve-models >"$work/resolved.json"; then
     rm -rf "$work"
     return 1
   fi
@@ -104,7 +92,7 @@ deploy_bstack() {
     result=1
     warn "could not deploy the bstack profile; fix the error above and run bercail reconfigure"
   fi
-  [[ $BSTACK_GPT_ONLY == 1 ]] || TMPDIR="$work" run_compiled bstack bridge-reserve "$BSTACK_PI_BRIDGE_RESERVE" "${flags[@]}" || true
+  TMPDIR="$work" run_compiled bstack bridge-reserve "$BSTACK_PI_BRIDGE_RESERVE" "${flags[@]}" || true
   TMPDIR="$work" run_compiled bstack pi-keys "${flags[@]}" || true
   rm -rf "$work"
   return "$result"

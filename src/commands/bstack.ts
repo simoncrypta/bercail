@@ -6,7 +6,7 @@ import type { Catalog, PiProvider, Provider } from "../bstack.ts";
 import { BRIDGE, catalog, modelsText, NAMED, newestListed, providers, releases, variant } from "../bstack.ts";
 import { bridgeCached, bridgeDeclared, claudeLogin, listModels, piReady } from "../bstackLogins.ts";
 import { deployKeys, mergeModels, reserveBridge } from "../bstackPi.ts";
-import { profile } from "../bstackProfile.ts";
+import { publishProfile } from "../bstackProfile.ts";
 import { removeProfile } from "../bstackRemove.ts";
 import { Env, Paths, Proc, Which } from "../platform/capabilities.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
@@ -69,7 +69,6 @@ const versionListed = Effect.fn(function* (rows: Catalog["rows"], family: string
 const loadState = Effect.fn(function* (caller: "deploy" | "status") {
   const records = Option.getOrElse((yield* UserConfig).records, () => []);
   const value = (key: string) => configValue(records, ["bstack"], key) ?? "";
-  const gptOnly = value("gpt_only") === "true";
   // Node reads bytes that are not UTF-8 as U+FFFD and passes that on; the variable may name a login's folder.
   if (Object.values(yield* (yield* Env).vars).some((text) => text.includes("\uFFFD"))) {
     const which = caller === "status" ? "below" : "used to pick models";
@@ -78,7 +77,7 @@ const loadState = Effect.fn(function* (caller: "deploy" | "status") {
 
   // Without Pi no login counts, not even Claude Code's.
   const pi = Option.getOrUndefined(yield* (yield* Which).find("pi"));
-  const claude = !gptOnly && (pi !== undefined || caller === "status") && (yield* claudeLogin) === true;
+  const claude = (pi !== undefined || caller === "status") && (yield* claudeLogin) === true;
   const ready = new Set<Provider>();
   if (pi !== undefined) {
     for (const provider of [...providers("claude"), ...providers("gpt")]) {
@@ -87,26 +86,12 @@ const loadState = Effect.fn(function* (caller: "deploy" | "status") {
       }
     }
   }
-  const { bridge, rows, complete } = pi === undefined ? catalog(1, "") : yield* listModels(pi, gptOnly);
+  const { bridge, rows, complete } = pi === undefined ? catalog(1, "") : yield* listModels(pi);
   const loggedIn = (family: string) => providers(family).filter((provider) => ready.has(provider));
   const pick = Effect.fn(function* (family: string, from: ReadonlyArray<PiProvider> = loggedIn(family)) {
     const model = caller === "status" ? newestListed(rows, family, from) : yield* versionListed(rows, family, from);
     const level = model === undefined ? "" : variant(rows, model, value("effort") || "high");
     return level === "" ? (model ?? "") : `${model}#${level}`;
-  });
-  // GPT-only ignores pins and overrides. Both releases must come from one login.
-  const pair = Effect.gen(function* () {
-    for (const provider of loggedIn("gpt")) {
-      const astra = yield* pick("astra", [provider]);
-      const sol = yield* pick("sol", [provider]);
-      if (astra && sol) {
-        return { lead: astra, build: astra, judge: sol };
-      }
-    }
-    yield* warn(
-      "GPT-only needs a GPT Astra and a GPT Sol on one logged-in OpenAI provider; check /login and pi --offline --list-models, then run bercail reconfigure",
-    );
-    return yield* new Failed();
   });
   const resolve = Effect.fn(function* (spec: string) {
     const [, name, level] =
@@ -130,7 +115,7 @@ const loadState = Effect.fn(function* (caller: "deploy" | "status") {
     }
     return "";
   });
-  return { value, gptOnly, pi, claude, bridge, rows, complete, loggedIn, pick, pair, resolve, roleModel };
+  return { value, pi, claude, bridge, rows, complete, loggedIn, pick, resolve, roleModel };
 });
 
 const status = Effect.gen(function* () {
@@ -140,7 +125,7 @@ const status = Effect.gen(function* () {
     yield* Console.error("error: bercail bstack is not on this OS yet");
     return yield* new Failed();
   }
-  const { value, gptOnly, pi, claude, bridge, rows, loggedIn, pair, resolve, roleModel } = yield* loadState("status");
+  const { value, pi, claude, bridge, rows, loggedIn, resolve, roleModel } = yield* loadState("status");
   yield* log("bstack:");
   if (pi === undefined) {
     yield* log("  pi: missing (bercail bstack setup installs it)");
@@ -152,14 +137,6 @@ const status = Effect.gen(function* () {
     yield* log(`  pi: ${pi} (${version || "unknown version"})`);
   }
 
-  if (gptOnly) {
-    yield* log("  GPT-only dispatch ignores pins and role overrides. Sessions can switch models manually.");
-    const models = yield* pair;
-    for (const role of ROLES) {
-      yield* log(`    ${role} = ${shown(models[role])}`);
-    }
-    return;
-  }
   const source = (family: string) => (value(family) === "" ? "auto" : "pinned");
 
   yield* log(
@@ -217,12 +194,7 @@ const status = Effect.gen(function* () {
 });
 
 const resolveModels = Effect.gen(function* () {
-  const { value, gptOnly, pi, rows, complete, pick, pair, resolve, roleModel } = yield* loadState("deploy");
-  if (gptOnly) {
-    const roles = yield* pair;
-    const models = modelsText(rows, roles);
-    return yield* log(JSON.stringify({ gptOnly, ...roles, gpt: roles.lead, fable: "", models }));
-  }
+  const { value, pi, rows, complete, pick, resolve, roleModel } = yield* loadState("deploy");
   const newest = Effect.fn(function* (family: string) {
     return (yield* versionListed(rows, family, providers(family))) ?? NAMED[family];
   });
@@ -256,7 +228,7 @@ const resolveModels = Effect.gen(function* () {
   const sol = yield* resolve("sol");
   const flash = yield* pick("deepseek", ["opencode-go"]);
   const deepseek = flash && pi && (yield* piReady(pi, "opencode-go")) ? flash : undefined;
-  yield* log(JSON.stringify({ gptOnly, lead, build, judge, claude, fable, gpt, sol, deepseek, models }));
+  yield* log(JSON.stringify({ lead, build, judge, claude, fable, gpt, sol, deepseek, models }));
 });
 
 // A banner can contain several versions. Take the first, even if Pi exited nonzero.
@@ -299,18 +271,14 @@ const preparePi = Command.make(
   "prepare-pi",
   {
     min: Argument.String("minimum"),
-    gptOnly: Flag.Boolean("gpt-only").pipe(Flag.withDefault(false)),
     dry: dryRun,
   },
-  ({ min, gptOnly, dry }) =>
+  ({ min, dry }) =>
     Effect.gen(function* () {
       const dir = yield* piFolder;
       if (!(yield* versionOk(min))) {
         yield* warn(`bstack needs Pi >=${min}`);
         return yield* new Failed();
-      }
-      if (gptOnly) {
-        return;
       }
       if (!(yield* bridgeDeclared(dir))) {
         if (dry) {
@@ -357,9 +325,6 @@ export const bstackCommand = Command.make("bstack").pipe(
   Command.withDescription("The logins and models behind bstack's roles"),
   Command.withSubcommands([
     preparePi,
-    Command.make("disable-profile", { work: Argument.String("work"), dryRun }, ({ work, dryRun }) =>
-      Effect.flatMap(profile(work, dryRun), (p) => p.disable).pipe(failAs("error")),
-    ),
     Command.make(
       "publish-profile",
       {
@@ -368,8 +333,7 @@ export const bstackCommand = Command.make("bstack").pipe(
         retired: Argument.String("retired").pipe(Argument.variadic()),
         dryRun,
       },
-      ({ work, source, retired, dryRun }) =>
-        Effect.flatMap(profile(work, dryRun), (p) => p.publish(source, retired)).pipe(failAs("error")),
+      ({ work, source, retired, dryRun }) => publishProfile(work, source, retired, dryRun).pipe(failAs("error")),
     ),
     Command.make(
       "remove-profile",

@@ -154,9 +154,6 @@ const deployedLead = Effect.gen(function* () {
 const modelWarning = (override?: string) =>
   Effect.gen(function* () {
     const { config } = yield* UserConfig;
-    if (config.bstack?.gpt_only) {
-      return undefined;
-    }
     const lead = override ?? (yield* deployedLead);
     if (lead === "") {
       return "The desk uses Pi's default. Dispatch cannot check it against Shep's model. Check [bstack] lead and your GPT login.";

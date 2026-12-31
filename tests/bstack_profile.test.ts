@@ -96,11 +96,7 @@ function checkRendered(profile: string) {
     const file = relative(source, path);
     const out = join(profile, file);
     if (file.endsWith(".md")) {
-      const mixed = read(path)
-        .replace(/^@gpt_only@\n[\s\S]*?^@(?:mixed|end)@\n/gm, "")
-        .replace(/^@end@\n/gm, "")
-        .replaceAll("@pi_dir@", () => profile);
-      expect(read(out), file).toBe(mixed);
+      expect(read(out), file).toBe(read(path).replaceAll("@pi_dir@", () => profile));
     } else {
       expect(readFileSync(out).equals(readFileSync(path)), file).toBe(true);
     }

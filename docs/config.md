@@ -9,14 +9,13 @@ auto_review = true
 focus_follows_mouse = false        # true: the terminal under the pointer gets the keyboard
 
 [bstack]
-gpt_only = false                     # true: bercail routes work to Astra, review to Sol. No Pi session lock.
 claude = ""
 gpt = ""
-opencode = ""                        # mixed mode: web reader only; empty: the newest Kimi Pro
+opencode = ""                        # web reader only; empty: the newest Kimi Pro
 effort = "high"
 lead = "gpt"
 build = "gpt"
-judge = "gpt"                        # on a usage limit: Sonnet, then GLM, in mixed mode
+judge = "gpt"                        # on a usage limit: Sonnet, then GLM
 statechart = false                   # true: the statechart skill, with tla-ts and Lean 4
 compact_at = 220000                  # context tokens at which Pi compacts a desk or a builder; 0: Pi's threshold
 # exa_key_ref = "op://Vault/Item/field"  # optional: a 1Password reference, never the key
@@ -35,7 +34,7 @@ push = "branch"
 op_service_account = "~/.config/bercail/secrets/some-repo-agents.op"   # a path, never the token
 
 [shep]                               # optional: Shep's model, compaction and dispatch
-model = "opus"                       # the newest Opus, also for Discuss; GPT-only overrides this with Astra
+model = "opus"                       # the newest Opus, also for Discuss
 compact_at = 250000                  # context tokens at which Pi compacts Shep
 keep_recent = 50000                  # recent tokens kept word for word
 rollover = false                     # true: a fresh session instead, and each new day
@@ -489,7 +488,6 @@ With herdr-core 0.1.23 or newer, Herdr can restart a kept Pi desk through `berca
 - **When.** An idle desk switches within a second or two. During a [quota pause](bstack.md), a successful switch continues the same request immediately, keeping completed tool results. The desk's saved limit on that model does not refuse it, since a plan's limit can lift early: the switch sends the request, and if the provider still refuses it, the desk pauses again until the new reset or the first of those it was waiting for. So `switched` says the model changed, not that it answered. A refused model is still the desk's own from then on, so a restart starts on it: switch back if you don't want that. When the provider names no reset, a refused try can also lengthen the wait, to 30 minutes at most. Each desk keeps its own saved limits, and an answer clears them only there: switch each paused desk. A refused switch leaves the reset timer running. A working desk switches after the current batch of tools finishes, before the next model request. A guard prompt still waits for your answer. If no matching answer arrives in time, the command [exits 1 with `unknown_outcome`](cli.md#exit-codes). The switch can still happen later. Check the `bercail.model` label with `hc get DESK --json`. `switched to <model> (was <model>)` confirms a model change. If Esc or a shutdown signal stops the run during a quota-pause switch, the answer includes `stopped` and the command adds `run stopped`. Shep follow-ups submitted during the pause stay in the session without restarting a canceled run.
 - **Background Shep.** Use the name or address that `bercail shep bg` prints. The worker has no desk to restore, so the command checks Pi's runtime report against the terminal and process instead. A switch during a quota pause continues the same request.
 - **Builders and judges.** Target each sibling separately by its own terminal name or address. A pinned Sol judge refuses a different model even while idle, since a review can start during a switch. During a quota pause, any judge refuses a model that did the work it reviews. Sibling verification requires the native `pi` executable on Linux. npm Pi runs as `node`, which the verifier cannot distinguish from other Node programs. Pi must be the scratch wrapper's child, on the recorded session and process start time, with the matching role and a live parent desk in the same space and on the same issue. A sibling gets no restore record. Desks and siblings already running older extensions need the new code loaded first.
-- **GPT-only.** Shep and desks dispatch new work to Astra and independent review to Sol. A saved session can resume on another model. Outside a pinned Sol review, you can also switch to any available model. A switch does not change the role or qualify another model's work as Sol review.
 - **Checks.** For a lead, the terminal must be a live desk (`bercail.role=agent`) whose record names a running Pi. Before anything is written, `pi --offline --list-models` with the lead's extensions must list the model; the desk checks again against its own models and logins, and refuses a model [without room for its session](bstack.md) (`/compact` there first). A refusal while the command waits fails it with the reason; a later one shows in the desk and in the answer file below.
 - **Thinking.** A `:thinking` suffix sets the level. Without one the desk keeps its own level, clamped to what the model supports.
 - **Restart and restore.** The desk remembers your last model and thinking level, including picks made with Pi's `/model` and `/thinking`. Switching models during an automatic [fallback](bstack.md#how-it-runs) replaces your previous pick. To keep the stand-in itself, use `bercail desk model`. Pi sends no model change when you reselect the active model with `/model`.

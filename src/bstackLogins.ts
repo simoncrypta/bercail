@@ -80,14 +80,11 @@ export const bridgeCached = (dir: string) => {
   );
 };
 
-// _bstack_pi_load_models: a signal keeps the rows, as $(...) does. GPT-only
-// loads no bridge, and takes no rows from a failed run.
-export const listModels = Effect.fn(function* (pi: string, gptOnly: boolean) {
-  const args = ["--offline", "-ne", ...(gptOnly ? [] : ["-e", BRIDGE]), "--list-models"];
+// A signal keeps the rows, as $(...) does.
+export const listModels = Effect.fn(function* (pi: string) {
+  const args = ["--offline", "-ne", "-e", BRIDGE, "--list-models"];
   return yield* (yield* Proc).run(pi, args, { stdoutEncoding: "latin1", keepOutputOnSignal: true }).pipe(
-    Effect.map(({ exitCode, stdout }) =>
-      catalog(exitCode, gptOnly && exitCode !== 0 ? "" : stdout.replaceAll("\0", "")),
-    ),
+    Effect.map(({ exitCode, stdout }) => catalog(exitCode, stdout.replaceAll("\0", ""))),
     Effect.orElseSucceed(() => catalog(1, "")),
   );
 });

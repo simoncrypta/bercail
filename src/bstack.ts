@@ -37,11 +37,8 @@ export type Catalog = ReturnType<typeof catalog>;
 
 export const modelsText = (
   rows: Catalog["rows"],
-  pins: { lead: string; judge: string } | Record<"claude" | "fable" | "gpt" | "opencode" | "sonnet" | "glm", string>,
+  pins: Record<"claude" | "fable" | "gpt" | "opencode" | "sonnet" | "glm", string>,
 ) => {
-  if ("judge" in pins) {
-    return `gpt_only=true\ngpt=${pins.lead}\njudge=${pins.judge}`;
-  }
   // A blocked review takes this exact release, not the quota chain's newest GLM.
   const blocked = "opencode-go/glm-5.3";
   return [

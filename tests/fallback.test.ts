@@ -54,7 +54,6 @@ beforeEach(async () => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  Reflect.deleteProperty(globalThis, Symbol.for("bercail.fallback.pin"));
   Reflect.deleteProperty(globalThis, Symbol.for("bercail.fallback.compaction"));
   SettingsManager.prototype.getCompactionSettings = piCompaction;
   rmSync(dir, { recursive: true, force: true });
@@ -242,14 +241,13 @@ it("Esc during model selection stops the run and the switch receipt says so", as
 });
 
 it.skipIf(process.platform !== "linux").each(["lead", "builder", "judge"])(
-  "GPT-only %s takes explicit idle and paused switches, a provider with a saved limit included",
+  "%s takes explicit idle and paused switches, a provider with a saved limit included",
   async (role) => {
     vi.stubEnv("HC_TERMINAL_ID", "t9");
     if (role !== "lead") {
       vi.stubEnv("BERCAIL_SIBLING", "1");
       vi.stubEnv("BERCAIL_ROLE", role);
     }
-    writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
     const desk = host({ provider: "openai", id: role === "judge" ? "gpt-6.2-sol" : "gpt-6.3-astra" }, [
       "openai",
       "fake",
@@ -374,8 +372,7 @@ it("a judge on Fable does not dodge a plan window on the other Claude provider",
   expect(judge.entries("bercail-fallback-pause").map((entry) => entry.data.until)).toEqual([now + hour * 1000]);
 });
 
-it("GPT-only does not veto input, compaction, navigation or turns on a resumed or manually selected model", async () => {
-  writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
+it("a resumed or manually selected model can take input, compact, navigate and work", async () => {
   const desk = host(opus, ["openai", "pi-claude-cli"]);
   await desk.emit("session_start", { reason: "resume" });
   await desk.emit("turn_start");
@@ -388,39 +385,13 @@ it("GPT-only does not veto input, compaction, navigation or turns on a resumed o
   expect(desk.setModel).not.toHaveBeenCalled();
 });
 
-it("Shep started before GPT-only reconfigure can reload on its original model despite a legacy Astra pin", async () => {
-  vi.stubEnv("BERCAIL_ROLE", "shep");
-  const profile = join(dir, "profile/models");
-  writeFileSync(profile, cliLines);
-  await host(opus, ["pi-claude-cli"]).emit("session_start");
-  writeFileSync(profile, "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
-  // The old extension wrote this on reload. Updating its file did not clear it.
-  Reflect.set(globalThis, Symbol.for("bercail.fallback.pin"), "openai/gpt-6.3-astra");
-  const shep = host(opus, ["pi-claude-cli", "openai"]);
-  await shep.emit("session_start", { reason: "reload" });
-  expect(await shep.emit("input")).toBeUndefined();
-  await shep.emit("turn_start");
-  expect(shep.ctx.abort).not.toHaveBeenCalled();
-  expect(shep.ctx.ui.notify).not.toHaveBeenCalled();
-  expect(shep.setModel).not.toHaveBeenCalled();
-});
-
-it("a review desk retains its dispatch identity without locking the session", async () => {
-  vi.stubEnv("BERCAIL_GPT_SEAT", "judge");
-  writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
-  const reviewer = host(opus, ["pi-claude-cli"]);
-  await reviewer.emit("turn_start");
-  expect(reviewer.ctx.abort).not.toHaveBeenCalled();
-  expect(Reflect.get(globalThis, Symbol.for("bercail.fallback.pin"))).toBe("openai/gpt-6.2-sol");
-});
-
 const astra = "openai/gpt-6.3-astra";
 const bridgeOpus = "claude-bridge/claude-opus-5-5";
 const kimi = "opencode-go/kimi-k3.1-pro";
 const sonnet = "claude-bridge/claude-sonnet-5-6";
 const glm = "opencode-go/glm-5.4";
 const as = (name: string) => ({ provider: name.split("/")[0], id: name.slice(name.indexOf("/") + 1) });
-// A mixed profile as deploy writes it: the Claude lines, the GPT and OpenCode Go picks, then the judge's steps.
+// A profile as deploy writes it: the Claude lines, the GPT and OpenCode Go picks, then the judge's steps.
 const chainProfile = (opencode = kimi, lines = bridgeLines) =>
   writeFileSync(
     join(dir, "profile/models"),
@@ -1073,10 +1044,9 @@ it.each([
   },
 );
 
-// A GPT-only desk whose Astra is limited for an hour, switched by hand to Opus within a second.
+// Astra is limited for an hour. The person switches to Opus within a second.
 async function triedOpus() {
   vi.stubEnv("HC_TERMINAL_ID", "t9");
-  writeFileSync(join(dir, "profile/models"), `gpt_only=true\ngpt=${astra}\njudge=openai/gpt-6.2-sol\n`);
   const desk = host(as(astra), ["openai", "claude-bridge"]);
   desk.setModel.mockImplementation(async (next) => {
     desk.ctx.model = next;
@@ -1093,18 +1063,15 @@ const answerFrom = (name: string) => ({ role: "assistant", stopReason: "stop", .
 it.each([
   ["still limited", failed(bridgeOpus), claudeWindow(now + 24 * hour * 1000)],
   ["out of credits", failed(bridgeOpus, "402 payment required"), undefined],
-])(
-  "a GPT-only desk that tried a model %s still resumes at its first model's reset",
-  async (_what, refusal, headers) => {
-    const desk = await triedOpus();
-    const result = await desk.settle(refusal, headers);
-    expect(desk.entries("bercail-fallback-pause").map((entry) => entry.data.until)).toEqual([
-      now + hour * 1000,
-      now + hour * 1000,
-    ]);
-    expect(result).toMatchObject({ continue: true, entries: [{ details: { from: bridgeOpus, to: astra } }] });
-  },
-);
+])("a desk that tried a model %s still resumes at its first model's reset", async (_what, refusal, headers) => {
+  const desk = await triedOpus();
+  const result = await desk.settle(refusal, headers);
+  expect(desk.entries("bercail-fallback-pause").map((entry) => entry.data.until)).toEqual([
+    now + hour * 1000,
+    now + hour * 1000,
+  ]);
+  expect(result).toMatchObject({ continue: true, entries: [{ details: { from: bridgeOpus, to: astra } }] });
+});
 
 it.each([
   ["out of credits", "402 out of credits", sonnet],
@@ -1204,7 +1171,7 @@ it("the web reader fails at once, naming each reset, when both its models are li
   expect(reader.entries("bercail-fallback-pause")).toEqual([]);
 });
 
-it("review-pr's reviewer waits on its own model in mixed mode", async () => {
+it("review-pr's reviewer waits on its own model", async () => {
   vi.stubEnv("BERCAIL_GPT_SEAT", "judge");
   chainProfile();
   const reviewer = host(as(astra), ["openai", "claude-bridge", "opencode-go"]);
@@ -1659,10 +1626,9 @@ it.each(["429 rate_limit_error", "402 out of credits"])(
   },
 );
 
-it("turning GPT-only off restores mixed fallback after reload", async () => {
+it("the judge picks up newly deployed fallback steps on reload", async () => {
   vi.stubEnv("BERCAIL_ROLE", "judge");
   const sol = { provider: "openai", id: "gpt-6.2-sol" };
-  writeFileSync(join(dir, "profile/models"), "gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n");
   await host(sol, ["openai"]).emit("session_start");
   chainProfile();
   const reloaded = host(sol, ["openai", "claude-bridge"]);
@@ -1670,33 +1636,6 @@ it("turning GPT-only off restores mixed fallback after reload", async () => {
   await reloaded.turn(gptLimit(sol));
   expect(reloaded.setModel).toHaveBeenCalledWith(as(sonnet));
 });
-
-it.each(["429 rate_limit_error", "402 out of credits"])(
-  "GPT-only judge never moves down a chain on %s",
-  async (errorMessage) => {
-    vi.stubEnv("BERCAIL_ROLE", "judge");
-    const sol = { provider: "openai", id: "gpt-6.2-sol" };
-    writeFileSync(join(dir, "claude.log"), "");
-    writeFileSync(
-      join(dir, "profile/models"),
-      `gpt_only=true\ngpt=openai/gpt-6.3-astra\njudge=openai/gpt-6.2-sol\n${bridgeLines}`,
-    );
-    const judge = host(sol, ["openai", "claude-bridge", "pi-claude-cli"]);
-
-    const result = await judge.turn({
-      role: "assistant",
-      stopReason: "error",
-      provider: sol.provider,
-      model: sol.id,
-      errorMessage,
-    });
-
-    expect(judge.setModel).not.toHaveBeenCalled();
-    expect(readFileSync(join(dir, "claude.log"), "utf8")).toBe("");
-    expect(result.continue).toBe(errorMessage.startsWith("429"));
-    expect(judge.entries("bercail-fallback-pause")).toHaveLength(result.continue ? 1 : 0);
-  },
-);
 
 it("a pi-claude-cli limit without a Claude login stops with the fix instead of pausing", async () => {
   claudeAuth({ loggedIn: true, authMethod: "api_key_helper" });

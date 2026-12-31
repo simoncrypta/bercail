@@ -186,14 +186,6 @@ arrange_lead() {
     --append-system-prompt "/a b/instructions.md" --skill /s >"$LEAD"
 }
 
-gpt_profile() {
-  FALLBACK="${"${GUARD%/*}"}/fallback.ts"
-  : >"$FALLBACK"
-  : >"${"${GUARD%/*}"}/provider-error.ts"
-  : >"${"${GUARD%/*}"}/model-pin.ts"
-  printf 'gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n' >"${"${GUARD%/*}"}/../models"
-}
-
 # Keep Pi alive through the start sweep. Only the watcher can write the next report.
 pi_waits_for_start_sweep() {
   declare -f wait_for fail >>"$BATS_TEST_TMPDIR/bin/pi"
@@ -341,61 +333,35 @@ it("git in the desk's Pi opens no editor: a commit with no -m returns at once", 
   no_git_editor_opened "$(GIT_MERGE_AUTOEDIT=yes desk pi)"`);
 });
 
-it("GPT-only custom Pi commands keep the guard and quota handler exactly once before any message", async () => {
-  await deskCase(String.raw`
-  gpt_profile
-  local out
-  out="$(desk pi --model openai/gpt-6.3-astra --name "$FALLBACK" -- -e "$FALLBACK")"
-  [[ "$out" == *"[-e] [$GUARD]"* && "$out" == *"[-e] [$FALLBACK]"*"[--model]"* ]] || fail "$out"
-  out="$(desk pi --model openai/gpt-6.3-astra --extension "$FALLBACK")"
-  [[ "$out" == *"[--extension] [$FALLBACK]"* && "$out" != *"[-e] [$FALLBACK]"* ]] || fail "$out"`);
-});
-
-it("review-pr gets the judge seat in mixed and GPT-only mode, not from a name or message", async () => {
+it("review-pr gets the judge seat from its extension, not from a name or message", async () => {
   await deskCase(String.raw`
   local review="${"${GUARD%/*}"}/review.ts"
   : >"$review"
   printf '#!/bin/sh\necho "$BERCAIL_GPT_SEAT"\n' >"$BATS_TEST_TMPDIR/bin/pi"
-  expect "$(desk pi --model openai/gpt-6.3-astra --extension "$review")" judge 'mixed review desk'
-  gpt_profile
-  expect "$(desk pi --model openai/gpt-6.3-astra --name "$review" -- -e "$review")" gpt 'work desk'
+  expect "$(desk pi --model openai/gpt-6.3-astra --extension "$review")" judge 'review desk on Astra'
+  expect "$(desk pi --model openai/gpt-6.3-astra --name "$review" -- -e "$review")" '' 'work desk'
   expect "$(desk pi --model openai/gpt-6.2-sol --extension "$review")" judge 'review desk'`);
 });
 
-it("GPT-only resumes the saved model and accepts manual Pi choices without losing the guard", async () => {
+it("--resume opens an old profile's transcript on its saved model despite a leftover marker", async () => {
   await deskCase(String.raw`
-  arrange_resume '' "$(jq -cn --arg guard "$GUARD" '["--model","fake/saved:high","-e",$guard]')"
-  gpt_profile
   local out
-  out="$(desk --resume)"
-  [[ "$out" == *"[-e] [$FALLBACK]"*"[--session-id] [0199-s]"*"[--model] [fake/saved:high]"*"[-e] [$GUARD]"* ]] || fail "$out"
+  arrange_resume '' "$(jq -cn --arg guard "$GUARD" '["--model","fake/saved:high","-e",$guard]')"
+  printf 'gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.2-sol#high\n' >"${"${GUARD%/*}"}/../models"
+  printf '{"type":"session","id":"0199-s"}\n' >"$WORK/saved.jsonl"
+  jq --arg file "$WORK/saved.jsonl" '.session_file = $file' "$RECORDS/t9.json" >"$RECORDS/new"
+  mv "$RECORDS/new" "$RECORDS/t9.json"
+  out="$(desk --resume)" || fail "resume: $out"
+  [[ "$out" == *"[--session] [$WORK/saved.jsonl] [--model] [fake/saved:high] [-e] [$GUARD]"* ]] || fail "$out"`);
+});
+
+it("manual Pi commands keep their model choices and get the guard", async () => {
+  await deskCase(String.raw`
+  local out
   out="$(desk pi --session-id 0199-s --model=fake/manual)"
   [[ "$out" == *"[-e] [$GUARD]"*"[--session-id] [0199-s] [--model=fake/manual]"* ]] || fail "$out"
   out="$(desk pi --session saved.jsonl)"
   [[ "$out" == *"[-e] [$GUARD]"*"[--session] [saved.jsonl]"* && "$out" != *'[--model]'* ]] || fail "$out"`);
-});
-
-it("GPT-only refuses to start without the quota handler or a file it imports", async () => {
-  await deskCase(String.raw`
-  local rel out
-  for rel in fallback.ts model-pin.ts provider-error.ts; do
-    gpt_profile
-    rm -f "${"${GUARD%/*}"}/$rel"
-    if out="$(desk pi --model openai/gpt-6.3-astra -e "$FALLBACK" 2>&1)"; then fail "started: $out"; fi
-    [[ "$out" == *"$rel"* ]] || fail "$out"
-  done`);
-});
-
-it("GPT-only new lead dispatch refuses Claude, the judge model and a stale default", async () => {
-  await deskCase(String.raw`
-  arrange_lead
-  gpt_profile
-  local got model
-  for model in claude-bridge/fable openai/gpt-6.2-sol:low ''; do
-    got="$(desk --model "$model" 2>&1)" && fail "started $got"
-    [[ "$got" == *GPT-only* ]] || fail "$got"
-  done
-  [[ "$(desk --model openai/gpt-6.3-astra:medium)" == *'[openai/gpt-6.3-astra:medium]'* ]]`);
 });
 
 it("--model swaps the lead's model and changes nothing else", async () => {

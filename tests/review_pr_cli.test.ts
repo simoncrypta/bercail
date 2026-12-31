@@ -153,7 +153,7 @@ it("publishes a read-only Pi reviewer with only the review rules and description
   const publish = `source "$ROOT/lib/common.sh"
     source "$ROOT/lib/bstack.sh"
     cp -R "$ROOT/bstack" "$TMPDIR/src"
-    echo '{"gptOnly":false,"models":"","lead":"","build":"","judge":"claude-bridge/claude-opus-5-5#high","gpt":"","fable":""}' >"$TMPDIR/resolved.json"
+    echo '{"models":"","lead":"","build":"","judge":"claude-bridge/claude-opus-5-5#high","gpt":"","fable":""}' >"$TMPDIR/resolved.json"
     run_compiled bstack publish-profile "$TMPDIR" "$ROOT"`;
   const out = run(["bash", "-ec", publish]);
   expect(out.status, out.output).toBe(0);

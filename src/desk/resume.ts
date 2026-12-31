@@ -382,7 +382,7 @@ const refreshExtensions = (args: ReadonlyArray<string>, profile: unknown, cwd: s
     const root = `${data}/pi/extensions/`;
     const desk = `${data}/pi-extensions/bercail-desk.ts`;
     const paths = extensionsOf(profile);
-    // A GPT-only lead publishes no replacement for a saved Claude model's provider.
+    // Keep the saved Claude provider when the current lead has no bridge.
     const repin = paths.some((path) => path.startsWith(BRIDGE));
     const managed = (path: string) => path.startsWith(root) || (repin && path.startsWith(BRIDGE));
     if (
@@ -396,14 +396,6 @@ const refreshExtensions = (args: ReadonlyArray<string>, profile: unknown, cwd: s
     }
     const current = new Set(paths.filter(managed));
     const required = new Set([desk, ...paths.filter((path) => path.startsWith(root))]);
-    // bercail-desk-agent also checks the quota handler's imports on GPT-only installs.
-    const models = `${data}/pi/models`;
-    if (yield* isFile(models)) {
-      const pins = yield* readText(models).pipe(Effect.catch(() => die(`cannot read ${models}; run bercail update`)));
-      if (pins.split("\n").includes("gpt_only=true")) {
-        required.add(`${root}fallback.ts`).add(`${root}model-pin.ts`).add(`${root}provider-error.ts`);
-      }
-    }
     // Pi can skip a damaged extension. The receipt covers the profile, not the wrapper's desk file.
     const receipt = `${data}/pi.sha256`;
     const hashes = (yield* isFile(receipt)) ? yield* readText(receipt).pipe(Effect.orElseSucceed(() => "")) : "";
@@ -736,10 +728,7 @@ export const deskGate = (args: ReadonlyArray<string>) =>
     const extensions = flags.filter(([arg, , index]) => EXTENSION.has(arg) && index < positions.length);
     const loaded = extensions.map(([, value]) => value);
     const gate = loaded.find((path) => path === `${ext}/guard.ts` || path === `${ext}/review.ts`);
-    const fallback = loaded.includes(`${ext}/fallback.ts`) ? "1" : "";
     const has = (long: string, short: string) => (flags.some(([arg]) => arg === long || arg === short) ? "1" : "");
-    const [key, value] = flags.findLast(([arg]) => arg === "--model" || arg.startsWith("--model=")) ?? ["", ""];
-    const model = key === "--model" ? value : key.slice(8);
     // The wrapper prepends flags. Count from the end so it can still insert after the last extension.
     const last = extensions.at(-1);
     const tail = args.length - (last ? positions[last[2]] + 1 : 0);
@@ -753,8 +742,9 @@ export const deskGate = (args: ReadonlyArray<string>) =>
     }
     return [
       gate ?? "",
-      model,
-      fallback,
+      // Keep the offsets: an update can replace the wrapper and the compiled CLI separately.
+      "",
+      "",
       has("--no-extensions", "-ne"),
       has("--no-approve", "-na"),
       agent,

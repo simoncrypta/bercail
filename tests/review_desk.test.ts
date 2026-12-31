@@ -5,7 +5,6 @@
 // no case may call one it does not replace.
 import { once } from "node:events";
 import {
-  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -24,9 +23,7 @@ import { isolate, json, ROOT, writeJson } from "./shell.ts";
 
 const session = "11111111-2222-4333-8444-555555555555";
 const sol = "openai/gpt-6.2-sol";
-const gptOnly = `gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=${sol}#high\n`;
-const refusal =
-  "error: cannot verify the review desk model and pin; let it finish, /quit Pi there and reopen the stack\n";
+const refusal = "error: cannot verify the review desk model; let it finish, /quit Pi there and reopen the stack\n";
 
 const unverified =
   "error: cannot verify review desk t9; /quit Pi when idle and close that terminal before reopening the stack\n";
@@ -51,10 +48,7 @@ const setup = (ctx: TestContext) => {
   writeJson(join(card, "review.json"), reply);
   const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
   // As bercail update deploys it, a flag it adds later included.
-  const deploy = (argv: unknown, models = "claude=x\n") => {
-    writeFileSync(join(profile, "review.json"), JSON.stringify(argv));
-    writeFileSync(join(profile, "models"), models);
-  };
+  const deploy = (argv: unknown) => writeJson(join(profile, "review.json"), argv);
   deploy(["pi", "--model", `${sol}:high`, "--no-extensions", "-e", "a file\n.ts"]);
   const publish = (record: string) => writeFileSync(join(stack, "desk/pi.json"), record);
   const bash = (line: string) => [
@@ -63,7 +57,7 @@ const setup = (ctx: TestContext) => {
     `set -euo pipefail; source "$ROOT/lib/common.sh"; source "$ROOT/lib/review-desk.sh"; R_STACK="$1"
     BERCAIL_SELF=/x/bercail
     session() {
-      exec_compiled() { exec node "$ROOT/tests/review_source_probe.ts" session "$ROOT/lib/pi-log.sh" "$BERCAIL_SHARE_DIR/pi" "$R_STACK" "$R_WT"; }
+      exec_compiled() { exec node "$ROOT/tests/review_source_probe.ts" session "$BERCAIL_SHARE_DIR/pi" "$R_STACK" "$R_WT"; }
       _review_take_over session
     }
     ${line}`,
@@ -127,7 +121,7 @@ const atDesk = (shell: ReturnType<typeof setup>, pid: number) => {
   resumes();
   space({ status: { state: "idle" }, labels: { "bercail.review.session": session } });
   writeJson(join(shell.stack, "stack.json"), { ...json(join(shell.stack, "stack.json")), worktree: wt });
-  const reviewer = { pid, session, model: sol, pin: null };
+  const reviewer = { pid, session, model: sol };
   shell.publish(JSON.stringify(reviewer));
   return { reviewer, line: shell.pass };
 };
@@ -156,118 +150,21 @@ const alive = (pid: number) => {
 };
 
 it("says what is wrong with a deployed reviewer it cannot use, and starts no pass", (ctx) => {
-  const { home, profile, run, bash, deploy, pass, card } = setup(ctx);
+  const { profile, run, bash, deploy, pass, card } = setup(ctx);
   const argv = () => run(bash(pass));
   rmSync(join(profile, "review.json"));
   const missing = `review-pr needs bstack's Pi profile (${join(profile, "review.json")}); run bercail update`;
   expect(argv()).toEqual({ status: 1, output: `error: ${missing}\n` });
   deploy([]);
   expect(argv()).toEqual({ status: 1, output: "error: invalid reviewer profile; run bercail reconfigure\n" });
-  mkdirSync(join(home, ".config/bercail"), { recursive: true });
-  writeFileSync(join(home, ".config/bercail/config.toml"), "[bstack]\ngpt_only = true\n");
-  expect(argv()).toEqual({ status: 1, output: "GPT-only profile is not ready; run bercail reconfigure\n" });
   expect(readdirSync(card)).toEqual(["review.json"]);
 });
 
-it("review-pr and the Bash launchers agree on which profiles are ready", (ctx) => {
-  const { home, profile, run, bash, deploy, pass } = setup(ctx);
-  const config = join(home, ".config/bercail");
-  mkdirSync(config, { recursive: true });
-  const refusal = "GPT-only profile is not ready; run bercail reconfigure\n";
-  const check = (models: string, ready: boolean) => {
-    // A bad argv stops the pass immediately after the profile check.
-    deploy([], models);
-    const shell = run(["bash", "-c", 'source "$ROOT/lib/pi-log.sh" && pi_profile_ready "$1"', "check", profile]);
-    expect(shell, models).toEqual(ready ? { status: 0, output: "" } : { status: 1, output: refusal });
-    expect(run(bash(pass)), models).toEqual({
-      status: 1,
-      output: ready ? "error: invalid reviewer profile; run bercail reconfigure\n" : refusal,
-    });
-  };
-  check("", true);
-  writeFileSync(join(config, "config.toml"), "[bstack]\ngpt_only = false\n");
-  check("", true);
-  writeFileSync(join(config, "config.toml"), "[bstack]\ngpt_only = true\n");
-  check(gptOnly.replaceAll("#high", "#high #comment"), true);
-  check(gptOnly.replaceAll("openai/", "openai-codex/") + "\n", true);
-  check(gptOnly.replace("openai/", "openai-codex/"), false);
-  check(gptOnly.replaceAll("#high", "") + " ", false);
-  check(`\uFEFF${gptOnly}`, false);
-  check("#empty\n", false);
-  check("", false);
-});
-
-it("checks the profile with the pi-log.sh of its own lib, not of the one an update puts there", (ctx) => {
-  const { dir, run, bash, pass } = setup(ctx);
-  mkdirSync(join(dir, "lib-old"));
-  copyFileSync(join(ROOT, "lib/review-desk.sh"), join(dir, "lib-old/review-desk.sh"));
-  writeFileSync(join(dir, "lib-old/pi-log.sh"), "pi_profile_ready() { echo mine >&2; return 1; }\n");
-  const argv = bash(pass).map((word) => word.replace("$ROOT/lib/review-desk.sh", `${dir}/lib-old/review-desk.sh`));
-  expect(run(argv)).toEqual({ status: 1, output: "mine\n" });
-});
-
-it("review-pr refuses a pair split across logins in the pins its caller supplies", (ctx) => {
-  const { dir, run, bash, pass } = setup(ctx);
-  mkdirSync(join(dir, "lib"));
-  copyFileSync(join(ROOT, "lib/review-desk.sh"), join(dir, "lib/review-desk.sh"));
-  writeFileSync(
-    join(dir, "lib/pi-log.sh"),
-    `pi_profile_ready() { echo legacy >&2; return 1; }
-     pi_profile_pins() { printf 'gpt_only=true\\ngpt=openai-codex/gpt-6.3-astra\\njudge=${sol}'; }`,
-  );
-  const argv = bash(pass).map((word) => word.replace("$ROOT/lib/review-desk.sh", `${dir}/lib/review-desk.sh`));
-  expect(run(argv)).toEqual({ status: 1, output: "GPT-only profile is not ready; run bercail reconfigure\n" });
-});
-
-it("review-pr ignores shell chatter before and after the caller's profile check", (ctx) => {
-  const { dir, home, run, bash, deploy, pass } = setup(ctx);
-  const config = join(home, ".config/bercail");
-  mkdirSync(config, { recursive: true });
-  writeFileSync(join(config, "config.toml"), "[bstack]\ngpt_only = true\n");
-  mkdirSync(join(dir, "lib"));
-  copyFileSync(join(ROOT, "lib/review-desk.sh"), join(dir, "lib/review-desk.sh"));
-  const argv = bash(pass).map((word) => word.replace("$ROOT/lib/review-desk.sh", `${dir}/lib/review-desk.sh`));
-  const check = (helper: string) => {
-    writeFileSync(join(dir, "lib/pi-log.sh"), `echo banner; trap 'echo bye' EXIT; ${helper}`);
-    return run(argv);
-  };
-  const ready = { status: 1, output: "error: invalid reviewer profile; run bercail reconfigure\n" };
-  deploy([], gptOnly);
-  expect(check("pi_profile_ready() { echo legacy; }")).toEqual(ready);
-  expect(check('source "$ROOT/lib/pi-log.sh"')).toEqual(ready);
-  deploy([], gptOnly.replace("openai/", "openai-codex/"));
-  expect(check('source "$ROOT/lib/pi-log.sh"')).toEqual({
-    status: 1,
-    output: "GPT-only profile is not ready; run bercail reconfigure\n",
-  });
-});
-
-it("review-pr uses the caller's case-insensitive Bash match when nocasematch is on", (ctx) => {
-  const { home, run, bash, deploy, pass } = setup(ctx);
-  const config = join(home, ".config/bercail");
-  mkdirSync(config, { recursive: true });
-  writeFileSync(join(config, "config.toml"), "[bstack]\ngpt_only = true\n");
-  deploy([], gptOnly.replace("astra", "ASTRA"));
-  expect(run(bash(pass), { env: { BASHOPTS: "nocasematch" } })).toEqual({
-    status: 1,
-    output: "error: invalid reviewer profile; run bercail reconfigure\n",
-  });
-});
-
-it("says nothing of a profile check that a Ctrl-C ended before bercail saw its own", (ctx) => {
-  const { dir, run, bash, pass } = setup(ctx);
-  mkdirSync(join(dir, "lib"));
-  copyFileSync(join(ROOT, "lib/review-desk.sh"), join(dir, "lib/review-desk.sh"));
-  writeFileSync(join(dir, "lib/pi-log.sh"), "pi_profile_ready() { kill -INT $$; sleep 1; }\n");
-  const argv = bash(pass).map((word) => word.replace("$ROOT/lib/review-desk.sh", `${dir}/lib/review-desk.sh`));
-  expect(run(argv)).toEqual({ status: 130, output: "" });
-});
-
-it("trusts a desk only while its Pi runs this session on the deployed model and pin", async (ctx) => {
+it("trusts a desk only while its Pi runs this session on the deployed model", async (ctx) => {
   const shell = setup(ctx);
   const { run, deploy, publish, desk, signals } = shell;
   const { space, ask, did, resumes } = inSpace(shell);
-  const live = { pid: await desk(), session, model: sol, pin: null as string | null };
+  const live = { pid: await desk(), session, model: sol };
   resumes();
   space({ status: { state: "idle" }, labels: { "bercail.review.session": session } });
   const verdict = (record: object) => {
@@ -276,35 +173,18 @@ it("trusts a desk only while its Pi runs this session on the deployed model and 
   };
   const trusted = `${session}\n`;
   expect(verdict(live)).toBe(trusted);
-  const { pin: _, ...unpinned } = live;
   const wrong = [
-    unpinned,
-    { ...live, pin: sol },
     { ...live, model: "openai/gpt-6.3-astra" },
     { ...live, session: "other" },
   ];
   for (const record of wrong) expect(verdict(record), JSON.stringify(record)).toBe(refusal);
   // A pid that names no process, or a group, does not say that the desk's Pi quit.
   for (const pid of [0, -live.pid, 1.5, `${live.pid}`]) expect(verdict({ ...live, pid }), `${pid}`).toBe(unverified);
-  deploy(["pi", "--model", `${sol}:high`], gptOnly);
-  expect([verdict(live), verdict({ ...live, pin: sol })]).toEqual([refusal, trusted]);
-  const incomplete = "error: reviewer profile is incomplete; run bercail reconfigure\n";
-  for (const [model, models] of [
-    ["openai/gpt-6.3-astra", gptOnly],
-    [sol, `${gptOnly}judge=openai/other\n`],
-    [sol, gptOnly.replace("judge=", "judge=\njudge=")],
-  ]) {
-    deploy(["pi", "--model", model], models);
-    expect(verdict({ ...live, pin: sol }), models).toBe(incomplete);
-  }
-  // Not the line it looks for, as grep -x read it: a mixed profile.
-  deploy(["pi", "--model", sol], gptOnly.replaceAll("\n", "\r\n"));
-  expect(verdict(live)).toBe(trusted);
   deploy(["pi", "--model", ":high"]);
   expect(verdict(live)).toBe("error: empty reviewer model; run bercail reconfigure\n");
   deploy(["pi", "--no-extensions", "-e", "x"]);
   expect(verdict(live)).toBe("error: invalid reviewer profile; run bercail reconfigure\n");
-  // A mixed profile with no judge lets Pi choose.
+  // A profile with no judge lets Pi choose.
   deploy(["pi", "-e", "x"]);
   expect(verdict({ ...live, model: "local/any" })).toBe(trusted);
   for (const model of ["", "local", "local/a\nb"]) expect(verdict({ ...live, model }), model).toBe(refusal);
@@ -316,7 +196,7 @@ it("starts a desk on the deployed reviewer, and again on the same session when i
   const { dir, env, run, stack, desk, read, publish } = shell;
   const { space, ask, did } = inSpace(shell);
   Object.assign(env, { BERCAIL_DESK_AGENT: "/x/agent", TERM: "dumb", COLORTERM: "" });
-  const pi = { pid: await desk(), model: sol, pin: null };
+  const pi = { pid: await desk(), model: sol };
   space(undefined, pi);
   const first = run(ask());
   expect(first).toEqual({ status: 0, output: expect.stringMatching(/^[0-9a-f-]{36}\n$/) });
@@ -350,12 +230,12 @@ it("leaves a desk alone that is at work or that it cannot tell from the person's
     ["done", undefined, mine, unverified],
   ] as const) {
     space({ status: { state }, labels: { "bercail.review.session": label } });
-    publish(JSON.stringify({ pid, session, model: sol, pin: null }));
+    publish(JSON.stringify({ pid, session, model: sol }));
     expect(run(ask()), `${state} ${label}`).toEqual({ status: 1, output: said });
   }
   // Not how Pi writes its pid, so not a live record of this session.
   space({ status: { state: "working" }, labels: { "bercail.review.session": session } });
-  publish(`{"pid":${mine}.0,"session":"${session}","model":"${sol}","pin":null}`);
+  publish(`{"pid":${mine}.0,"session":"${session}","model":"${sol}"}`);
   expect(run(ask())).toEqual({ status: 1, output: working });
   expect([did(), signals()]).toEqual([[], ""]);
 });
@@ -421,7 +301,7 @@ for (const background of [false, true]) {
     if (background) {
       // hc logs the call before checking for a stale record. It writes env after that check.
       await until(() => existsSync(join(dir, "env")));
-      publish(JSON.stringify({ pid, session, model: sol, pin: null }));
+      publish(JSON.stringify({ pid, session, model: sol }));
     }
     expect(await ended).toEqual([background ? 0 : 130, null]);
     expect([read(join(dir, "after")), did().length, locks(stack)]).toEqual([background ? `${session}\n` : "", 1, []]);
@@ -668,7 +548,7 @@ it("asks nothing of a desk that changed while the pass waited for it", async (ct
   const { line, reviewer } = atDesk(shell, await desk());
   // Another pass has the desk, and lets go a while after this one looked it up.
   symlinkSync(String(process.pid), join(stack, "desk-pass.lock"));
-  writeJson(join(dir, "changed"), { ...reviewer, pin: sol });
+  writeJson(join(dir, "changed"), { ...reviewer, model: "local/other" });
   const later = `(sleep 1.5; cp "${dir}/changed" "${stack}/desk/pi.json"; rm "${stack}/desk-pass.lock") >/dev/null 2>&1 &`;
   stub("hc", `case "$1" in ls) cat "${dir}/desks.json" ;; get) cat "${dir}/facts.json"; ${later} ;; esac`);
   expect(run(bash(line)).status).toBe(1);

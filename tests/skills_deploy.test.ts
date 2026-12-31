@@ -1196,5 +1196,4 @@ async function copiedLibrary(name: string) {
 }
 
 it("deploy_lib copies git-backend.sh next to the other libs", () => copiedLibrary("git-backend.sh"));
-it("deploy_lib copies pi-log.sh next to the other libs", () => copiedLibrary("pi-log.sh"));
 it("deploy_lib copies toml.sh next to the other libs", () => copiedLibrary("toml.sh"));

@@ -158,7 +158,7 @@ it.effect("keeps a finding's hash until its models, scores, costs or index versi
 );
 
 // Why the query fails in a home with no key, which it reads after the roles.
-const failure = (lead: string, judge: string, claude: string, standIn?: string, gptOnly = "", skip = "") => {
+const failure = (lead: string, judge: string, claude: string, standIn?: string, skip = "") => {
   const home = mkdtempSync(join(tmpdir(), "routine-models-"));
   onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   const bin = join(home, "bin");
@@ -178,7 +178,7 @@ const failure = (lead: string, judge: string, claude: string, standIn?: string, 
   };
   writeFileSync(join(pi, "lead.json"), JSON.stringify(role("lead", lead)));
   writeFileSync(join(pi, "roles.json"), JSON.stringify(roles));
-  writeFileSync(join(pi, "models"), gptOnly);
+  writeFileSync(join(pi, "models"), "");
   mkdirSync(join(home, ".config/bercail"), { recursive: true });
   const config = `[shep]\nmodel = "opencode-go/bolt-2"\n[routine.weekly]\n${skip}\n`;
   writeFileSync(join(home, ".config/bercail/config.toml"), config);
@@ -202,7 +202,7 @@ const posixOnly = it.effect.skipIf(process.platform === "win32");
 
 posixOnly("rejects a bad skip in the named routine before checking logins", () =>
   Effect.gen(function* () {
-    const check = (skip: string) => failure(ASTRA, SOL, "exit 2", undefined, "", `skip = ${skip}`);
+    const check = (skip: string) => failure(ASTRA, SOL, "exit 2", undefined, `skip = ${skip}`);
     for (const bad of ['"bolt"', '["bolt", 1]', '["provider:"]', '["bolt:except="]', '["bolt:except=shep2"]']) {
       expect(yield* check(bad), bad).toContain("[routine.weekly] skip");
     }
@@ -235,8 +235,5 @@ posixOnly("fails when bercail sibling would start no judge for the lead", () =>
     expect(yield* failure("opencode-go/bolt-2", "opencode-go/bolt-2", OUT, "openai/gpt-10-sol")).toContain(
       "the judge runs openai/gpt-10-sol",
     );
-    const pair = (sol: string) => `gpt_only=true\ngpt=${ASTRA}#high\njudge=${sol}#high\n`;
-    expect(yield* failure(ASTRA, SOL, OUT, undefined, pair("openai/gpt-10-sol"))).toContain("GPT-only profile is not");
-    expect(yield* failure(ASTRA, SOL, OUT, undefined, pair(SOL))).toContain("no Artificial Analysis key");
   }),
 );

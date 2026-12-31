@@ -7,14 +7,9 @@ import { Env, Paths, Proc } from "../platform/capabilities.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
 import { directory, leadProfile, problem, self } from "./context.ts";
 
-// GPT-only wins even while switching back to a mixed profile.
-export const modelOf = (models: string, caller: "run" | "discuss") =>
+export const modelOf = (caller: "run" | "discuss") =>
   Effect.gen(function* () {
     const records = Option.getOrElse((yield* UserConfig).records, () => []);
-    if (configValue(records, ["bstack"], "gpt_only") === "true" || models.split("\n").includes("gpt_only=true")) {
-      const pin = /^gpt=(.+)$/m.exec(models)?.[1];
-      return pin ? pin.replace("#", ":") : yield* problem("GPT-only profile is not ready; run bercail reconfigure");
-    }
     const pin = configValue(records, ["shep"], "model") ?? "";
     if (/-free([:#]|$)/i.test(pin)) {
       return yield* problem("[shep] model cannot be a -free model; choose a private model in config.toml");
@@ -60,7 +55,7 @@ export const prepareRun = (state: string, theme: string) =>
     if (made.exitCode !== 0) {
       return yield* new ExitWith({ code: made.exitCode });
     }
-    const pin = yield* modelOf(profile.value.models, "run").pipe(Effect.option);
+    const pin = yield* modelOf("run").pipe(Effect.option);
     if (Option.isNone(pin)) {
       return undefined;
     }

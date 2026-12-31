@@ -234,7 +234,7 @@ it("the bstack lead loads the statechart skill only while statechart is on", asy
   libs
   need node
   cp -R "$ROOT/bstack" "$TMPDIR/src"
-  echo '{"gptOnly":false,"models":"","lead":"model","build":"","judge":"","gpt":"","fable":""}' >"$TMPDIR/resolved.json"
+  echo '{"models":"","lead":"model","build":"","judge":"","gpt":"","fable":""}' >"$TMPDIR/resolved.json"
   local lead="$BERCAIL_SHARE_DIR/pi/lead.json"
   run_compiled bstack publish-profile "$TMPDIR" "$ROOT" >/dev/null
   jq -e 'all(endswith("/skills/statechart") | not)' "$lead" >/dev/null

@@ -35,9 +35,6 @@ paid API workloads. The linked plan lists the safety gates and open questions.
 
 ## The roles
 
-[GPT-only desks](08-make-it-yours.md#gpt-only-desks) skip the trial and the
-mixed-provider defaults below.
-
 Every role but the lead is an `hc` sibling agent the lead starts with
 `bercail sibling ROLE`, from the role's argv in `~/.local/share/bercail/pi/roles.json`.
 
@@ -70,7 +67,7 @@ first. After two failures it switches to `bstack-builder` or gives Flash one
 last, narrower brief before switching. The lead checks each diff, reruns the
 proof and stages the whole change for independent review.
 
-In mixed mode a plan usage limit moves desks from Astra to Opus and the
+A plan usage limit moves desks from Astra to Opus and the
 judge from Sol to Sonnet to GLM. Shep and Discuss stay on Opus, background
 Shep on Astra. When every step is limited the role
 [waits for the first reset](../bstack.md#how-it-runs).

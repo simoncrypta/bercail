@@ -8,7 +8,6 @@ import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { deskRoom, memoryRoom, planRoom, roomText } from "../src/deskRoom.ts";
 import { Host } from "../src/platform/capabilities.ts";
-import { UserConfigLive } from "../src/platform/config.ts";
 import { holdFlock } from "../src/platform/flock.ts";
 import { platformLayer } from "../src/platform/layer.ts";
 
@@ -46,12 +45,9 @@ const room = (jobs = 0) =>
   deskRoom(jobs).pipe(
     Effect.map(roomText),
     Effect.provide(
-      Layer.merge(
-        UserConfigLive,
-        Layer.effect(
-          Host,
-          Effect.map(Host, (host) => Host.of({ ...host, memory: Effect.succeed(memory(10)) })),
-        ),
+      Layer.effect(
+        Host,
+        Effect.map(Host, (host) => Host.of({ ...host, memory: Effect.succeed(memory(10)) })),
       ).pipe(
         Layer.provideMerge(platformLayer({ os: "linux", target: "linux-x64" })),
         Layer.provideMerge(NodeServices.layer),
@@ -133,9 +129,6 @@ it.live("tokens count the plan with the most room, never OpenCode, and with none
     usage("codex", weekly(1));
     usage("claude", session(0.7));
     expect(yield* room(2)).toBe("3 new desks: Claude Session (5-hour) 70% used, 6% kept to land 2 jobs");
-    put(".config/bercail/config.toml", "[bstack]\ngpt_only = true\n");
-    expect(yield* room(1)).toBe("0 new desks: GPT Weekly (7-day) 100% used, 0.5% kept to land 1 job");
-    put(".config/bercail/config.toml", "");
     usage("claude", session(0.95));
     usage("opencode", session(0));
     expect(yield* room()).toBe(

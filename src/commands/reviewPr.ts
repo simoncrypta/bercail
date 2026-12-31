@@ -125,14 +125,12 @@ const findPlaced = (named: Address) =>
     return { stack, dir, number: pr.number, sha, worktree, source, url, origin, owner, repo, alone: prs.length === 1 };
   });
 
-// Use the launcher's physical lib, not the link an update can repoint before the profile check.
 const deployed = Effect.gen(function* () {
-  const lib = yield* variable("BERCAIL_REVIEW_LIB");
   const self = yield* variable("BERCAIL_SELF");
-  if (!lib || !self) {
+  if (!self) {
     return yield* die("start review-pr through bin/bercail");
   }
-  return { helper: `${lib}/pi-log.sh`, profile: `${(yield* Paths).data}/pi`, self };
+  return { profile: `${(yield* Paths).data}/pi`, self };
 });
 
 // A signal during the lookup ends git, then the program itself.
@@ -174,7 +172,7 @@ const TRANSFER_SECONDS = 300;
 const gather = Command.make("gather", { words }, ({ words }) => {
   const work = Effect.gen(function* () {
     const args = yield* entryArgs(words);
-    const { helper, profile, self } = yield* deployed;
+    const { profile, self } = yield* deployed;
     const start = yield* Clock.currentTimeMillis;
     const dir = yield* FileSystem.FileSystem.use((fs) => fs.makeTempDirectoryScoped()).pipe(
       Effect.catch((error) => die(nodeMessage(error))),
@@ -193,7 +191,7 @@ const gather = Command.make("gather", { words }, ({ words }) => {
       }
       yield* reviewInputs(entry);
       yield* publishReview({ ...entry, git: entry.backend, source: entry.main, worktree });
-      const layout = { helper, profile, stack, worktree, self, start, run };
+      const layout = { profile, stack, worktree, self, start, run };
       // Finish the space write, then honor a pending stop before starting a desk.
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.flatMap(reviewLayout(layout), (space) => {
@@ -223,11 +221,11 @@ const gather = Command.make("gather", { words }, ({ words }) => {
 // ui: the Stack tab, then the desk and a summary the stack needs. A desk that is busy or
 // cannot start does not keep the saved cards from showing.
 const ui = Command.make("ui", address, (named) =>
-  Effect.flatMap(findFirst(named), ({ helper, profile, self, stack, worktree }) =>
+  Effect.flatMap(findFirst(named), ({ profile, self, stack, worktree }) =>
     stoppable(
       Effect.gen(function* () {
         const space = yield* showStack(stack, worktree, self);
-        const ready = yield* orSay(deskSession(helper, profile, stack, worktree, space)).pipe(Effect.isSuccess);
+        const ready = yield* orSay(deskSession(profile, stack, worktree, space)).pipe(Effect.isSuccess);
         yield* ready
           ? spawnSummary(stack, self)
           : Console.error("warning: the review desk is unavailable; showing saved cards without starting desk work");
@@ -264,11 +262,11 @@ const runArgs = (args: ReadonlyArray<string>) =>
 const run = Command.make("run", { words }, ({ words }) => {
   // Named for the errors of its parser, which send the reader to the group's help.
   const addressed = Command.make("bercail review-pr", address, (named) =>
-    Effect.flatMap(findFirst(named), ({ helper, profile, self, stack, worktree, number, sha, alone }) =>
+    Effect.flatMap(findFirst(named), ({ profile, self, stack, worktree, number, sha, alone }) =>
       orSay(
         Option.isSome(named.number) || alone
-          ? stoppable(runPass(helper, profile, stack, worktree, self, number, sha))
-          : runWaiting(helper, profile, stack, worktree, self),
+          ? stoppable(runPass(profile, stack, worktree, self, number, sha))
+          : runWaiting(profile, stack, worktree, self),
       ),
     ),
   );
@@ -279,14 +277,14 @@ const run = Command.make("run", { words }, ({ words }) => {
 });
 
 const again = Command.make("rereview", address, (named) =>
-  Effect.flatMap(findFirst(named), ({ helper, profile, self, stack, worktree, number, source, url }) =>
-    orSay(stoppable(rereview(helper, profile, stack, worktree, self, number, source, url))),
+  Effect.flatMap(findFirst(named), ({ profile, self, stack, worktree, number, source, url }) =>
+    orSay(stoppable(rereview(profile, stack, worktree, self, number, source, url))),
   ),
 );
 
 const summary = Command.make("summarize", address, (named) =>
-  Effect.flatMap(findFirst(named), ({ helper, profile, self, stack, worktree }) =>
-    orSay(stoppable(summarize(helper, profile, stack, worktree, self))),
+  Effect.flatMap(findFirst(named), ({ profile, self, stack, worktree }) =>
+    orSay(stoppable(summarize(profile, stack, worktree, self))),
   ),
 );
 

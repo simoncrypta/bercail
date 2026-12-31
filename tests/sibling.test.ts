@@ -179,48 +179,6 @@ it.effect.skipIf(process.platform === "win32")(
     }),
 );
 
-it.effect("GPT-only blocks mixed and incomplete roles before hc, then accepts a published Astra builder", () =>
-  Effect.gen(function* () {
-    const config = `${process.env.HOME}/.config/bercail`;
-    const models = `${process.env.HOME}/.local/share/bercail/pi/models`;
-    mkdirSync(config, { recursive: true });
-    writeFileSync(`${config}/config.toml`, "[bstack]\ngpt_only = true\n");
-    const launch = () => sibling("bstack-builder", "--name", "b", "Build it.");
-    writeFileSync(models, "claude=claude-bridge/claude-opus-5\n");
-    expect((yield* launch()).ok).toBe(false);
-    const astra = "openai/gpt-6.3-astra:high";
-    writeFileSync(ROLES, JSON.stringify({ "bstack-builder": [...BUILDER.slice(0, -1), astra] }));
-    writeFileSync(models, "gpt_only=true\n");
-    expect((yield* launch()).ok).toBe(false);
-    expect(calls).toEqual([]);
-    writeFileSync(models, "gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai-codex/gpt-6.4-sol#high\n");
-    expect((yield* launch()).ok).toBe(false);
-    writeFileSync(models, "gpt_only=true\ngpt=openai/gpt-6.3-astra#high\njudge=openai/gpt-6.4-sol#high\n");
-    expect((yield* launch()).ok).toBe(true);
-    expect(calls[1]?.args).toContain(astra);
-  }),
-);
-
-it.effect("a sibling requires its own pin and strips only a final #word from each model", () =>
-  Effect.gen(function* () {
-    const config = `${process.env.HOME}/.config/bercail`;
-    mkdirSync(config, { recursive: true });
-    writeFileSync(`${config}/config.toml`, "[bstack]\ngpt_only = true\n");
-    const launch = () => sibling("bstack-builder", "--name", "b", "Build it.");
-    const astra = "openai/gpt-6.3-astra";
-    const pair = `gpt_only=true\ngpt=${astra}#high\njudge=openai/gpt-6.2-sol`;
-    const models = join(dirname(ROLES), "models");
-    writeFileSync(models, pair);
-    expect((yield* launch()).ok).toBe(false);
-    writeFileSync(ROLES, JSON.stringify({ "bstack-builder": [...BUILDER.slice(0, -1), astra] }));
-    writeFileSync(models, `${pair}#high #comment\n`);
-    expect((yield* launch()).ok).toBe(false);
-    expect(calls).toEqual([]);
-    writeFileSync(models, `\uFEFF${pair} \n`);
-    expect((yield* launch()).ok).toBe(true);
-  }),
-);
-
 // A role's argv as bercail update writes it, on MODEL.
 const on = (role: string, model: string) => ["env", `BERCAIL_ROLE=${role}`, "pi", "--model", model];
 const ASTRA = on("judge", "openai/gpt-6.3-astra:high");
@@ -292,7 +250,7 @@ const starts = () => calls.filter(({ args }) => args[0] === "run").map(({ args }
 const review = (...flags: string[]) =>
   sibling("bstack-judge-sol", "--candidate", tree, "--name", "first", ...flags, "Review it.");
 
-// A mixed-mode desk on Astra whose blocked reviews go to GLM, with its own state folder.
+// A desk on Astra whose blocked reviews go to GLM, with its own state folder.
 const reviewDesk = () => {
   const state = mkdtempSync(join(tmpdir(), "review-"));
   onTestFinished(() => rmSync(state, { recursive: true, force: true }));
@@ -348,7 +306,7 @@ it.effect("a launch hc loses spends the one try", () =>
   }),
 );
 
-it.effect("a block starts no GLM judge that is unset, free, GPT-only, on another tree or among the authors", () =>
+it.effect("a block starts no GLM judge that is unset, free, on another tree or among the authors", () =>
   Effect.gen(function* () {
     reviewDesk();
     expect((yield* review()).ok).toBe(true);
@@ -358,7 +316,7 @@ it.effect("a block starts no GLM judge that is unset, free, GPT-only, on another
         expect(starts()).toHaveLength(1);
       });
     const good = `blocked_review=${GLM}\n`;
-    for (const models of ["glm=opencode-go/glm-5.4\n", `blocked_review=${GLM}-free\n`, `gpt_only=true\n${good}`]) {
+    for (const models of ["glm=opencode-go/glm-5.4\n", `blocked_review=${GLM}-free\n`]) {
       writeFileSync(MODELS, models);
       yield* none("no independent paid reviewer");
     }
@@ -438,17 +396,10 @@ it.effect("a GPT lead on Kimi still requires a verified Sol judge, even through 
   }),
 );
 
-it.effect("a GPT lead can use a published GPT-only Sol judge without the mixed alias", () =>
+it.effect("a GPT lead can use the default judge pinned to Sol without the Sol alias", () =>
   Effect.gen(function* () {
     caller({ "bercail.space": "s1" });
     vi.stubEnv("PI_MODEL", "openai/gpt-6.3-astra:high");
-    const config = `${process.env.HOME}/.config/bercail`;
-    mkdirSync(config, { recursive: true });
-    writeFileSync(`${config}/config.toml`, "[bstack]\ngpt_only = true\n");
-    writeFileSync(
-      `${process.env.HOME}/.local/share/bercail/pi/models`,
-      "gpt_only=true\ngpt=openai-codex/gpt-6.3-astra\njudge=openai-codex/gpt-6.2-sol\n",
-    );
     writeFileSync(ROLES, JSON.stringify({ "bstack-judge": on("judge", "openai-codex/gpt-6.2-sol:medium") }));
     expect((yield* sibling("bstack-judge", "--name", "j", "Review it.")).ok).toBe(true);
     expect(ran()).toContain("BERCAIL_SOL_JUDGE=openai-codex/gpt-6.2-sol");

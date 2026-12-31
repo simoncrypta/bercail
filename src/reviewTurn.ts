@@ -20,20 +20,12 @@ export const inPlace = (file: string, text: string) =>
 
 // In the desk's SESSION, until review.ts says the turn is settled: its exit status, and in
 // ERR why it failed.
-export const deskTurn = (
-  helper: string,
-  profile: string,
-  stack: string,
-  session: string,
-  out: string,
-  err: string,
-  prompt: string,
-) =>
+export const deskTurn = (profile: string, stack: string, session: string, out: string, err: string, prompt: string) =>
   Effect.gen(function* () {
     const cancel = `${out}.cancel`;
     yield* remove(cancel).pipe(Effect.ignore);
     // Another pass may have held the desk since the caller looked.
-    const reviewer = yield* deskReviewer(helper, profile, stack, session);
+    const reviewer = yield* deskReviewer(profile, stack, session);
     const inbox = `${stack}/desk/inbox`;
     // Named by the time, in nanoseconds as Bash did: review.ts takes the first.
     const request = `${inbox}/${yield* Clock.currentTimeMillis}000000-${process.pid}.json`;

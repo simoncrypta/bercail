@@ -78,7 +78,7 @@ export const spawnSummary = (stack: string, self: string) =>
   });
 
 // The summary STACK needs, from the desk, unless another summarizer is at it.
-export const summarize = (helper: string, profile: string, stack: string, wt: string, self: string) =>
+export const summarize = (profile: string, stack: string, wt: string, self: string) =>
   Effect.gen(function* () {
     const write = (name: string, text: string) =>
       Effect.catch(writeWhole(stack, `${name}.`, `${stack}/${name}`, text), () => die(`cannot write ${stack}/${name}`));
@@ -89,7 +89,7 @@ export const summarize = (helper: string, profile: string, stack: string, wt: st
         const [out, err] = [`${stack}/summary.jsonl`, `${stack}/summary.err`];
         yield* inPlace(out, "");
         yield* inPlace(err, "");
-        const rc = yield* deskTurn(helper, profile, stack, session, out, err, PROMPT);
+        const rc = yield* deskTurn(profile, stack, session, out, err, PROMPT);
         const result = yield* summaryResult(stack, fingerprint, session, rc).pipe(Effect.mapError(() => new Failed()));
         const now = yield* summaryInput(stack);
         if (!now || (yield* hashOf(now)) !== fingerprint) {
@@ -112,7 +112,7 @@ export const summarize = (helper: string, profile: string, stack: string, wt: st
         if ((yield* herdrQuiet(["status"])).exitCode !== 0) {
           return yield* die("the stack summary needs the review desk in the Herdr app");
         }
-        const session = yield* deskSession(helper, profile, stack, wt, "");
+        const session = yield* deskSession(profile, stack, wt, "");
         const busy = "the review desk is busy; try the stack summary again later";
         return yield* withReviewLock(`${stack}/desk-pass`, 3600, busy, ask(session, input, fingerprint));
       }),

@@ -417,7 +417,7 @@ for (const [problem, change] of Object.entries({
   );
 }
 
-linuxOnly("restart refuses a missing local import even on a mixed profile", () =>
+linuxOnly("restart refuses a missing local import", () =>
   Effect.gen(function* () {
     const fallback = deploy("fallback.ts", 'import { classifyProviderError } from "./provider-error.ts";\n');
     writeFileSync(lead, JSON.stringify(["pi", "-e", "npm:pi-claude-bridge@0.13.4", "-e", fallback, "-e", guard]));
@@ -430,25 +430,16 @@ linuxOnly("restart refuses a missing local import even on a mixed profile", () =
   }),
 );
 
-linuxOnly(
-  "a GPT-only restart checks the wrapper's quota files before ending Pi and keeps the saved Claude provider",
-  () =>
-    Effect.gen(function* () {
-      const fallback = deploy("fallback.ts");
-      writeFileSync(join(dirname(lead), "models"), "gpt_only=true\n");
-      writeFileSync(lead, JSON.stringify(["pi", "-e", fallback, "-e", guard]));
-      const saved = ["--model", "claude-bridge/opus:high", "-e", "npm:pi-claude-bridge@0.13.4"];
-      writeRecord((r) => (r.args = [...saved, "-e", guard]));
-      for (const name of ["model-pin.ts", "provider-error.ts"]) {
-        const file = join(dirname(guard), name);
-        expect(yield* restart("t9")).toEqual(failed(`cannot read ${file}; run bercail update`));
-        expect(alive()).toBe(true);
-        expect(sent()).toBeUndefined();
-        deploy(name);
-      }
-      expect((yield* restart("t9")).ok).toBe(true);
-      expect(sent()).toContain(`-e ${fallback} -e ${guard} ${saved.join(" ")}\n`);
-    }),
+linuxOnly("restart ignores an old profile marker and keeps the saved bridge when the lead has none", () =>
+  Effect.gen(function* () {
+    const fallback = deploy("fallback.ts");
+    writeFileSync(join(dirname(lead), "models"), "gpt_only=true\n");
+    writeFileSync(lead, JSON.stringify(["pi", "-e", fallback, "-e", guard]));
+    const saved = ["--model", "claude-bridge/opus:high", "-e", "npm:pi-claude-bridge@0.13.4"];
+    writeRecord((r) => (r.args = [...saved, "-e", guard]));
+    expect((yield* restart("t9")).ok).toBe(true);
+    expect(sent()).toContain(`--session ${work}/s1.jsonl -e ${fallback} -e ${guard} ${saved.join(" ")}\n`);
+  }),
 );
 
 linuxOnly("a line in bash's quoting goes only to a shell that reads it; else the Pi is left running", () =>

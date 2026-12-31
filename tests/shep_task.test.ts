@@ -2208,7 +2208,7 @@ it.effect("dispatch leaves an unpinned desk on its deployed lead and warns if it
   }),
 );
 
-it.effect("an override matching Shep's default warns, but GPT-only shares Astra by design", () =>
+it.effect("an override matching Shep's default warns", () =>
   Effect.gen(function* () {
     w.terminals.delete("t9");
     w.handoffs();
@@ -2228,10 +2228,6 @@ it.effect("an override matching Shep's default warns, but GPT-only shares Astra 
     const before = piCalls();
     expect((yield* dry("openai/gpt-6.3-astra")).warning).toBeUndefined();
     expect(piCalls(), "dispatch must not read Pi's catalog for an unrelated lead").toBe(before);
-    const config = join(w.home, ".config/bercail");
-    mkdirSync(config, { recursive: true });
-    writeFileSync(join(config, "config.toml"), `[bstack]\ngpt_only = true\n[shep]\nmodel = "${ASTRA}"\n`);
-    expect((yield* dry(ASTRA)).warning).toBeUndefined();
   }),
 );
 

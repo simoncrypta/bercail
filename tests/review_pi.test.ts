@@ -88,44 +88,24 @@ describe("the reviewer reads only the stack dir", () => {
 });
 
 describe("review desk dispatch", () => {
-  const key = Symbol.for("bercail.fallback.pin");
   const sol = "openai/gpt-6.2-sol";
   const astra = "openai/gpt-6.3-astra";
   const profile = () => join(dir, "pi");
-  function requestMode(gptOnly: boolean) {
-    const config = join(dir, ".config/bercail");
-    mkdirSync(config, { recursive: true });
-    writeFileSync(join(config, "config.toml"), `[bstack]\ngpt_only = ${gptOnly} # requested mode\n`);
-  }
-  function publish(pin: string | null, model: string | null) {
+  function publish(model: string | null) {
     const argv = model ? ["pi", "--model", `${model}:high`, "-e", "review.ts"] : ["pi", "-e", "review.ts"];
     writeFileSync(join(profile(), "review.json"), JSON.stringify(argv));
-    writeFileSync(
-      join(profile(), "models"),
-      pin
-        ? `gpt_only=true\ngpt=${astra}#high\njudge=${pin}#high\n`
-        : `claude=\nfable=\ngpt=${astra}\nopencode=o/kimi\nsonnet=c/sonnet\nglm=o/glm\n`,
-    );
   }
   afterEach(() => {
-    Reflect.deleteProperty(globalThis, key);
     vi.useRealTimers();
-    vi.unstubAllEnvs();
   });
-  async function desk(pin: string | null, model: string | null) {
-    vi.stubEnv("HOME", dir);
-    mkdirSync(join(dir, "lib"));
-    for (const script of ["pi-log.sh", "toml.sh"]) {
-      copyFileSync(new URL(`../lib/${script}`, import.meta.url), join(dir, "lib", script));
-    }
+  async function desk(model: string | null) {
     mkdirSync(join(profile(), "extensions"), { recursive: true });
     const file = join(profile(), "extensions/review.ts");
-    for (const name of ["review.ts", "guard.ts", "model-pin.ts"])
+    for (const name of ["review.ts", "guard.ts"])
       copyFileSync(new URL(`../bstack/pi/extensions/${name}`, import.meta.url), join(profile(), "extensions", name));
     const review = (await import(file)).default;
-    publish(pin, model);
+    publish(model);
     vi.useFakeTimers();
-    if (pin) Reflect.set(globalThis, key, pin);
     let idle = false;
     const handlers = new Map<string, (...args: any[]) => void>();
     const sendUserMessage = vi.fn();
@@ -143,9 +123,10 @@ describe("review desk dispatch", () => {
     review({ on: handlers.set.bind(handlers), sendUserMessage });
     handlers.get("session_start")!({}, ctx);
     const reviewer = identity();
-    expect(reviewer).toEqual({ pid: process.pid, session: "session", model: model ?? sol, pin });
+    expect(reviewer).toEqual({ pid: process.pid, session: "session", model: model ?? sol });
     return {
       abort,
+      sessionManager: ctx.sessionManager,
       sendUserMessage,
       queue(prompt: string) {
         const out = join(stack, prompt === "summary" ? "summary.jsonl" : "pr-7/abc/pass.jsonl");
@@ -159,11 +140,9 @@ describe("review desk dispatch", () => {
         handlers.get("model_select")!({ model: ctx.model }, ctx);
         expect(identity()).toEqual({ ...reviewer, model: `openai/${id}` });
       },
-      answer(...models: string[]) {
-        for (const model of models) {
-          const message = { role: "assistant", provider: "openai", model, stopReason: "stop", content: [] };
-          handlers.get("agent_end")!({ messages: [message] }, ctx);
-        }
+      answer() {
+        const message = { role: "assistant", provider: "openai", model: ctx.model.id, stopReason: "stop", content: [] };
+        handlers.get("agent_end")!({ messages: [message] }, ctx);
         handlers.get("agent_settled")!({ aborted: false }, ctx);
       },
       finish() {
@@ -175,7 +154,7 @@ describe("review desk dispatch", () => {
   }
 
   test("the review desk publishes its actual selection and refuses requests for a previous selection", async () => {
-    const host = await desk(sol, sol);
+    const host = await desk(null);
     const out = host.queue("pass");
     host.select("gpt-6.3-astra");
     host.finish();
@@ -187,100 +166,54 @@ describe("review desk dispatch", () => {
     expect(host.sendUserMessage).toHaveBeenCalledWith("retry");
   });
 
-  test("shell startup output cannot fill the review desk's profile check buffer", async () => {
-    requestMode(true);
-    const host = await desk(sol, sol);
-    const helper = join(dir, "lib/pi-log.sh");
-    writeFileSync(helper, `printf '%1100000s' banner\n${readFileSync(helper, "utf8")}`);
-    host.queue("pass");
-    host.finish();
-    expect(host.sendUserMessage).toHaveBeenCalledExactlyOnceWith("pass");
-  });
-
-  test("the review desk takes a newer Sol, but no pair across two logins", async () => {
-    const newer = "openai/gpt-6.4-sol";
-    const host = await desk(newer, newer);
-    host.queue("pass");
-    host.finish();
-    expect(host.sendUserMessage).toHaveBeenCalledExactlyOnceWith("pass");
-    host.answer("gpt-6.4-sol");
-    host.sendUserMessage.mockClear();
-    host.queue("retry");
-    writeFileSync(join(profile(), "models"), `gpt_only=true\ngpt=openai-codex/gpt-6.3-astra\njudge=${newer}\n`);
+  test("a queued request cannot follow the reviewer into another session", async () => {
+    const host = await desk(sol);
+    const out = host.queue("pass");
+    host.sessionManager.getSessionId = () => "other";
     host.finish();
     expect(host.sendUserMessage).not.toHaveBeenCalled();
-  });
-
-  test.each(["pass", "summary"])("a manual switch cannot count another model's %s as Sol's review", async (prompt) => {
-    const host = await desk(sol, sol);
-    const out = host.queue(prompt);
-    host.finish();
-    expect(host.sendUserMessage).toHaveBeenCalledWith(prompt);
-    host.select("gpt-6.3-astra");
-    host.select("gpt-6.2-sol");
-    host.answer("gpt-6.3-astra", "gpt-6.2-sol");
-    const events = readFileSync(out, "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    expect(events.at(-2)).toMatchObject({ type: "message_end", message: { stopReason: "error" } });
-    expect(events.at(-1)).toMatchObject({ type: "agent_settled" });
+    expect(readFileSync(out, "utf8")).toContain('"type":"agent_settled"');
   });
 
   test("a cancel file ends the turn the desk took for a caller that stopped, and goes with it", async () => {
-    const host = await desk(sol, sol);
+    const host = await desk(sol);
     const cancel = `${host.queue("pass")}.cancel`;
     host.finish();
     expect(host.abort).not.toHaveBeenCalled();
     writeFileSync(cancel, "");
     vi.advanceTimersByTime(500);
     expect(host.abort).toHaveBeenCalledOnce();
-    host.answer("gpt-6.2-sol");
+    host.answer();
     expect(existsSync(cancel)).toBe(false);
   });
 
-  test.each([null, sol])("a disabled profile stops a queued request (pin: %s)", async (pin) => {
-    const host = await desk(pin, sol);
+  test("a missing reviewer profile stops a queued request", async () => {
+    const host = await desk(sol);
     const out = host.queue("pass");
-    writeFileSync(join(profile(), "models"), "gpt_only=true\n");
+    rmSync(join(profile(), "review.json"));
     host.finish();
     expect(host.sendUserMessage).not.toHaveBeenCalled();
     expect(readFileSync(out, "utf8")).toContain('"type":"agent_settled"');
   });
 
   for (const prompt of ["pass", "summary"]) {
-    test(`queued ${prompt} stops when GPT-only is requested but invalidation left both mixed files intact`, async () => {
-      requestMode(false);
-      const host = await desk(null, astra);
+    test(`queued ${prompt} refuses a changed reviewer`, async () => {
+      const host = await desk(astra);
       const out = host.queue(prompt);
-      requestMode(true);
+      publish(sol);
       host.finish();
       expect(host.sendUserMessage).not.toHaveBeenCalled();
       expect(readFileSync(out, "utf8")).toContain('"type":"agent_settled"');
     });
     test.each([
-      ["mixed to GPT-only", null, sol, sol, sol],
-      ["GPT-only to mixed", sol, sol, null, sol],
-      ["new mixed reviewer", null, astra, null, sol],
-    ] as const)(`queued ${prompt} refuses a changed profile: %s`, async (_, pin, model, nextPin, nextModel) => {
-      const host = await desk(pin, model);
-      const out = host.queue(prompt);
-      publish(nextPin, nextModel);
-      host.finish();
-      expect(host.sendUserMessage).not.toHaveBeenCalled();
-      expect(readFileSync(out, "utf8")).toContain('"type":"agent_settled"');
-    });
-    test.each([
-      ["mixed", null, astra],
-      ["Pi default", null, null],
-      ["GPT-only", sol, sol],
-    ] as const)(`queued ${prompt} accepts a stable profile: %s`, async (_, pin, model) => {
-      if (model) requestMode(pin !== null);
-      const host = await desk(pin, model);
+      ["explicit", astra],
+      ["Pi default", null],
+    ] as const)(`queued ${prompt} accepts a stable profile: %s`, async (_, model) => {
+      const host = await desk(model);
       const out = host.queue(prompt);
       host.finish();
       expect(host.sendUserMessage).toHaveBeenCalledExactlyOnceWith(prompt);
-      host.answer((model ?? sol).split("/")[1]!);
+      host.answer();
       const lines = readFileSync(out, "utf8").trim().split("\n");
       expect(JSON.parse(lines.at(-2)!)).toMatchObject({ type: "message_end", message: { stopReason: "stop" } });
     });

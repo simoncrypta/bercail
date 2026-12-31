@@ -13,7 +13,7 @@ const branch = Schema.fromJsonString(
 
 const launch = (token: string) =>
   Effect.gen(function* () {
-    const { models, extensions } = yield* leadProfile;
+    const { extensions } = yield* leadProfile;
     const { code, stdout } = yield* shepQuestion(["discuss", token]);
     if (code !== 0) {
       return 1;
@@ -35,7 +35,7 @@ const launch = (token: string) =>
         `BERCAIL_DISCUSS_TOKEN=${token}`,
         "pi",
         "--model",
-        yield* modelOf(models, "discuss"),
+        yield* modelOf("discuss"),
         ...extensions.flatMap((path) => ["-e", path]),
         "-e",
         `${data}/shep/pi/discuss.ts`,
