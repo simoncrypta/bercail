@@ -66,8 +66,8 @@ it("with an Astra desk lead, Shep uses its own model for Pi and compaction, incl
   expect(json(file)).toEqual({
     compaction: {
       enabled: true,
-      keepRecentTokens: 50000,
-      modelOverrides: { "claude-bridge/claude-opus-5-5": { keepRecentTokens: 50000, reserveTokens: 750000 } },
+      keepRecentTokens: 20000,
+      modelOverrides: { "claude-bridge/claude-opus-5-5": { keepRecentTokens: 20000, reserveTokens: 750000 } },
     },
   });
   const lines = read(log).split("\n");
@@ -111,16 +111,16 @@ it("shep run keeps Pi's own threshold, and says why, when it cannot place compac
   expect(launch("200K")).toBe(
     "bercail shep: [shep] compact_at = 300000 is not below claude-bridge/claude-opus-5-5's 200000-token window; Shep compacts when the window is nearly full",
   );
-  expect(override()).toEqual({ keepRecentTokens: 50000 });
+  expect(override()).toEqual({ keepRecentTokens: 20000 });
   rmSync(config);
   expect(launch("200K")).toBe("");
-  expect(override()).toEqual({ keepRecentTokens: 50000 });
+  expect(override()).toEqual({ keepRecentTokens: 20000 });
   expect(launch("")).toBe(
     "bercail shep: pi --list-models does not show claude-bridge/claude-opus-5-5's context window; Shep compacts when that window is nearly full",
   );
   writeFileSync(config, "[shep]\ncompact_at = 0\n");
   expect(launch("1M")).toBe("");
-  expect(override()).toEqual({ keepRecentTokens: 50000 });
+  expect(override()).toEqual({ keepRecentTokens: 20000 });
   rmSync(config);
   rmSync(dirname(file), { recursive: true });
   writeFileSync(dirname(file), "not a folder\n");

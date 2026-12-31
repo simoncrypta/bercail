@@ -246,7 +246,7 @@ step shep-run 0 "$bercail" shep run </dev/null
 cp "$shep_state/workspace/.pi/settings.json" "$evidence/shep-settings.json" 2>/dev/null
 check "Shep runs Opus with an Astra lead" grep -qxF 'model=claude-bridge/claude-opus-5-5:high' "$evidence/shep-run.out"
 check "Shep compacts Opus at 250k of its 1M window" \
-  jq -e '.compaction.modelOverrides["claude-bridge/claude-opus-5-5"] == {keepRecentTokens: 50000, reserveTokens: 750000}' "$evidence/shep-settings.json"
+  jq -e '.compaction.modelOverrides["claude-bridge/claude-opus-5-5"] == {keepRecentTokens: 20000, reserveTokens: 750000}' "$evidence/shep-settings.json"
 check "Shep saved the rule" grep -qF "[verify] verify: a standing rule" "$shep_state/preferences.md"
 check "Shep wrote the start context" grep -qF '## Known repos' "$shep_state/context.md"
 check "The start context has no snapshot of the rule" test "$(grep -cF 'verify: a standing rule' "$shep_state/context.md")" = 0

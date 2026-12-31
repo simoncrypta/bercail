@@ -7,9 +7,9 @@
 // incomplete board is not a failure: it keeps what answered and says what did not.
 // Each compaction and failure goes to compaction.log in Shep's state folder.
 //
-// Rollover (BERCAIL_SHEP_ROLLOVER=1, off by default): instead of a threshold
-// compaction, and on the first turn of a new day, Shep moves to a fresh session
-// seeded with the board, questions and those exchanges. /shep-rollover does it by hand.
+// With BERCAIL_SHEP_ROLLOVER=1, the first turn of a new day starts a fresh
+// session seeded with the board, questions and those exchanges. /shep-rollover
+// does it by hand. The token limit always compacts in the current session.
 import type {
   BashToolDetails,
   ContextEvent,
@@ -434,7 +434,6 @@ export default function (pi: ExtensionAPI) {
   const state = process.env.BERCAIL_SHEP_STATE;
   if (!state) return;
   const bin = process.env.BERCAIL_SHEP_BIN || "bercail";
-  const rollover = process.env.BERCAIL_SHEP_ROLLOVER === "1";
   const log = (line: string) => {
     try {
       appendFileSync(join(state, "compaction.log"), `${new Date().toISOString()} ${line}\n`);
@@ -466,21 +465,17 @@ export default function (pi: ExtensionAPI) {
     },
     log,
   };
-  const compact = compactor(deps);
-  // One rollover try per session: Pi makes a new instance of this extension
-  // for the new session, so a try that did nothing is never repeated each turn.
-  // A rollover that failed turns rollovers off for this process.
-  let asked = false;
-  let broken = false;
-  let skipped = false;
+  // Don't try again every turn if a daily or manual rollover failed. Pi makes
+  // a new instance of this extension for the next session.
+  let dailyRollover = process.env.BERCAIL_SHEP_ROLLOVER === "1";
   let closed = false;
   pi.on("session_shutdown", () => {
     closed = true;
   });
 
-  // Starts /shep-rollover once Pi is idle (a threshold check can come mid-run).
-  const rollSoon = (ctx: any) => {
-    asked = true;
+  pi.on("agent_end", (_event, ctx) => {
+    if (!dailyRollover || !newDay(ctx.sessionManager.getHeader()?.timestamp, new Date())) return;
+    dailyRollover = false;
     const started = Date.now();
     const tick = () => {
       if (closed) return;
@@ -492,23 +487,13 @@ export default function (pi: ExtensionAPI) {
         pi.sendUserMessage("/shep-rollover", { expandPromptTemplates: true });
       } catch (e) {
         pi.events.emit("shep:rollover", false);
-        broken = true;
-        log(`rollover failed, compaction resumes: ${message(e)}`);
+        log(`rollover failed: ${message(e)}`);
       }
     };
     setTimeout(tick, 0);
-  };
-
-  pi.on("session_before_compact", async (event, ctx) => {
-    // After a try in this session, compact: that rollover did not happen.
-    if (rollover && !broken && !asked && event.reason === "threshold") {
-      skipped = true;
-      log("threshold compaction skipped: a rollover instead");
-      rollSoon(ctx);
-      return { cancel: true };
-    }
-    return compact(event, ctx);
   });
+
+  pi.on("session_before_compact", compactor(deps));
   pi.on("session_compact", async (event, ctx) => {
     const { summary, tokensBefore } = event.compactionEntry;
     log(
@@ -522,7 +507,6 @@ export default function (pi: ExtensionAPI) {
     if (ctx.sessionManager.getLeafEntry()?.type === "compaction") await setImmediate();
   });
   pi.on("session_compact_failed", (event) => {
-    if (skipped && event.aborted) return void (skipped = false);
     log(
       `${event.reason} compaction failed${event.aborted ? " (aborted)" : ""}${event.fromExtension ? " with Shep's summary" : ""}: ${event.errorMessage ?? "no message"}`,
     );
@@ -561,22 +545,15 @@ export default function (pi: ExtensionAPI) {
           log(`rolled over from ${previous}`);
           return;
         }
-        broken = true;
-        log("rollover cancelled, compaction resumes");
+        dailyRollover = false;
+        log("rollover cancelled");
       } catch (e) {
         if (closed) return;
-        broken = true;
-        log(`rollover failed, compaction resumes: ${message(e)}`);
+        dailyRollover = false;
+        log(`rollover failed: ${message(e)}`);
         ctx.ui.notify(`Shep rollover failed: ${message(e)}`, "error");
       }
       if (!closed) pi.events.emit("shep:rollover", false);
     },
-  });
-
-  if (!rollover) return;
-  // The first turn of a new day ends in a rollover.
-  pi.on("agent_end", (_event, ctx) => {
-    if (broken || asked || !newDay(ctx.sessionManager.getHeader()?.timestamp, new Date())) return;
-    rollSoon(ctx);
   });
 }

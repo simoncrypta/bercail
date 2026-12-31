@@ -207,6 +207,7 @@ async function body(dir: string): Promise<void> {
   firstUser.content = [{ type: "text", text: oldSeed }];
   writeFileSync(session, history.map((e) => JSON.stringify(e) + "\n").join(""));
   configure(compactAt);
+  appendFileSync(config, "rollover = true\n");
   shep = await start(2);
   const settings = JSON.parse(readFileSync(join(shepDir, "workspace/.pi/settings.json"), "utf8"));
   const want = {
@@ -279,21 +280,21 @@ async function body(dir: string): Promise<void> {
   if (prompts !== 1 || echoes !== 1) fail(`'next': ${prompts} user entries and ${echoes} replies`);
   else pass("Pi delivers the message queued during automatic compaction exactly once");
 
-  // Rollover on: the next threshold starts a fresh session seeded with the
-  // board; the old one stays on disk.
+  if (sessionFiles(sessions).length !== 1) fail("daily rollover changed sessions at the token limit");
+
+  // Resume the same session, then start a fresh one by hand.
   // Older summaries put the rules immediately before the decisions.
   const compacted = entries(session);
   const previous = compacted.findLast((e) => e.type === "compaction")!;
   previous.summary = `# Shep's state at compaction (then)\n\n## Job board\nold\n\n${oldRules}\n\n## Decisions and open questions\n\n- none`;
   writeFileSync(session, compacted.map((e) => JSON.stringify(e) + "\n").join(""));
-  appendFileSync(config, "rollover = true\n");
   shep = await start(3);
   await shep.type("resumed");
   if (!(await answered("resumed"))) return;
   checkRule("LIVE-RULE-COMPACT");
   rule("forget", "1");
   rule("remember", "LIVE-RULE-ROLLOVER", "--scope", "app");
-  await shep.type("big");
+  await shep.type("/shep-rollover");
   if (!(await waitFor("a rollover session", () => sessionFiles(sessions).length === 2, { timeout: 90 }))) return;
   const fresh = sessionFiles(sessions).at(-1)!;
   const first = entries(fresh)

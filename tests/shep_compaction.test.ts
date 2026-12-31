@@ -19,12 +19,9 @@ import register, {
   seed,
 } from "../shep/pi/compaction.ts";
 
-// No Pi to serialize with, as in a Shep test outside Pi: the real handler falls back.
-// Pi's token estimate is there, at 100 tokens a message.
+// Stand in for Pi's serializer and estimate 100 tokens a message.
 vi.mock("@earendil-works/pi-coding-agent", () => ({
-  convertToLlm: () => {
-    throw new Error("no Pi to serialize with");
-  },
+  convertToLlm: () => [],
   serializeConversation: () => "",
   estimateTokens: () => 100,
 }));
@@ -692,7 +689,7 @@ describe("registration, the log, and the rollover switch, through the default ex
 
   test("a fallback, a failure and a compaction each log a line", async () => {
     const pi = shep("0");
-    const out = await pi.handlers.session_before_compact!(event({ reason: "threshold" }), ctx(answer("x")));
+    const out = await pi.handlers.session_before_compact!(event({ reason: "threshold" }), ctx(new Error("offline")));
     pi.handlers.session_compact_failed!({
       reason: "overflow",
       errorMessage: "context too long",
@@ -809,37 +806,33 @@ describe("registration, the log, and the rollover switch, through the default ex
     const { seeded, notes, log } = await rollover(`echo 'hc: not running' >&2\nexit 1`);
     expect(seeded).toHaveLength(0);
     expect(notes[0]).toMatch(/bercail shep board failed: hc: not running/);
-    expect(log.at(-1)).toMatch(/rollover failed, compaction resumes: bercail shep board failed: hc: not running$/);
+    expect(log.at(-1)).toMatch(/rollover failed: bercail shep board failed: hc: not running$/);
   });
 
-  test("rollover on: a threshold compaction is skipped for a rollover, once per session; /compact still compacts", async () => {
+  test("rollover on: repeated thresholds and /compact summarize in place without holding the inbox", async () => {
+    vi.useFakeTimers();
+    try {
+      const pi = shep("1");
+      const context = idle(ctx(answer("summary")), new Date().toISOString());
+      for (const reason of ["threshold", "threshold", "manual"]) {
+        const result = await pi.handlers.session_before_compact!(event({ reason, branchEntries: pairs(1) }), context);
+        vi.runAllTimers();
+        expect(result).toMatchObject({
+          compaction: { details: { by: "bercail-shep", reason }, summary: expect.stringContaining("> ask 0") },
+        });
+      }
+      expect(pi.sent).toEqual([]);
+      expect(pi.events.emit).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("rollover on: an aborted threshold compaction is logged", async () => {
     const pi = shep("1");
-    const now = new Date().toISOString();
-    const skipped = await pi.handlers.session_before_compact!(
-      event({ reason: "threshold" }),
-      idle(ctx(answer("x")), now),
-    );
-    await tick();
-    expect(skipped?.cancel).toBe(true);
-    expect(pi.sent).toHaveLength(1);
-    expect(pi.sent[0]).toMatchObject({ text: "/shep-rollover", options: { expandPromptTemplates: true } });
-    expect(pi.commands["shep-rollover"], "the command it sends is Shep's own").toBeDefined();
-    pi.handlers.session_compact_failed!({ reason: "threshold", aborted: true, fromExtension: false });
-    const manual = await pi.handlers.session_before_compact!(event({ reason: "manual" }), ctx(answer("x")));
-    expect(manual?.cancel).not.toBe(true);
-    const again = await pi.handlers.session_before_compact!(
-      event({ reason: "threshold" }),
-      idle(ctx(answer("x")), now),
-    );
-    await tick();
-    expect(pi.sent, "one try per session").toHaveLength(1);
-    expect(again?.cancel, "after it, threshold compaction runs again").not.toBe(true);
-    const lines = logLines();
-    expect(lines.some((l) => l.endsWith("threshold compaction skipped: a rollover instead"))).toBe(true);
-    expect(
-      lines.some((l) => /failed/.test(l)),
-      "a skip is logged as a skip, not a failure",
-    ).toBe(false);
+    await pi.handlers.session_before_compact!(event({ reason: "threshold" }), idle(ctx(answer("x")), at));
+    pi.handlers.session_compact_failed!({ reason: "threshold", aborted: true, fromExtension: true });
+    expect(logLines().at(-1)).toContain("threshold compaction failed (aborted) with Shep's summary");
   });
 
   test("rollover off: a session from an earlier day does not roll over", async () => {
@@ -858,7 +851,8 @@ describe("registration, the log, and the rollover switch, through the default ex
     await tick();
     pi.handlers.agent_end!({}, idle({}, "2020-01-01T12:00:00"));
     await tick();
-    expect(pi.sent).toHaveLength(1);
+    expect(pi.sent).toEqual([{ text: "/shep-rollover", options: { expandPromptTemplates: true } }]);
+    expect(pi.commands["shep-rollover"]).toBeDefined();
   });
 
   test("the inbox is held before Pi can queue a rollover ahead of a settled inbox turn", async () => {

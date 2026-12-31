@@ -65,7 +65,7 @@ export const settings = (file: string, bridgeReserve: number, pin: string, exten
     const config = Option.getOrElse((yield* UserConfig).records, () => []);
     const configured = configValue(config, ["shep"], "compact_at");
     const at = yield* tokens("compact_at", configured, 250_000);
-    const keepRecentTokens = yield* tokens("keep_recent", configValue(config, ["shep"], "keep_recent"), 50_000);
+    const keepRecentTokens = yield* tokens("keep_recent", configValue(config, ["shep"], "keep_recent"), 20_000);
     const model = pin.replace(/:(off|minimal|low|medium|high|xhigh|max)$/, "");
     let reserveTokens: number | undefined;
     if (model && at > 0) {

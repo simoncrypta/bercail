@@ -157,7 +157,7 @@ printf 'other lead 1M\\nclaude-bridge lead 0.2m\\n'
       ANTHROPIC_AUTH_TOKEN: "fake",
     });
     expect(stderr).toBe(
-      "bercail shep: [shep] keep_recent = lots in config.toml is not a number of tokens; using 50000\n",
+      "bercail shep: [shep] keep_recent = lots in config.toml is not a number of tokens; using 20000\n",
     );
     expect(readFileSync(join(home, "call"), "utf8")).toBe(
       `${state}\n--offline\n--list-models\nlead\n--no-extensions\n-e\none two\n-e\nthree\n`,
@@ -166,8 +166,8 @@ printf 'other lead 1M\\nclaude-bridge lead 0.2m\\n'
       theme: "dark",
       compaction: {
         enabled: true,
-        keepRecentTokens: 50000,
-        modelOverrides: { "claude-bridge/lead": { keepRecentTokens: 50000, reserveTokens: 40000 } },
+        keepRecentTokens: 20000,
+        modelOverrides: { "claude-bridge/lead": { keepRecentTokens: 20000, reserveTokens: 40000 } },
       },
     });
   },

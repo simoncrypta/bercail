@@ -509,11 +509,11 @@ bercail writes `compaction` into Shep's workspace `.pi/settings.json` at each st
 ```toml
 [shep]
 compact_at = 250000   # context tokens at which Pi compacts Shep; 0 leaves Pi's threshold
-keep_recent = 50000   # recent tokens kept word for word
-rollover = false      # true: a fresh session instead of a threshold compaction, and each new day
+keep_recent = 20000   # recent tokens kept word for word
+rollover = false      # true: start a fresh session after the first turn of a new day
 ```
 
-`compact_at` becomes `reserveTokens = window - compact_at`. 250k because most of Shep's context is `bd`, `hc` and log output, stale once a job moves on and resent every turn; 50k keeps the last desk events and exchanges. A `compact_at` that cannot be placed leaves Pi's threshold, with a word at start; on a window of 250k or less, the default leaves it silently. A `claude-bridge` reserve is never below bstack's 40000. Changes apply at the next start.
+`compact_at` becomes `reserveTokens = window - compact_at`. The default is 250k because most of Shep's context is `bd`, `hc` and log output, stale once a job moves on and resent every turn. Keeping 20k recent tokens leaves more room between summaries. A `compact_at` that cannot be placed leaves Pi's threshold, with a word at start; on a window of 250k or less, the default leaves it silently. A `claude-bridge` reserve is never below bstack's 40000. Changes apply at the next start.
 
 ### The summary
 
@@ -523,7 +523,11 @@ Up to five recent exchanges are copied word for word: what you typed and Shep's 
 
 ### Rollover
 
-With `rollover = true`, past `compact_at` Shep instead starts a fresh session once idle, whose first saved message names the old session's file and includes the board, the questions and the same recent exchanges. They carry on through sessions you say nothing in. The first turn of a day also starts a fresh session. `/shep-rollover` does it by hand whatever the setting. After rollover or compaction, [standing rules](#standing-rules) still come straight from `preferences.md`, not the saved message or summary. A failed rollover is logged, and compaction takes over until Shep restarts. `/resume` goes back to an old session; once you write in it, `bercail shep run` continues it.
+At the token limit, Shep summarizes in the same session even with `rollover = true`. That setting starts a fresh session once idle after the first turn of a new day. `/shep-rollover` does it by hand whatever the setting. If rollover fails, Shep logs the error and stops trying automatically for that session.
+
+The first saved message names the old session's file and includes the board, the questions and the same recent exchanges. They carry on through sessions you say nothing in. After rollover or compaction, [standing rules](#standing-rules) still come straight from `preferences.md`, not the saved message or summary. `/resume` goes back to an old session. Once you write in it, `bercail shep run` continues it.
+
+After a week, count completed summaries in `compaction.log` (lines with token counts, not fallback notices or failures). If they average more than 15 a day, [the plan](plans/shep-attention.md#2-sessions-compact-during-the-day) recommends starting fresh at quiet moments instead.
 
 ## Background Sheps
 
