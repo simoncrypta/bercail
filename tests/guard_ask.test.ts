@@ -118,6 +118,22 @@ logged_worker() {
   REAL="$ROOT/bin/bercail" BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/logged" BERCAIL_GUARD_ASK_POLL_MS=200 worker "$1"
 }
 
+# No Herdr window or terminals on this checkout. The worker runs real cleanup.
+cleanup_worker() {
+  local bin="$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/sh\nexit 1\n' >"$bin/herdr-app"
+  printf '%s\n' '#!/bin/sh' '[ "$*" = "ls --json" ] || exit 1' 'echo "{\"terminals\":[]}"' >"$bin/hc"
+  chmod +x "$bin/herdr-app" "$bin/hc"
+  logged_worker "$1"
+}
+
+assert_cleanup() {
+  jq -e '.operation == "cleanup" and .target == $wt and .outcome == "ran" and .exit == 0' --arg wt "$WT" <<<"$(event "$1")" >/dev/null \
+    || fail "cleanup: $(cat "$INBOX/guard-$1.json")"
+  [[ "$(grep '^bercail cleanup' "$LOG")" == "bercail cleanup $WT" ]] || fail "argv: $(cat "$LOG")"
+  [[ ! -e "$WT" ]] || fail "cleanup left the worktree"
+}
+
 # The card of ticket $1, once the worker put it up: its token.
 card() {
   local token=""
@@ -865,15 +881,10 @@ it("a cleanup, a trail merge and a trail job merge run their pinned argv on an A
     || fail "job merge: $(cat "$INBOX/guard-$id.json")"
   grep -qx "job $REPO|job merge trail:41 --change repo/7 --repo $REPO" "$LOG" || fail "argv: $(cat "$LOG")"
 
-  printf '#!/bin/sh\nprintf "bercail %%s\\n" "$*" >>"$LOG"\nexec "$REAL" "$@"\n' >"$BATS_TEST_TMPDIR/bin/bercail-logged"
-  chmod +x "$BATS_TEST_TMPDIR/bin/bercail-logged"
-  export REAL="$ROOT/bin/bercail"
   id="$(ticket "bercail cleanup $WT")"
-  BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-logged" worker "$id"
+  cleanup_worker "$id"
   pick "$(card "$id")" Allow >/dev/null
-  jq -e '.operation == "cleanup" and .target == $wt and .outcome == "ran"' --arg wt "$WT" <<<"$(event "$id")" >/dev/null \
-    || fail "cleanup: $(cat "$INBOX/guard-$id.json")"
-  [[ "$(grep '^bercail cleanup' "$LOG")" == "bercail cleanup $WT" ]] || fail "argv: $(cat "$LOG")"`,
+  assert_cleanup "$id"`,
   );
 });
 
@@ -1146,18 +1157,14 @@ s=open
 jq -nc --arg s "$s" '[{id: "bc-1", status: $s}]' | tee -a "$LOG"
 SH
   chmod +x "$BATS_TEST_TMPDIR/bin/bd"
-  printf '#!/bin/sh\n[ "$1" != cleanup ] || printf "bercail %%s\\n" "$*" >>"$LOG"\nexec "$REAL" "$@"\n' >"$BATS_TEST_TMPDIR/bin/bercail-logged"
-  chmod +x "$BATS_TEST_TMPDIR/bin/bercail-logged"
-  export REAL="$ROOT/bin/bercail"
   id="$(ticket "bercail cleanup $WT")"
-  BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-logged" worker "$id"
+  cleanup_worker "$id"
   token="$(card "$id")"
   echo close >"$BATS_TEST_TMPDIR/after-allow"
   pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
-  jq -e '.outcome == "ran"' <<<"$(event "$id")" >/dev/null || fail "closed: $(cat "$INBOX/guard-$id.json")"
+  assert_cleanup "$id"
   awk '/^bercail cleanup/ { exit } /^\[/ { print }' "$LOG" | jq -se '.[0][0].status == "open" and .[-1][0].status == "closed"' >/dev/null \
-    || fail "job before cleanup: $(cat "$LOG")"
-  [[ "$(grep '^bercail cleanup' "$LOG")" == "bercail cleanup $WT" ]] || fail "argv: $(cat "$LOG")"`,
+    || fail "job before cleanup: $(cat "$LOG")"`,
   );
 });
 
@@ -1183,17 +1190,13 @@ fi
 jq -nc '[{id: "bc-1", status: "closed"}]'
 SH
   chmod +x "$BATS_TEST_TMPDIR/bin/bd"
-  printf '#!/bin/sh\n[ "$1" != cleanup ] || printf "bercail %%s\\n" "$*" >>"$LOG"\nexec "$REAL" "$@"\n' >"$BATS_TEST_TMPDIR/bin/bercail-logged"
-  chmod +x "$BATS_TEST_TMPDIR/bin/bercail-logged"
-  export REAL="$ROOT/bin/bercail"
   id="$(ticket "bercail cleanup $WT")"
-  BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-logged" worker "$id"
+  cleanup_worker "$id"
   token="$(card "$id")"
   echo lock >"$BATS_TEST_TMPDIR/after-allow"
   pick "$token" Allow | jq -e '.accepted' >/dev/null || fail "pick refused"
-  jq -e '.outcome == "ran"' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
-  grep -qx 'bd show locked' "$LOG" || fail "no lock: $(cat "$LOG")"
-  [[ "$(grep '^bercail cleanup' "$LOG")" == "bercail cleanup $WT" ]] || fail "argv: $(cat "$LOG")"`,
+  assert_cleanup "$id"
+  grep -qx 'bd show locked' "$LOG" || fail "no lock: $(cat "$LOG")"`,
   );
 });
 

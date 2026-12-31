@@ -104,9 +104,9 @@ done < <(jq -c '.[]' <<<"$desks") | jq -sc .)"
 # The window's spaces, when one runs on this machine; with none, cleanup reads
 # spaces from hc.
 window=""
-_cleanup_herdr_helpers || _source_failed "no Herdr helpers (herdr-layout.sh); run bercail update"
-if _wt_herdr_app_running; then
-  window="$("$HERDR_APP" ls)" && jq -e '.spaces | type == "array"' <<<"$window" >/dev/null 2>&1 \
+herdr_app="${HERDR_APP_BIN:-herdr-app}"
+if "$herdr_app" status >/dev/null 2>&1; then
+  window="$("$herdr_app" ls)" && jq -e '.spaces | type == "array"' <<<"$window" >/dev/null 2>&1 \
     || _source_failed "herdr-app did not list its spaces"
 fi
 records="$(notify_handoffs_file)"

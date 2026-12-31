@@ -87,84 +87,157 @@ it("cleanup copies .bercail/ to the archive as it was, links included, before it
   await direct('assert_has "$out" "archived .bercail/ to $dest/.bercail" "the report names the copy"');
 });
 
-it("cleanup checks the child's archive but copies under the layout's unexported HOME", async (ctx) => {
-  const { direct } = await fixture(ctx);
-  await direct(String.raw`desk_space alpha
-    wt="$WORK/widgets.alpha"
-    shell_home="$STATE/shell home"$'\351'
-    printf 'source %q\nHOME=%q\nexport -n HOME\numask 277\n' "$BERCAIL_HERDR_LAYOUT" "$shell_home" >"$STATE/layout"
-    export BERCAIL_HERDR_LAYOUT="$STATE/layout"
-    # Stand in for the account home when the child has no HOME. Stop at the next look.
-    mkdir -p "$STATE/child/Work"
-    mv "$FAKE_BIN/node" "$FAKE_BIN/real-node"
-    cat >"$FAKE_BIN/node" <<'SH'
-#!/bin/sh
-if [ -z "$HOME" ]; then export HOME="$STATE/child"; fi
-case "$*" in *"cleanup look-again "*) exit 1 ;; esac
-exec real-node "$@"
-SH
-    chmod +x "$FAKE_BIN/node"
-    : >"$STATE/child/Work/worktree-archives"
-    rc=0
-    out="$("$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
-    assert_eq 1 "$rc" "$out"
-    assert_has "$out" "could not make the archive dir $STATE/child/Work/worktree-archives/widgets" preflight
-    [[ ! -e "$shell_home" ]] || fail "copied before refusal"
-    rm "$STATE/child/Work/worktree-archives"
-    rc=0
-    out="$("$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
-    assert_eq 2 "$rc" "$out"
-    [[ ! -e "$STATE/shell home"$'\357\277\275' ]] || fail "used a replacement character"
-    dest="$(find "$shell_home/Work/worktree-archives/widgets" -name '*-alpha')"
-    assert_has "$out" "archived .bercail/ to $dest/.bercail" "shell HOME"
-    assert_eq '# alpha' "$(<"$dest/.bercail/description.md")" evidence
-    [[ ! -e "$STATE/child/Work/worktree-archives" ]] || fail "copied under the child's HOME"
-    assert_kept alpha "stopped after archive"`);
-});
-
-it("cleanup needs an exact archive receipt, success and the copy even without errexit or pipefail", async (ctx) => {
-  const { direct } = await fixture(ctx);
-  await direct(String.raw`desk_space alpha
-    printf 'source %q\nset +e +o pipefail\nshopt -s nocasematch\n' "$BERCAIL_HERDR_LAYOUT" >"$STATE/layout"
-    export BERCAIL_HERDR_LAYOUT="$STATE/layout"
-    mv "$FAKE_BIN/node" "$FAKE_BIN/real-node"
-    cat >"$FAKE_BIN/node" <<'SH'
-#!/bin/sh
+for (const mode of ["real", "--check"]) {
+  it(`cleanup ${mode} rejects a link swapped before preparation without archiving either checkout`, async (ctx) => {
+    const { direct } = await fixture(ctx);
+    await direct(
+      String.raw`desk_space alpha
+        desk_space bravo
+        export WORK
+        ln -s "$WORK/widgets.alpha" "$STATE/target"
+        mv "$FAKE_BIN/node" "$FAKE_BIN/real-node"
+        cat >"$FAKE_BIN/node" <<'SH'
+#!/bin/sh -e
 case "$*" in
-  *"cleanup archive "*)
-    if [ "$FAULT" = absent ]; then echo archived; exit 0; fi
-    real-node "$@" >"$STATE/receipt" || exit $?
-    case "$FAULT" in
-      empty) exit 0 ;;
-      truncated) head -c -1 "$STATE/receipt" ;;
-      upper) tr a-z A-Z <"$STATE/receipt" ;;
-      nul) cat "$STATE/receipt"; printf '\000' ;;
-      extra) cat "$STATE/receipt"; echo ;;
-      *) cat "$STATE/receipt"; exit "$FAULT" ;;
-    esac
-    exit ;;
+  *"cleanup prepare "*)
+    ln -sfn "$WORK/widgets.bravo" "$STATE/target"
+    rc=0
+    real-node "$@" || rc=$?
+    ln -sfn "$WORK/widgets.alpha" "$STATE/target"
+    exit "$rc" ;;
   *"cleanup look-again "*|*"cleanup stop "*) touch "$STATE/again"; exit 1 ;;
 esac
 exec real-node "$@"
 SH
-    chmod +x "$FAKE_BIN/node"
-    for fault in 1 137 130 empty truncated upper nul extra absent; do
-      rc=0 want=2
+        chmod +x "$FAKE_BIN/node"
+        rc=0
+        [[ "$1" != real ]] || shift
+        out="$("$BERCAIL" cleanup "$@" "$STATE/target" 2>&1)" || rc=$?
+        assert_eq 2 "$rc" "$out"
+        assert_kept alpha swap
+        assert_kept bravo swap
+        [[ ! -e "$STATE/again" && ! -s "$CALLS" ]] || fail "looked at the wrong checkout"
+        assert_eq "error: cleanup's target did not finish; nothing was removed" "$out" refusal`,
+      mode,
+    );
+  });
+}
+
+for (const how of ["persistent", "restored during cp"]) {
+  it(`cleanup rejects a checkout redirected during the first look (${how})`, async (ctx) => {
+    const { direct } = await fixture(ctx);
+    await direct(String.raw`desk_space alpha
+      desk_space bravo
+      export WORK REAL_CP="$(command -v cp)" RESTORE=${how === "persistent" ? 0 : 1}
+      ln -s "$WORK/widgets.alpha" "$STATE/target"
+      sed -i '2i if [[ "$1" == status && ! -e "$WORK/aside" ]]; then\
+        git -C "$WORK/widgets" worktree move "$WORK/widgets.alpha" "$WORK/aside" && ln -s "$WORK/widgets.bravo" "$WORK/widgets.alpha"\
+      fi' "$HERDR_APP_BIN"
+      sed -i '2i case "$*" in *"cleanup look-again "*|*"cleanup stop "*) touch "$STATE/again"; exit 1 ;; esac' "$FAKE_BIN/node"
+      cat >"$FAKE_BIN/cp" <<'SH'
+#!/bin/sh -e
+"$REAL_CP" "$@"
+if [ "$RESTORE" = 1 ]; then
+  unlink "$WORK/widgets.alpha"
+  git -C "$WORK/widgets" worktree move "$WORK/aside" "$WORK/widgets.alpha"
+fi
+SH
+      chmod +x "$FAKE_BIN/cp"
+      rc=0
+      out="$("$BERCAIL" cleanup "$STATE/target" 2>&1)" || rc=$?
+      assert_eq 2 "$rc" "$out"
+      assert_kept bravo "${how}"
+      [[ ! -e "$STATE/again" && "$STATE/target" -ef "$WORK/widgets.bravo" ]] || fail "expected redirect and no recheck"
+      assert_eq '# alpha' "$(<"$WORK/aside/.bercail/description.md")" source
+      assert_eq '# bravo' "$(<"$STATE/target/.bercail/description.md")" redirect`);
+  });
+}
+
+it("cleanup needs a real archive before and after the prepare reply", async (ctx) => {
+  const { direct } = await fixture(ctx);
+  await direct(String.raw`desk_space alpha
+    export ARCHIVE REAL_CP="$(command -v cp)"
+    cat >"$FAKE_BIN/cp" <<'SH'
+#!/bin/sh
+case "$FAULT" in
+  absent) exit 0 ;;
+  link) exec ln -s "$2" "$3/.bercail" ;;
+esac
+exec "$REAL_CP" "$@"
+SH
+    mv "$FAKE_BIN/node" "$FAKE_BIN/real-node"
+    cat >"$FAKE_BIN/node" <<'SH'
+#!/bin/sh
+case "$*" in
+  *"cleanup prepare "*)
+    real-node "$@" 3>"$STATE/reply" || exit $?
+    case "$FAULT" in
+      absent|link) touch "$STATE/unproved" ;;
+      replaced) set -- "$ARCHIVE"/*/.bercail; mv "$1" "$STATE/saved" && ln -s "$STATE/saved" "$1" ;;
+      retargeted) ln -sfn "$STATE" "$STATE/target" ;;
+      *) cat "$STATE/reply" >&3; exit "$FAULT" ;;
+    esac
+    cat "$STATE/reply" >&3; exit ;;
+  *"cleanup look-again "*|*"cleanup stop "*) touch "$STATE/again"; exit 1 ;;
+esac
+exec real-node "$@"
+SH
+    chmod +x "$FAKE_BIN/node" "$FAKE_BIN/cp"
+    for fault in 1 137 130 absent link replaced retargeted; do
+      rc=0 want=2 target="$WORK/widgets.alpha"
       [[ "$fault" != 130 ]] || want=130
-      FAULT="$fault" "$BERCAIL" cleanup "$WORK/widgets.alpha" >"$STATE/out" 2>"$STATE/err" || rc=$?
+      if [[ "$fault" == retargeted ]]; then
+        ln -s "$target" "$STATE/target"
+        target="$STATE/target"
+      fi
+      FAULT="$fault" "$BERCAIL" cleanup "$target" >"$STATE/out" 2>"$STATE/err" || rc=$?
       assert_eq "$want" "$rc" "$fault: $(<"$STATE/err")"
       [[ ! -s "$STATE/out" && ! -e "$STATE/again" ]] || fail "$fault: continued after an unproved copy"
-      if [[ "$fault" == absent ]]; then
-        rmdir "$ARCHIVE" || fail "expected only the empty parent"
-      else
-        [[ -f "$(find "$ARCHIVE" -name description.md)" ]] || fail "$fault: lost the copy"
-        mv "$ARCHIVE" "$STATE/saved-$fault"
+      [[ ! -e "$STATE/unproved" ]] || fail "$fault: prepare claimed success"
+      case "$fault" in
+        absent|link) assert_has "$(<"$STATE/err")" "cleanup's archive did not finish; nothing was removed" "$fault" ;;
+        replaced) [[ -f "$STATE/saved/description.md" ]] || fail "no copy to replace" ;;
+        *) [[ -f "$(find "$ARCHIVE" -name description.md)" ]] || fail "$fault: lost the copy" ;;
+      esac
+      if [[ "$fault" == retargeted ]]; then
+        [[ "$target" -ef "$STATE" ]] || fail "did not retarget the link"
+        assert_eq "error: cleanup's prepare did not finish; nothing was removed" "$(<"$STATE/err")" refusal
       fi
+      mv "$ARCHIVE" "$STATE/saved-$fault"
       assert_kept alpha "$fault"
     done`);
 });
 
-it("cleanup keeps the checkout when Bash matches the physical archive parent after layout", async (ctx) => {
+it("cleanup refuses a logical archive parent inside the checkout even when the physical copy would be outside", async (ctx) => {
+  const { direct } = await fixture(ctx);
+  await direct(String.raw`desk_space alpha
+    wt="$WORK/widgets.alpha"
+    home="$STATE/route/../home"
+    archive=Work/worktree-archives/widgets
+    physical="$STATE/physical/home/$archive"
+    mkdir -p "$STATE/physical/nested" "$physical" "$STATE/home/Work/worktree-archives"
+    ln -s "$STATE/physical/nested" "$STATE/route"
+    ln -s "$wt" "$STATE/home/$archive"
+    printf '#!/bin/bash\ntouch "$STATE/copied"\nexec %q "$@"\n' "$(command -v cp)" >"$FAKE_BIN/cp"
+    chmod +x "$FAKE_BIN/cp"
+    unchanged() {
+      assert_kept alpha "$1"
+      [[ ! -e "$STATE/copied" && -z "$(ls -A "$physical")" ]] || fail "$1: copied evidence"
+    }
+    out="$(HOME="$home" "$BERCAIL" cleanup --check "$wt" 2>&1)" || fail "$out"
+    assert_has "$out" "cleanup would retire $wt: archive its .bercail/" preview
+    unchanged preview
+    rc=0
+    out="$(HOME="$home" "$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
+    assert_eq 1 "$rc" "$out"
+    assert_eq "error: the archive dir $home/$archive is inside $wt; nothing was removed" "$out" refusal
+    unchanged refusal
+    unlink "$STATE/home/$archive"
+    out="$(HOME="$home" "$BERCAIL" cleanup "$wt" 2>&1)" || fail "$out"
+    [[ ! -d "$wt" && -f "$(find "$physical" -name description.md)" ]] || fail "missing logical parent: $out"`);
+});
+
+it("cleanup keeps the checkout when the physical archive parent matches after stripping final LFs", async (ctx) => {
   const { direct } = await fixture(ctx);
   await direct(String.raw`desk_space alpha
     wt="$WORK/widgets.alpha"
@@ -180,10 +253,7 @@ it("cleanup keeps the checkout when Bash matches the physical archive parent aft
       unlink "$ARCHIVE"
       assert_kept alpha "ambiguous parent"
     }
-    refused "$wt"$'\n\n'
-    printf 'source %q\nshopt -s nocasematch\n' "$BERCAIL_HERDR_LAYOUT" >"$STATE/layout"
-    export BERCAIL_HERDR_LAYOUT="$STATE/layout"
-    refused "$WORK/WIDGETS.ALPHA"`);
+    refused "$wt"$'\n\n'`);
 });
 
 it("cleanup archive rechecks the physical parent and removes only its own failed copy", async (ctx) => {
@@ -196,27 +266,38 @@ it("cleanup archive rechecks the physical parent and removes only its own failed
     assert_eq 1 "$rc" "$out"
     assert_has "$out" 'usage: bercail cleanup' "private operation"
     source "$ROOT/lib/common.sh"
-    for suffix in '' '\0extra'; do
-      rc=0
-      printf '%s%b' "$dest" "$suffix" | run_compiled cleanup archive -- "$wt" || rc=$?
-      assert_eq 2 "$rc" "bad destination"
-      [[ ! -e "$ARCHIVE" ]] || fail "used an incomplete destination"
-    done
+    rc=0
+    run_compiled cleanup prepare -- "$wt" other self "$wt" 3>"$STATE/reply" || rc=$?
+    [[ $rc != 0 && ! -e "$ARCHIVE" && ! -s "$STATE/reply" ]] || fail "accepted an invalid mode"
+    printf '#!/bin/sh\nexit 1\n' >"$FAKE_BIN/date"
+    chmod +x "$FAKE_BIN/date"
+    rc=0
+    out="$("$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
+    assert_eq 2 "$rc" "$out"
+    assert_has "$out" "cleanup's archive did not finish; nothing was removed" "no stamp"
+    assert_kept alpha "no stamp"
     refused() {
       local rc=0
-      out="$(printf '%s\0' "$dest" | run_compiled cleanup archive -- "$wt" 2>&1)" || rc=$?
-      assert_eq 3 "$rc" "$out"
+      out="$("$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
+      assert_eq 1 "$rc" "$out"
       assert_has "$out" "$1; nothing was removed" refusal
     }
-    mkdir -p "$wt/.bercail/inside/widgets"
-    ln -s "$wt/.bercail/inside" "$WORK/worktree-archives"
-    refused "the archive dir $ARCHIVE is inside $wt"
-    [[ ! -e "$dest" ]] || fail "copied inside the checkout"
-    unlink "$WORK/worktree-archives"
+    # Swap in the link after preflight, to a checkout ending in LF.
+    (
+      wt="$wt"$'\n'
+      git -C "$WORK/widgets" worktree add -q --detach "$wt" master
+      mkdir -p "$wt/.bercail" "$WORK/worktree-archives"
+      printf '#!/bin/bash\nln -s %q %q\necho 20261229T000000Z\n' "$wt" "$ARCHIVE" >"$FAKE_BIN/date"
+      refused "the archive dir $ARCHIVE is inside $wt"
+      [[ ! -e "$dest" ]] || fail "copied inside the checkout"
+      unlink "$ARCHIVE"
+    )
+    printf '#!/bin/sh\necho 20261229T000000Z\n' >"$FAKE_BIN/date"
     mkdir -p "$dest"
     echo keep >"$dest/earlier"
     refused "could not make the archive dir $dest"
     assert_eq keep "$(<"$dest/earlier")" collision
+    printf '#!/bin/sh\necho 20261229T000001Z\n' >"$FAKE_BIN/date"
     dest="$ARCHIVE/20261229T000001Z-alpha"
     cat >"$FAKE_BIN/cp" <<'SH'
 #!/bin/sh
@@ -229,13 +310,8 @@ SH
     assert_has "$out" 'partial copy' diagnostic
     [[ ! -e "$dest" ]] || fail "partial copy left"
     assert_eq keep "$(<"$ARCHIVE/20261229T000000Z-alpha/earlier")" "other copies stay"
-    dest="$ARCHIVE/"$'\351'/failed
-    other="$ARCHIVE/"$'\357\277\275'/failed
-    mkdir -p "$other" "$(dirname "$dest")"
-    echo keep >"$other/earlier"
-    refused "could not copy $wt/.bercail to $dest"
-    [[ ! -e "$dest" ]] || fail "raw partial copy left"
-    assert_eq keep "$(<"$other/earlier")" "replacement-character sibling stays"`);
+    mv "$ARCHIVE" "$STATE/earlier"
+    assert_kept alpha "copy failures"`);
 });
 
 it("cleanup records the checkout it retired, once it is gone, for dispatch to start the job a new desk", async (ctx) => {
@@ -644,11 +720,11 @@ it("cleanup takes a commit whose patch landed on trunk under another id, and sti
   await direct(String.raw`git -C "$wt" reset -q --hard HEAD~1
     for mode in '' --check; do
       rc=0
-      BERCAIL_HERDR_LAYOUT="$STATE/missing" "$BERCAIL" cleanup $mode "$wt" >"$STATE/out" 2>"$STATE/err" || rc=$?
-      assert_eq 2 "$rc" "missing helpers"
+      HC_TERMINAL_ID=d-alpha "$BERCAIL" cleanup $mode "$wt" >"$STATE/out" 2>"$STATE/err" || rc=$?
+      assert_eq 1 "$rc" "own desk"
       assert_eq "→ 1 commits are on master under another id, as the same patch or replayed; they count as landed" "$(<"$STATE/out")" "notice before refusal"
-      assert_eq "error: no Herdr helpers (herdr-layout.sh); run bercail update; nothing was removed" "$(<"$STATE/err")" "later error"
-      assert_kept alpha "missing helpers"
+      assert_has "$(<"$STATE/err")" "from its own space (d-alpha)" "later error"
+      assert_kept alpha "own desk"
     done`);
   await check('out="$("$BERCAIL" cleanup "$wt" 2>&1)" || fail "a landed patch is refused: $out"');
   await direct(String.raw`assert_has "$out" "1 commits are on master under another id, as the same patch or replayed; they count as landed" \
@@ -927,17 +1003,99 @@ SH
   });
 }
 
-it.for(["target", "prepare"])("cleanup rejects a failed or damaged %s before preview or action", async (step, ctx) => {
+it("cleanup rejects malformed Git target data before copying evidence", async (ctx) => {
   const { direct } = await fixture(ctx);
-  await direct(String.raw`export BROKEN=${step}
-    desk_space alpha
+  await direct(String.raw`desk_space alpha
+    export real="$(command -v git)"
+    cat >"$FAKE_BIN/git" <<'SH'
+#!/bin/sh
+case "$FAULT:$*" in
+  branch:*'branch --show-current') printf 'a\nb\n' ;;
+  tip:*'rev-parse --verify HEAD') echo short ;;
+  common:*'--git-common-dir') echo / ;;
+  *) exec "$real" "$@" ;;
+esac
+SH
+    chmod +x "$FAKE_BIN/git"
+    for fault in branch tip common; do
+      rc=0
+      out="$(FAULT="$fault" "$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || rc=$?
+      assert_eq 2 "$rc" "$fault: $out"
+      assert_kept alpha "$fault"
+    done`);
+});
+
+for (const fault of [
+  "bad space ID",
+  "empty address",
+  "control in address",
+  "NUL in label",
+  "unsafe start",
+  "unsafe pid",
+  "CDPATH clash",
+]) {
+  it(`cleanup rejects ${fault} before copying evidence`, async (ctx) => {
+    const { direct } = await fixture(ctx);
+    await direct(
+      String.raw`desk_space alpha
+        cd "$WORK"
+        step=prepare
+        case "$1" in
+          'bad space ID')
+            jq '.spaces[0] |= (.id = "bad id" | .tabs = [])' "$STATE/herdr.json" >"$STATE/bad"
+            sed -i 's:cat "$st":cat "$STATE/bad":' "$HERDR_APP_BIN" ;;
+          'empty address') set_term '' '{}' ;;
+          'control in address') set_term $'bad\177id' '{}' ;;
+          'NUL in label') set_term b-alpha '{labels:{"bercail.role":"bad\u0000role"}}' ;;
+          'unsafe start') set_term b-alpha '{created_ms:1e21}' ;;
+          'unsafe pid') set_term b-alpha '{pid:1e21}' ;;
+          'CDPATH clash')
+            mkdir "$STATE/widgets.alpha"
+            export CDPATH="$STATE"
+            step=target ;;
+        esac
+        sed -i '2i case "$*" in *"cleanup look-again "*|*"cleanup stop "*) touch "$STATE/again"; exit 1 ;; esac' "$FAKE_BIN/node"
+        rc=0
+        out="$("$BERCAIL" cleanup widgets.alpha 2>&1)" || rc=$?
+        assert_eq 2 "$rc" "$out"
+        assert_kept alpha "$1"
+        [[ ! -e "$STATE/again" ]] || fail "$1: reached recheck"
+        assert_eq "error: cleanup's $step did not finish; nothing was removed" "$out" refusal`,
+      fault,
+    );
+  });
+}
+
+it("cleanup refuses real removal when its invoking Bash has nocasematch on", async (ctx) => {
+  const { direct } = await fixture(ctx);
+  await direct(String.raw`desk_space alpha
+    wt="$WORK/widgets.alpha"
+    mkdir -p "$WORK/WIDGETS.ALPHA" "$WORK/worktree-archives"
+    printf 'shopt -s nocasematch\nshopt() { return 1; }\n' >"$STATE/startup"
+    for option in BASHOPTS=nocasematch BASH_ENV="$STATE/startup"; do
+      ln -s "$WORK/WIDGETS.ALPHA" "$ARCHIVE"
+      out="$(env "$option" "$BERCAIL" cleanup --check "$wt" 2>&1)" || fail "$out"
+      assert_has "$out" "cleanup would retire $wt" preview
+      rc=0
+      out="$(env "$option" "$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
+      assert_eq 1 "$rc" "$out"
+      assert_has "$out" "nocasematch" refusal
+      [[ -z "$(ls -A "$ARCHIVE")" ]] || fail "copied before refusing"
+      unlink "$ARCHIVE"
+      assert_kept alpha "$option"
+    done`);
+});
+
+it("cleanup rejects a failed or damaged prepare before preview or action", async (ctx) => {
+  const { direct } = await fixture(ctx);
+  await direct(String.raw`desk_space alpha
     desk_space bravo
     wt="$WORK/widgets.alpha"
     mv "$FAKE_BIN/node" "$FAKE_BIN/real-node"
     cat >"$FAKE_BIN/node" <<'SH'
 #!/bin/sh
 case "$*" in
-  *"cleanup $BROKEN "*)
+  *"cleanup prepare "*)
     if [ "$STATUS" = capture ]; then real-node "$@" 3>"$STATE/good" && exit 1; exit 2; fi
     cat "$STATE/reply" >&3; exit "$STATUS" ;;
 esac
@@ -948,8 +1106,12 @@ SH
       local rc=0
       STATUS="$1" prepare >"$STATE/out" 2>"$STATE/err" || rc=$?
       assert_eq 2 "$rc" "$mode $2: $(<"$STATE/err")"
-      assert_has "$(<"$STATE/err")" "cleanup's $BROKEN did not finish; nothing was removed" "the error"
+      assert_has "$(<"$STATE/err")" "cleanup's prepare did not finish; nothing was removed" "the error"
       [[ ! -s "$STATE/out" ]] || fail "$mode $2: preview or machine data leaked"
+      if [[ "$mode:$1" == real:capture ]]; then
+        [[ -d "$ARCHIVE" && -f "$(find "$ARCHIVE" -name description.md)" ]] || fail "expected copy before the failed reply"
+        mv "$ARCHIVE" "$STATE/saved"
+      fi
       assert_kept alpha "$mode $2"
     }
     prepare() {
@@ -968,35 +1130,39 @@ SH
       cat "$STATE/good" "$STATE/good" >"$STATE/reply"; bad 0 duplicate
       sed 's/alpha/bravo/' "$STATE/good" >"$STATE/reply"; bad 0 changed
       sed '2s/^e/E/' "$STATE/good" >"$STATE/reply"
-      (export BASHOPTS; shopt -s nocasematch; bad 0 "base64 case")
+      if [[ "$mode" == --check ]]; then
+        (export BASHOPTS; shopt -s nocasematch; bad 0 "base64 case")
+      else
+        bad 0 "base64 case"
+      fi
       for byte in '\000' '\377' '\n'; do
         cp "$STATE/good" "$STATE/reply"; printf '%b' "$byte" >>"$STATE/reply"; bad 0 "$byte"
       done
       head -n 1 "$STATE/good" | sed 's/^{/{"wt":"other",/' >"$STATE/reply"
       head -n 1 "$STATE/reply" | jq -Rj '@base64' >>"$STATE/reply"
       bad 0 "duplicate key"
-      while read -r part edit; do
-        [[ "$part" == both || "$part" == "$BROKEN" ]] || continue
+      while read -r edit; do
         head -n 1 "$STATE/good" | jq -c "$edit" >"$STATE/reply"
         head -n 1 "$STATE/reply" | jq -Rj '@base64' >>"$STATE/reply"
         bad 0 "$edit"
       done <<'EOF'
-both .wt |= sub("alpha"; "bravo")
-target .main = null
-target .common = ""
-target .branch = false
-target .branch = "a\nb"
-target .tip = 1
-prepare .preview |= if . == "" then "other" else "" end
-prepare .look.window = "false"
-prepare .look.tree.end = ["d-alpha\nb-alpha"]
-prepare .look.terminals[0].live = null
+.wt |= sub("alpha"; "bravo")
+.main = null
+.common = ""
+.branch = false
+.branch = "a\nb"
+.tip = 1
+.preview |= if . == "" then "other" else "" end
+.saved = "20261229T000000Z-../other"
+.saved = null
+.saved |= if . == "" then "20261229T000000Z-alpha" else "" end
+.look.window = "false"
+.look.tree.end = ["d-alpha\nb-alpha"]
+.look.terminals[0].live = null
 EOF
     done
     mode=routine
     : >"$STATE/reply"; bad 0 "routine, no answer"
-    printf 'source %q\nset +o pipefail\n' "$BERCAIL_HERDR_LAYOUT" >"$STATE/layout"
-    export BERCAIL_HERDR_LAYOUT="$STATE/layout"
     bad capture "routine, failed helper"
     cp "$STATE/good" "$STATE/reply"; bad 137 "routine, interrupted after a full reply"`);
 });
@@ -1362,30 +1528,33 @@ it("cleanup with no window closes the space's kept Shell through hc", async (ctx
   await direct('assert_has "$out" "closed Herdr space sp-alpha" "the report says the space closed"');
 });
 
-it("cleanup sources the layout only after Git accepts the worktree and stops if sourcing fails", async (ctx) => {
-  const { direct } = await fixture(ctx);
-  await direct(String.raw`desk_space alpha
-    wt="$WORK/widgets.alpha"
-    export BERCAIL_HERDR_LAYOUT="$STATE/layout"
-    printf 'echo sourced\nreturn 1\n' >"$STATE/layout"
-    for mode in --check ''; do
-      printf 'dirty\n' >>"$wt/alpha.txt"
-      rc=0
-      "$BERCAIL" cleanup $mode "$wt" >"$STATE/out" 2>"$STATE/err" || rc=$?
-      assert_eq 1 "$rc" "$mode dirty"
-      assert_has "$(<"$STATE/err")" 'work nobody reviewed' "$mode dirty"
-      assert_eq '' "$(<"$STATE/out")" "$mode sourced the layout before Git refused"
-      git -C "$wt" restore alpha.txt
-      rc=0
-      "$BERCAIL" cleanup $mode "$wt" >"$STATE/out" 2>"$STATE/err" || rc=$?
-      assert_eq 2 "$rc" "$mode clean"
-      assert_eq sourced "$(<"$STATE/out")" "$mode no preview or action"
-      assert_has "$(<"$STATE/err")" 'no Herdr helpers' "$mode clean"
-      assert_kept alpha "$mode failed layout"
-    done`);
-});
-
 for (const mode of ["--check", ""]) {
+  it(`cleanup ignores a missing or broken layout and preserves focus (${mode || "real"})`, async (ctx) => {
+    const { direct } = await fixture(ctx);
+    await direct(
+      String.raw`desk_space missing
+        desk_space broken
+        printf 'touch "$STATE/sourced"\nreturn 1\n' >"$STATE/broken"
+        echo '{"space":"other"}' >"$STATE/other"
+        sed -i '/"status ")/a\    if grep -q space.close "$CALLS"; then cat "$STATE/other"; exit; fi' "$HERDR_APP_BIN"
+        for name in missing broken; do
+          : >"$CALLS"
+          wt="$WORK/widgets.$name"
+          out="$(BERCAIL_HERDR_LAYOUT="$STATE/$name" "$BERCAIL" cleanup $1 "$wt" 2>&1)" || fail "$out"
+          [[ ! -e "$STATE/sourced" ]] || fail "sourced broken layout"
+          if [[ -n "$1" ]]; then
+            assert_has "$out" "cleanup would retire $wt" preview
+            assert_kept "$name" preview
+          else
+            [[ ! -e "$wt" ]] || fail "$out"
+            grep -qx 'herdr-app do space.select --id sp-main' "$CALLS" || fail "focus not restored"
+          fi
+          unset HC_BIN HERDR_APP_BIN
+        done`,
+      mode,
+    );
+  });
+
   it(`cleanup refuses the main checkout with a separate Git directory (${mode || "real"})`, async (ctx) => {
     const { direct } = await fixture(ctx);
     await direct(
@@ -1424,7 +1593,25 @@ for (const mode of ["--check", ""]) {
     );
   });
 
-  it(`cleanup reads pending questions where the layout puts them (${mode || "real"})`, async (ctx) => {
+  it(`cleanup refuses its own desk even when Bash startup unexports the caller (${mode || "real"})`, async (ctx) => {
+    const { direct } = await fixture(ctx);
+    await direct(
+      String.raw`desk_space alpha
+        wt="$WORK/widgets.alpha"
+        printf 'export -n HC_TERMINAL_ID\n' >"$STATE/startup"
+        sed -i '1s:/bin/sh:/bin/bash:
+          2i case "$*" in *"cleanup look-again "*|*"cleanup stop "*) touch "$STATE/again"; exit 1 ;; esac' "$FAKE_BIN/node"
+        rc=0
+        out="$(BASH_ENV="$STATE/startup" HC_TERMINAL_ID=d-alpha "$BERCAIL" cleanup $1 "$wt" 2>&1)" || rc=$?
+        assert_eq 1 "$rc" "$out"
+        assert_eq "error: refusing to clean up $wt from its own space (d-alpha); run it from Shep or another shell" "$out" refusal
+        [[ ! -e "$STATE/again" ]] || fail "reached recheck"
+        assert_kept alpha "own desk"`,
+      mode,
+    );
+  });
+
+  it(`cleanup uses the invoking HOME, caller and question ledger, not the layout (${mode || "real"})`, async (ctx) => {
     const { direct } = await fixture(ctx);
     await direct(
       String.raw`desk_space alpha
@@ -1433,41 +1620,44 @@ for (const mode of ["--check", ""]) {
         assert_eq Q1@1 "$(XDG_STATE_HOME="$alt" card "$wt" plan)" "alternate ledger"
         ledger="$alt/bercail/shep/questions.json"
         cp "$ledger" "$STATE/before"
-        out="$("$BERCAIL" cleanup --check "$wt")"
-        assert_has "$out" "cleanup would retire $wt" "no pending question in the default ledger"
-        printf 'export XDG_STATE_HOME=%q\nsource %q\n' "$alt" "$BERCAIL_HERDR_LAYOUT" >"$STATE/layout"
+        export BERCAIL_HERDR_LAYOUT="$STATE/layout"
+        printf 'source %q\nexport XDG_STATE_HOME=%q HC_TERMINAL_ID=outside\n' "$ROOT/config/worktrunk/herdr-layout.sh" "$XDG_STATE_HOME" >"$STATE/layout"
         rc=0
-        BERCAIL_HERDR_LAYOUT="$STATE/layout" "$BERCAIL" cleanup $1 "$wt" >"$STATE/out" 2>"$STATE/err" || rc=$?
+        XDG_STATE_HOME="$alt" "$BERCAIL" cleanup $1 "$wt" >"$STATE/out" 2>"$STATE/err" || rc=$?
         assert_eq 1 "$rc" "cleanup: $(<"$STATE/out") $(<"$STATE/err")"
         assert_has "$(<"$STATE/err")" "refusing to clean up $wt: Shep's question Q1@1 (planning) still waits on it" "refusal"
         [[ ! -s "$STATE/out" ]] || fail "unexpected preview or action"
         cmp "$STATE/before" "$ledger" || fail "question changed"
         assert_kept alpha "default state"
-        XDG_STATE_HOME="$alt" assert_kept alpha "layout state"`,
+        XDG_STATE_HOME="$alt" assert_kept alpha "alternate state"
+        for self in d-alpha s-sp-alpha; do
+          rc=0
+          out="$(HC_TERMINAL_ID="$self" "$BERCAIL" cleanup $1 "$wt" 2>&1)" || rc=$?
+          assert_eq 1 "$rc" "$out"
+          assert_eq "error: refusing to clean up $wt from its own space ($self); run it from Shep or another shell" "$out" refusal
+          assert_kept alpha "$self"
+        done
+        for home in relative '' "$STATE/raw"$'\351'; do
+          rc=0
+          out="$(HOME="$home" "$BERCAIL" cleanup $1 "$wt" 2>&1)" || rc=$?
+          case "$home" in
+            /*) assert_eq 1 "$rc" "$out"; assert_has "$out" 'is not UTF-8' archive ;;
+            *) assert_eq 2 "$rc" "$out"; assert_has "$out" 'absolute HOME' refusal ;;
+          esac
+          assert_kept alpha "HOME $home"
+        done
+        printf 'touch "$STATE/sourced"\nexport XDG_STATE_HOME=%q HC_TERMINAL_ID=d-alpha HOME=%q\n' "$alt" "$STATE/other" >"$STATE/layout"
+        out="$("$BERCAIL" cleanup $1 "$wt" 2>&1)" || fail "$out"
+        [[ ! -e "$STATE/sourced" && ! -e "$STATE/other" ]] || fail "used the layout"
+        if [[ -n "$1" ]]; then
+          assert_has "$out" "cleanup would retire $wt" preview
+          assert_kept alpha preview
+        else
+          [[ ! -d "$wt" && -f "$(find "$ARCHIVE" -name description.md)" ]] || fail "archive under HOME: $out"
+        fi`,
       mode,
     );
   });
-
-  for (const self of ["d-alpha", "s-sp-alpha"]) {
-    it(`cleanup refuses its own space when the layout supplies ${self} (${mode || "real"})`, async (ctx) => {
-      const { direct } = await fixture(ctx);
-      await direct(
-        String.raw`desk_space alpha
-          wt="$WORK/widgets.alpha"
-          for prefix in export 'unset HC_TERMINAL_ID;'; do
-            printf '%s HC_TERMINAL_ID=%q\nsource %q\n' "$prefix" "$1" "$BERCAIL_HERDR_LAYOUT" >"$STATE/layout"
-            rc=0
-            BERCAIL_HERDR_LAYOUT="$STATE/layout" "$BERCAIL" cleanup $2 "$wt" >"$STATE/out" 2>"$STATE/err" || rc=$?
-            assert_eq 1 "$rc" "$prefix cleanup: $(<"$STATE/out") $(<"$STATE/err")"
-            assert_eq "error: refusing to clean up $wt from its own space ($1); run it from Shep or another shell" "$(<"$STATE/err")" "refusal"
-            [[ ! -s "$STATE/out" ]] || fail "unexpected preview or action"
-            assert_kept alpha "layout supplied $1"
-          done`,
-        self,
-        mode,
-      );
-    });
-  }
 }
 
 it("cleanup --check refuses each worktree cleanup refuses, with the same reason, and changes nothing", async (ctx) => {
@@ -1478,10 +1668,6 @@ it("cleanup --check refuses each worktree cleanup refuses, with the same reason,
   await direct('check_agrees "$WORK/widgets" "the main checkout"');
   await direct(String.raw`printf 'more\n' >>"$wt/alpha.txt"`);
   await direct('check_agrees "$wt" "a changed file"');
-  await direct(String.raw`rc=0
-    out="$(BERCAIL_HERDR_LAYOUT="$STATE/missing" routine_check "$wt" 2>&1)" || rc=$?
-    assert_eq 1 "$rc" "worktree refusal precedes helper lookup"
-    assert_has "$out" "work nobody reviewed" "worktree first"`);
   await direct('git -C "$wt" add alpha.txt');
   await direct('check_agrees "$wt" "a staged file"');
   await direct(String.raw`git -C "$wt" reset -q --hard

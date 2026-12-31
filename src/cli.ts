@@ -341,6 +341,8 @@ commit or patch reached trunk. Fetch first. --dry-run lists what would go and wh
             `cleanup [--check] WORKTREE: archive .bercail, stop the desk and your processes
 in the worktree, remove the worktree and close its space. Delete the local branch
 only if its work landed on trunk. Use --check to preview or see what blocks removal.
+Both find your terminal and questions from the caller's environment, not worktrunk's
+layout. HOME must be absolute. Removal refuses Bash's nocasematch option; --check does not.
 cleanup --gone PATH: record an already removed checkout so dispatch can start a new desk.
 An empty folder there is removed. A symlink is refused.`,
           ),

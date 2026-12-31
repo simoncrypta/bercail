@@ -8,35 +8,31 @@
 # on neither trunk nor a remote branch, and a terminal it would end
 # that is working or blocked, and a question to the person still about it, and
 # stops partway when a terminal changes. The guard asks the person before it
-# runs. --check makes every refusal and changes nothing: the cleanup routine
-# reads it. Exit 1 is a refusal; 2, that it could not read the Herdr app, hc,
-# its helpers or Shep's questions, or finish its own checks. Once the worktree
+# runs. The cleanup routine reads --check, which stops before the archive.
+# Exit 1 is a refusal; 2, that it could not read the Herdr app, hc or Shep's
+# questions, or finish its own checks. Once the worktree
 # is gone it adds a line to retired.jsonl, which tells dispatch the job's desk
 # went on purpose, so the job may get a new one; --gone records one removed
 # some other way.
 
-# bercail's Herdr helpers, as the worktrunk hooks use them. False when absent.
-_cleanup_herdr_helpers() {
-  local helper="${BERCAIL_HERDR_LAYOUT:-$HOME/.config/worktrunk/herdr-layout.sh}"
-  declare -F _wt_herdr_hc_on >/dev/null && return 0
-  [[ -f "$helper" ]] || return 1
-  # shellcheck source=/dev/null
-  source "$helper"
+# Best effort: closing a space can change which one the person sees.
+_cleanup_focus() {
+  "$HERDR_APP" status 2>/dev/null | jq -r '.space // empty'
 }
 
-# Both parts of preparation answer on fd 3, leaving stdout for human notices.
+# Preparation answers on fd 3, leaving stdout for human notices.
 # Reject NUL before command substitution drops it, and protect trailing newlines.
 _cleanup_ask() {
   local -n parts="$1"
-  local mode=real step="$3" failed="cleanup's $3 did not finish; nothing was removed"
-  local got out checked here rc=0
+  local mode=real failed="cleanup's prepare did not finish; nothing was removed"
+  local got out checked here now rc=0
   [[ "$2" == 0 ]] || mode=check
-  shift 3
-  [[ "$step" != prepare ]] || set -- "$1" "$mode" "${@:2}"
+  # CDPATH or a logical .. can take Bash somewhere other than Git. Have prepare compare before copying.
+  here="$(cd -- "$3" && pwd -P && printf .)" || _cleanup_unread "cleanup's target did not finish; nothing was removed"
   {
     got="$(
       set -o pipefail
-      run_compiled cleanup "$step" -- "$@" 3>&1 >&4 | (
+      run_compiled cleanup prepare -- "$3" "$mode" "${HC_TERMINAL_ID:-}" "${here%$'\n.'}" 3>&1 >&4 | (
         cd / || exit 1
         LC_ALL=C IFS= read -r -d '' out && exit 1
         printf '%s.' "$out"
@@ -52,10 +48,11 @@ _cleanup_ask() {
   esac
   got="${got%.}"
   out="${got%$'\n'*}"
+  # A symlink in the caller's path may have changed during the copy.
+  now="$(cd -- "$3" && pwd -P && printf .)" && test "$now" = "$here" || _cleanup_unread "$failed"
   # A damaged branch or terminal can still be a string. jq also repairs bad
   # UTF-8 and drops duplicate keys. Compare both renderings to the original.
-  here="$(cd -- "$1" && pwd -P && printf .)" || _cleanup_unread "$failed"
-  checked="$(jq -esj --arg here "$here" --arg mode "$mode" --arg step "$step" '
+  checked="$(jq -esj --arg here "$here" --arg mode "$mode" '
     def text: type == "string" and index("\u0000") == null;
     def path: text and startswith("/") and length > 1;
     def id: text and length > 0 and (test("[[:space:][:cntrl:]]") | not);
@@ -66,57 +63,33 @@ _cleanup_ask() {
       and ([.pid,.start] | all(. == null or type == "number"))
       and (if .live then (.pid | type == "number" and . >= 1 and floor == .) else true end);
     select(length == 1) | .[0] | select(
-      (.wt | path and . + "\n." == $here) and
-      if $step == "target" then
-        length == 5 and (.main | path) and (.common | path)
-        and (.branch | text and (test("[\u0000-\u0020\u007f]") | not))
-        and (.tip | text and test("^([a-f0-9]{40}([a-f0-9]{24})?)?\\z"))
-      else
-        length == 3 and (.preview | text and ((length > 0) == ($mode == "check")))
-        and (.look | (.space | . == "" or id) and (.window | type == "boolean")
-          and (.terminals | type == "array" and all(.[]; terminal))
-          and (.tree | (.end | ids) and (.close | ids) and .problems == []))
-      end)
+      length == 8 and (.wt | path and . + "\n." == $here) and (.main | path) and (.common | path)
+      and (.branch | text and (test("[\u0000-\u0020\u007f]") | not))
+      and (.tip | text and test("^([a-f0-9]{40}([a-f0-9]{24})?)?\\z"))
+      and (.preview | text and ((length > 0) == ($mode == "check")))
+      and (.saved | text and (. == "" or ($mode == "real" and test("^[0-9]{8}T[0-9]{6}Z-[^/]*\\z"))))
+      and (.look | (.space | . == "" or id) and (.window | type == "boolean")
+        and (.terminals | type == "array" and all(.[]; terminal))
+        and (.tree | (.end | ids) and (.close | ids) and .problems == [])))
     | tojson | ., "\n", @base64' <<<"$out")" && [[ -n "$checked" ]] && test "$checked" = "$got" || _cleanup_unread "$failed"
   # NUL-delimited paths retain even a final newline. Require jq to finish.
-  mapfile -d '' -t parts < <(jq -j --arg step "$step" '
-    (if $step == "target" then .wt, .main, .common, .branch, .tip
-     else .preview, (.look | tojson), (.look.terminals | tojson), .look.space,
-       (if .look.window then "open" else "" end), .look.tree.end[] end)
+  mapfile -d '' -t parts < <(jq -j '
+    (.wt, .main, .common, .branch, .tip, .preview, (.look | tojson), (.look.terminals | tojson),
+     .look.space, (if .look.window then "open" else "" end), .saved, .look.tree.end[])
     | ., "\u0000"' <<<"$out" && printf '\0') || _cleanup_unread "$failed"
-  ((${#parts[@]} >= 6)) && [[ -z "${parts[-1]}" ]] || _cleanup_unread "$failed"
+  ((${#parts[@]} >= 12)) && [[ -z "${parts[-1]}" ]] || _cleanup_unread "$failed"
+  if [[ -n "${parts[10]}" ]]; then
+    parts[10]="$HOME/Work/worktree-archives/${parts[1]##*/}/${parts[10]}"
+    [[ -d "${parts[10]}/.bercail" && ! -L "${parts[10]}/.bercail" ]] || _cleanup_unread "$failed"
+  elif [[ "$mode" == real && -d "${parts[0]}/.bercail" ]]; then
+    _cleanup_unread "$failed"
+  fi
 }
 
 # Dies with status 2: what cleanup needs to read did not answer.
 _cleanup_unread() {
   printf 'error: %s\n' "$*" >&2
   exit 2
-}
-
-# Keep the layout's HOME, even when not exported or not UTF-8. Pass the
-# destination as bytes and require an exact receipt before the first kill.
-_cleanup_archive() {
-  local -n saved="$3"
-  local wt="$1" repo="$2" dir name stamp failed="cleanup's archive did not finish; nothing was removed"
-  name="$(basename "$wt")" || _cleanup_unread "$failed"
-  stamp="$(date -u +%Y%m%dT%H%M%SZ)" || _cleanup_unread "$failed"
-  dir="$HOME/Work/worktree-archives/$repo"
-  saved="$dir/$stamp-${name#"$repo".}"
-  (
-    set -o pipefail
-    umask 077
-    mkdir -p "$dir" || die "could not make the archive dir $dir; nothing was removed"
-    # Keep the layout's match rules (including nocasematch) and $(...)'s newline stripping.
-    [[ "$(cd "$dir" && pwd -P)/" != "$wt/"* ]] || die "the archive dir $dir is inside $wt; nothing was removed"
-    printf '%s\0' "$saved" | run_compiled cleanup archive -- "$wt" | cmp -s - /dev/fd/3 3<<<archived || {
-      case "${PIPESTATUS[1]}" in
-        3) exit 1 ;;
-        130) exit 130 ;;
-        *) _cleanup_unread "$failed" ;;
-      esac
-    }
-  ) || exit $?
-  [[ -d "$saved/.bercail" && ! -L "$saved/.bercail" ]] || _cleanup_unread "$failed"
 }
 
 # What changed on $1 since the first look $2, or why the read failed (status 1).
@@ -177,8 +150,8 @@ _cleanup_leftover_how() {
 }
 
 cmd_cleanup() {
-  local usage="usage: bercail cleanup [--check] <worktree> | bercail cleanup --gone <path>" wt main common repo branch dest="" space t out keep check=0
-  local look snap window got procs tip step
+  local usage="usage: bercail cleanup [--check] <worktree> | bercail cleanup --gone <path>" wt main common branch dest="" space t out keep check=0
+  local look snap window got procs tip step HC="${HC_BIN:-hc}" HERDR_APP="${HERDR_APP_BIN:-herdr-app}"
   local -a ends=() ended=() killed=() fields=()
   [[ "${1:-}" != --check ]] || { check=1; shift; }
   if [[ "${1:-}" == --gone && "$check" -eq 0 ]]; then
@@ -188,21 +161,19 @@ cmd_cleanup() {
   fi
   [[ $# -eq 1 && "$1" != -* ]] || die "$usage"
   [[ -d "$1" ]] || die "$1 is not a directory; $usage"
-  _cleanup_ask fields "$check" target "$1"
+  # A byte comparison in Effect can miss a match this shell would have refused.
+  if ((check == 0)) && builtin shopt -q nocasematch; then
+    die "refusing cleanup with nocasematch on; turn it off in Bash startup or BASHOPTS and try again"
+  fi
+  _cleanup_ask fields "$check" "$1"
   wt="${fields[0]}" main="${fields[1]}" common="${fields[2]}" branch="${fields[3]}" tip="${fields[4]}"
-  repo="${main##*/}"
-
-  _cleanup_herdr_helpers || _cleanup_unread "no Herdr helpers (herdr-layout.sh); run bercail update; nothing was removed"
-  # A layout can set HC_TERMINAL_ID without exporting it.
-  _cleanup_ask fields "$check" prepare "$wt" "$main" "$branch" "$tip" "${HC_TERMINAL_ID:-}"
   if ((check)); then
-    printf '%s\n' "${fields[0]}"
+    printf '%s\n' "${fields[5]}"
     return 0
   fi
-  look="${fields[1]}" snap="${fields[2]}" space="${fields[3]}" window="${fields[4]}"
-  ends=("${fields[@]:5:${#fields[@]}-6}")
-  if [[ -d "$wt/.bercail" ]]; then
-    _cleanup_archive "$wt" "$repo" dest
+  look="${fields[6]}" snap="${fields[7]}" space="${fields[8]}" window="${fields[9]}" dest="${fields[10]}"
+  ends=("${fields[@]:11:${#fields[@]}-12}")
+  if [[ -n "$dest" ]]; then
     info "archived .bercail/ to $dest/.bercail"
   else
     info "no .bercail/ in $wt to archive"
@@ -260,14 +231,16 @@ cmd_cleanup() {
     info "no Herdr space was open on $wt"
   else
     if [[ -n "$window" ]]; then
-      keep="$(_wt_herdr_focused_space || true)"
+      keep="$(_cleanup_focus || true)"
       got="$(_cleanup_recheck "$wt" "$look")" \
         || _cleanup_unread "removed worktree $wt, but did not close Herdr space $space: $got; close it by hand"
       out="$(jq -r '.problems | join("; ")' <<<"$got")"
       [[ -z "$out" ]] || die "removed worktree $wt, but left Herdr space $space open: $out; close it by hand once that is done"
       "$HERDR_APP" "do" space.close --id "$space" --confirmed true >/dev/null \
         || die "herdr-app did not close space $space; close it by hand"
-      [[ "$keep" == "$space" ]] || _wt_herdr_keep_user_focus "$keep"
+      if [[ -n "$keep" && "$keep" != "$space" && "$(_cleanup_focus)" != "$keep" ]]; then
+        "$HERDR_APP" "do" space.select --id "$keep" >/dev/null 2>&1 || true
+      fi
     fi
     info "closed Herdr space $space"
   fi

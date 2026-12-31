@@ -13,7 +13,7 @@ setup() {
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH" TZ=UTC
   export HC_DATA="$BATS_TEST_TMPDIR/hc" HERDR="$BATS_TEST_TMPDIR/herdr.json"
   export HC_BIN="$BATS_TEST_TMPDIR/bin/hc" HERDR_APP_BIN="$BATS_TEST_TMPDIR/bin/herdr-app"
-  export BERCAIL_HERDR_LAYOUT="$ROOT/config/worktrunk/herdr-layout.sh"
+  export BERCAIL_HERDR_LAYOUT="$BATS_TEST_TMPDIR/layout"
   unset HC_TERMINAL_ID HC_FAIL
   mkdir -p "$HC_DATA" "$XDG_CONFIG_HOME/bercail" "$XDG_STATE_HOME/bercail/shep/inbox"
   echo '[]' >"$HC_DATA/terminals.json"
@@ -182,7 +182,8 @@ ledger() {
   jq -n --arg w "$WORK" '{spaces: [{id: "sp-hotel", name: "Hotel", folder: "\($w)/widgets.hotel", machine: null},
       {id: "sp-india-2", name: "India", folder: "\($w)/widgets.india", machine: null},
       {id: "sp-j1", folder: "\($w)/widgets.juliett", machine: null}, {id: "sp-j2", folder: "\($w)/widgets.juliett", machine: null}]}' >"$HERDR"
-  # alpha's own desk is done on its job, which does not hold it back.
+  # Even a broken worktrunk hook must not block the routine or its preview.
+  printf 'return 1\n' >"$BERCAIL_HERDR_LAYOUT"
   desk d-alpha "$WORK/widgets.alpha" w-alpha "done"
   local out
   out="$(query)" || fail "query: $out"

@@ -1,7 +1,7 @@
 // Cleanup's checks, branch retirement, dispatch ledger and --gone recovery.
 import { Buffer, isUtf8 } from "node:buffer";
 import { constants } from "node:fs";
-import { access, mkdir, realpath, rm } from "node:fs/promises";
+import { access, lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { Console, Effect, FileSystem, Schema } from "effect";
 import { Unread } from "./cleanupLook.ts";
@@ -512,38 +512,54 @@ export const archiveRefusal = (wt: string, dir: string) =>
       : undefined;
   });
 
-// The layout's unexported HOME can contain bytes Node would replace in argv.
-// Preserve them in the diagnostic too: a replacement can name another archive.
-const archiveError = (reason: string, path: Buffer, suffix = "") =>
-  Buffer.concat([Buffer.from(`error: ${reason} `), path, Buffer.from(`${suffix}; nothing was removed\n`)]);
+const archiveError = (why: string) => Effect.fail({ code: 3, message: `${why}; nothing was removed` });
+const unfinished = Effect.fail({ code: 2, message: "cleanup's archive did not finish; nothing was removed" });
 
-export const archiveEvidence = (wt: string, dest: Buffer) =>
+export const archiveEvidence = (wt: string, dir: string) =>
   Effect.gen(function* () {
-    const dir = dest.subarray(0, dest.lastIndexOf("/"));
-    // Check the actual bytes even if the layout's shell comparison allowed them.
-    const physicalDir = yield* Effect.tryPromise(() => realpath(dir, { encoding: "buffer" })).pipe(
-      Effect.orElseSucceed(() => undefined),
-    );
-    if (!physicalDir) {
-      return archiveError("could not make the archive dir", dir);
+    const proc = yield* Proc;
+    const date = yield* proc
+      .run("date", ["-u", "+%Y%m%dT%H%M%SZ"], { stderrFd: 2 })
+      .pipe(Effect.catch((error) => Console.error(error.message).pipe(Effect.andThen(unfinished))));
+    const stamp = date.stdout.replace(/\n+$/, "");
+    if (date.exitCode !== 0 || !/^\d{8}T\d{6}Z$/.test(stamp)) {
+      return yield* unfinished;
     }
-    if (physicalDir.equals(Buffer.from(wt)) || physicalDir.indexOf(`${wt}/`) === 0) {
-      return archiveError("the archive dir", dir, ` is inside ${wt}`);
+    const repo = basename(dir);
+    const name = basename(wt).replace(/\n+$/, "");
+    const saved = `${stamp}-${name.startsWith(`${repo}.`) ? name.slice(repo.length + 1) : name}`;
+    const dest = `${dir}/${saved}`;
+    yield* makeDirectory(dir, { recursive: true }).pipe(
+      Effect.tapError((error) => Console.error(error.message)),
+      Effect.catch(() => archiveError(`could not make the archive dir ${dir}`)),
+    );
+    // mkdir and cp follow symlinks before .., but Bash's cd collapsed .. before
+    // $(pwd -P). Check both byte paths, including a match after stripping final LFs.
+    const checkout = Buffer.from(wt);
+    for (const path of new Set([dir, resolve(dir)])) {
+      const parent = yield* Effect.tryPromise(() => realpath(path, { encoding: "buffer" })).pipe(
+        Effect.catch(({ cause }) => {
+          const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
+          return path !== dir && (code === "ENOENT" || code === "ENOTDIR")
+            ? Effect.succeed(undefined)
+            : archiveError(`could not make the archive dir ${dir}`);
+        }),
+      );
+      if (parent?.indexOf(checkout) === 0) {
+        const suffix = parent.subarray(checkout.length);
+        if (suffix[0] === 0x2f || suffix.every((byte) => byte === 0x0a)) {
+          return yield* archiveError(`the archive dir ${dir} is inside ${wt}`);
+        }
+      }
     }
     const created = yield* Effect.tryPromise(() => mkdir(dest, { mode: 0o700 })).pipe(
       Effect.tapError((error) => Console.error(String(error.cause))),
       Effect.isSuccess,
     );
     if (!created) {
-      return archiveError("could not make the archive dir", dest);
+      return yield* archiveError(`could not make the archive dir ${dest}`);
     }
-    const proc = yield* Proc;
-    const args = ["-a", `${wt}/.bercail`];
-    const read = 'LC_ALL=C IFS= read -r -d "" dest && exec cp "$@" "$dest/"';
-    const copy = isUtf8(dest)
-      ? proc.run("cp", [...args, `${dest.toString()}/`], { stderrFd: 2 })
-      : proc.run("bash", ["-c", read, "_", ...args], { stdin: Buffer.concat([dest, Buffer.of(0)]), stderrFd: 2 });
-    const copied = yield* copy.pipe(
+    const copied = yield* proc.run("cp", ["-a", `${wt}/.bercail`, `${dest}/`], { stderrFd: 2 }).pipe(
       Effect.map(({ exitCode }) => exitCode === 0),
       Effect.catch((error) => Console.error(error.message).pipe(Effect.as(false))),
     );
@@ -551,9 +567,10 @@ export const archiveEvidence = (wt: string, dest: Buffer) =>
       yield* Effect.tryPromise(() => rm(dest, { recursive: true, force: true })).pipe(
         Effect.catch((error) => Console.error(String(error.cause))),
       );
-      return archiveError(`could not copy ${wt}/.bercail to`, dest);
+      return yield* archiveError(`could not copy ${wt}/.bercail to ${dest}`);
     }
-    return undefined;
+    const proof = yield* Effect.tryPromise(() => lstat(`${dest}/.bercail`)).pipe(Effect.orElseSucceed(() => undefined));
+    return proof?.isDirectory() ? saved : yield* unfinished;
   });
 
 const Target = Schema.Struct({ worktree: nullable(Schema.String), desk: nullable(Schema.String) });

@@ -23,7 +23,7 @@ import { lookThenStop, wouldStop } from "../cleanupStop.ts";
 import { realPath } from "../files.ts";
 import { git, gitOut } from "../git.ts";
 import { compact } from "../json.ts";
-import { Paths } from "../platform/capabilities.ts";
+import { variable } from "../platform/env.ts";
 import { Platform } from "../platform/Platform.ts";
 import { isDirectory, physical } from "../repo.ts";
 import { ExitWith, failAs, usage } from "./failed.ts";
@@ -86,7 +86,7 @@ const reply = (value: unknown) => {
 };
 
 // Read the original branch and tip once, before checking what the worktree holds.
-const target = Command.make("target", onWorktree, ({ worktree: path }) =>
+const target = (path: string) =>
   Effect.gen(function* () {
     if (isMisread(path)) {
       return yield* stop(3, `refusing to clean up ${path}: ${MISREAD}`);
@@ -160,16 +160,37 @@ const target = Command.make("target", onWorktree, ({ worktree: path }) =>
     }
     const why = yield* worktreeRefusal(wt, main, gitDir);
     yield* refuse(why && `refusing to clean up ${wt}: ${why}`);
-    yield* reply({ wt, main, common, branch: name.ok ? name.out : "", tip: head.ok ? head.out : "" });
-  }),
-).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("target")));
+    const branch = name.ok ? name.out : "";
+    const tip = head.ok ? head.out : "";
+    const invalidPath = [wt, main, common].some((p) => p === "/" || p.includes("\0"));
+    const invalidBranch = Buffer.from(branch).some((byte) => byte <= 32 || byte === 127);
+    if (invalidPath || invalidBranch || (tip && !/^[a-f0-9]{40}([a-f0-9]{24})?$/.test(tip))) {
+      return yield* stop(2, "cleanup's target did not finish; nothing was removed");
+    }
+    return { wt, main, common, branch, tip };
+  });
 
-// Both modes continue here after Bash loads the layout, which can set the caller and question ledger.
+const invalidId = (id: string) => id === "" || /[\p{White_Space}\p{Cc}]/u.test(id);
+
 const prepare = Command.make(
   "prepare",
-  { ...onWorktree, mode: Argument.String("mode"), ...original, self: Argument.String("self") },
-  ({ worktree: wt, mode, main, branch, tip, self }) =>
+  {
+    ...onWorktree,
+    mode: Argument.Literals("mode", ["check", "real"]),
+    self: Argument.String("self"),
+    expected: Argument.String("expected"),
+  },
+  ({ worktree, mode, self, expected }) =>
     Effect.gen(function* () {
+      const home = yield* variable("HOME");
+      if (!home?.startsWith("/")) {
+        return yield* stop(2, "cleanup needs an absolute HOME; nothing was removed");
+      }
+      const checkout = yield* target(worktree);
+      const { wt, main, branch, tip } = checkout;
+      if (wt !== expected) {
+        return yield* stop(2, "cleanup's target did not finish; nothing was removed");
+      }
       const look = yield* looked(wt, firstLook(wt));
       const { space, tree, terminals } = look;
       const members = [...tree.end, ...tree.close];
@@ -189,10 +210,28 @@ const prepare = Command.make(
       const why = yield* looked(wt, questionRefusal(wt, members));
       yield* refuse(why && `refusing to clean up ${wt}: ${why}`);
       const archive = yield* isDirectory(`${wt}/.bercail`);
+      const dir = `${home}/Work/worktree-archives/${basename(main)}`;
       if (archive) {
-        yield* refuse(yield* archiveRefusal(wt, `${(yield* Paths).home}/Work/worktree-archives/${basename(main)}`));
+        yield* refuse(yield* archiveRefusal(wt, dir));
+      }
+      // The checkout can become a link while Herdr answers. Recheck the source
+      // and reject a look Bash cannot read before copying any evidence.
+      const source = yield* realPath(wt).pipe(Effect.orElseSucceed(() => undefined));
+      if (
+        source !== wt ||
+        !(yield* isDirectory(wt)) ||
+        (space && invalidId(space)) ||
+        terminals.some(
+          (t) =>
+            invalidId(t.address) ||
+            [t.pid, t.start].some((n) => n !== null && !Number.isSafeInteger(n)) ||
+            [t.status, t.parent, t.role, t.bs, t.hs].some((s) => s?.includes("\0")),
+        )
+      ) {
+        return yield* stop(2, "cleanup's prepare did not finish; nothing was removed");
       }
       let preview = "";
+      let saved = "";
       if (mode === "check") {
         const { found } = yield* looked(wt, wouldStop(wt, look));
         const actions = [
@@ -206,26 +245,17 @@ const prepare = Command.make(
         if (branch) {
           preview += `\n${yield* retire(main, branch, tip, wt)}`;
         }
+      } else if (archive) {
+        // The question ledger and other checks must keep the caller's mask.
+        saved = yield* Effect.acquireUseRelease(
+          Effect.sync(() => process.umask(0o077)),
+          () => archiveEvidence(wt, dir),
+          (mask) => Effect.sync(() => process.umask(mask)),
+        ).pipe(Effect.catch(({ code, message }) => stop(code, message)));
       }
-      yield* reply({ wt, look, preview });
+      yield* reply({ ...checkout, look, preview, saved });
     }),
 ).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("prepare")));
-
-const archive = Command.make("archive", onWorktree, ({ worktree: wt }) =>
-  Effect.gen(function* () {
-    const input = Buffer.concat(yield* Stdio.Stdio.use((stdio) => Stream.runCollect(stdio.stdin)));
-    const dest = input.subarray(0, -1);
-    if (input.at(-1) !== 0 || dest.includes(0) || dest.lastIndexOf("/") < 1) {
-      return yield* new ExitWith({ code: 2 });
-    }
-    const error = yield* archiveEvidence(wt, dest);
-    if (error) {
-      yield* Stdio.Stdio.use((stdio) => Stream.run(Stream.make(error), stdio.stderr({ endOnDone: false })));
-      return yield* new ExitWith({ code: 3 });
-    }
-    yield* Console.log("archived");
-  }),
-).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("archive")));
 
 // The first look's answer, on stdin.
 const firstAnswer = Effect.gen(function* () {
@@ -248,9 +278,7 @@ const again = <A, R>(name: string, look: (wt: string, first: typeof Look.Type) =
 export const cleanupCommand = Command.make("cleanup").pipe(
   Command.withDescription("Cleanup's checks, retirement and recovery"),
   Command.withSubcommands([
-    target,
     prepare,
-    archive,
     gone,
     record,
     branch,
