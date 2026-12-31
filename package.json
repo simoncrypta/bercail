@@ -10,13 +10,13 @@
     "@cloudflare/oxlint-config": "0.4.0",
     "@earendil-works/pi-ai": "^1.12.0",
     "@earendil-works/pi-coding-agent": "^1.12.0",
-    "@effect/platform-node": "4.2.2",
+    "@effect/platform-node": "4.2.3",
     "@effect/tsgo": "0.81.1",
-    "@effect/vitest": "4.2.2",
+    "@effect/vitest": "4.2.3",
     "@types/node": "^26.6.6",
     "astro": "^7.4.4",
     "bats": "1.13.0",
-    "effect": "4.2.2",
+    "effect": "4.2.3",
     "vite-plus": "1.12.0"
   },
   "overrides": {
