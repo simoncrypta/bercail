@@ -157,13 +157,15 @@ printf '{"address":"t1","name":"land-x"}\n'
   // runs in $RUNS as GitHub's REST API does, and the first 100 of a commit's check
   // suites: one for each run in $RUNS that names that commit, with the run's status
   // and conclusion, or its .suite fields, as a rerun the list does not show yet.
+  // Compare uses local main as GitHub's trunk unless a test answers it itself.
   // workflow list prints the workflows of $RUNS.
   gh: String.raw`#!/usr/bin/env bash
 printf 'gh %s\n' "$*" >>"$LOG"
 case "$1 $2" in
   "run list") ;;
   "workflow list") exec jq '[.[] | {id: .workflowDatabaseId, path: ".github/workflows/\(.workflow)"}] | unique' "$RUNS" ;;
-  api\ *) [[ "$*" != *actions/runs* ]] || exec jq '{workflow_runs: (.[-100:] | reverse | map({id: .databaseId,
+  api\ *) [[ "$*" != */compare/* ]] || exec jq -n --arg base "$(git merge-base main HEAD)" '{merge_base_commit: {sha: $base}}'
+    [[ "$*" != *actions/runs* ]] || exec jq '{workflow_runs: (.[-100:] | reverse | map({id: .databaseId,
       run_attempt: .attempt, workflow_id: .workflowDatabaseId, name, html_url: .url, head_sha: .headSha,
       head_branch: .headBranch, event, status, conclusion, check_suite_id: (.databaseId + 5000)}))}' "$RUNS"
     [[ "$*" =~ commits/([0-9a-f]+)/check-suites ]] || exit 1
@@ -246,6 +248,7 @@ beforeEach(() => {
   vi.stubEnv("BERCAIL_SCRATCH_ROOT", join(dir, "scratch"));
   vi.stubEnv("GIT_CONFIG_GLOBAL", join(dir, "gitconfig"));
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
   vi.stubEnv("GIT_CEILING_DIRECTORIES", dir);
   vi.stubEnv("PATH", `${join(dir, "bin")}:/usr/bin:/bin`);
   vi.stubEnv("BERCAIL_ROLE", "shep");

@@ -26,6 +26,7 @@ import {
   waitRefused,
   AT,
   ghFrom,
+  wrapGh,
 } from "./land_fixture.ts";
 
 // The repo's folder as pwd -P names it: the event's main checkout.
@@ -50,6 +51,130 @@ posixOnly(
         `CI did not pass on feature at ${short(sha)} in repo (${bad}). Do not land it: the desk fixes it.`,
       );
     }
+  },
+  SLOW,
+);
+
+const compare = (sha: string, mergeBase: string) =>
+  wrapGh(`if [[ "$*" == "api --hostname github.com repos/acme/widgets/compare/${sha}...main"* ]]; then
+  echo '{"merge_base_commit":{"sha":"${mergeBase}"}}'
+  exit
+fi
+exec "$REAL" "$@"`);
+
+posixOnly(
+  "a push straight to trunk reports its commit's green or red CI once, never ready to land",
+  () => {
+    // A card's pinned push leaves origin/main here at the old tip.
+    const old = head();
+    sh(`git remote add origin git@github.com:acme/widgets.git
+      git update-ref refs/remotes/origin/main HEAD
+      git commit -q --allow-empty -m change`);
+    const sha = head();
+    compare(sha, sha);
+    for (const [conclusion, status, verdict] of [
+      ["success", "landed-green", "CI passed"],
+      ["failure", "landed-red", "CI failed (CI failure)"],
+    ] as const) {
+      clearInbox();
+      sh(
+        `runs CI:completed:${conclusion}::main:main:${sha} CI:completed:failure::main:main:${old} PR:completed:failure::main:main:${sha}:pull_request`,
+      );
+      expect(waitOn(sha, "--branch", "feature")).toEqual(said(sha, status));
+      const ev = event();
+      expect(ev.land).toEqual({
+        status,
+        head: sha,
+        branch: "feature",
+        runs: [{ name: "CI", conclusion, url: "https://github.com/o/r/actions/runs/1" }],
+      });
+      expect(ev.text).toBe(`feature at ${short(sha)} in repo landed on main. ${verdict}.`);
+    }
+  },
+  SLOW,
+);
+
+posixOnly(
+  "only a trunk containing the commit supersedes desk CI, never an explicit CI branch",
+  () => {
+    const base = head();
+    sh(`git remote add origin https://github.com/acme/widgets.git
+      git commit -q --allow-empty -m change
+      runs CI:completed:success::feature CI:completed:success::restacked CI:in_progress:::main`);
+    const sha = head();
+    compare(sha, base);
+    expect(waitOn(sha, "--branch", "feature")).toEqual(said(sha, "ready"));
+    clearInbox();
+    compare(sha, sha);
+    expect(waitOn(sha, "--branch", "feature", "--ci-branch", "restacked")).toEqual(said(sha, "ready"));
+    clearInbox();
+    expect(waitOn(sha, "--branch", "feature")).toEqual(said(sha, "landed-timeout"));
+    expect(event().text).toBe(`feature at ${short(sha)} in repo landed on main. No CI result after 0 minutes.`);
+    expect(logText()).toContain(
+      `gh run list --repo github.com/acme/widgets --commit ${sha} --branch main --event push`,
+    );
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a failed trunk lookup cannot let green desk CI hide red trunk CI",
+  () => {
+    sh("git remote add origin git@github.com:acme/widgets.git; git commit -q --allow-empty -m change");
+    const sha = head();
+    sh(`runs CI:completed:success::feature:feature:${sha} CI:completed:failure::main:main:${sha}`);
+    vi.stubEnv("BERCAIL_LAND_TIMEOUT", "30");
+    wrapGh(`if [[ "$*" == *"/compare/"* ]]; then
+  if [[ ! -e "$TMPDIR/asked" ]]; then
+    touch "$TMPDIR/asked"
+    echo 'gh: HTTP 503' >&2
+    exit 1
+  fi
+  echo '{"merge_base_commit":{"sha":"${sha}"}}'
+  exit
+fi
+exec "$REAL" "$@"`);
+    expect(waitOn(sha, "--branch", "feature")).toEqual(said(sha, "landed-red"));
+    expect(event().land.status).toBe("landed-red");
+  },
+  SLOW,
+);
+
+posixOnly(
+  "an Actions-only token uses Git to distinguish desk CI from CI on a trunk that advanced",
+  () => {
+    sh(`git remote add origin git@github.com:acme/widgets.git
+      git commit -q --allow-empty -m change
+      runs CI:completed:success::feature`);
+    wrapGh(`if [[ "$*" == *"/compare/"* ]]; then echo 'gh: HTTP 403' >&2; exit 1; fi
+exec "$REAL" "$@"`);
+    // Serve the trunk through real Git over the local transport.
+    writeFileSync(
+      join(dir, "bin/git"),
+      `#!/usr/bin/env bash
+if [[ $3 == ls-remote && $4 == origin ]]; then exec /usr/bin/git -C "$2" ls-remote "\${REMOTE:-.}" "$5"; fi
+exec /usr/bin/git "$@"`,
+      { mode: 0o755 },
+    );
+    const sha = head();
+    expect(waitOn(sha, "--branch", "feature")).toEqual(said(sha, "ready"));
+    expect(event().land.status).toBe("ready");
+    // An origin without the trunk's branch cannot have the commit on it.
+    clearInbox();
+    sh("git init -q --bare ../empty.git");
+    vi.stubEnv("REMOTE", join(dir, "empty.git"));
+    expect(waitOn(sha, "--branch", "feature")).toEqual(said(sha, "ready"));
+    expect(event().land.status).toBe("ready");
+    vi.stubEnv("REMOTE", "");
+    clearInbox();
+    sh(`on_trunk later.txt later HEAD; runs CI:completed:failure::main:main:${sha} CI:completed:success::feature`);
+    expect(waitOn(sha, "--branch", "feature")).toEqual(said(sha, "landed-red"));
+    expect(event().land.status).toBe("landed-red");
+    // Same tip, but the shallow boundary hides its parent from merge-base.
+    clearInbox();
+    sh("git rev-parse main >.git/shallow");
+    expect(waitOn(sha, "--branch", "feature")).toEqual(said(sha, "timeout"));
+    expect(event().land.status).toBe("timeout");
   },
   SLOW,
 );

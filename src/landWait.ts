@@ -36,6 +36,7 @@ interface Ci {
   readonly status: string;
   readonly runs: ReadonlyArray<Schema.Json>;
   readonly note?: string;
+  readonly landed?: string;
 }
 // CI with another STATUS, and NOTE, as jq's .status = and .note = keep the keys' order.
 const ciWith = (ci: Ci, status: string, note = ci.note): Ci =>
@@ -342,15 +343,17 @@ export const landLatest = (root: string, sha: string, branch: string, repo: stri
 
 const NO_LIST: Ci = { status: "pending", runs: [], note: "gh run list printed no list of runs" };
 
+type CiMode = "push" | "pr" | "full";
+
 // The push runs of BRANCH at SHA, and with PR its pull_request runs
 // too, read from REPO (host/owner/name) or ROOT's: ready, failed or pending. With
-// REPO, ready only once ci.yml passed on exactly SHA and BRANCH too. The runs are
+// FULL, ready only once ci.yml passed on exactly SHA and BRANCH too. The runs are
 // latest's when it has them all, else GitHub's filtered run search's, one list
 // per event, as gh run list takes one --event.
-export const landCi = (root: string, sha: string, branch: string, repo: string, pr: boolean) =>
+export const landCi = (root: string, sha: string, branch: string, repo: string, mode: CiMode) =>
   Effect.gen(function* () {
     const pin = repo === "" ? [] : ["--repo", repo];
-    const events = pr ? ["push", "pull_request"] : ["push"];
+    const events = mode === "pr" ? ["push", "pull_request"] : ["push"];
     const found = yield* landLatest(root, sha, branch, repo);
     if (found !== undefined && "note" in found) {
       return { status: "pending", runs: [], note: found.note } satisfies Ci;
@@ -395,8 +398,8 @@ export const landCi = (root: string, sha: string, branch: string, repo: string, 
         }
       }
     }
-    const ci = verdictOf(all, pr);
-    if (repo === "" || ci.status !== "ready") {
+    const ci = verdictOf(all, mode === "pr");
+    if (mode !== "full" || ci.status !== "ready") {
       return ci;
     }
     // By the workflow's file, not its name: another workflow called CI is not it.
@@ -589,7 +592,14 @@ const eventOf = (f: EventFacts): JsonObject => {
         `${tostring(field(run, "name") ?? null)} ${tostring(or(field(run, "conclusion"), "unfinished") ?? null)}`,
     )
     .join(", ");
-  const status = f.ci.status === "ready" && f.moved !== f.sha ? "moved" : f.ci.status;
+  const landed = f.ci.landed;
+  const result =
+    f.ci.status === "ready"
+      ? { status: "landed-green", text: "CI passed" }
+      : f.ci.status === "failed"
+        ? { status: "landed-red", text: `CI failed (${bad})` }
+        : { status: "landed-timeout", text: `No CI result after ${f.minutes} minutes` };
+  const status = landed ? result.status : f.ci.status === "ready" && f.moved !== f.sha ? "moved" : f.ci.status;
   const landRef = f.ref === `bercail-land/${f.branch}/${f.sha}`;
   // A ready CI has a note only where there was none to wait for.
   const verdict = f.ci.note ?? "CI passed";
@@ -622,7 +632,7 @@ const eventOf = (f: EventFacts): JsonObject => {
     },
     space: { repo, checkout_path: f.root },
     desk: { issue: f.desk.issue, issue_title: f.desk.issue_title },
-    text,
+    text: landed ? `${f.branch} at ${short} in ${repo} landed on ${landed}. ${result.text}.` : text,
   };
 };
 
@@ -726,6 +736,59 @@ const enqueue = (line: string, id: Schema.Json) =>
 // The owner and name in a github.com remote URL.
 const GITHUB =
   /^(?:git@github\.com:|ssh:\/\/git@github\.com\/|https:\/\/github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/;
+// A card's pinned push does not update origin/TRUNK here. SHA is its own merge
+// base with the remote trunk even when another push has since advanced it.
+// Return its repo, "" for a branch wait, or undefined when the comparison failed.
+const onTrunk = (root: string, sha: string, trunk: string) =>
+  Effect.gen(function* () {
+    const remote = yield* gitOut(["-C", root, "remote", "get-url", "--push", "--all", "origin"], { quiet: true });
+    const [, owner, name] = GITHUB.exec(remote.out) ?? [];
+    if (!remote.ok || !owner || !name) {
+      return "";
+    }
+    const ran = yield* gh(root, [
+      "api",
+      "--hostname",
+      "github.com",
+      `repos/${owner}/${name}/compare/${sha}...${encodeURIComponent(trunk)}?per_page=1`,
+    ]);
+    const comparison = ran.code === 0 ? yield* readOf(ran) : undefined;
+    const base = field(field(comparison?.value, "merge_base_commit"), "sha");
+    const repo = `github.com/${owner}/${name}`;
+    if (typeof base === "string" && /^[0-9a-f]{40}$/.test(base)) {
+      return base === sha ? repo : "";
+    }
+    // An Actions-only token cannot compare private commits. Ask Git instead,
+    // but only if origin reads from the same repo it pushes to.
+    const fetch = yield* gitOut(["-C", root, "remote", "get-url", "origin"], { quiet: true });
+    const [, user, project] = GITHUB.exec(fetch.out) ?? [];
+    if (!fetch.ok || user !== owner || project !== name) {
+      return undefined;
+    }
+    const ref = `refs/heads/${trunk}`;
+    const opts = { quiet: true, timeout: 60_000, env: { GIT_GRAFT_FILE: "", GIT_NO_REPLACE_OBJECTS: "1" } };
+    const read = yield* gitOut(["-C", root, "ls-remote", "origin", ref], opts);
+    // Origin answered that it has no such branch, so SHA is not on it.
+    if (read.ok && read.out === "") {
+      return "";
+    }
+    const [tip, head] = read.out.split("\t");
+    if (!read.ok || head !== ref || !tip || !/^[0-9a-f]{40}$/.test(tip)) {
+      return undefined;
+    }
+    if (!(yield* gitOk(["-C", root, "cat-file", "-e", tip], opts))) {
+      const flags = ["--no-tags", "--no-write-fetch-head", "--refmap=", "--no-recurse-submodules"];
+      yield* git(["-C", root, "fetch", ...flags, "origin", tip], opts);
+    }
+    const held = yield* git(["-C", root, "merge-base", "--is-ancestor", sha, tip], opts);
+    if (held.exitCode !== 1) {
+      return held.exitCode === 0 ? repo : undefined;
+    }
+    // A shallow boundary can hide the commit, never prove the trunk lacks it.
+    const shallow = yield* gitOut(["-C", root, "rev-parse", "--is-shallow-repository"], opts);
+    return shallow.ok && shallow.out === "false" ? "" : undefined;
+  });
+
 // The trunk's latest commits, each with the checks and statuses of any app: CI outside GitHub Actions shows here.
 const CHECKS =
   "query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){target{... on Commit{history(first:20){nodes{statusCheckRollup{state}}}}}}}}";
@@ -838,7 +901,8 @@ export const interval = (text: string) => {
 // ci.yml's run on SHA's land ref, bercail-land/FULL/SHA, read from bercail's
 // GitHub repo. Otherwise the push runs on DESK, the branch land committed on
 // (HEAD, for a wait started by hand), and its pull_request runs too where the
-// policy does not integrate straight to the trunk. With NAMED, SHA's CI on
+// policy does not integrate straight to the trunk. Once GitHub shows SHA on
+// origin's trunk, only its push runs there count. With NAMED, SHA's CI on
 // origin's NAMED instead; the branch stays the desk's, for the event and the
 // moved check. BERCAIL_LAND_POLL seconds between polls, BERCAIL_LAND_TIMEOUT
 // in all. A Ctrl-C ends it with 130 and no event. With TOP, SHA is a commit of that stack.
@@ -864,7 +928,7 @@ export const landWait = (sha: string, dir: string, full: string, named: string, 
     let branch = desk;
     let ref: string;
     let repo = "";
-    let pr = false;
+    let mode: CiMode;
     if (gated.rc === 0) {
       if (full === "") {
         return yield* stop(
@@ -872,6 +936,7 @@ export const landWait = (sha: string, dir: string, full: string, named: string, 
         );
       }
       branch = full;
+      mode = "full";
       ref = `bercail-land/${full}/${sha}`;
       repo = UPSTREAM.replace(/^https:\/\//, "");
     } else {
@@ -888,7 +953,7 @@ export const landWait = (sha: string, dir: string, full: string, named: string, 
         branch = head.out;
       }
       ref = branch;
-      pr = styleOf(yield* policyAt(root)) === "pr";
+      mode = styleOf(yield* policyAt(root)) === "pr" ? "pr" : "push";
     }
     if (named !== "") {
       const why = ciBad(named, gated.rc === 0, yield* trunkOf(root), backend);
@@ -899,9 +964,19 @@ export const landWait = (sha: string, dir: string, full: string, named: string, 
     }
     const seconds = Effect.map(Clock.currentTimeMillis, (ms) => Math.floor(ms / 1000));
     const start = yield* seconds;
+    const trunk = backend === "gh" && full === "" && named === "" && !stack ? yield* trunkOf(root) : "";
+    let landedRepo: string | undefined = "";
     let ci: Ci;
     while (true) {
-      ci = yield* landCi(root, sha, ref, repo, pr);
+      if (trunk !== "" && !landedRepo) {
+        landedRepo = yield* onTrunk(root, sha, trunk);
+      }
+      ci =
+        landedRepo === undefined
+          ? { status: "pending", runs: [], note: `could not compare the commit with ${trunk} on GitHub` }
+          : landedRepo !== ""
+            ? yield* landCi(root, sha, trunk, landedRepo, "push")
+            : yield* landCi(root, sha, ref, repo, mode);
       if (ci.status !== "pending" || !((yield* seconds) - start < limit)) {
         break;
       }
@@ -913,6 +988,9 @@ export const landWait = (sha: string, dir: string, full: string, named: string, 
     }
     if (ci.status === "pending") {
       ci = ciWith(ci, "timeout");
+    }
+    if (landedRepo) {
+      ci = { ...ci, landed: trunk };
     }
     const event = yield* landEvent(root, sha, branch, ci, String(Math.trunc((limit + 59) / 60)), ref, stack);
     // Its text before the verdict is said: no verdict is said of an event that cannot be written.
