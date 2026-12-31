@@ -49,6 +49,9 @@ Install order:
   PATH: mise shims, then ~/.local/bin, then brew (macOS Homebrew stays reachable)
   then omarchy pkg add on Omarchy, then brew / apt / pacman / upstream
 
+  Herdr: deploy the layout and mods, then merge the keys. Check each mod
+  with a private hc that cannot start a core. A dry run skips the checks.
+
   [beads] dolt = true: install a missing dolt via mise on install, update or
   reconfigure. This never switches a repo. See docs/install.md for the move.
 

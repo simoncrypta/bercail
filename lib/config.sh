@@ -103,12 +103,6 @@ RECONFIGURE=0
 # Paths are relative to bercail/ (the shared layout folder) in the source and to the app's home.
 HERDR_APP_LAYOUT="layouts/bercail.json"
 HERDR_APP_MODS=(bercail-desk bercail-shep bercail-spaces bercail-agents bercail-review bercail-pane)
-HERDR_APP_MOD_FILES=(mods/bercail-desk/main.js mods/bercail-desk/mod.json
-  mods/bercail-shep/main.js mods/bercail-shep/mod.json
-  mods/bercail-spaces/main.js mods/bercail-spaces/mod.json mods/bercail-spaces/LICENSE-APACHE
-  mods/bercail-agents/main.js mods/bercail-agents/mod.json mods/bercail-agents/LICENSE-APACHE
-  mods/bercail-review/main.js mods/bercail-review/mod.json
-  mods/bercail-pane/main.js mods/bercail-pane/mod.json mods/bercail-pane/follow.js mods/bercail-pane/LICENSE mods/bercail-pane/LICENSE-APACHE)
 HERDR_APP_KEYS_SECTION="layout:bercail"
 
 deploy_herdr_app_layout() { _deploy_herdr_file layout "$HERDR_APP_LAYOUT"; }
@@ -277,38 +271,80 @@ _herdr_app_keys_conflicts() {
       else empty end' "$keys" 2>/dev/null
 }
 
-# herdr-app check loads each mod once, and the spaces mod asks hc for machines
-# as it loads, which starts a core when none runs. So the check runs with an
-# hc that answers nothing: a link to false in a folder of its own, put first on
-# PATH. Where that cannot be made, or PATH would not find it first, the check
-# is skipped: a deploy never starts or asks a core. A subshell, so the folder
-# goes on any exit.
+# A client may have neither jq nor Node yet. Doctor imports this JSON, so
+# accept only an array of plain, unescaped mod paths before splitting it.
+_herdr_app_mod_files() {
+  local LC_ALL=C list path='mods/[a-z][a-z0-9-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+'
+  local item="[[:space:]]*\"$path\"[[:space:]]*"
+  local array="^[[:space:]]*\[$item(,$item)*\][[:space:]]*$"
+  list="$(<"$(dirname "${BASH_SOURCE[0]}")/herdr-mods.json")" || return
+  [[ "$list" =~ $array ]] || { warn "invalid Herdr mod file list"; return 1; }
+  while [[ "$list" =~ $path ]]; do
+    printf '%s\n' "${BASH_REMATCH[0]}"
+    list="${list#*"${BASH_REMATCH[0]}"}"
+  done
+}
+
+_compiled_herdr_mods() {
+  local probe
+  [[ "$OSTYPE" == linux* && "$(detect_os)" == linux ]] && ! shopt -q nocasematch &&
+    probe="$(run_compiled install herdr-mods probe "$@" </dev/null 2>/dev/null)" &&
+    [[ "$probe" == install-herdr-mods-v1 ]]
+}
+
+deploy_herdr_app_mods() {
+  local list src rel compatible=1 mods="$HERDR_APP_CONFIG_DIR/mods"
+  local -a files args=()
+  list="$(_herdr_app_mod_files)" || return 1
+  mapfile -t files <<<"$list"
+  src="$(install_src_dir)/bercail"
+  # Let mkdir name the blocking file even when the immediate parent is absent.
+  [[ -d "$mods" || ( ! -e "$mods" && ! -L "$mods" ) ]] || compatible=0
+  for rel in "${files[@]}"; do
+    [[ -f "$src/$rel" && -r "$src/$rel" ]] && _herdr_copy_path "$HERDR_APP_CONFIG_DIR/$rel" || compatible=0
+  done
+  if [[ "$compatible" == 1 ]] && _compiled_herdr_mods --source="$src" -- "$HERDR_APP_CONFIG_DIR" "${files[@]}"; then
+    [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
+    run_compiled install herdr-mods copy "${args[@]}" --source="$src" -- "$HERDR_APP_CONFIG_DIR" "${files[@]}" </dev/null
+    return
+  fi
+  for rel in "${files[@]}"; do
+    copy_file "$src/$rel" "$HERDR_APP_CONFIG_DIR/$rel"
+  done
+}
+
+# The spaces mod asks hc for machines on load. Never let a check start or
+# contact a core, even if the check changes directory or inherits a socket.
 check_herdr_app_mods() (
-  local nohc rel
+  local nohc rel target
+  if _compiled_herdr_mods -- "$HERDR_APP_CONFIG_DIR" "${HERDR_APP_MODS[@]}"; then
+    run_compiled install herdr-mods check -- "$HERDR_APP_CONFIG_DIR" "${HERDR_APP_MODS[@]}" </dev/null
+    return
+  fi
   nohc="$(mktemp -d)" || { warn "skipped checking the Herdr mods: no folder for a private hc"; exit 0; }
-  trap 'rm -rf "$nohc"' EXIT
-  if [[ "$nohc" == *:* ]] || ! ln -s "$(type -P false)" "$nohc/hc" \
+  trap 'rm -rf -- "$nohc"' EXIT
+  if [[ "$nohc" != /* || "$nohc" == *:* ]] || ! target="$(type -P false)" || [[ "$target" != /* ]] \
+    || ! ln -s "$target" "$nohc/hc" || [[ ! -f "$nohc/hc" || ! -x "$nohc/hc" ]] \
     || [[ "$(PATH="$nohc:$PATH" command -v hc)" != "$nohc/hc" ]]; then
     warn "skipped checking the Herdr mods: no private hc to give them in $nohc"
     exit 0
   fi
   for rel in "${HERDR_APP_MODS[@]}"; do
-    PATH="$nohc:$PATH" herdr-app check "$HERDR_APP_CONFIG_DIR/mods/$rel" >/dev/null 2>&1 \
+    env -i PATH="$nohc:$PATH" HOME="$nohc" XDG_RUNTIME_DIR="$nohc" TMPDIR="$nohc" \
+      herdr-app check "$HERDR_APP_CONFIG_DIR/mods/$rel" >/dev/null 2>&1 \
       || warn "herdr-app check failed for the $rel mod: this Herdr app may not load it; update Herdr, then run bercail update"
   done
 )
 
 deploy_herdr_app() {
-  local rel
   if ! command -v herdr-app >/dev/null 2>&1; then
     warn "Herdr app not found: install it from https://herdr.dev, then run: bercail update"
     return 0
   fi
   ensure_dir "$HERDR_APP_CONFIG_DIR"
   deploy_herdr_app_layout || true
-  for rel in "${HERDR_APP_MOD_FILES[@]}"; do
-    deploy_install_file "bercail/$rel" "$HERDR_APP_CONFIG_DIR/$rel"
-  done
+  # Keep errexit active inside the bootstrap copier, including its mkdir.
+  deploy_herdr_app_mods
   deploy_herdr_app_keys || true
   [[ "$DRY_RUN" -eq 1 ]] || check_herdr_app_mods
   info "Herdr app: switch to the bercail layout with Ctrl+Shift+L"

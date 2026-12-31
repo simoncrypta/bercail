@@ -11,6 +11,7 @@ import deps from "../../lib/deps.json" with { type: "json" };
 import { configMigrate } from "../configMigrations.ts";
 import { FileError } from "../files.ts";
 import { installHerdr } from "../installHerdr.ts";
+import { installHerdrMods } from "../installHerdrMods.ts";
 import { bindings, defaultAgent, postUpdateHook } from "../omarchy.ts";
 import { Env, Host, Hyprland, Proc, Which } from "../platform/capabilities.ts";
 import type { Os } from "../platform/Platform.ts";
@@ -185,6 +186,18 @@ const herdr = Command.make(
   },
   (args) => installHerdr(args).pipe(failAs("error")),
 ).pipe(Command.withDescription("Deploy the Herdr app's layout or merge its key bindings"));
+
+const herdrMods = Command.make(
+  "herdr-mods",
+  {
+    step: Argument.Literals("step", ["probe", "copy", "check"]),
+    dry: preview,
+    source: Flag.String("source").pipe(Flag.optional),
+    dest: Argument.String("destination").pipe(Argument.withSchema(Schema.NonEmptyString)),
+    entries: Argument.String("file-or-mod").pipe(Argument.atLeast(1)),
+  },
+  (args) => installHerdrMods(args).pipe(failAs("error")),
+).pipe(Command.withDescription("Copy the shipped Herdr mod files or check the installed mods in isolation"));
 
 const copy = Command.make(
   "skill-copy",
@@ -490,5 +503,18 @@ export const install = Command.make(
     }),
 ).pipe(
   Command.withDescription("Install the tools bercail needs, asking first (the part ported so far)"),
-  Command.withSubcommands([system, config, migrate, herdr, selected, copy, links, retire, remove, omarchy, rc]),
+  Command.withSubcommands([
+    system,
+    config,
+    migrate,
+    herdr,
+    herdrMods,
+    selected,
+    copy,
+    links,
+    retire,
+    remove,
+    omarchy,
+    rc,
+  ]),
 );

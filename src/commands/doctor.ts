@@ -4,6 +4,7 @@ import { isUtf8 } from "node:buffer";
 import { Cause, Console, Effect, FileSystem, Option, Runtime, Schema, Stdio, Stream } from "effect";
 import { Command } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
+import HERDR_APP_MOD_FILES from "../../lib/herdr-mods.json" with { type: "json" };
 import manifest from "../../manifest.json" with { type: "json" };
 import type { ProcOptions } from "../platform/capabilities.ts";
 import { Env, Host, Hyprland, Paths, Proc, Processes, ShellProfile, Which } from "../platform/capabilities.ts";
@@ -42,28 +43,6 @@ class DoctorFailed extends Schema.TaggedError<DoctorFailed>()("DoctorFailed", {}
 }
 
 const MARKER = "# >>> bercail";
-
-// lib/config.sh's HERDR_APP_MOD_FILES, in its order, under the Herdr app's
-// home. tests/doctor_compiled.test.ts fails when the two lists differ.
-const HERDR_APP_MOD_FILES = [
-  "mods/bercail-desk/main.js",
-  "mods/bercail-desk/mod.json",
-  "mods/bercail-shep/main.js",
-  "mods/bercail-shep/mod.json",
-  "mods/bercail-spaces/main.js",
-  "mods/bercail-spaces/mod.json",
-  "mods/bercail-spaces/LICENSE-APACHE",
-  "mods/bercail-agents/main.js",
-  "mods/bercail-agents/mod.json",
-  "mods/bercail-agents/LICENSE-APACHE",
-  "mods/bercail-review/main.js",
-  "mods/bercail-review/mod.json",
-  "mods/bercail-pane/main.js",
-  "mods/bercail-pane/mod.json",
-  "mods/bercail-pane/follow.js",
-  "mods/bercail-pane/LICENSE",
-  "mods/bercail-pane/LICENSE-APACHE",
-];
 
 // Pi's app.* keys by default on Linux and macOS (Pi 1.6.0, docs/keybindings.md).
 export const PI_APP_KEYS = `{"app.interrupt":"escape","app.clear":"ctrl+c","app.exit":"ctrl+d","app.suspend":"ctrl+z",

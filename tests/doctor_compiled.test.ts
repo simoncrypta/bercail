@@ -379,7 +379,7 @@ it("doctor looks for exactly what a deploy installs: the profile's files, Herdr'
     deployed.map((file) => `${profile}/${file}`).sort(),
   );
   expect(named(/^ {2}missing {2}Herdr mod file (\S+)$/gm)).toEqual(
-    lists(`printf '%s\\n' "\${HERDR_APP_MOD_FILES[@]}"`)
+    lists("_herdr_app_mod_files")
       .split("\n")
       .map((file) => `${herdr}/${file}`),
   );

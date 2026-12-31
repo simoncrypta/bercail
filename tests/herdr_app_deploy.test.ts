@@ -67,6 +67,7 @@ async function fixture() {
     expect(await predicate('[[ "$(cat "$APP/keys.json")" == "$before" ]]')).toBe(true);
   }
   return {
+    dir,
     stub,
     direct,
     predicate,
@@ -96,6 +97,131 @@ async function compiled() {
   app.stub("node", `echo "$2 $3 $4" >>"$HOME/calls"\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$@"`);
   return app;
 }
+
+linux("the mod preview copies nothing, then install updates a linked mod before merging keys", async () => {
+  const { direct, bash, predicate, modsAskHc, same } = await compiled();
+  modsAskHc();
+  await direct(`mkdir -p "$APP/mods/bercail-desk"
+    echo before >"$HOME/desk"; chmod 640 "$HOME/desk"
+    ln -s "$HOME/desk" "$APP/mods/bercail-desk/main.js"`);
+  const preview = await bash("DRY_RUN=1 deploy_herdr_app");
+  expect(preview.status, preview.output).toBe(0);
+  expect(preview.output).toMatch(/\[dry-run\] cp .*\/mods\/bercail-desk\/main.js -> /);
+  expect(
+    await predicate(`[[ $(<"$HOME/desk") == before && ! -e "$APP/mods/bercail-pane" &&
+    ! -e "$BATS_TEST_TMPDIR/checks.log" ]]`),
+  ).toBe(true);
+  const install = await bash("deploy_herdr_app");
+  expect(install.status, install.output).toBe(0);
+  expect(await same("mods/bercail-desk/main.js")).toBe(true);
+  expect(await predicate(`[[ -L "$APP/mods/bercail-desk/main.js" && $(stat -c %a "$HOME/desk") == 640 ]]`)).toBe(true);
+  const steps = await bash(`grep -v ' probe$' "$HOME/calls"`);
+  const deploy = ["install herdr layout", "install herdr-mods copy", "install herdr keys"];
+  expect(steps.output.split("\n")).toEqual([...deploy, ...deploy, "install herdr-mods check"]);
+});
+
+for (const engine of ["compiled", "bootstrap"]) {
+  linux(`${engine}: an update takes its mod files from the library running the deploy`, async () => {
+    const { direct, stub, deploy, same, predicate } = await compiled();
+    if (engine === "bootstrap") stub("node", "exit 127");
+    await direct(`cp "$ROOT"/lib/{config.sh,herdr-*.jq} "$HOME/"
+      echo '["mods/bercail-desk/mod.json"]' >"$HOME/herdr-mods.json"
+      source "$HOME/config.sh"`);
+    await deploy();
+    expect(await same("mods/bercail-desk/mod.json")).toBe(true);
+    expect(await predicate('[[ ! -e "$APP/mods/bercail-desk/main.js" ]]')).toBe(true);
+    expect(await predicate(`grep -qx 'install herdr-mods copy' "$HOME/calls"`)).toBe(engine === "compiled");
+  });
+
+  linux(`${engine}: the mod checker gets no live Herdr address and warns without stopping`, async () => {
+    const { dir, stub, bash, predicate } = await compiled();
+    if (engine === "bootstrap") stub("node", "echo install-config-v1");
+    stub("hc", `echo reached >>'${dir}/hc.log'`);
+    stub(
+      "herdr-app",
+      `
+      [ "$1" = check ] || exit 2
+      echo "$2" >>'${dir}/checks.log'
+      if [ "$HOME" = '${dir}/home' ] || [ "$XDG_RUNTIME_DIR" = '${dir}/run' ] ||
+        [ -n "$HC_SOCKET$HC_TERMINAL_ID" ] || [ "$HERDR_APP_CONFIG_DIR" = '${dir}/home/.config/herdr-app' ]; then
+        echo leaked >>'${dir}/hc.log'
+      fi
+      hc machine ls --json
+      echo 'internal check output' >&2
+      [ "\${2##*/}" != bercail-desk ]`,
+    );
+    const result = await bash(`export HC_SOCKET="$HOME/socket" HC_TERMINAL_ID=test HERDR_APP_CONFIG_DIR
+      deploy_herdr_app`);
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).toContain("warning: herdr-app check failed for the bercail-desk mod");
+    expect(result.output).not.toContain("internal check output");
+    expect(
+      await predicate(`[[ $(wc -l <"$BATS_TEST_TMPDIR/checks.log") == \${#HERDR_APP_MODS[@]} &&
+      ! -e "$BATS_TEST_TMPDIR/hc.log" && -z $(ls -A "$TMPDIR") ]]`),
+    ).toBe(true);
+    expect(await predicate(`grep -qx 'install herdr-mods check' "$HOME/calls"`)).toBe(engine === "compiled");
+  });
+}
+
+linux("a colon in the private hc path skips every compiled check", async () => {
+  const { direct, modsAskHc, bash, predicate } = await compiled();
+  modsAskHc();
+  await direct('mkdir "$TMPDIR/with:colon"');
+  const result = await bash('TMPDIR="$TMPDIR/with:colon" deploy_herdr_app');
+  expect(result.status, result.output).toBe(0);
+  expect(result.output).toContain("skipped checking the Herdr mods: no private hc");
+  expect(
+    await predicate(`[[ ! -e "$BATS_TEST_TMPDIR/checks.log" && ! -e "$BATS_TEST_TMPDIR/hc.log" &&
+    -z $(ls -A "$TMPDIR/with:colon") ]] && grep -qx 'install herdr-mods check' "$HOME/calls"`),
+  ).toBe(true);
+});
+
+const installShell = 'source "$ROOT/lib/common.sh"; source "$ROOT/lib/detect.sh"; source "$ROOT/lib/config.sh"';
+
+linux("a client without jq or a CLI previews and installs the mods and records client mode", async () => {
+  const { stub, bash, predicate, same } = await fixture();
+  for (const tool of ["jq", "node"]) stub(tool, "exit 127");
+  const preview = await bash(`bash -ec '${installShell}; DRY_RUN=1; deploy_client'`);
+  expect(preview.status, preview.output).toBe(0);
+  expect(preview.output).toContain("/mods/bercail-desk/main.js -> ");
+  expect(await predicate('[[ ! -e "$APP" && ! -e "$BERCAIL_INSTALL_MODE_FILE" ]]')).toBe(true);
+  const install = await bash(`bash -ec '${installShell}; deploy_client'`);
+  expect(install.status, install.output).toBe(0);
+  expect(await same("mods/bercail-desk/main.js")).toBe(true);
+  expect(await predicate('[[ $(<"$BERCAIL_INSTALL_MODE_FILE") == client ]]')).toBe(true);
+});
+
+linux("a file blocking the mods directory keeps the host mkdir diagnostic", async () => {
+  const { direct, bash, predicate } = await compiled();
+  await direct('mkdir -p "$APP"; echo mine >"$APP/mods"');
+  const blocked = await bash(`LC_ALL=C bash -ec 'mkdir -p "$1/mods/bercail-desk"' _ "$APP"`);
+  expect(blocked.status).toBe(1);
+  expect(blocked.output).toContain("Not a directory");
+  const result = await bash(`LC_ALL=C bash -ec '${installShell}; deploy_herdr_app'`);
+  expect(result.status, result.output).toBe(blocked.status);
+  expect(result.output).toContain(blocked.output);
+  expect(await predicate('[[ $(<"$APP/mods") == mine && ! -e "$APP/keys.json" ]]')).toBe(true);
+});
+
+linux.each(["copy", "check"])("a failed compiled mod %s is not retried by Bash", async (step) => {
+  const { stub, modsAskHc, bash, predicate } = await fixture();
+  modsAskHc();
+  stub(
+    "node",
+    `
+    [ "$3" = herdr-mods ] || exit 127
+    case "$4" in
+      probe) echo install-herdr-mods-v1 ;;
+      ${step}) echo failed >>"$HOME/attempts"; exit 23 ;;
+      *) exit 0 ;;
+    esac`,
+  );
+  const result = await bash(`bash -ec '${installShell}; deploy_herdr_app'`);
+  expect(result.status, result.output).toBe(23);
+  expect(
+    await predicate(`[[ $(<"$HOME/attempts") == failed && ! -e "$APP/mods" && ! -e "$BATS_TEST_TMPDIR/checks.log" ]]`),
+  ).toBe(true);
+});
 
 linux("a forced preview and install write through linked Herdr files and keep their modes", async () => {
   const { direct, bash, predicate, layout, keys } = await compiled();
