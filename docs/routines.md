@@ -245,7 +245,7 @@ By default (`review_budget_mode = "blocking"`), night also skips when the repo e
 
 It names every ready issue (any label), highest priority first, then the oldest, and leaves out:
 
-- an issue not open, or one a dispatch already recorded its task on. Shep defers an issue you put off (`bd defer`), so it is not open until its date or `bd undefer`.
+- an issue not open, or one a dispatch already recorded its task on. Shep defers an issue you put off (`bd defer`), so it is not open until its date or `bd undefer`. From bd 1.5, the children of an issue deferred without a date wait with it.
 - an epic, or an issue whose title starts with `Plan`: those are yours to split, and wait for you on the board.
 - one with a live desk or a handoff record in the repo, as the issues routine reads them.
 - one with a card still pending on it, of any kind: once Shep asks you about an issue, it waits for your answer.

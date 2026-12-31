@@ -99,6 +99,21 @@ For private issues, use a private Git repo for Dolt, separate from the public co
 
 bd's [sync setup guide](https://beads.gascity.com/getting-started/sync-setup) makes the code repo's `origin` the Dolt remote. Don't follow that default when the code repo is public: `bd dolt push` would publish every issue and comment there.
 
+### Moving a store to bd 1.5
+
+bd 1.5 needs a one-way migration of every store an older bd made. bd 1.4 refuses the store afterwards, and only a backup takes you back. bercail never upgrades a bd that is there and never migrates a store: both are yours to do, for all of a store's machines and clones together.
+
+1. Pause Shep, routines, desks and other bd clients. If the store has a Dolt remote, use the old bd to run `bd dolt pull`, then `bd dolt push`, in every clone. Finish with the clone that will migrate, so it has everyone's work.
+2. In each clone, stop the server if there is one (`bd dolt stop`), then keep a full private copy of `.beads` outside the repo.
+3. Install bd 1.5 everywhere that uses the store. `which -a bd` finds a second copy. Keep the old bd binary until step 6 passes in every clone: step 5 can need it, and so does going back to the backup. Every other store on that machine now needs these steps too, so do step 1 in those first.
+4. In that one clone, run `bd migrate schema`. Add `--force` only if bd stops and names it for your case. Then run `bd dolt push` if the store has a remote.
+5. In each other clone, run `bd dolt pull` and don't migrate: two clones migrated separately can lose the ability to sync. If bd 1.5 refuses the pull, that clone still had unpushed work: run `bd dolt pull` there once with the old bd, then go back to 1.5.
+6. Check that `bd list` and a `bd comment` both work, then resume.
+
+Test with a write, because reads can mislead. Before the migration, bd 1.5 refuses to read or write issues in an embedded store. In a server-mode store it still reads them and refuses only writes, so a handoff starts without its comment on the issue. On a store with a remote, bd can print that it is "auto-applying" the migration when it has changed nothing.
+
+`bd dolt pull` brings in a migration someone else pushed, and the guard doesn't ask about it. After that pull, bd 1.4 can no longer open the clone. The [release notes](https://github.com/gastownhall/beads/releases/tag/v1.5.0) cover shared servers and Gas City.
+
 ### A daily private copy
 
 `bercail beads-copy <repo> <owner/name>` pushes a repo's beads to one private GitHub repo. Run it as a [routine](routines.md) in `~/.config/bercail/config.toml`:
@@ -142,7 +157,7 @@ Compare `bd list --all --limit 0 --json` with what you expect, and check `bd dol
 
 bd binds `dolt sql-server` to `127.0.0.1` on a free port recorded in `.beads/dolt-server.port`. Use this only on a trusted machine: other local users can reach that listener. No fixed port, shared server or systemd unit is needed. For explicit server mode, `bercail doctor` runs `BEADS_DOLT_AUTO_START=false bd dolt status --json` in the main checkout. With auto-start off, bd 1.4 pings SQL without waking the server. `bd dolt test` alone can pass on an unrelated open port. A normal bd read can auto-start the server. Once you've checked the data is in place, you can warm it with `bd dolt start`. If that fails, inspect `.beads/dolt-server.log` before retrying.
 
-**A live server but missing or stale pointers.** Never run managed bd commands on a host store from a private PID namespace. In bd 1.4.0 and 1.4.2, `bd dolt status` can mistake an invisible host PID for a dead server and delete both files. If the network is isolated too, even `bd list` can do this after a failed connection. A temporary HOME doesn't isolate a checkout. The verify-bercail CLI drive substitutes an offline bd for doctor and Shep.
+**A live server but missing or stale pointers.** Never run managed bd commands on a host store from a private PID namespace. In bd 1.4.0, 1.4.2 and 1.5.0, `bd dolt status` can mistake an invisible host PID for a dead server and delete both files. If the network is isolated too, even `bd list` can do this after a failed connection. A temporary HOME doesn't isolate a checkout. The verify-bercail CLI drive substitutes an offline bd for doctor and Shep.
 
 On Linux, a narrow exported `COLUMNS` can also cut `sql-server` out of `ps` output and trigger the same cleanup. bercail gives its bd reads and writes a wide `COLUMNS`. This doesn't change an agent's shell. On the host, use `COLUMNS=32768 bd …` for direct calls (omit the prefix to undo). It can't make a hidden PID visible.
 
