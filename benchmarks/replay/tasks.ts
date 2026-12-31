@@ -1,8 +1,4 @@
-// The pilot's historical jobs: bercail bugs whose fix landed with its tests.
-// A task's title, prompt, successCriteria and tags are the Open Factory Spec's
-// benchmark task fields (SPEC.md §5.8 at a2e08ab); start stands for its
-// startingRepoRefs, in this repo. The rest is what a replay needs that the
-// spec leaves to the runtime.
+// Each task replays a bercail bug whose fix landed with its tests.
 //
 // Each title and prompt is a brief rebuilt from public history, mostly in the
 // words of the fix's commit message: the problem and what done looks like,
