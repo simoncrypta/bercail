@@ -34,9 +34,8 @@ expect=(
 )
 bad=0
 for pair in "${expect[@]}"; do
-  cfg="${pair%%:*}" want="${pair#*:}" code=0 view=view.mjs
-  # The chart follows one job; a bug's path takes steps of others too.
-  [[ "$cfg" != bug-* && "$cfg" != lane* ]] || view="view-all.mjs"
+  cfg="${pair%%:*}" want="${pair#*:}" code=0
+  view="$(bash view-for.sh "$cfg.cfg")"
   "$statechart" HeavyQueue.tla --config "$cfg.cfg" --view "$view" --out "$tmp/$cfg" >"$tmp/$cfg.log" 2>&1 || code=$?
   broke="$(sed -n 's/^## \(.*\) breaks$/\1/p' "$tmp/$cfg/report.md" 2>/dev/null | sort | xargs)" || broke=""
   if [[ "$want" == holds ]]; then

@@ -553,6 +553,20 @@ it("cross-check passes when tla-ts and TLC write the same verdicts, reports and 
   [[ "$output" == *"door/full"*"same (exit 0)"* && "$output" == *"door/replay"*"same (exit 0)"* ]] || fail "$output"`);
 });
 
+it("cross-check shows all jobs to both engines for HeavyQueue bugs and lanes, but one for the chart", async () => {
+  await statechart(String.raw`
+  cross
+  SPEC="$REPO/tests/statechart/heavy-queue"
+  cp -R "$ROOT/tests/statechart/heavy-queue" "$SPEC"
+  cross_check
+  [[ "$status" -eq 0 ]] || fail "exit $status: $output"
+  for engine in TLA_TS TLC; do
+    for pair in 'bug-DeadBlocks.cfg view-all.mjs' 'lane-one.cfg view-all.mjs' 'chart.cfg view.mjs'; do
+      grep -Fxq "$engine $pair" "$BATS_TEST_TMPDIR/views.log" || fail "missing $engine $pair: $(cat "$BATS_TEST_TMPDIR/views.log")"
+    done
+  done`);
+});
+
 it("cross-check runs the tla-ts the lockfile pins, installed fresh, not the one in TLA_TS", async () => {
   await statechart(String.raw`
   cross

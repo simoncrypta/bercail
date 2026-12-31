@@ -54,10 +54,15 @@ for dir in "$@"; do
   dir="${dir%/}"
   specs=("$dir"/*.tla)
   [[ ${#specs[@]} -eq 1 && -f "${specs[0]}" ]] || { echo "cross-check: $dir needs exactly one .tla" >&2; exit 2; }
-  spec="${specs[0]##*/}" view=()
-  [[ ! -f "$dir/view.mjs" ]] || view=(--view view.mjs)
+  spec="${specs[0]##*/}"
   for cfg in "$dir"/*.cfg; do
-    cfg="${cfg##*/}" name="${dir##*/}/${cfg%.cfg}"
+    cfg="${cfg##*/}" name="${dir##*/}/${cfg%.cfg}" view=()
+    # A spec with several views names each config's, for its check.sh and for this.
+    if [[ -f "$dir/view-for.sh" ]]; then
+      view=(--view "$(bash "$dir/view-for.sh" "$cfg")")
+    elif [[ -f "$dir/view.mjs" ]]; then
+      view=(--view view.mjs)
+    fi
     n=$((n + 1)) out="$tmp/$n" codes=() diffs=()
     for engine in tla-ts tlc; do
       code=0

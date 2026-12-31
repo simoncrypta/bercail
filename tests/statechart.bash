@@ -169,8 +169,12 @@ if [ -n "${JAVA:-}" ]; then engine=TLC; else engine=TLA_TS; fi
 printf '%s %s\n' "$engine" "${TLA_TS:-}" >>"$BATS_TEST_TMPDIR/engines.log"
 eval "report=\${REPORT_$engine:-same} code=\${EXIT_$engine:-0} graph=\${GRAPH_$engine:-same} skip=\${NO_REPORT_$engine:-}"
 if [ "$1" = graph ]; then printf '%s\n' "$graph" >"$4"; exit 0; fi
-out=""
-while [ $# -gt 0 ]; do [ "$1" = --out ] && out=$2; shift; done
+out="" cfg="" view=""
+while [ $# -gt 0 ]; do
+  case "$1" in --out) out=$2 ;; --config) cfg=$2 ;; --view) view=$2 ;; esac
+  shift
+done
+printf '%s %s %s\n' "$engine" "$cfg" "$view" >>"$BATS_TEST_TMPDIR/views.log"
 mkdir -p "$out"
 case "$PWD" in *"${SKIP_IN:-//}"*) skip=1 ;; esac
 [ -n "$skip" ] || printf '%s\n' "$report" >"$out/report.md"
