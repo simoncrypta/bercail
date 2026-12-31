@@ -3253,7 +3253,7 @@ const refusalTriggers = new RegExp(
     String.raw`\b(git|gh|gt|origin|entire(-brain|-graph)?|push|op|basecamp|fizzy|wtype|ydotool|dotoolc?|xdotool|evemu-\w+|hyprctl|uinput|sudo(edit)?|doas|pkexec|run0|wrangler)\b|--remote\b|(?:^|[\s;&|(/])(?:cf|cloudflare)(?:@\S*)?(?=[\s;&|)]|$)`,
     String.raw`question\s+(answer|pick)|shep\s+pick|policy\s+trust|bercail\s+(todo|config\s+(set|unset)|routine\s+(enable|disable))`,
     String.raw`web\s+restart|web-holder\.ts|key-stopped|\b(hc|bd)\b`,
-    String.raw`config\.toml|policy-trust\.json|questions\.(json|lock)|todo\.json|(handoffs|retired)\.jsonl|bercail/shep`,
+    String.raw`config\.toml|policy-trust\.json|questions\.(json|lock)|todo\.json|(handoffs|retired)\.jsonl|desk-prompts/|bercail/shep`,
   ].join("|"),
 );
 

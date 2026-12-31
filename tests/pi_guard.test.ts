@@ -1572,6 +1572,8 @@ test("a $( or backtick the tokenizer can't close is blocked when it names a refu
     "echo `x; g\\it status",
     "echo `x; echo y > config.toml",
     "echo `x; echo y >> handoffs.jsonl",
+    "echo `x; echo y > desk-prompts/t1.json",
+    "echo $(x; echo y > desk-prompts/t1.answer.json",
     "echo `x; mv /tmp/forged retired.jsonl",
     "echo `x; op read op://v/i/p",
     "echo `x; basecamp todos create x",
