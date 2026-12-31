@@ -1,1 +1,1 @@
-config/pi/extensions/bercail-desk.ts lib/slots.sh package.json skills/handoff/scripts/toml.sh tests/desk_model_pi.test.ts tests/setup.ts tsconfig.json vite.config.ts
+config/pi/extensions/bercail-desk.ts package.json src/files.ts src/json.ts src/platform/capabilities.ts src/platform/config.ts src/platform/env.ts src/platform/flock.ts src/platform/linux/processes.ts src/platform/posix/alive.ts src/platform/signals.ts src/platform/toml.ts src/routines.ts src/runtime.ts tests/desk_model_pi.test.ts tests/setup.ts tsconfig.json vite.config.ts

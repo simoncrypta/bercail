@@ -1136,7 +1136,13 @@ const restart = Command.make("restart", { desk: deskArg }, ({ desk }) =>
     }
     yield* Console.log(`${name} restarted on session ${session}`);
   }).pipe(Effect.scoped),
-).pipe(Command.withDescription("Restart an idle desk's Pi on its session, in its terminal"));
+).pipe(
+  Command.withShortDescription("Restart an idle desk's Pi on its session, in its terminal"),
+  Command.withDescription(
+    `Restart Pi in the same terminal on the same session. The desk must be idle.
+Restart and restore keep your model and thinking level, not a temporary stand-in.`,
+  ),
+);
 
 // --- desk restore ---
 

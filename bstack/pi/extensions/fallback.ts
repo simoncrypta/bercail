@@ -1,4 +1,4 @@
-import type { ModelSize, QuotaPause } from "../../../config/pi/extensions/bercail-desk.ts";
+import type { ModelHome, ModelSize, QuotaPause } from "../../../config/pi/extensions/bercail-desk.ts";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
@@ -166,6 +166,9 @@ export default function (pi: ExtensionAPI) {
   let switching = false;
   // The notice that a session too large for its way back stays put, shown once a stay.
   let stayed: string | undefined;
+  pi.events.on("bercail:model-home", (data) => {
+    if (desk) (data as ModelHome).model = `${desk.name}:${desk.level}`;
+  });
   // The desk extension takes the hand switch; the rule is here.
   pi.events.on("bercail:model-size", (data) => {
     const size = data as ModelSize;
@@ -755,17 +758,20 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("session_tree", (_event, ctx) => restoreFailures(ctx));
   // A switch the person makes moves the desk; the fallback's own do not.
-  pi.on("model_select", (event, ctx) => {
-    if (free(ctx)) ctx.ui.notify("Shep and Discuss refuse -free models. Select a private model with /model.", "error");
-    const on = `${event.model.provider}/${event.model.id}`;
-    if (!switching && desk) {
+  const selected = (ctx: ExtensionContext, on = active(ctx), source?: string) => {
+    if (!switching && desk && source !== "restore") {
       retired = undefined;
-      desk.name = on;
+      desk = { name: on, level: pi.getThinkingLevel() };
       save(on);
       // It told of the model the desk was on.
       ctx.ui.setStatus("bercail-fallback", undefined);
     }
     markAuthor(on);
+  };
+  pi.events.on("bercail:model-pick", (ctx) => selected(ctx as ExtensionContext));
+  pi.on("model_select", (event, ctx) => {
+    if (free(ctx)) ctx.ui.notify("Shep and Discuss refuse -free models. Select a private model with /model.", "error");
+    selected(ctx, `${event.model.provider}/${event.model.id}`, event.source);
   });
   pi.on("thinking_level_select", (event, ctx) => {
     if (switching || !desk) return;

@@ -14,15 +14,24 @@ export function gptPair(pins: string) {
   return astra && sol ? { astra, sol } : undefined;
 }
 
+// Pi options that take even a dash-prefixed value. The compiled CLI imports
+// this file without Pi, and Pi's parseArgs treats --model= as an unknown flag.
+const takesValue = new Set(
+  `--provider --thinking --api-key --system-prompt --append-system-prompt --session --session-id --fork --export
+   --session-dir --name -n --models --tools -t --exclude-tools -xt --extension -e --skill --prompt-template --theme
+   --agent-dir`.split(/\s+/),
+);
+
 // The exact provider/id Pi was asked to launch, without its thinking suffix.
 // Reading argv rather than Pi's resolved model catches a fuzzy match and a
 // provider-replacing extension that selects another model during startup.
 export function requestedModel(argv: readonly string[]): string | undefined {
   let model: string | undefined;
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--") break;
-    if (argv[i] === "--model") model = argv[++i];
-    else if (argv[i]?.startsWith("--model=")) model = argv[i].slice("--model=".length);
+  for (let i = 0; i < argv.length && argv[i] !== "--"; i++) {
+    const arg = argv[i]!;
+    if (takesValue.has(arg)) i++;
+    else if (arg === "--model") model = argv[++i];
+    else if (arg.startsWith("--model=")) model = arg.slice("--model=".length);
   }
   return model?.replace(efforts, "");
 }

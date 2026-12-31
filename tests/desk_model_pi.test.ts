@@ -3,7 +3,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseArgs } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
+import { requestedModel } from "../bstack/pi/extensions/model-pin.ts";
 import desk, { modelWatch, parseModel, withModel } from "../config/pi/extensions/bercail-desk.ts";
 
 describe("parseModel and withModel", () => {
@@ -24,6 +26,37 @@ describe("parseModel and withModel", () => {
     expect(withModel(["--model=a/b"], "c/d:low")).toEqual(["--model=c/d:low"]);
     expect(withModel(["-e", "x"], "c/d:low")).toEqual(["--model", "c/d:low", "-e", "x"]);
     expect(withModel(undefined, "c/d:low")).toEqual(["--model", "c/d:low"]);
+  });
+
+  test.each([
+    ["--name", ["--model", "fake/opus:high"]],
+    ["--name", []],
+    ["-n", ["--model", "fake/opus:high"]],
+    ["-n", []],
+  ])("a model-shaped %s value stays the name with launch flags %j", (flag, launch) => {
+    const name = "--model=fake/opus";
+    const model = "fake/fable:low";
+    const saved = withModel([...launch, flag, name], model) as string[];
+    expect(parseArgs(saved)).toMatchObject({ name, model });
+    expect(requestedModel(saved)).toBe("fake/fable");
+  });
+
+  test("a literal --model in the prompt does not hide the next pin", () => {
+    const saved = withModel(["--system-prompt", "--model", "--model", "fake/opus"], "fake/fable:low") as string[];
+    expect(parseArgs(saved)).toMatchObject({ systemPrompt: "--model", model: "fake/fable:low" });
+    expect(requestedModel(saved)).toBe("fake/fable");
+  });
+
+  test("provider and thinking flags used as prompt text do not consume the following words", () => {
+    const args = ["--system-prompt", "--provider", "a", "--append-system-prompt", "--thinking", "low"];
+    expect(withModel(args, "c/d:high")).toEqual(["--model", "c/d:high", ...args]);
+  });
+
+  test("an explicit provider or thinking level cannot override the pick; words after -- stay put", () => {
+    const tail = ["--", "--model", "a/b", "--thinking", "low"];
+    const args = ["--provider", "a", "--thinking", "low", ...tail];
+    const saved = withModel(args, "c/d:high");
+    expect(saved).toEqual(["--model", "c/d:high", "--provider", "c", "--thinking", "high", ...tail]);
   });
 });
 
@@ -129,6 +162,43 @@ describe("a model request file", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  test.each(["set", "cycle"])("Pi's %s and thinking picks update resume flags without fallback", async (source) => {
+    const s = session();
+    desk(s.pi);
+    writeFileSync(record, JSON.stringify(base));
+    s.model = { provider: "fake", id: "fable" };
+    await s.handlers.model_select?.({ source, model: s.model }, s.ctx);
+    expect(args()).toEqual(["--model", "fake/fable:high", "-e", "x"]);
+    s.thinking = "low";
+    await s.handlers.thinking_level_select?.({ level: s.thinking }, s.ctx);
+    expect(args()[1]).toBe("fake/fable:low");
+    const updated = statSync(record).ino;
+    await s.handlers.model_select!({ source, model: s.model }, s.ctx);
+    expect(statSync(record).ino, "the same pick does not rewrite the record").toBe(updated);
+  });
+
+  test.each([
+    ["restore", {}],
+    ["foreign pid", { pid: process.pid + 1 }],
+    ["foreign address", { address: "t8" }],
+    ["sibling", {}],
+  ])("%s leaves the desk's flags alone", async (why, owner) => {
+    const s = session();
+    if (why === "sibling") {
+      vi.stubEnv("BERCAIL_SIBLING", "1");
+      vi.stubEnv("BERCAIL_ROLE", "builder");
+    }
+    desk(s.pi);
+    writeFileSync(record, JSON.stringify({ ...base, ...owner }));
+    s.model = { provider: "fake", id: "fable" };
+    await s.handlers.model_select?.({ source: why === "restore" ? "restore" : "set", model: s.model }, s.ctx);
+    if (why !== "restore") {
+      s.thinking = "low";
+      await s.handlers.thinking_level_select?.({ level: s.thinking }, s.ctx);
+    }
+    expect(args()).toEqual(base.args);
   });
 
   test("switches the desk's model and level, answers, logs, relabels and tells the person", async () => {

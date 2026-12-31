@@ -1,5 +1,5 @@
 // The desk's Pi session, written when the session starts. The wrapper owns the
-// record and its heartbeat; this only fills session and cwd, and only on the
+// record and its heartbeat; this fills session, cwd and resume model on the
 // record that names this process. An ephemeral session cannot be resumed, so
 // it stores an empty session and claims nothing. Every Pi that loads this,
 // desk or not, also claims the session it has open.
@@ -42,6 +42,8 @@ export type QuotaPause = {
   check: (name: string) => Promise<string | undefined>;
   poll?: () => Promise<string | undefined>;
 };
+// The model and thinking level to resume, even while a stand-in is running.
+export type ModelHome = { model?: string };
 // A question to the fallback, which holds the rule: why the session has no room on MODEL.
 export type ModelSize = {
   ctx: ExtensionContext;
@@ -246,21 +248,48 @@ export function parseModel(text: unknown): { provider: string; id: string; think
   return m ? { provider: m[1]!, id: m[2]!, thinking: m[3] || "" } : null;
 }
 
+// Other Pi options that consume even a dash-prefixed value (see deskGate in src/desk/resume.ts).
+const takesValue = new Set(
+  `--api-key --system-prompt --append-system-prompt --session --session-id --fork --export --session-dir --name -n
+   --models --tools -t --exclude-tools -xt --extension -e --skill --prompt-template --theme --agent-dir`.split(/\s+/),
+);
+
 // The record's args with --model set to MODEL, so a restore comes back on it.
 export function withModel(args: unknown, model: string): unknown[] {
   const out: unknown[] = Array.isArray(args) ? [...args] : [];
-  for (let i = 0; i < out.length; i++) {
-    if (out[i] === "--model" && i + 1 < out.length) {
-      out[i + 1] = model;
-      return out;
-    }
+  const pick = parseModel(model);
+  let found = false;
+  for (let i = 0; i < out.length && out[i] !== "--"; i++) {
     const arg = out[i];
-    if (typeof arg === "string" && arg.startsWith("--model=")) {
+    const next = out[i + 1];
+    if (typeof arg !== "string") continue;
+    if (takesValue.has(arg)) {
+      i++;
+    } else if (arg.startsWith("--model=")) {
       out[i] = `--model=${model}`;
-      return out;
+      found = true;
+    } else if (typeof next === "string" && !next.startsWith("-")) {
+      // Pi constrains --model by --provider and prefers an explicit --thinking.
+      if (arg === "--provider" && pick) out[++i] = pick.provider;
+      else if (arg === "--thinking" && pick?.thinking) out[++i] = pick.thinking;
+      else if (arg === "--model") {
+        out[++i] = model;
+        found = true;
+      }
     }
   }
-  return ["--model", model, ...out];
+  return found ? out : ["--model", model, ...out];
+}
+
+function saveModel(model: string) {
+  const record = !siblingRole() && deskRecordPath(process.env);
+  const prev = record && readJSON(record);
+  if (!prev || prev.address !== process.env.HC_TERMINAL_ID || prev.pid !== process.pid) return;
+  const args = withModel(prev.args, model);
+  if (JSON.stringify(args) === JSON.stringify(prev.args)) return;
+  try {
+    writeAtomic(record, `${JSON.stringify({ ...prev, args })}\n`);
+  } catch {}
 }
 
 // The request, when it is for this process. Renamed before it is read, so a
@@ -316,6 +345,7 @@ export async function switchModel(
     pi.events.emit("bercail:model-size", size);
     if (size.reason) return { status: "refused", from, reason: `${size.reason}; run /compact there first` };
   }
+  const same = ctx.model?.provider === model.provider && ctx.model.id === model.id;
   try {
     if (!(await pi.setModel(model)))
       return { status: "refused", from, reason: `no login for ${want.provider}/${want.id}` };
@@ -323,6 +353,8 @@ export async function switchModel(
     return { status: "refused", from, reason: `Pi could not switch to ${want.provider}/${want.id}` };
   }
   pi.setThinkingLevel((want.thinking || level) as typeof level);
+  // Pi skips model_select for the active model. Picking a stand-in still makes it home.
+  if (same) pi.events.emit("bercail:model-pick", ctx);
   return { status: "switched", from, model: `${model.provider}/${model.id}:${pi.getThinkingLevel()}` };
 }
 
@@ -350,13 +382,7 @@ async function takeModelRequest(
   const result = { id: request.id, ...(await switchModel(pi, ctx, request, pause?.check)) };
   if (result.status === "switched") {
     pi.appendEntry("bercail-desk-model", { from: result.from, to: result.model, by: "bercail desk model" });
-    const record = !role && deskRecordPath(env);
-    const prev = record && readJSON(record);
-    if (prev && prev.address === env.HC_TERMINAL_ID && prev.pid === process.pid) {
-      try {
-        writeAtomic(record, `${JSON.stringify({ ...prev, args: withModel(prev.args, result.model) })}\n`);
-      } catch {}
-    }
+    saveModel(result.model);
     try {
       await pi.exec("hc", ["label", env.HC_TERMINAL_ID!, `bercail.model=${result.model}`], { timeout: 5000 });
     } catch {}
@@ -503,6 +529,18 @@ function publishRuntime(ctx: ExtensionContext): void {
 // /new and /resume replace the runtime and fire session_start again. Shutdown
 // must not clear the session: a reboot still needs it.
 export default function (pi: ExtensionAPI) {
+  // The wrapper loads us last. Fallback has already distinguished a pick from
+  // its own setModel, including Pi's thinking reset before model_select.
+  const remember = (ctx: ExtensionContext) => {
+    const home: ModelHome = {};
+    pi.events.emit("bercail:model-home", home);
+    const model = home.model ?? current(pi, ctx);
+    if (model) saveModel(model);
+  };
+  pi.on("model_select", (event, ctx) => {
+    if (event.source !== "restore") remember(ctx);
+  });
+  pi.on("thinking_level_select", (_event, ctx) => remember(ctx));
   // During a quota wait, fallback owns the switch so it cannot race the reset.
   let paused = false;
   pi.events.on("bercail:quota-pause", (data) => {

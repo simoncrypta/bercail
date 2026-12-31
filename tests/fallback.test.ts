@@ -105,7 +105,11 @@ function host(model: { provider: string; id: string }, loaded: string[], level =
     setSessionName: vi.fn(),
     on: (name: string, handler: Function) => handlers.set(name, handler),
     getThinkingLevel: () => level,
-    setThinkingLevel: () => {},
+    setThinkingLevel: (next: string) => {
+      if (next === level) return;
+      level = next;
+      void emit("thinking_level_select", { level });
+    },
     setModel,
     registerProvider: vi.fn(),
     appendEntry: (customType: string, data: unknown) =>
@@ -117,6 +121,7 @@ function host(model: { provider: string; id: string }, loaded: string[], level =
   };
   const ctx: any = {
     model,
+    isIdle: () => true,
     abort: vi.fn(),
     mode: "json",
     ui: { notify: vi.fn(), setStatus: vi.fn() },
@@ -132,12 +137,20 @@ function host(model: { provider: string; id: string }, loaded: string[], level =
     getContextUsage: () => undefined,
   };
   deskExtension(api);
+  const deskHandlers = new Map(handlers);
   fallback(api);
-  const emit = (name: string, event: unknown = {}) => handlers.get(name)?.(event, ctx);
+  // The wrapper loads the desk last. Pi awaits each handler, but not the thinking event itself.
+  const emit = (name: string, event: unknown = {}) => {
+    const result = handlers.get(name)?.(event, ctx);
+    if (name === "model_select" || name === "thinking_level_select")
+      return Promise.resolve(result).then(() => deskHandlers.get(name)?.(event, ctx));
+    return result;
+  };
   return {
     emit,
     ctx,
-    idle: modelWatch(api, { ...ctx, isIdle: () => true }),
+    think: api.setThinkingLevel,
+    idle: modelWatch(api, ctx),
     setSessionName: api.setSessionName,
     setModel,
     codexStream: () => {
@@ -662,6 +675,62 @@ const said = (name: string, tokens: number) => ({
   type: "message",
   id: `said-${tokens}`,
   message: { ...as(name), model: as(name).id, role: "assistant", stopReason: "stop", usage: { totalTokens: tokens } },
+});
+
+it.each([
+  ["/model", kimi, "low"],
+  ["/thinking", astra, "xhigh"],
+])("a limit saves home even without --model, then %s on the stand-in updates it", async (pick, home, level) => {
+  vi.stubEnv("HC_TERMINAL_ID", "t9");
+  const record = join(dir, "bercail/desk-sessions/t9.json");
+  mkdirSync(join(dir, "bercail/desk-sessions"), { recursive: true });
+  writeFileSync(record, JSON.stringify({ pid: process.pid, address: "t9", args: ["-e", "x"] }));
+  const args = () => JSON.parse(readFileSync(record, "utf8")).args;
+  const { desk, on, user } = await sizedDesk();
+  desk.setModel.mockImplementation(async (model) => {
+    desk.ctx.model = model;
+    desk.think("low"); // setModel resets thinking before model_select, even for a stand-in.
+    await desk.emit("model_select", { source: "set", model });
+    return true;
+  });
+  await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
+  expect(on()).toBe(bridgeOpus);
+  expect(args()).toEqual(["--model", `${astra}:high`, "-e", "x"]);
+
+  if (pick === "/model") await desk.setModel(as(kimi));
+  else await desk.think("xhigh");
+  expect(args()[1]).toBe(`${home}:${level}`);
+  vi.setSystemTime(now + hour * 1000);
+  await user();
+  expect(on()).toBe(home);
+  expect(args()[1]).toBe(`${home}:${level}`);
+});
+
+it("desk model picking the active stand-in keeps it as home after reset without model_select", async () => {
+  vi.stubEnv("HC_TERMINAL_ID", "t9");
+  const record = join(dir, "bercail/desk-sessions/t9.json");
+  mkdirSync(join(dir, "bercail/desk-sessions"), { recursive: true });
+  writeFileSync(record, JSON.stringify({ pid: process.pid, address: "t9", args: ["--model", `${astra}:high`] }));
+  const { desk, on, user } = await sizedDesk();
+  desk.setModel.mockImplementation(async (model) => {
+    const from = on();
+    desk.ctx.model = model;
+    if (on() !== from) await desk.emit("model_select", { source: "set", model });
+    return true;
+  });
+  await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
+  expect(process.env.BERCAIL_GPT_AUTHOR).toBe("gpt-6.3-astra");
+  const pick = `${bridgeOpus}:high`;
+  const answer = handSwitch(pick);
+  await desk.idle();
+  expect(answer()).toMatchObject({ status: "switched", from: pick, model: pick });
+  expect.soft(process.env.BERCAIL_GPT_AUTHOR).toBeUndefined();
+  expect.soft(desk.ctx.ui.setStatus).toHaveBeenLastCalledWith("bercail-fallback", undefined);
+  vi.setSystemTime(now + hour * 1000);
+  await user();
+  expect.soft(on()).toBe(bridgeOpus);
+  expect.soft(JSON.parse(readFileSync(record, "utf8")).args).toEqual(["--model", pick]);
+  expect(desk.entries("bercail-fallback-desk").at(-1).data).toMatchObject({ home: bridgeOpus, level: "high" });
 });
 
 it("a restarted desk too large for its own model goes on a stand-in with room, and home after a compaction", async () => {
