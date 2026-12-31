@@ -31,6 +31,10 @@ export const isMisread = (path: string) => path.includes("\ufffd");
 export const MISREAD =
   "its path or its repo's is not UTF-8, so its checks could read another folder; remove it by hand";
 
+// How to finish by hand at FOLDER, which a cleanup removed only partway.
+export const leftoverHow = (folder: string) =>
+  `once git worktree list in its repo does not name it, stop what still writes there, move the folder aside, close its Herdr space by hand, then run bercail cleanup --gone ${folder}`;
+
 const lines = (text: string) => (text === "" ? [] : text.split("\n"));
 
 // [patch id, commit] for each commit but a merge that git log lists from worktree WT
@@ -336,7 +340,7 @@ export const recoverGone = (path: string) =>
         return yield* goneError(`${path} is still there; bercail cleanup ${path} retires it`);
       }
       return yield* goneError(
-        `${path} is still there, but holds no checkout; if a cleanup removed it partway, once git worktree list in its repo does not name it, stop what still writes there, move the folder aside, close its Herdr space by hand, then run bercail cleanup --gone ${path}`,
+        `${path} is still there, but holds no checkout; if a cleanup removed it partway, ${leftoverHow(path)}`,
       );
     }
     const { repo, branch } = yield* lastHandoff(path);

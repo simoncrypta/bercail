@@ -105,7 +105,7 @@ case "$*" in
     real-node "$@" || rc=$?
     ln -sfn "$WORK/widgets.alpha" "$STATE/target"
     exit "$rc" ;;
-  *"cleanup look-again "*|*"cleanup stop "*) touch "$STATE/again"; exit 1 ;;
+  *"cleanup remove "*) touch "$STATE/again"; exit 1 ;;
 esac
 exec real-node "$@"
 SH
@@ -133,7 +133,7 @@ for (const how of ["persistent", "restored during cp"]) {
       sed -i '2i if [[ "$1" == status && ! -e "$WORK/aside" ]]; then\
         git -C "$WORK/widgets" worktree move "$WORK/widgets.alpha" "$WORK/aside" && ln -s "$WORK/widgets.bravo" "$WORK/widgets.alpha"\
       fi' "$HERDR_APP_BIN"
-      sed -i '2i case "$*" in *"cleanup look-again "*|*"cleanup stop "*) touch "$STATE/again"; exit 1 ;; esac' "$FAKE_BIN/node"
+      sed -i '2i case "$*" in *"cleanup remove "*) touch "$STATE/again"; exit 1 ;; esac' "$FAKE_BIN/node"
       cat >"$FAKE_BIN/cp" <<'SH'
 #!/bin/sh -e
 "$REAL_CP" "$@"
@@ -178,7 +178,7 @@ case "$*" in
       *) cat "$STATE/reply" >&3; exit "$FAULT" ;;
     esac
     cat "$STATE/reply" >&3; exit ;;
-  *"cleanup look-again "*|*"cleanup stop "*) touch "$STATE/again"; exit 1 ;;
+  *"cleanup remove "*) touch "$STATE/again"; exit 1 ;;
 esac
 exec real-node "$@"
 SH
@@ -915,10 +915,8 @@ it("the backlog refuses a restore file in either half of a repository with a sep
   await check('! backlog meta separate && [[ ! -e "$WORK/meta/list" ]]');
   await check('! backlog separate separate && [[ ! -e "$WORK/separate/list" ]]');
   await check('! backlog separate linked && [[ ! -e "$WORK/separate/list" ]]');
-  await direct(String.raw`tip="$(git -C "$WORK/linked" rev-parse HEAD)"
-    mv -f "$(git -C "$WORK/linked" rev-parse --absolute-git-dir)/gitdir" "$WORK/saved"
-    out="$(node "$ROOT/src/main.ts" cleanup branch -- "$WORK/separate" linked "$tip")"
-    assert_eq "$tip" "$(git -C "$WORK/linked" rev-parse HEAD)" "omitted checkout kept"
+  await direct(String.raw`mv -f "$(git -C "$WORK/linked" rev-parse --absolute-git-dir)/gitdir" "$WORK/saved"
+    out="$(node "$ROOT/src/main.ts" cleanup branches -- "$WORK/separate")"
     assert_has "$out" "branch linked stays: cannot read git worktrees" reason`);
   await check('! backlog linked separate && [[ ! -e "$WORK/linked/list" ]]');
 });
@@ -1054,7 +1052,7 @@ for (const fault of [
             export CDPATH="$STATE"
             step=target ;;
         esac
-        sed -i '2i case "$*" in *"cleanup look-again "*|*"cleanup stop "*) touch "$STATE/again"; exit 1 ;; esac' "$FAKE_BIN/node"
+        sed -i '2i case "$*" in *"cleanup remove "*) touch "$STATE/again"; exit 1 ;; esac' "$FAKE_BIN/node"
         rc=0
         out="$("$BERCAIL" cleanup widgets.alpha 2>&1)" || rc=$?
         assert_eq 2 "$rc" "$out"
@@ -1167,62 +1165,87 @@ EOF
     cp "$STATE/good" "$STATE/reply"; bad 137 "routine, interrupted after a full reply"`);
 });
 
-it("cleanup ends nothing and exits 2 when its look before the first kill does not run or is killed", async (ctx) => {
-  const { direct, localOut } = await fixture(ctx);
-  await localOut("child");
-  await direct(String.raw`declare rc status
-    desk_space alpha
-    sed -i '2i case "$*" in *"cleanup look-again "*) exit "$STATUS" ;; esac' "$FAKE_BIN/node"
-    for status in 0 1 137; do
-      rc=0
-      out="$(STATUS="$status" "$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || rc=$?
-      assert_eq 2 "$rc" "cleanup whose look exits $status: $out"
-      assert_has "$out" "cleanup stopped: its look at what Herdr shows did not finish" "the error"
-      # It had archived .bercail/ before it looked again.
-      rm -rf "$ARCHIVE"
-      assert_kept alpha "no look"
-    done`);
+it("cleanup exits 2, and says what it ended and what stays, when a later look or its stop cannot read", async (ctx) => {
+  const { direct, predicate } = await fixture(ctx);
+  await direct(
+    String.raw`stops() {
+      local rc=0
+      out="$("$BERCAIL" cleanup "$WORK/widgets.$1" 2>&1)" || rc=$?
+      assert_eq 2 "$rc" "$1: $out"
+      assert_has "$out" "$2" "$1"
+      set_term "s-sp-$1" '{pid: 7}'
+    }
+    stays="the worktree and its space stay, and .bercail/ is archived in $ARCHIVE/"
+    unread='map(if .address == "s-sp-NAME" then .pid = null else . end)'
+    for name in alpha bravo charlie delta; do desk_space "$name"; done
+    echo "\${unread/NAME/alpha}" >"$STATE/on-kill-d-alpha"
+    stops alpha "cleanup stopped: hc could not read terminal s-sp-alpha; it ended d-alpha; $stays"
+    echo "\${unread/NAME/bravo}" >"$STATE/on-kill-b-bravo"
+    stops bravo "cleanup stopped: hc could not read terminal s-sp-bravo; it ended d-bravo b-bravo; $stays"
+    # The second status call of a run is the focus read once the worktree is gone.
+    rm -f "$STATE/statuses"
+    echo "\${unread/NAME/charlie}" >"$STATE/on-status-2"
+    stops charlie "removed worktree $WORK/widgets.charlie, but did not close Herdr space sp-charlie: hc could not read terminal s-sp-charlie; close it by hand"
+    rm "$STATE/on-status-2"
+    if grep -q space.close "$CALLS"; then fail "closed a space"; fi
+    [[ -d "$WORK/widgets.alpha" && -d "$WORK/widgets.bravo" && ! -e "$WORK/widgets.charlie" ]] || fail "wrong worktrees"`.replaceAll(
+      "\\${",
+      "${",
+    ),
+  );
+  if (!(await predicate('[[ "$(id -u)" != 0 ]]'))) return;
+  await direct(String.raw`chmod 000 "$BERCAIL_PROC_DIR"
+    stops delta "cleanup stopped: its last look, and its stop of what runs in $WORK/widgets.delta, did not finish; it ended d-delta b-delta; $stays"
+    chmod 700 "$BERCAIL_PROC_DIR"
+    [[ -d "$WORK/widgets.delta" ]] || fail "removed with its processes unread"`);
 });
 
-it("cleanup keeps the worktree and exits 2 on a failed or malformed stop or preview", async (ctx) => {
+for (const [signal, code] of [
+  ["TERM", 143],
+  ["INT", 130],
+]) {
+  it(`cleanup sent ${signal} as git removes the worktree still records the retirement, and leaves the space`, async (ctx) => {
+    const { direct } = await fixture(ctx);
+    await direct(
+      String.raw`desk_space alpha
+        wt="$WORK/widgets.alpha"
+        # As kill(1) on the pid the caller started: git itself gets no signal.
+        printf '#!/bin/bash\n[[ " $* " != *" worktree remove "* ]] || { kill -%s "$PPID"; sleep 0.5; }\nexec %q "$@"\n' "$1" "$(command -v git)" >"$FAKE_BIN/git"
+        chmod +x "$FAKE_BIN/git"
+        # The fixture's node wrapper execs, so git's parent is cleanup.
+        rc=0
+        out="$("$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
+        assert_eq "$2" "$rc" "$out"
+        [[ ! -e "$wt" ]] || fail "removal cut short: $out"
+        jq -e --arg p "$wt" '.path == $p' "$XDG_STATE_HOME/bercail/retired.jsonl" >/dev/null || fail "not recorded: $out"
+        if grep -q space.close "$CALLS"; then fail "went on after $1"; fi`,
+      `${signal}`,
+      `${code}`,
+    );
+  });
+}
+
+it("cleanup exits 2 on a failed preview, and removes nothing on a damaged handoff to its removal", async (ctx) => {
   const { direct, localOut } = await fixture(ctx);
   await localOut("child");
-  await direct(String.raw`declare rc status wt="$WORK/widgets.alpha"
+  await direct(String.raw`declare rc status answer wt="$WORK/widgets.alpha"
     desk_space alpha
-    sed -i '2i case "$*" in *"cleanup $BROKEN "*) printf "%b" "$SAYS"; exit "$STATUS" ;; esac' "$FAKE_BIN/node"
+    for answer in "" '{}' '{"wt":"'"$wt"'"}'; do
+      rc=0
+      out="$(node "$ROOT/src/main.ts" cleanup remove -- "" <<<"$answer" 2>&1)" || rc=$?
+      assert_eq "2 error: cleanup's prepare did not finish; nothing was removed" "$rc $out" "handoff $answer"
+      assert_kept alpha "handoff $answer"
+    done
+    sed -i '2i case "$*" in *"cleanup prepare "*) exit "$STATUS" ;; esac' "$FAKE_BIN/node"
     for status in 0 1 130 137; do
       rc=0
-      out="$(BROKEN=prepare SAYS="" STATUS="$status" "$BERCAIL" cleanup --check "$wt" 2>&1)" || rc=$?
+      out="$(STATUS="$status" "$BERCAIL" cleanup --check "$wt" 2>&1)" || rc=$?
       assert_eq 2 "$rc" "--check whose preparation exits $status: $out"
       assert_has "$out" "cleanup's prepare did not finish; nothing was removed" "the error"
-      rc=0
-      out="$(BROKEN=stop SAYS="" STATUS="$status" "$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
-      assert_eq 2 "$rc" "cleanup whose stop exits $status: $out"
-      assert_has "$out" "its last look, and its stop of what runs in $wt, did not finish" "the error"
-      [[ -d "$wt/.bercail" ]] || fail "exit $status: the worktree stays"
-      rm -rf "$ARCHIVE"
     done
-    while read -r answer; do
-      rc=0
-      out="$(BROKEN=stop SAYS="$answer" STATUS=0 "$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
-      assert_eq 2 "$rc" "bad stop answer $answer: $out"
-      git -C "$WORK/widgets" worktree list | grep -F "$wt" >/dev/null || fail "bad stop answer: worktree removed"
-      if grep -q 'space.close' "$CALLS"; then fail "bad stop answer: space closed"; fi
-      rm -rf "$ARCHIVE"
-    done <<'EOF'
-{"ended":[],"problems":[],"stopped":"process 7 (\0377)","left":""}
-{"ended":[],"problems":[],"stopped":"","left":"\000"}
-{"ended":[],"problems":["\\u0000"],"stopped":"","left":""}
-{"ended":[],"problems":[],"stopped":"","left":"process 7 (x)","left":""}
-{"ended":[],"problems":[],"stopped":""}
-{"ended":[],"problems":[],"stopped":true,"left":""}
-{"ended":[],"stopped":"","left":""}
-{"ended":[],"problems":[],"stopped":"","left":"\\n"}
-{} {"ended":[],"problems":[],"stopped":"","left":""}
-EOF
     git -C "$WORK/widgets" worktree add -q -b bravo "$WORK/widgets.bravo" master
     rc=0
-    out="$(BROKEN=prepare SAYS="" STATUS=130 "$BERCAIL" cleanup --check "$WORK/widgets.bravo" 2>&1)" || rc=$?
+    out="$(STATUS=130 "$BERCAIL" cleanup --check "$WORK/widgets.bravo" 2>&1)" || rc=$?
     assert_eq 2 "$rc" "interrupted preview without a space: $out"
     assert_has "$out" "cleanup's prepare did not finish; nothing was removed" "the error"`);
 });
@@ -1600,7 +1623,7 @@ for (const mode of ["--check", ""]) {
         wt="$WORK/widgets.alpha"
         printf 'export -n HC_TERMINAL_ID\n' >"$STATE/startup"
         sed -i '1s:/bin/sh:/bin/bash:
-          2i case "$*" in *"cleanup look-again "*|*"cleanup stop "*) touch "$STATE/again"; exit 1 ;; esac' "$FAKE_BIN/node"
+          2i case "$*" in *"cleanup remove "*) touch "$STATE/again"; exit 1 ;; esac' "$FAKE_BIN/node"
         rc=0
         out="$(BASH_ENV="$STATE/startup" HC_TERMINAL_ID=d-alpha "$BERCAIL" cleanup $1 "$wt" 2>&1)" || rc=$?
         assert_eq 1 "$rc" "$out"
@@ -2161,7 +2184,9 @@ for (const when of ["on the first look", "before the first kill"]) {
       await direct('cp "$STATE/working" "$REPORT"');
     } else {
       await direct(String.raw`jq '.start_ticks += "0"' "$STATE/working" >"$REPORT"
-        sed -i '2i case "$*" in *"cleanup look-again "*) cp "$STATE/working" "$REPORT" ;; esac' "$FAKE_BIN/node"`);
+        # Between the first look and the first kill, cleanup copies .bercail/.
+        printf '#!/bin/sh -e\n%q "$@"\ncat "$STATE/working" >"$REPORT"\n' "$(command -v cp)" >"$FAKE_BIN/cp"
+        chmod +x "$FAKE_BIN/cp"`);
     }
     await direct(String.raw`rc=0
       out="$("$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || rc=$?

@@ -26,10 +26,12 @@ if (process.send && process.argv.length === 3 && process.argv[2] === "--heavy-re
   // Keep Node's SIGTERM and SIGINT defaults until imports finish. NodeRuntime
   // treats both as interrupts (130), even before the command has started.
   const program = await Effect.runPromiseExit(prepareCli(args));
-  // lib/todo.sh execs these commands. Remember TERM even during config loading,
-  // then let the runtime interrupt the backend and report any uncertain write.
+  // Bash execs these commands. Remember TERM even during config loading, then let
+  // the runtime interrupt the backend and report any uncertain write, or let cleanup
+  // finish a removal git has started.
   let terminated = false;
-  if (process.argv[2] === "todo" && ["add", "target", "route", "done", "supersede"].includes(process.argv[3] ?? "")) {
+  const verbs = { todo: ["add", "target", "route", "done", "supersede"], cleanup: ["remove"] };
+  if (Object.entries(verbs).some(([name, held]) => args[0] === name && held.includes(args[1] ?? ""))) {
     process.once("SIGTERM", () => {
       terminated = true;
     });

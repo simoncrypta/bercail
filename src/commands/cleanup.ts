@@ -9,27 +9,25 @@ import {
   archiveRefusal,
   backlog,
   isMisread,
+  leftoverHow,
   MISREAD,
   parseWorktrees,
   questionRefusal,
-  recordRetired,
   recoverGone,
   retire,
   worktreeRefusal,
 } from "../cleanup.ts";
 import type { TwoSpaces, Unread } from "../cleanupLook.ts";
-import { firstLook, isBusy, laterLook, Look, worktreeSpace } from "../cleanupLook.ts";
-import { lookThenStop, wouldStop } from "../cleanupStop.ts";
+import { firstLook, isBusy, worktreeSpace } from "../cleanupLook.ts";
+import { Checked, remove, stop } from "../cleanupRemove.ts";
+import { wouldStop } from "../cleanupStop.ts";
 import { realPath } from "../files.ts";
 import { git, gitOut } from "../git.ts";
 import { compact } from "../json.ts";
 import { variable } from "../platform/env.ts";
 import { Platform } from "../platform/Platform.ts";
 import { isDirectory, physical } from "../repo.ts";
-import { ExitWith, failAs, usage } from "./failed.ts";
-
-const stop = (code: number, why: string) =>
-  Console.error(`error: ${why}`).pipe(Effect.andThen(Effect.fail(new ExitWith({ code }))));
+import { ExitWith, usage } from "./failed.ts";
 
 // A refusal exits 3: 1 is also what a program that never ran its check gives.
 const refuse = (why: string | undefined) => (why === undefined ? Effect.void : stop(3, why));
@@ -43,15 +41,6 @@ const requirePosix = (verb: string) =>
 const gone = Command.make("gone", { path: Argument.String("path") }, ({ path }) =>
   recoverGone(path).pipe(Effect.catch(({ code, message }) => stop(code, message))),
 ).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("gone")));
-
-const record = Command.make(
-  "record-retired",
-  { path: Argument.String("path"), repo: Argument.String("repo"), branch: Argument.String("branch") },
-  ({ path, repo, branch }) => recordRetired(path, repo, branch).pipe(failAs("error")),
-).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("record-retired")));
-
-const original = { main: Argument.String("main"), branch: Argument.String("branch"), tip: Argument.String("tip") };
-const branch = Command.make("branch", original, (a) => Effect.flatMap(retire(a.main, a.branch, a.tip), Console.log));
 
 const branches = Command.make(
   "branches",
@@ -96,7 +85,7 @@ const target = (path: string) =>
     if (top.exitCode !== 0) {
       return yield* stop(
         3,
-        `refusing to clean up ${path}: not a git worktree; if a cleanup removed it partway, once git worktree list in its repo does not name it, stop what still writes there, move the folder aside, close its Herdr space by hand, then run bercail cleanup --gone ${here}`,
+        `refusing to clean up ${path}: not a git worktree; if a cleanup removed it partway, ${leftoverHow(here)}`,
       );
     }
     // Only the last LF is Git's. Stripping the rest could name a clean sibling.
@@ -257,34 +246,17 @@ const prepare = Command.make(
     }),
 ).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("prepare")));
 
-// The first look's answer, on stdin.
-const firstAnswer = Effect.gen(function* () {
+// What prepare replied, on stdin.
+const prepared = Effect.gen(function* () {
   const stdin = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
-  return yield* Schema.decodeEffect(Schema.fromJsonString(Look))(stdin);
-});
+  return yield* Schema.decodeEffect(Schema.fromJsonString(Checked))(stdin);
+}).pipe(Effect.catch(() => stop(2, "cleanup's prepare did not finish; nothing was removed")));
 
-// What it could not read is its answer, with exit 2: cleanup says what it had ended by then.
-const again = <A, R>(name: string, look: (wt: string, first: typeof Look.Type) => Effect.Effect<A, Unread, R>) =>
-  Command.make(name, onWorktree, ({ worktree: wt }) =>
-    Effect.gen(function* () {
-      yield* Console.log(compact(yield* look(wt, yield* firstAnswer)));
-    }).pipe(
-      Effect.catchTag("Unread", ({ message }) =>
-        Console.log(message).pipe(Effect.andThen(Effect.fail(new ExitWith({ code: 2 })))),
-      ),
-    ),
-  );
+const removal = Command.make("remove", { dest: Argument.String("dest") }, ({ dest }) =>
+  Effect.flatMap(prepared, (checked) => remove({ ...checked, dest })),
+).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("remove")));
 
 export const cleanupCommand = Command.make("cleanup").pipe(
-  Command.withDescription("Cleanup's checks, retirement and recovery"),
-  Command.withSubcommands([
-    prepare,
-    gone,
-    record,
-    branch,
-    branches,
-    space,
-    again("look-again", laterLook),
-    again("stop", lookThenStop),
-  ]),
+  Command.withDescription("Cleanup's checks, removal and recovery"),
+  Command.withSubcommands([prepare, removal, gone, branches, space]),
 );
