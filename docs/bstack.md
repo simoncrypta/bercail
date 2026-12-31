@@ -201,7 +201,7 @@ The Windows half needs a Windows x64 VM: `claude.exe`, `claude.cmd` and `claude.
 
 ## Statecharts
 
-The `statechart` skill models a stateful change in TLA+ (a lifecycle, retry or resume, lock or lease, queue, recovery, or concurrent writers), checks it with [tla-ts](https://github.com/aidenybai/tla-ts), a TLA+ model checker in TypeScript that runs TLC's command line, shows the owner a Mermaid chart in Pi's chat, and replays the model's steps on the real code. With [Lean 4](https://lean-lang.org) there too, it also proves the model's safety rules in Lean for every value of a bound that only limits TLC's search, and charts the proof. It is pstack's [statechart skill](https://github.com/cursor/plugins/tree/main/pstack/skills/statechart), vendored at a pinned commit (`skills/statechart/UPSTREAM.md`), with bstack's wrapper around it. The feature playbook calls it for such a change when the change needs a model check (below), and `/statechart <target>` runs it by hand.
+The `statechart` skill models a stateful change in TLA+ (a lifecycle, retry or resume, lock or lease, queue, recovery, or concurrent writers), checks it with [tla-ts](https://github.com/aidenybai/tla-ts), a TLA+ model checker in TypeScript that runs TLC's command line, shows the owner a Mermaid chart in Pi's chat, and replays the model's steps on the real code. An optional [Lean 4](https://lean-lang.org) proof covers the model's safety rules beyond TLC's search bounds. It is pstack's [statechart skill](https://github.com/cursor/plugins/tree/main/pstack/skills/statechart), vendored at a pinned commit (`skills/statechart/UPSTREAM.md`), with bstack's wrapper around it. The feature playbook calls it for such a change when the change needs a model check (below), and `/statechart <target>` runs it by hand.
 
 It is off until you turn it on, because it installs tla-ts (about 36 MB) from npm and Lean 4 (about 3 GB) with mise:
 
@@ -218,7 +218,7 @@ What reaches chat is `chart.pi.md`: the chart, then the states that break a rule
 
 ### Chart first, check when it matters
 
-Every lead draws a stateful change as a Mermaid chart, with no tools: the feature playbook (`skills/bstack/SKILL.md`) has the rules. The full check (model, report, replay) runs when the owner or the issue asks, when the flow already has a spec the repo keeps, or when correctness depends on event order or recovery and a failure could lose or duplicate durable work, break ownership or isolation, or do something irreversible. A `high_stakes` path is a reason to ask that last question, not a trigger. When a check is needed and the key is off, the lead says the check is blocked and asks to turn it on or waive it.
+Every lead draws a stateful change as a Mermaid chart by hand. The [feature playbook](../skills/bstack/SKILL.md#feature) says when to get the owner's approval and when to check the model. The [statechart skill](../skills/statechart/SKILL.md#prove-it-in-lean) covers proofs.
 
 ### Cross-checking tla-ts against TLC
 

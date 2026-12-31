@@ -64,7 +64,7 @@ system prompt overrides this.
   you started with `bercail sandbox "$TMPDIR/<box>" -- hc server stop`.
 - If trunk moves under staged work, fetch it and run `bercail catch-up <worktree>`.
   Never soft-reset forward. On refusal inspect the patch and report why.
-  Otherwise report whether added and removed lines changed and rerun `/validate`.
+  Otherwise report its `added and removed lines` verdict and use it in `/validate`.
 
 ## Siblings
 

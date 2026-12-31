@@ -40,14 +40,12 @@ npm exec -- vp test -t 'regex'            # the TypeScript tests whose names mat
 bash tests/lint.sh                        # shellcheck -S warning and the printf | grep -q check on every shell file, vp check, src/'s stricter lint and Effect diagnostics, the mods' lint (CI runs this)
 npm exec -- vp check --fix                # format, lint and type-check the TypeScript and JavaScript
 herdr-app check bercail/mods/bercail-desk # each mod you touch
-.agents/skills/verify-bercail/run.sh      # throwaway-HOME drive; evidence in .bercail/verify/
+.agents/skills/verify-bercail/run.sh      # local checks; see verify-bercail for /validate passes
 .agents/skills/verify-bercail/github.sh   # the full suite on GitHub, for your staged tree
 ```
 
-At `/validate`, verify-bercail runs `--affected origin/master` for you. Never run
-the full suite locally. When CI needs it, the desk runs the lightest affected
-tests here, and uses the skill's `github.sh` for the staged tree. A pure
-replay of a verified patch needs only affected tests. Land gates the exact commit.
+At `/validate`, follow [verify-bercail](.agents/skills/verify-bercail/SKILL.md).
+Never run the full suite locally. Land gates the exact commit.
 
 A desk may see `waiting for a heavy-work slot`: the machine runs at most `[tests]
 slots` heavy jobs at once. The test scripts, `vp test`, lint and statechart checks

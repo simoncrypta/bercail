@@ -17,7 +17,7 @@ Both live in the worktree's `.bercail/`, which git ignores (`bercail describe
 stamp` adds it to `info/exclude` when the repo does not). They are never
 committed.
 
-- `.bercail/validate.json`: the checks /validate ran for the staged tree.
+- `.bercail/validate.json`: the checks supporting the staged tree.
 
   ```json
   {"tree": "<git write-tree>", "checks": [{"kind": "test", "command": "bash tests/run.sh", "exit_code": 0, "evidence": "all passed"}]}
@@ -49,9 +49,9 @@ committed.
 2. `bercail describe template`: the template to follow, `none`, or the
    choices. On a `commit` style repo there is no template: a subject in the
    repo's style (`git log --format=%s -20`), a blank line, then the body.
-3. Write `validate.json` from the commands you ran on this tree, with
-   `"tree": "$(git write-tree)"`. Only commands that ran: a check you skipped
-   is not evidence. When a check's output is in a file, start its `evidence`
+3. Set `"tree": "$(git write-tree)"` in `validate.json`. Record only commands
+   that ran. For results `/validate` carries forward, name the original tree
+   in `evidence`. When a check's output is in a file, start its `evidence`
    with the path (absolute, or `.bercail/...` from the worktree), then `: ` and
    the result. `check` fails when that file does not exist. A check that exits
    nonzero warns, unless it is meant to: a red-first run of the new test, or a

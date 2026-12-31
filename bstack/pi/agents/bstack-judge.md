@@ -19,8 +19,10 @@ plans, prose, and disagreements between reviewers. You review; the lead decides.
 - When you review a diff or a plan, check its design against the `bstack`
   skill's design review list. Name the rule each finding breaks, or say the
   list found none.
-- When the diff has tests, check them against the `unit-testing` skill's review
-  list.
+- On Bash-to-TypeScript ports, you may note differences in unusual `shopt`
+  or inherited shell options and odd bytes (such as non-UTF-8 paths). Don't
+  block on them. Signal-handling regressions still block.
+- Check tests against the `unit-testing` skill's review list.
 - When you are given a change description, check it against the `describe`
   skill's `standard.md`: each claim backed by the diff or the recorded checks
   (a named test that ran and passed), every part there, nothing overclaimed.

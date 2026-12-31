@@ -7,21 +7,23 @@ description: >-
 
 # verify-bercail
 
-At `/validate`, run the local checks once:
+At `/validate`, use `.agents/skills/verify-bercail/run.sh DIR FLAG` with a
+fresh evidence folder under `.bercail/verify/` for each pass:
 
-```bash
-.agents/skills/verify-bercail/run.sh
-```
+- `--tests-only` on each revision: affected tests and `bash tests/lint.sh`.
+  Follow `/validate` for unchanged catch-ups.
+- `--drive-only` once per job, after independent review, on the tree going
+  to human review. Check that `git write-tree` matches `validate.json` and
+  there are no unstaged edits. Record the result in the receipt and description,
+  then stamp and check again. Fix failures before handoff. On later revisions
+  cite the original drive, not a new run.
 
-It exits 0 when every step and check passed, and prints the evidence folder.
-After the affected tests, `run.sh` runs `bash tests/lint.sh`. Each takes its
-own [heavy-work slot](../../../docs/development.md#heavy-work) and releases it
-before the next step. The script prints the path to `tests.out` or `lint.out`
-before each step. If all slots are busy, that log shows who holds them.
-A failure in either step fails verification but doesn't stop the CLI drive.
+Each pass prints its evidence folder. Without a flag the script runs both,
+even if tests or lint fail. Each queued step prints its log path before
+waiting for a [slot](../../../docs/development.md#heavy-work).
 
-Keep tracked files still until the run ends. `run.sh` compares their names,
-inodes, change times and regular-file contents before tests and after the drive.
+Keep tracked files still. Each pass compares their names, inodes, change
+times and regular-file contents at the start and end.
 It names changed files and fails even if you restored the bytes and mtime.
 Run again after the edits stop. This is a pair of reads, not a watcher: a swap
 that leaves no trace between them (for example, within one filesystem clock
@@ -29,8 +31,8 @@ tick) can go unseen. Untracked files and Git's index refresh don't count.
 
 ## Tests
 
-`run.sh` starts with `bash tests/run.sh --affected origin/master`. Don't run
-it twice. When CI needs the full suite, the local run keeps `tests/suite.bats`,
+The test pass runs `bash tests/run.sh --affected origin/master`. Don't repeat
+it. When CI needs the full suite, the local run keeps `tests/suite.bats`,
 changed test files and the lightest affected ones, names the affected files it
 leaves out, and points to [GitHub](#the-whole-suite-on-github).
 If Git can't list the changes, only `tests/suite.bats` runs. Fetch a missing
@@ -59,11 +61,10 @@ plan even when CI needs the full suite:
 
 ## The whole suite on GitHub
 
-Use this when the job requires a full result or `tests.out` calls for one.
-If `tests.out` says `affected, but too heavy to run here`, don't report ready at any stakes
-until `github.sh wait` passes for the staged tree. Cite the run URL (the original for a pure replay).
-A rebase or catch-up that only replays an already verified patch needs just
-`--affected` locally. Land CI still gates the exact commit.
+Use this when the job or `tests.out` calls for a full result. If `tests.out`
+says `affected, but too heavy to run here`, require a passing `github.sh wait`
+for the staged tree at any stakes. For a pure replay of a verified patch,
+reuse the original run URL instead. Land CI still gates the exact commit.
 
 Q2573@1 lets every bercail desk run only the `bercail-verify/` push and delete that `github.sh` prints
 without asking per job. Check the staged diff first. The guard still decides each command.
@@ -84,7 +85,7 @@ the `wait` command, its exit code, and the run's URL as its evidence.
 
 ## Launch
 
-`run.sh` makes a temp directory and points `HOME`, the `XDG_*` dirs and
+The CLI drive makes a temp directory and points `HOME`, the `XDG_*` dirs and
 `INSTALL_SRC` at it, with this checkout as the source. It clears the desk's
 `HC_*` variables, writes a `config.toml` with an Astra lead and an Opus builder,
 and runs `bercail reconfigure` to deploy into that HOME.
@@ -137,7 +138,7 @@ higher is a crash.
 - `hc-calls.log`: every call to the stand-in.
 - `config.toml`: the config the run ended with.
 
-Quote `summary.tsv`'s exit codes and the folder path in the `/validate` report,
+Quote each pass's `summary.tsv` exit codes and folder in the `/validate` report,
 and the GitHub run's URL when there was one.
 
 ## Cleanup

@@ -81,16 +81,15 @@ for action in "${actions[@]}"; do run_step "$action" || exit 1; done
    applies if the change is high stakes or the flow could lose durable work.
    A default is not the owner's choice or LGTM. Stop on Reverse.
 
-   Model-check it with `statechart` when the owner or the issue asks, when
-   the repo already keeps a spec for that flow (rerun its `check.sh` and
-   replay; never write a second model), or when correctness depends on event
-   order or recovery and a failure could lose or duplicate durable work,
-   break ownership or isolation, or do something irreversible. A `high_stakes`
-   path is a reason to ask that last question, not a yes. Say in the plan
-   which applied, or why none did. When a check is needed and you have no
-   `statechart` skill (`[bstack] statechart` is off) or it cannot run the
-   spec, report the check as blocked and ask the owner to turn it on or waive
-   it: a hand-drawn chart is not a check.
+   Model-check with `statechart` on owner or issue request. Otherwise a port
+   that keeps the same states and transitions needs no model or rerun per part,
+   even with an existing spec. For new or changed flows, model-check if the
+   repo keeps a spec or if event order or recovery could lose or duplicate
+   durable work, break ownership or isolation, or cause an irreversible action.
+   Reuse a kept spec: run its `check.sh` and replay instead of writing another.
+   A `high_stakes` path alone doesn't decide it. Say why in the plan. If a
+   required check can't run, report it blocked and ask the owner to enable
+   or waive it.
 3. Settle the interface from the caller's side before the inside, and check the
    plan against the [design review list](#design-review-list). On a hard design
    fork, ask `bstack-judge`, or sketch two versions and compare.

@@ -1,6 +1,6 @@
 ---
 name: statechart
-description: "Check a TLA+ model of a stateful change (a lifecycle, retry or resume, lock or lease, queue, recovery, or concurrent writers) with tla-ts, show the owner a Mermaid statechart in Pi's chat, and replay every step on the real code. The report gives the shortest path to each state that breaks a rule. When Lean 4 is set up, it also proves the safety rules in Lean past TLC's search bounds, and charts the proof. Use for /statechart, or when bstack's feature playbook calls for a model check. Not for prose, config or one-line fixes."
+description: "Check a TLA+ model with tla-ts, show the owner a Mermaid chart in Pi's chat, and replay every step on the real code. Use for /statechart or when bstack's feature playbook calls for a model check. Not for prose, config or one-line fixes."
 ---
 
 # Statechart
@@ -142,12 +142,13 @@ that run the code carry the rest.
 
 ## Prove it in Lean
 
-TLC checks the constants in the config; a Lean 4 proof shows the safety rules
-hold for every value of a bound that only limits TLC's search, with the planted
-bugs off. bercail installs Lean with tla-ts, so do this whenever
-the command finds it, once every real config holds. Without Lean the command
-exits 2 with "Lean 4 is not set up": say the proof was skipped for that reason,
-and the TLA+ check and the replay stand on their own.
+Write or rerun a Lean proof only when the owner or issue asks. Keep proofs
+already in a repo's `check.sh` when running that check: its tests may depend
+on the recorded proof.
+
+Once every real config holds, prove the safety rules beyond TLC's search
+bounds with planted bugs off. If Lean is missing (exit 2), report that gap
+separately from the TLA+ check and replay.
 
 Write `<name>.lean` beside the spec, in core Lean with no Mathlib and no
 lakefile, as a copy of the spec, not of the code:
@@ -196,7 +197,7 @@ what the model leaves out, the command that makes the files again, and the
 engine and version that ran: the first line of `tlc.out` (`TLC2 Version 0.0.21
 (rev: tla-ts)` is tla-ts 0.0.21). For a proof, give its verdict, the rules it
 proves, the bounds it drops, any supporting lemmas a `--view` hides, and the
-Lean version from `report.md`. If the proof was skipped, say why. A chart or
+Lean version from `report.md`. If a requested proof was skipped, say why. A chart or
 proof from a run older than the spec, the config, the view, the `.lean` file or
 the code it models is stale. Say so, and never show a green chart after a failed
 run.

@@ -99,6 +99,34 @@ it("/validate reports affected test and lint failures and still drives the CLI",
   grep -qx 'herdr status: 1 1' evidence/doctor.out || fail "status probes: $(cat evidence/doctor.out)"`);
 });
 
+it("run.sh --tests-only runs affected tests and lint without launching the CLI", async (ctx) => {
+  const bash = await failingDrive(ctx);
+  await bash(String.raw`
+  echo 'echo "$*"' >"$tree/tests/run.sh"
+  echo 'echo linted' >"$tree/tests/lint.sh"
+  repo_on_branch
+  run bash "$skill/run.sh" evidence --tests-only
+  [[ $status == 0 ]] || fail "$output"
+  [[ $(cat evidence/tests.out) == '--affected origin/master' && $(cat evidence/lint.out) == linted ]] || fail "$output"
+  [[ ! -e evidence/hc-calls.log ]] || fail "the drive started"
+  [[ $(cut -f1 evidence/summary.tsv) == $'tests\nlint' ]] || fail "$(cat evidence/summary.tsv)"
+  [[ $(cat evidence/checks.tsv) == $'ok\ttests pass\nok\tlint passes\nok\ttracked files unchanged' ]] || fail "$(cat evidence/checks.tsv)"`);
+});
+
+it("run.sh --drive-only reports CLI failures without running or claiming tests or lint", async (ctx) => {
+  const bash = await failingDrive(ctx);
+  await bash(String.raw`
+  echo 'touch retested' >"$tree/tests/run.sh"
+  echo 'touch relinted' >"$tree/tests/lint.sh"
+  repo_on_branch
+  run bash "$skill/run.sh" evidence --drive-only
+  [[ $status == 1 && ! -e retested && ! -e relinted ]] || fail "$output"
+  grep -q $'^routine-start\t1\t' evidence/summary.tsv || fail "$output"
+  grep -qx $'ok\ttracked files unchanged' evidence/checks.tsv || fail "$output"
+  ! grep -E $'^(tests|lint)\t' evidence/summary.tsv || fail "$(cat evidence/summary.tsv)"
+  ! grep -E $'\t(tests pass|lint passes)$' evidence/checks.tsv || fail "$(cat evidence/checks.tsv)"`);
+});
+
 it.for([
   [
     "swaps a staged file and restores its bytes and mtime",

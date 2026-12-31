@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Drive this checkout's bercail in a throwaway HOME. See SKILL.md.
-# usage: run.sh [evidence-dir]   default: <repo>/.bercail/verify/<timestamp>
 set -uo pipefail
+
+mode=${2-}
+if (($# > 2)) || [[ ${1-} == -* || ( $# == 2 && $mode != --tests-only && $mode != --drive-only ) ]]; then
+  echo 'usage: run.sh [evidence-dir [--tests-only|--drive-only]]' >&2
+  exit 2
+fi
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 evidence="${1:-$repo/.bercail/verify/$(date +%Y%m%d-%H%M%S)}"
-mkdir -p "$evidence"
-evidence="$(cd "$evidence" && pwd)"
+mkdir -p "$evidence" || exit 1
+evidence="$(cd "$evidence" && pwd)" || exit 1
 # Resolve Node and Pi before a mise shim on PATH would read the box's HOME.
 real_node="$(node -p process.execPath 2>/dev/null || true)"
 
@@ -26,18 +31,54 @@ box="$(mktemp -d)" || exit 1
 trap 'rm -rf "$box"' EXIT
 snapshot_rc=0
 tracked_files >"$box/before" || snapshot_rc=$?
-real_pi="$(mise which pi 2>/dev/null || command -v pi || true)"
+failed=0
+: >"$evidence/summary.tsv"
+: >"$evidence/checks.tsv"
+
+# check NAME COMMAND...: a claim about the state the run left.
+check() {
+  local name="$1"
+  shift
+  if "$@" >/dev/null; then
+    printf 'ok\t%s\n' "$name" >>"$evidence/checks.tsv"
+  else
+    printf 'FAIL\t%s\n' "$name" >>"$evidence/checks.tsv"
+    printf 'FAIL %s\n' "$name" >&2
+    failed=1
+  fi
+}
+unchanged() {
+  ((snapshot_rc == 0)) && tracked_files >"$box/after" || return 1
+  diff "$box/before" "$box/after" | awk -F'\t' 'NF == 2 && !seen[$2]++ { print "changed during verification:", $2 }' >&2
+}
+finish() {
+  check "tracked files unchanged" unchanged
+  if ((failed)); then
+    printf 'verify-bercail FAILED; evidence: %s\n' "$evidence"
+    exit 1
+  fi
+  printf 'verify-bercail passed; evidence: %s\n' "$evidence"
+  exit 0
+}
 
 # --- tests: a full plan goes to GitHub, never into a local slot ---
-tests_rc=0
-printf 'verify-bercail: see %s/tests.out for test output and any wait for a slot\n' "$evidence" >&2
-bash "$repo/tests/run.sh" --affected origin/master >"$evidence/tests.out" 2>&1 </dev/null || tests_rc=$?
-grep '^tests/plan\.sh: ' "$evidence/tests.out" || true
+if [[ $mode != --drive-only ]]; then
+  tests_rc=0
+  printf 'verify-bercail: see %s/tests.out for test output and any wait for a slot\n' "$evidence" >&2
+  bash "$repo/tests/run.sh" --affected origin/master >"$evidence/tests.out" 2>&1 </dev/null || tests_rc=$?
+  grep '^tests/plan\.sh: ' "$evidence/tests.out" || true
+  printf '%s\t%s\t%s\n' tests "$tests_rc" "bash tests/run.sh --affected origin/master" >>"$evidence/summary.tsv"
+  check "tests pass" test "$tests_rc" -eq 0
 
-lint_rc=0
-printf 'verify-bercail: see %s/lint.out for lint output and any wait for a slot\n' "$evidence" >&2
-bash "$repo/tests/lint.sh" >"$evidence/lint.out" 2>&1 </dev/null || lint_rc=$?
+  lint_rc=0
+  printf 'verify-bercail: see %s/lint.out for lint output and any wait for a slot\n' "$evidence" >&2
+  bash "$repo/tests/lint.sh" >"$evidence/lint.out" 2>&1 </dev/null || lint_rc=$?
+  printf '%s\t%s\t%s\n' lint "$lint_rc" "bash tests/lint.sh" >>"$evidence/summary.tsv"
+  check "lint passes" test "$lint_rc" -eq 0
+fi
+[[ $mode == --tests-only ]] && finish
 
+real_pi="$(mise which pi 2>/dev/null || command -v pi || true)"
 # --- launch: nothing below can reach the real HOME or a real Herdr core ---
 unset BASH_ENV HC_TERMINAL_ID HC_SESSION HC_SCOPE HC_TERMINAL_SOCKET EXA_API_KEY
 export __MISE_BASH_ENV_LOADED=1
@@ -104,7 +145,6 @@ claude = "claude-bridge/claude-opus-5-5:high"
 TOML
 
 bercail="$repo/bin/bercail"
-failed=0
 # step NAME MAX_EXIT CMD...: output to NAME.out, exit code to the summary.
 step() {
   local name="$1" max="$2" rc=0
@@ -118,25 +158,6 @@ step() {
 }
 # on_tty CMD...: as from the person's terminal, which a write to config.toml takes.
 on_tty() { SHELL=/bin/bash script -qec "$(printf '%q ' "$@")" /dev/null | tr -d '\r'; }
-# check NAME COMMAND...: a claim about the state the run left.
-check() {
-  local name="$1"
-  shift
-  if "$@" >/dev/null; then
-    printf 'ok\t%s\n' "$name" >>"$evidence/checks.tsv"
-  else
-    printf 'FAIL\t%s\n' "$name" >>"$evidence/checks.tsv"
-    printf 'FAIL %s\n' "$name" >&2
-    failed=1
-  fi
-}
-: >"$evidence/summary.tsv"
-: >"$evidence/checks.tsv"
-
-printf '%s\t%s\t%s\n' tests "$tests_rc" "bash tests/run.sh --affected origin/master" >>"$evidence/summary.tsv"
-check "tests pass" test "$tests_rc" -eq 0
-printf '%s\t%s\t%s\n' lint "$lint_rc" "bash tests/lint.sh" >>"$evidence/summary.tsv"
-check "lint passes" test "$lint_rc" -eq 0
 
 profile="$HOME/.local/share/bercail/pi"
 out_has() { grep -qF -- "$2" "$evidence/$1.out"; }
@@ -287,14 +308,4 @@ check "start asks hc for the hidden bercail-routines terminal" \
 
 cp "$XDG_CONFIG_HOME/bercail/config.toml" "$evidence/config.toml"
 
-# --- result ---
-unchanged() {
-  ((snapshot_rc == 0)) && tracked_files >"$box/after" || return 1
-  diff "$box/before" "$box/after" | awk -F'\t' 'NF == 2 && !seen[$2]++ { print "changed during verification:", $2 }' >&2
-}
-check "tracked files unchanged" unchanged
-if ((failed)); then
-  printf 'verify-bercail FAILED; evidence: %s\n' "$evidence"
-  exit 1
-fi
-printf 'verify-bercail passed; evidence: %s\n' "$evidence"
+finish

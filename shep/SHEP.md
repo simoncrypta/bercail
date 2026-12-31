@@ -111,9 +111,9 @@ it against the original.
      check failed), `review` (the person asked for changes), `decision` (an
      answer to the desk's question) or `scope` (the ask changed or grew).
      For `rebase` on a staged change, ask the desk to fetch the trunk, run
-     `bercail catch-up <worktree>`, report whether the added and removed
-     lines changed and rerun `/validate`. Never prescribe a soft reset onto
-     the new tip: that stages a revert. Don't request another judge round
+     `bercail catch-up <worktree>` and pass its `added and removed lines`
+     verdict to `/validate`. Never prescribe a soft reset onto the new tip:
+     that stages a revert. Don't request another judge round
      for an unchanged, already reviewed patch. Check the pick separately
      with `bercail shep question check`.
      Put a change of spec in the issue too. A desk that opened a new session,
