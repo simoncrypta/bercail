@@ -142,12 +142,13 @@ rereads and missed evidence before changing the session policy.
 | B. Roll at the limit only when quiet, compact meanwhile | Smaller fresh context | Many files on busy days, even between related chats |
 | C. Separate talk and events | No shared turn queue | Two agents must agree on work, holds and approvals |
 
-**Choose A.** Keep Q589's daily reset, rule pruning and compaction fixes. Reverse
-only the mid-day rollover bundled with that setting. For A and B, wait until idle,
-no unanswered message from Simon and 30 minutes of quiet before a reset, including
-in a resumed session. Keep draining events while waiting. Recheck after reading
-the board, just before switching (`shep/pi/compaction.ts:289–311`). Keep manual
-`/shep-rollover`.
+**Choose A.** Simon picked it on 2026-12-31 ("Once a day", Q2681): summarize a full
+chat in place, and start a new session only once a day, after 30 quiet minutes. Keep
+Q589's daily reset, rule pruning and compaction fixes. Reverse only the mid-day
+rollover bundled with that setting. For A and B, wait until idle, no unanswered
+message from Simon and 30 minutes of quiet before a reset, including in a resumed
+session. Keep draining events while waiting. Recheck after reading the board, just
+before switching (`shep/pi/compaction.ts:289–311`). Keep manual `/shep-rollover`.
 
 Q589 followed **54 compactions in one 55 MB session**. Repeated summaries come
 back, though each day starts clean. Skipped threshold to summary took 31 s median,
@@ -220,7 +221,7 @@ high stakes. No phone picker
 ## Ordered slices
 
 Target under 400 lines each including tests. No planned path is high stakes.
-Restart refers to a running Shep. Ask Simon before 1, 4 and 5a.
+Restart refers to a running Shep. Ask Simon before 1 and 4 (5a: answered, Q2681).
 
 | # | Change | Main files | Restart |
 |---|---|---|---|

@@ -234,6 +234,10 @@ async function body(dir: string): Promise<void> {
   if (s.includes("LIVE-RULE-")) fail("/compact persisted a standing rule");
   for (const wantText of ["- live-1: Live job [in_progress] · no desk · -", "LIVE-DECISION: ship live-1 once reviewed"])
     if (!s.includes(wantText)) fail(`/compact summary lacks '${wantText}': ${s}`);
+  // Pi's cut falls between "medium" and its long reply.
+  const talk = s.split("## Recent exchanges with the person")[1] ?? "";
+  if (!talk.includes("> medium\n\nShep's reply is in the messages kept") || /^> (?:then|bercail rollover)/m.test(talk))
+    fail(`/compact exchanges: ${talk}`);
   if (c.details?.by !== "bercail-shep" || c.details?.reason !== "manual")
     fail(`compaction details: ${JSON.stringify(c.details)}`);
   await shep.type("after compact");
@@ -300,6 +304,7 @@ async function body(dir: string): Promise<void> {
     seedText.startsWith("bercail rollover") &&
     seedText.includes(session) &&
     seedText.includes("- live-1: Live job") &&
+    seedText.includes("> resumed\n\nShep:\n\n> Shep ok: resumed") &&
     !seedText.includes("LIVE-RULE-")
   ))
     fail(`rollover seed: ${seedText.slice(0, 400)}`);
