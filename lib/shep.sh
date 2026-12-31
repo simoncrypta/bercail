@@ -214,13 +214,23 @@ shep_run() {
 
 # Install Shep's package: its rules, the background Shep's brief, and Pi extensions.
 deploy_shep() {
-  local share rel
-  local -a pi=(background.ts inbox.ts follower.ts compaction.ts questions.ts question-commands.ts question-target.ts question-cli.ts discuss.ts land-chain.ts guard-sweep.ts)
+  local src share probe rel
+  local -a args=() pi=(background.ts inbox.ts follower.ts compaction.ts questions.ts question-commands.ts question-target.ts question-cli.ts discuss.ts land-chain.ts guard-sweep.ts)
+  src="$(install_src_dir)/shep"
   share="$(shep_share_dir)"
+  [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
+  args+=(-- "$src" "$share" "${pi[@]}")
+  # The deploying library owns the list, even when the CLI predates it.
+  if [[ "$OSTYPE" == linux* ]] && declare -F detect_os >/dev/null && [[ "$(detect_os)" == linux ]] &&
+    ! shopt -q nocasematch && probe="$(run_compiled install shep probe "${args[@]}" </dev/null 2>/dev/null)" &&
+    [[ "$probe" == install-shep-v1 ]]; then
+    run_compiled install shep copy "${args[@]}" </dev/null
+    return
+  fi
   # pi/ holds only what this installs, so a file a release dropped goes with it.
   prune_for_deploy "$share/pi" "${pi[@]}"
   for rel in SHEP.md BACKGROUND.md "${pi[@]/#/pi/}"; do
-    deploy_install_file "shep/$rel" "$share/$rel"
+    copy_file "$src/$rel" "$share/$rel"
   done
 }
 

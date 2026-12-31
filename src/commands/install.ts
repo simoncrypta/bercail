@@ -12,6 +12,7 @@ import { configMigrate } from "../configMigrations.ts";
 import { FileError } from "../files.ts";
 import { installHerdr } from "../installHerdr.ts";
 import { installHerdrMods } from "../installHerdrMods.ts";
+import { installShep } from "../installShep.ts";
 import { bindings, defaultAgent, postUpdateHook } from "../omarchy.ts";
 import { Env, Host, Hyprland, Proc, Which } from "../platform/capabilities.ts";
 import type { Os } from "../platform/Platform.ts";
@@ -198,6 +199,24 @@ const herdrMods = Command.make(
   },
   (args) => installHerdrMods(args).pipe(failAs("error")),
 ).pipe(Command.withDescription("Copy the shipped Herdr mod files or check the installed mods in isolation"));
+
+const shep = Command.make(
+  "shep",
+  {
+    step: Argument.Literals("step", ["probe", "copy"]),
+    dry: preview,
+    source: sourceRoot,
+    dest: Argument.String("destination").pipe(Argument.withSchema(Schema.NonEmptyString)),
+    entries: Argument.String("extension").pipe(Argument.atLeast(1)),
+  },
+  (args) =>
+    installShep(args).pipe(
+      Effect.catchIf(
+        (error) => error._tag !== "ExitWith",
+        (error) => failAs("error")(Effect.fail(error)),
+      ),
+    ),
+).pipe(Command.withDescription("Prune Shep's Pi extensions and install its rules, brief and extensions"));
 
 const copy = Command.make(
   "skill-copy",
@@ -509,6 +528,7 @@ export const install = Command.make(
     migrate,
     herdr,
     herdrMods,
+    shep,
     selected,
     copy,
     links,

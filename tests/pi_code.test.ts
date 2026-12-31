@@ -3,6 +3,7 @@ import {
   appendFileSync,
   copyFileSync,
   cpSync,
+  existsSync,
   lstatSync,
   lutimesSync,
   mkdirSync,
@@ -298,6 +299,161 @@ it("with a Herdr core that does not answer, the update's list names each Pi by i
   expect(lines).toContain("  - pid 202 (started from t3): quit it and start it again · changed: guard.ts");
   // Once hc has timed out, the update asks it no more.
   expect(readFileSync(calls, "utf8")).toBe("get t2 --json\n");
+});
+
+const linux = it.skipIf(process.platform !== "linux");
+
+function shepPackage(ctx: TestContext) {
+  const shell = isolateCli(ctx);
+  shell.needCompiled(ctx);
+  const { home, run, stub, log } = shell;
+  const dest = join(home, ".local/share/bercail/shep");
+  const pi = join(dest, "pi");
+  const calls = () => readFileSync(log, "utf8");
+  stub(
+    "node",
+    `echo "$2 $3 $4" >>"$LOG"
+     if [ "$OLD" = 1 ]; then echo install-shep-v0; exit 0; fi
+     exec '${process.execPath.replaceAll("'", "'\\''")}' "$@"`,
+  );
+  function deploy(dry = false, old = false) {
+    return run(
+      [
+        "bash",
+        "-c",
+        `for lib in common detect config shep; do source "$ROOT/lib/$lib.sh"; done
+         INSTALL_SRC="$ROOT" DRY_RUN=$1 deploy_shep`,
+        "deploy",
+        dry ? "1" : "0",
+      ],
+      { env: { OLD: old ? "1" : "0" } },
+    );
+  }
+  return { dest, pi, calls, deploy, stub, run, env: shell.env };
+}
+
+linux("Shep previews the same prune and copy order with a current or older CLI, without writing", (ctx) => {
+  const { dest, pi, calls, deploy } = shepPackage(ctx);
+  mkdirSync(join(pi, "old"), { recursive: true });
+  const dropped = join(pi, "old/notes\n.txt");
+  writeFileSync(dropped, "old");
+  const bootstrap = deploy(true, true);
+  const compiled = deploy(true);
+  expect(compiled.status, compiled.output).toBe(0);
+  expect(compiled).toEqual(bootstrap);
+  expect(compiled.output).toContain(`→ [dry-run] rm -f ${dropped}\n`);
+  expect(compiled.output).toContain(`→ [dry-run] cp ${ROOT}/shep/SHEP.md -> ${dest}/SHEP.md\n`);
+  expect(readFileSync(dropped, "utf8")).toBe("old");
+  expect(readdirSync(dest)).toEqual(["pi"]);
+  expect(calls()).toBe("install shep probe\ninstall shep probe\ninstall shep copy\n");
+});
+
+linux("Shep prunes only pi and writes through a linked brief before installing the extensions", (ctx) => {
+  const { dest, pi, calls, deploy } = shepPackage(ctx);
+  mkdirSync(join(pi, "old"), { recursive: true });
+  writeFileSync(join(pi, "old/inbox.ts"), "dropped");
+  writeFileSync(join(dest, "notes"), "keep");
+  writeFileSync(join(dest, "brief"), "before");
+  symlinkSync("brief", join(dest, "BACKGROUND.md"));
+  const result = deploy();
+  expect(result.status, result.output).toBe(0);
+  expect(result.output.split("\n").slice(0, 4)).toEqual(
+    ["SHEP.md", "BACKGROUND.md", "pi/background.ts", "pi/inbox.ts"].map((rel) => `→ install: ${dest}/${rel}`),
+  );
+  expect(existsSync(join(pi, "old"))).toBe(false);
+  expect(readFileSync(join(dest, "notes"), "utf8")).toBe("keep");
+  expect(readFileSync(join(dest, "brief"))).toEqual(readFileSync(join(ROOT, "shep/BACKGROUND.md")));
+  expect(calls()).toBe("install shep probe\ninstall shep copy\n");
+});
+
+linux("the compiled installer takes the deploying release's extension list, not every source file", (ctx) => {
+  const { run, pi } = shepPackage(ctx);
+  mkdirSync(pi, { recursive: true });
+  writeFileSync(join(pi, "background.ts"), "retired");
+  const result = run([
+    "bash",
+    "-c",
+    `source "$ROOT/lib/common.sh"
+     run_compiled install shep copy -- "$ROOT/shep" "$BERCAIL_SHARE_DIR/shep" questions.ts inbox.ts`,
+  ]);
+  expect(result.status, result.output).toBe(0);
+  expect(result.output.trimEnd().split("\n").slice(-2)).toEqual([
+    `→ install: ${pi}/questions.ts`,
+    `→ install: ${pi}/inbox.ts`,
+  ]);
+  expect(readdirSync(pi).sort()).toEqual(["inbox.ts", "questions.ts"]);
+});
+
+linux("a failed Shep prune stops before copying and never retries in Bash", (ctx) => {
+  const { dest, pi, calls, deploy, stub } = shepPackage(ctx);
+  mkdirSync(pi, { recursive: true });
+  writeFileSync(join(pi, "obsolete.ts"), "old");
+  stub("rm", 'echo "cannot prune" >&2; exit 37');
+  expect(deploy()).toEqual({ status: 37, output: "cannot prune\n" });
+  expect(existsSync(join(dest, "SHEP.md"))).toBe(false);
+  expect(calls()).toBe("install shep probe\ninstall shep copy\n");
+});
+
+linux("when pruning removes a brief's target, Shep lets cp recreate it in POSIX mode", (ctx) => {
+  const { dest, pi, calls, deploy, env } = shepPackage(ctx);
+  mkdirSync(pi, { recursive: true });
+  writeFileSync(join(pi, "old"), "before");
+  symlinkSync("pi/old", join(dest, "BACKGROUND.md"));
+  env.POSIXLY_CORRECT = "1";
+  const result = deploy();
+  expect(result.status, result.output).toBe(0);
+  expect(readFileSync(join(pi, "old"))).toEqual(readFileSync(join(ROOT, "shep/BACKGROUND.md")));
+  expect(existsSync(join(pi, "background.ts"))).toBe(true);
+  expect(calls()).toBe("install shep probe\ninstall shep copy\n");
+});
+
+for (const [kind, status] of [
+  ["linked", 37],
+  ["regular", 1],
+] as const) {
+  linux(`Shep preserves the diagnostic and status when cp fails on a ${kind} brief`, (ctx) => {
+    const { dest, pi, calls, deploy, stub } = shepPackage(ctx);
+    mkdirSync(dest, { recursive: true });
+    const brief = join(dest, "BACKGROUND.md");
+    if (kind === "linked") symlinkSync("brief", brief);
+    writeFileSync(brief, "before");
+    stub(
+      "cp",
+      `for arg; do case "$arg" in */shep/BACKGROUND.md) echo 'copy failure' >&2; exit 37;; esac; done
+      exec /usr/bin/cp "$@"`,
+    );
+    expect(deploy()).toEqual({
+      status,
+      output: `→ install: ${dest}/SHEP.md\n→ install: ${brief}\ncopy failure\n`,
+    });
+    expect(readFileSync(brief, "utf8")).toBe("before");
+    expect(existsSync(pi)).toBe(false);
+    expect(calls()).toBe("install shep probe\ninstall shep copy\n");
+  });
+}
+
+linux("Shep rejects a prune list that crosses a directory link before removing anything", (ctx) => {
+  const { dest, pi, deploy, stub } = shepPackage(ctx);
+  mkdirSync(pi, { recursive: true });
+  writeFileSync(join(dest, "notes"), "keep");
+  writeFileSync(join(pi, "old"), "old");
+  symlinkSync("..", join(pi, "alias"));
+  stub("find", `printf '%s\\0' "$1/old" "$1/alias/notes"`);
+  expect(deploy()).toEqual({ status: 1, output: `error: unexpected path from find: ${pi}/alias/notes\n` });
+  expect(readFileSync(join(dest, "notes"), "utf8")).toBe("keep");
+  expect(readFileSync(join(pi, "old"), "utf8")).toBe("old");
+});
+
+linux("a raw byte in an obsolete Shep filename selects Bash before the prune", (ctx) => {
+  const { pi, calls, deploy } = shepPackage(ctx);
+  mkdirSync(pi, { recursive: true });
+  const obsolete = Buffer.concat([Buffer.from(`${pi}/`), Buffer.from([0xff])]);
+  writeFileSync(obsolete, "old");
+  const result = deploy();
+  expect(result.status, result.output).toBe(0);
+  expect(existsSync(obsolete)).toBe(false);
+  expect(readFileSync(join(pi, "inbox.ts"))).toEqual(readFileSync(join(ROOT, "shep/pi/inbox.ts")));
+  expect(calls()).toBe("install shep probe\n");
 });
 
 it("a redeploy keeps the time of a file whose content it did not change, so only a changed file makes a Pi stale", (ctx) => {

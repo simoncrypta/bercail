@@ -2,6 +2,7 @@ import { Buffer, isUtf8 } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import { Console, Effect, FileSystem } from "effect";
+import { Failed } from "./commands/failed.ts";
 import { FileError } from "./files.ts";
 import { Proc } from "./platform/capabilities.ts";
 import { skillPlan } from "./skillOwnership.ts";
@@ -23,8 +24,12 @@ export const kind = Effect.fn(function* (path: string, follow = true) {
   );
 });
 
-// lib/common.sh's copy_file, and the file helpers under it.
-export const copier = (dryRun: boolean) =>
+// lib/common.sh's copy_file, and the file helpers under it. Shep passes its
+// command runner to preserve the host tools' diagnostics and exit statuses.
+export const copier = <E = never>(
+  dryRun: boolean,
+  shell?: (command: string, ...args: Array<string>) => Effect.Effect<void, E>,
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const proc = yield* Proc;
@@ -56,7 +61,7 @@ export const copier = (dryRun: boolean) =>
     // A staged profile reports its final name. Last-shipped records are silent.
     const copy = Effect.fn(function* (src: string, dest: string, display: string | null = dest) {
       const parent = dirname(dest);
-      yield* mkdir(parent);
+      yield* shell ? shell("mkdir", "-p", parent) : mkdir(parent);
       const entry = yield* kind(dest, false);
       const link = entry === "SymbolicLink";
       const type = link ? yield* kind(dest) : entry;
@@ -79,10 +84,11 @@ export const copier = (dryRun: boolean) =>
       }
       // A link into someone's dotfiles stays a link. Never open a pipe through it.
       if (link) {
-        if (type !== "File") {
+        // Pruning can unlink a brief's target. The host cp decides whether to recreate it.
+        if (type !== "File" && !(shell && type === undefined)) {
           return yield* fail(`${dest} does not point to a regular file`);
         }
-        yield* run("cp", "--", src, dest);
+        yield* shell ? shell("cp", src, dest) : run("cp", "--", src, dest);
         return;
       }
 
@@ -92,12 +98,15 @@ export const copier = (dryRun: boolean) =>
       yield* Effect.acquireRelease(fs.makeDirectory(tmp, { mode: 0o700 }), () =>
         fs.remove(tmp, { recursive: true, force: true }).pipe(Effect.orDie),
       );
+      // Unlike a direct cp through a link, Bash returns 1 for the whole staging chain.
+      const stage = (command: string, ...args: Array<string>) =>
+        shell ? shell(command, ...args).pipe(Effect.mapError(() => new Failed())) : run(command, ...args);
       // Keep the old mode but not its inode: a running script keeps reading the old bytes.
       if (type === "File") {
-        yield* run("cp", "-p", "--", dest, `${tmp}/f`);
+        yield* stage("cp", "-p", "--", dest, `${tmp}/f`);
       }
-      yield* run("cp", "--", src, `${tmp}/f`);
-      yield* fs.rename(`${tmp}/f`, dest);
+      yield* stage("cp", "--", src, `${tmp}/f`);
+      yield* shell ? stage("mv", "-f", `${tmp}/f`, dest) : fs.rename(`${tmp}/f`, dest);
     }, Effect.scoped);
 
     const treeFiles = Effect.fn(function* (src: string) {
