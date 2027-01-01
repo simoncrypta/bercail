@@ -574,6 +574,27 @@ it("init does not impose the launcher's Bash options on Git wrappers", async () 
   await check('[[ "$status" -eq 0 && -s "$TOOL_CALLS" ]]', "$output");
 });
 
+it("init follows a link before .. when the logical directory does not exist", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`mkdir "$BATS_TEST_TMPDIR/sub" "$BATS_TEST_TMPDIR/other"
+    ln -s "$BATS_TEST_TMPDIR/sub" "$BATS_TEST_TMPDIR/other/alias"
+    printf '[git]\n"%s/other/alias/../repo with spaces" = "origin"\n' "$BATS_TEST_TMPDIR" >"$CONFIG"
+    capture init_guarded --write`);
+  await check('[[ "$status" -eq 1 && "$output" == *"configured backend is origin"* ]]', "$output");
+  await check('[[ ! -e "$REPO/.bercail" ]]');
+});
+
+it("init follows a link before .. inside a symlink target even with logical cd", async () => {
+  const { direct, check } = await fixture();
+  await direct(String.raw`mkdir "$REPO/sub" "$BATS_TEST_TMPDIR/other"
+    ln -s "$REPO/sub" "$BATS_TEST_TMPDIR/other/alias"
+    ln -s other/alias/.. "$BATS_TEST_TMPDIR/shortcut"
+    printf '[git]\n"%s/shortcut" = "origin"\n' "$BATS_TEST_TMPDIR" >"$CONFIG"
+    capture init_guarded --verify sample --write`);
+  await check('[[ "$status" -eq 1 && "$output" == *"configured backend is origin"* ]]', "$output");
+  await check('[[ ! -e "$REPO/.bercail" && ! -e "$REPO/.agents" ]]');
+});
+
 it("init follows symlinks before .. when Bash uses physical cd", async () => {
   const { direct, check } = await fixture();
   await direct(String.raw`mkdir "$REPO/sub" "$BATS_TEST_TMPDIR/other"

@@ -421,9 +421,7 @@ const initOverride = (main: string, pwd: string) =>
         return yield* invalid;
       }
       const resolved =
-        pwd === ""
-          ? yield* fs.realPath(path).pipe(Effect.orElseSucceed(() => path))
-          : yield* physical(relative ? `${pwd}/${path}` : path);
+        pwd === "" ? yield* physical(path, "physical") : yield* physical(relative ? `${pwd}/${path}` : path);
       if (chomp(resolved) !== main) {
         continue;
       }

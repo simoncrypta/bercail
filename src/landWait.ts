@@ -277,7 +277,7 @@ const said = (ran: { out: string; err: string }) => captured(ran.out + ran.err).
 // The list gh printed, or none. bash read gh's stderr into the same pipe: any
 // on a zero exit may have changed what bash read, so the answer is none.
 // One JSON document, or none: undecodable bytes, a NUL, a stream of several,
-// or a document nested past what the reader's stack holds.
+// or a document past the reader's nesting limit.
 const readOf = (ran: { text: string | undefined }) =>
   ran.text === undefined ? Effect.undefined : jsonRead(captured(ran.text));
 const listOf = (ran: { quiet: boolean; text: string | undefined }) => (ran.quiet ? readOf(ran) : Effect.undefined);
@@ -286,12 +286,11 @@ const listOf = (ran: { quiet: boolean; text: string | undefined }) => (ran.quiet
 // number there must be written as a whole number a double holds, and no value
 // there may be a list or an object, which jq compares by its literals and its
 // keys' order. The verdict groups and orders runs by them.
-type Read = NonNullable<Effect.Success<ReturnType<typeof jsonRead>>>;
-const exact = (read: Read, list: Json, keys: ReadonlyArray<string>) =>
+const exact = (list: Json, keys: ReadonlyArray<string>) =>
   (each(list) ?? []).every((item) =>
     keys.every((key) => {
       const value = field(item, key);
-      return !read.inexact(item, key) && !Array.isArray(value) && !isJsonObject(value);
+      return !Array.isArray(value) && !isJsonObject(value);
     }),
   );
 // A poll with no verdict: gh's answer has an id that cannot be compared exactly.
@@ -311,7 +310,7 @@ export const landLatest = (root: string, sha: string, branch: string, repo: stri
       host.push("--hostname", repo.slice(0, repo.indexOf("/")));
       slug = repo.slice(repo.indexOf("/") + 1);
     }
-    const answers: Array<Read> = [];
+    const answers: Array<Schema.Json> = [];
     for (const [path, list, keys] of [
       ["actions/runs?per_page=100", "workflow_runs", ["id", "run_attempt", "workflow_id", "check_suite_id"]],
       [`commits/${sha}/check-suites?per_page=100`, "check_suites", ["id"]],
@@ -332,13 +331,13 @@ export const landLatest = (root: string, sha: string, branch: string, repo: stri
       if (isJsonObject(field(read.value, list))) {
         return { note: `gh api gave ${list} as an object, not a list` };
       }
-      if (!exact(read, field(read.value, list), keys)) {
+      if (!exact(field(read.ids, list), keys)) {
         return { note: inexact("api") };
       }
-      answers.push(read);
+      answers.push(read.value);
     }
     const [r, s] = answers;
-    return r === undefined || s === undefined ? undefined : latestOf(r.value, s.value, sha, branch);
+    return r === undefined || s === undefined ? undefined : latestOf(r, s, sha, branch);
   });
 
 const NO_LIST: Ci = { status: "pending", runs: [], note: "gh run list printed no list of runs" };
@@ -392,7 +391,7 @@ export const landCi = (root: string, sha: string, branch: string, repo: string, 
         if (list.length >= RUN_LIMIT) {
           return { status: "pending", runs: [], note: CUT_SHORT } satisfies Ci;
         }
-        if (!exact(read, list, ["databaseId", "attempt", "workflowDatabaseId"])) {
+        if (!exact(read.ids, ["databaseId", "attempt", "workflowDatabaseId"])) {
           return { status: "pending", runs: [], note: inexact("run list") } satisfies Ci;
         }
         // map(.event = $on): null becomes {event}, anything else but an object is jq's error.
@@ -415,7 +414,7 @@ export const landCi = (root: string, sha: string, branch: string, repo: string, 
         return ciWith(ci, "pending", `gh workflow list failed: ${said(ran)}`);
       }
       const workflows = yield* listOf(ran);
-      if (workflows !== undefined && !exact(workflows, workflows.value, ["id"])) {
+      if (workflows !== undefined && !exact(workflows.ids, ["id"])) {
         return ciWith(ci, "pending", inexact("workflow list"));
       }
       return withCiYml(ci, workflows === undefined ? undefined : ciYmlOf(workflows.value, found), sha, branch);
@@ -444,7 +443,7 @@ export const landCi = (root: string, sha: string, branch: string, repo: string, 
     if (Array.isArray(runs?.value) && runs.value.length >= RUN_LIMIT) {
       return ciWith(ci, "pending", CUT_SHORT);
     }
-    if (runs !== undefined && !exact(runs, runs.value, ["databaseId", "attempt"])) {
+    if (runs !== undefined && !exact(runs.ids, ["databaseId", "attempt"])) {
       return ciWith(ci, "pending", inexact("run list --workflow ci.yml"));
     }
     return withCiYml(ci, runs?.value, sha, branch);
@@ -509,7 +508,7 @@ export const landGate = (
       if (read === undefined || !Array.isArray(read.value)) {
         return NO_GATE;
       }
-      if (!exact(read, read.value, ["databaseId", "attempt", "workflowDatabaseId"])) {
+      if (!exact(read.ids, ["databaseId", "attempt", "workflowDatabaseId"])) {
         return pendingGate(inexact("run list"));
       }
       all = read.value as ReadonlyArray<Schema.Json>;

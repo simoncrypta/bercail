@@ -154,7 +154,9 @@ const HEX4 = /^[0-9a-fA-F]{4}$/;
 const NUMBER_CHAR = /[0-9eE+\-.]/;
 const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
-type ParseMode = "clamp" | "preserve" | "jsonl";
+// A whole number as written: no fraction, exponent or -0.
+const WHOLE = /^(?:0|-?[1-9]\d*)$/;
+type ParseMode = "clamp" | "preserve" | "jsonl" | "ids";
 
 // TEXT, a JSON document, rewritten so JSON.parse reads what jq reads, or none
 // where jq refuses it: a \u high surrogate escape no \u low one follows is no
@@ -163,7 +165,8 @@ type ParseMode = "clamp" | "preserve" | "jsonl";
 // past a double's range is the largest one, not infinity. One pass, one
 // character at a time: no regular expression or walk whose stack grows with a
 // string's length or the text's nesting.
-const asJq = (text: string, mode: ParseMode): string | undefined => {
+const asJq = (input: string, mode: ParseMode = "clamp"): string | undefined => {
+  const text = mode !== "jsonl" && input.startsWith("\uFEFF") ? input.slice(1) : input;
   const out: Array<string> = [];
   let stack = 0;
   let from = 0;
@@ -199,23 +202,28 @@ const asJq = (text: string, mode: ParseMode): string | undefined => {
       while (i < text.length && NUMBER_CHAR.test(text[i] ?? "")) {
         i++;
       }
-      // Only a number JSON allows, past a double's range; anything else is left
-      // for JSON.parse to refuse, as jq does.
       const token = text.slice(start, i);
-      if (JSON_NUMBER.test(token) && Math.abs(Number(token)) === Number.POSITIVE_INFINITY) {
-        out.push(text.slice(from, start), `${c === "-" ? "-" : ""}1.7976931348623157e308`);
-        from = i;
+      if (JSON_NUMBER.test(token)) {
+        const n = Number(token);
+        if (mode === "ids" && !(WHOLE.test(token) && Number.isSafeInteger(n))) {
+          out.push(text.slice(from, start), "[]");
+          from = i;
+        } else if (Math.abs(n) === Number.POSITIVE_INFINITY) {
+          out.push(text.slice(from, start), `${c === "-" ? "-" : ""}1.7976931348623157e308`);
+          from = i;
+        }
       }
     } else {
-      // jq checks before opening a container. An object also holds its current key.
-      if (mode === "jsonl") {
+      // jq counts an object's current key too. For gh count only open containers.
+      if (mode === "jsonl" || mode === "ids") {
+        const weight = mode === "jsonl" && (c === "{" || c === "}") ? 2 : 1;
         if (c === "[" || c === "{") {
-          if (stack >= 10_000) {
+          if (stack >= (mode === "jsonl" ? 10_000 : 2400)) {
             return undefined;
           }
-          stack += c === "[" ? 1 : 2;
+          stack += weight;
         } else if (c === "]" || c === "}") {
-          stack -= c === "]" ? 1 : 2;
+          stack -= weight;
         }
       }
       i++;
@@ -228,12 +236,10 @@ const asJq = (text: string, mode: ParseMode): string | undefined => {
 // jsonOf's parse, with SEE shown each value, the object or array holding it,
 // its key there, and its text as written.
 const parsed = (
-  text: string,
-  mode: ParseMode = "clamp",
+  rewritten: string | undefined,
   see?: (holder: object, key: string, item: unknown, source: string | undefined) => void,
 ): Schema.Json | undefined => {
   try {
-    const rewritten = asJq(mode !== "jsonl" && text.startsWith("\uFEFF") ? text.slice(1) : text, mode);
     const value: unknown =
       rewritten === undefined
         ? undefined
@@ -252,45 +258,35 @@ const parsed = (
 // The JSON in a file's text, as jq reads it, or none where jq would fail on it.
 // One value: a stream of several, which jq would take one at a time, is none.
 // jq skips one BOM at the start of its input.
-export const jsonOf = (text: string): Effect.Effect<Schema.Json | undefined> => Effect.sync(() => parsed(text));
+export const jsonOf = (text: string): Effect.Effect<Schema.Json | undefined> => Effect.sync(() => parsed(asJq(text)));
 
 // One row of a decoded JSONL file: the decoder already consumed any initial BOM.
-export const jsonLine = (text: string) => Effect.sync(() => parsed(text, "jsonl"));
+export const jsonLine = (text: string) => Effect.sync(() => parsed(asJq(text, "jsonl")));
 
 // For files already serialized by jq that must round-trip through compact.
 // Keep overflow literals only when passing decimals back to jq for comparison.
 export const savedJson = (text: string, overflow: "clamp" | "preserve" = "clamp") =>
   Effect.sync(() =>
-    parsed(text, overflow, (holder: WithNumbers, key, item, source) => {
+    parsed(asJq(text, overflow), (holder: WithNumbers, key, item, source) => {
       if (typeof item === "number" && source !== undefined && source !== String(item)) {
         (holder[numbers] ??= new Map()).set(key, source);
       }
     }),
   );
 
-// A whole number as written: no fraction, exponent or -0.
-const WHOLE = /^(?:0|-?[1-9]\d*)$/;
-
-// jsonOf's value, and inexact(object, key): whether the number at object[key]
-// is not written as a whole number a double holds exactly (1.0, 1e2, 2^53 + 1).
-// jq 1.7+ keeps such a literal, so its == and tostring tell apart what a double
-// reads as one. JSON.parse's reviver sees each literal's text. It recurses, so a
-// document nested deeper than its stack holds, which JSON.parse alone reads, is
-// none: a caller treats it as an answer it could not read whole.
+// gh's answer and a copy for checking IDs only. In the copy a number not
+// written as a safe whole integer (1.0, 1e2, 2^53 + 1) becomes [], never a
+// valid ID. Bound nesting explicitly: JSON.parse's recursive reviver ran
+// out of stack below 2,300 levels on some builds of Node 26.
 export const jsonRead = (text: string) =>
   Effect.sync(() => {
-    const loose = new WeakMap<object, Set<string>>();
-    const value = parsed(text, "clamp", (holder, key, item, source) => {
-      if (typeof item === "number" && !(WHOLE.test(source ?? "") && Number.isSafeInteger(item))) {
-        loose.set(holder, (loose.get(holder) ?? new Set()).add(key));
-      }
-    });
-    return value === undefined
-      ? undefined
-      : {
-          value,
-          inexact: (object: Schema.Json, key: string) => isJsonObject(object) && loose.get(object)?.has(key) === true,
-        };
+    const masked = asJq(text, "ids");
+    const ids = parsed(masked);
+    if (ids === undefined) {
+      return undefined;
+    }
+    const value = masked === text ? ids : parsed(asJq(text));
+    return value === undefined ? undefined : { value, ids };
   });
 
 // jq's order of JSON values: null, false, true, numbers, strings (by their

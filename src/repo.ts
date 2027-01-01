@@ -1,6 +1,7 @@
 // lib/git-backend.sh's reading of a checkout, for the compiled bercail: its main
 // checkout, its trunk, whether Entire captures it, and config.toml's path, as
 // bash's git_backend_* functions give them.
+import { realpath } from "node:fs/promises";
 import { posix } from "node:path";
 import { Console, Effect, FileSystem, Option } from "effect";
 import { Paths, Proc, Which } from "./platform/capabilities.ts";
@@ -13,10 +14,10 @@ import { isJsonObject, jsonOf } from "./json.ts";
 export const tilde = (home: string, path: string) => (path.startsWith("~/") ? `${home}/${path.slice(2)}` : path);
 
 // _git_backend_realpath: a folder's physical path, anything else as written.
-// bash's (cd PATH && pwd -P): cd drops a .. with the name before it, before any
-// link is followed, and takes PATH as the kernel reads it only when that names
-// no folder; pwd -P then follows the links.
-export const physical = (path: string) =>
+// Logical cd folds .. before following links unless that names no folder.
+// Use native realpath after that choice: Node 26.13's callback API also
+// folds .. inside symlink targets, where even logical cd follows links first.
+export const physical = (path: string, cd: "logical" | "physical" = "logical") =>
   FileSystem.FileSystem.use((fs) => {
     const folder = (p: string) =>
       fs.stat(p).pipe(
@@ -28,7 +29,8 @@ export const physical = (path: string) =>
         return path;
       }
       const logical = posix.resolve(path);
-      return yield* fs.realPath((yield* folder(logical)) ? logical : path).pipe(Effect.orElseSucceed(() => path));
+      const target = cd === "logical" && (yield* folder(logical)) ? logical : path;
+      return yield* Effect.tryPromise(() => realpath(target)).pipe(Effect.orElseSucceed(() => path));
     });
   });
 
