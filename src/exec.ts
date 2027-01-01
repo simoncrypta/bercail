@@ -40,13 +40,15 @@ export const runner =
     cwd: string | undefined,
     timeout: number,
     stdin?: string,
+    inheritFd?: number,
   ): Effect.Effect<string, RunError, Proc | Env> =>
     Effect.gen(function* () {
       const vars = yield* (yield* Env).vars;
       const env = { ...Object.fromEntries(Object.entries(vars).filter(([key]) => !drop.test(key))), ...extra };
       const line = [command, ...args].join(" ");
       const input = stdin === undefined ? {} : { stdin: new TextEncoder().encode(stdin) };
-      const result = yield* (yield* Proc).run(command, args, { cwd, timeout, env, maxBuffer, ...input }).pipe(
+      const options = { cwd, timeout, env, maxBuffer, inheritFd, ...input };
+      const result = yield* (yield* Proc).run(command, args, options).pipe(
         Effect.catchTags({
           ProcTimeout: () =>
             Effect.fail(

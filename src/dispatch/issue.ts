@@ -1,12 +1,12 @@
 // The job dispatch works for: a beads issue, or in an Entire repo a trail of
 // this repo, whose task is the local job record (src/jobs/records.ts).
 import { join } from "node:path";
-import { Effect, Schema } from "effect";
-import { remove, writeText } from "../files.ts";
+import { Effect, FileSystem, Schema } from "effect";
+import { FileError, nodeMessage, writeText } from "../files.ts";
 import { at, decodeFields, decodeRecord, loose, parseJson } from "../json.ts";
 import { readRecord, writeRecord } from "../jobs/records.ts";
 import { isTrail, ownTrail, trailNumber, trailWaits } from "../jobs/trails.ts";
-import { bd, bin, DryRun, fail, git, run } from "./host.ts";
+import { bd, bin, DryRun, fail, run } from "./host.ts";
 import type { Task } from "./model.ts";
 
 const text = loose(Schema.String);
@@ -75,10 +75,10 @@ export const save = (repo: string, value: Job, task: Task, reopen = true) =>
     if (isTrail(value.id)) {
       return yield* writeRecord(repo, value.id, task);
     }
-    const file = join(
-      yield* git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"),
-      "bercail-task.lock/metadata.json",
-    );
+    const dir = yield* (yield* FileSystem.FileSystem)
+      .makeTempDirectoryScoped()
+      .pipe(Effect.mapError((error) => new FileError({ message: nodeMessage(error) })));
+    const file = join(dir, "metadata.json");
     // bd 1.3.1 --metadata merges inside the storage transaction. Submit only
     // this namespace; resubmitting other keys would overwrite concurrent edits.
     yield* writeText(file, JSON.stringify({ bercail_task: task }), { mode: 0o600 });
@@ -90,8 +90,8 @@ export const save = (repo: string, value: Job, task: Task, reopen = true) =>
       `@${file}`,
       ...(reopen ? ["--status", "in_progress"] : []),
       "--json",
-    ).pipe(Effect.ensuring(Effect.ignore(remove(file))));
-  });
+    );
+  }).pipe(Effect.scoped);
 
 // Save a creation about to spawn. bd may record it and still run out of time;
 // no desk started, so it is recorded UNKNOWN, which a retry starts again.

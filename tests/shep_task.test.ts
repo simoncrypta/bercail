@@ -198,6 +198,22 @@ it.effect("a follow-up gets a retry step when the desk record or foreground name
   }),
 );
 
+it.effect("the dispatch lock never takes a raw spawn's file or follows a guard symlink", () =>
+  Effect.gen(function* () {
+    const marker = join(w.repo, ".git/bercail-task.lock");
+    const guard = join(w.repo, ".git/bercail-task.guard");
+    writeFileSync(marker, "raw", { mode: 0o600 });
+    expect(yield* w.refused(w.request())).toContain("dispatch lock held");
+    expect(readFileSync(marker, "utf8")).toBe("raw");
+    renameSync(marker, `${guard}.other`);
+    rmSync(guard, { force: true });
+    symlinkSync(`${guard}.other`, guard);
+    expect(yield* w.refused(w.request())).toContain("dispatch lock held");
+    expect(lstatSync(guard).isSymbolicLink()).toBe(true);
+    expect(w.followUps()).toEqual([]);
+  }),
+);
+
 it.effect("a held dispatch lock is refused as dispatch_lock_held, naming the lock", () =>
   Effect.gen(function* () {
     mkdirSync(join(w.repo, ".git/bercail-task.lock"));
@@ -788,6 +804,21 @@ it.effect("a follow-up under 4 GiB of free memory carries no memory warning: it 
     expect(out).toMatchObject({ status: "queued", owner: { desk: "t9" } });
     expect(out.warning).toBeUndefined();
     expect(w.spawns).toEqual([]);
+  }),
+);
+
+it.effect("an interrupted creation cannot bind a desk that changed session since handoff", () =>
+  Effect.gen(function* () {
+    const first = yield* startedThenNew();
+    const task = w.task()!;
+    const creation = without(task.creation, "result");
+    creation.status = "creating";
+    creation.next = "Inspect visible creation result";
+    w.setTask({ ...task, creation });
+    expect(yield* w.refused(first)).toContain("inspect handoffs.jsonl");
+    expect(w.task()).toMatchObject({ owner: null, creation });
+    expect(w.followUps()).toEqual([]);
+    expect(w.spawns).toHaveLength(1);
   }),
 );
 

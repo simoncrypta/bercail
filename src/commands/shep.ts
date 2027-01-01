@@ -38,6 +38,8 @@ const dispatch = Command.make(
   Command.withDescription(
     `Send JSON on stdin: repo, requestId, message and either issue (beads ID) with target
 (task:ID, pr:N or GitHub PR URL), or a trail:N as issue or target. Retry with the same requestId and payload.
+After an interruption the same dispatch can reclaim its lock once the last writer exits.
+A dry run cannot reclaim it. Never delete a lock to force a retry.
 For a first dispatch, give branch and optionally model (PROVIDER/MODEL[:thinking]).
 To start on unmerged work, give stackReason and stackedOn. For a trail, list exactly the trails it
 still waits on, e.g. ["trail:12","trail:15"]. For beads, name one parent as ["task:ID"].

@@ -126,13 +126,19 @@ export const retryCreation = ({ repo, value, task, prior, target, history, input
     }
     // Once the desk started, its own session gets the creation's message: the
     // desk a follow-up bound, or else the one the creation names.
-    if (prior.status === "started") {
+    const interrupted = prior.status === "creating";
+    if (prior.status === "started" || interrupted) {
+      const inspect = `Interrupted creation of ${value.id}: inspect handoffs.jsonl and the live desk before retrying ${request.id}; do not launch another`;
       const binding = !task.owner;
       const bound = task.owner ?? (yield* startedOwner(prior, task.branch));
       const at = history.findLast((r) => r.desk === bound?.desk && r.session === bound?.session)?.at ?? "";
       const recent = (yield* Clock.currentTimeMillis) - Date.parse(at) < STARTING_MS;
-      const verified = bound
+      const canVerify = bound || interrupted;
+      const verified = canVerify
         ? yield* findOwner(repo, value.id, target, bound, !!task.forkReason, history).pipe(
+            Effect.mapError((error) =>
+              interrupted ? new DispatchError({ message: `${inspect}: ${messageOf(error)}` }) : error,
+            ),
             // A desk a follow-up bound had written all of it.
             Effect.catchIf(
               (error) => binding && recent && error instanceof DispatchError && !!error.starting,
@@ -151,6 +157,34 @@ export const retryCreation = ({ repo, value, task, prior, target, history, input
         };
         return answer;
       }
+      // Without a saved spawn result, a later session or a resumed desk is not proof.
+      // findOwner checked the handoff's checkout against the live Pi and its session file.
+      if (interrupted) {
+        const line = history.findLast((r) => r.issue === value.id);
+        const adoption = task.adoptions?.find((a) => a.request === prior.id);
+        if (
+          !verified ||
+          !prior.payload ||
+          line?.ok !== true ||
+          line.agent_started !== true ||
+          line.retirementTied ||
+          (line.repo && line.repo !== repo) ||
+          line.target !== target ||
+          line.adoptReason !== adoption?.reason ||
+          line.branch !== task.branch ||
+          verified.checkoutBranch !== task.branch ||
+          line.space !== verified.owner.space ||
+          line.desk !== verified.owner.desk ||
+          line.session !== verified.owner.session
+        ) {
+          return yield* fail(inspect);
+        }
+        const { desk, space, session, cwd, branch } = verified.owner;
+        prior.status = "started";
+        prior.next = `Desk ${desk} started; dispatch follow-ups to it as new requests`;
+        prior.result = { desk, space, session, path: cwd, branch };
+        lost = yield* unstack(task, cwd, desk);
+      }
       if (!verified) {
         return yield* fail(
           task.owner
@@ -163,7 +197,7 @@ export const retryCreation = ({ repo, value, task, prior, target, history, input
         yield* claim(repo, unclaimed, value.id);
       }
       const moved = ["pid", "start_ticks", "session", "session_file"] as const;
-      if (binding || moved.some((key) => original[key] !== task.owner?.[key])) {
+      if (interrupted || binding || moved.some((key) => original[key] !== task.owner?.[key])) {
         task.owner = original;
         yield* save(repo, value, task, binding);
       }

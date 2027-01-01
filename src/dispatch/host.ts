@@ -36,10 +36,15 @@ export const unknownOutcome = (message: string, requestId: unknown) =>
 export const lockHeld = (lock: string) =>
   new CommandError({
     reason: "dispatch_lock_held",
-    message: `dispatch lock held: ${lock}; inspect the previous invocation before removing a stale lock`,
+    message: `dispatch lock held: ${lock}; retry the same JSON after the writer exits; never remove an unverified lock`,
     next: [step(DISPATCH, "once the dispatch that holds the lock ends, with the same JSON on stdin")],
     data: { lock },
   });
+
+// A writer still running after dispatch dies must keep its lock.
+export const DispatchFd = Context.Reference<number | undefined>("bercail/dispatch/Fd", {
+  defaultValue: () => undefined,
+});
 
 // --dry-run: save, queue and create write nothing; dispatch's checks around
 // them run as in a real dispatch.
@@ -72,7 +77,9 @@ const list = exec(readEnv, 256 * 1024 * 1024);
 const read = exec(readEnv);
 const write = exec(bdEnv);
 export const run = (command: string, args: ReadonlyArray<string>, cwd: string | undefined, timeout = 3000) =>
-  normal(command, args, cwd, timeout);
+  command === "timeout" || args[0] === "label"
+    ? Effect.flatMap(DispatchFd, (fd) => normal(command, args, cwd, timeout, undefined, fd))
+    : normal(command, args, cwd, timeout);
 
 export const git = (repo: string, ...args: ReadonlyArray<string>) => run("git", args, repo);
 
@@ -90,7 +97,8 @@ export const bd = (repo: string, ...args: ReadonlyArray<string>) =>
     const limit = patience(load, yield* Effect.sync(availableParallelism));
     const command = (yield* variable("HANDOFF_BD_BIN")) || (yield* bin("bd"));
     const invoke = args[0] === "list" ? list : isBdRead(args) ? read : write;
-    const out = yield* invoke(command, args, repo, limit).pipe(
+    const fd = invoke === write ? yield* DispatchFd : undefined;
+    const out = yield* invoke(command, args, repo, limit, undefined, fd).pipe(
       retryBdRead(args),
       Effect.catchIf(
         (error) => isBdRead(args) && error.status === 1 && !!error.stdout,

@@ -3,8 +3,8 @@
 // carries the message to that Pi. Neither grants shipping authority.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { Clock, Effect, Exit, Schema } from "effect";
-import { entryAt, makeDirectory, remove } from "../files.ts";
+import { Clock, Effect, Schema } from "effect";
+import { entryAt } from "../files.ts";
 import { at, decodeFields, includesIn, nullable } from "../json.ts";
 import { isTrail } from "../jobs/trails.ts";
 import { CommandError, step } from "../reasons.ts";
@@ -12,9 +12,10 @@ import { checkModel, create, Spawned, unstack } from "./create.ts";
 import type { Answer } from "./create.ts";
 import { decidedBefore } from "./decisions.ts";
 import { closed, owned, partial, records, terminals } from "./history.ts";
-import { DispatchError, DryRun, fail, git, lockHeld, mainOf, unknownOutcome } from "./host.ts";
+import { DispatchError, DispatchFd, DryRun, fail, git, lockHeld, mainOf, unknownOutcome } from "./host.ts";
 import { allIssues, issue, logicalTarget, prFacts, save, supersededBy, taskField } from "./issue.ts";
 import { checked, KINDS } from "./input.ts";
+import { holdDispatch } from "./lock.ts";
 import { migrated, same, taskOf } from "./model.ts";
 import type { Adoption, Request, Task } from "./model.ts";
 import { claim, findOwner, live, startedOwner } from "./owner.ts";
@@ -43,32 +44,21 @@ export const dispatch = (json: unknown) =>
     const repo = yield* mainOf(input.repo);
     const common = yield* git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir");
     const lock = join(common, "bercail-task.lock");
-    // A dry run takes no lock, so it never makes a real dispatch wait. Any entry
-    // there, a dangling link too, refuses it as it makes mkdir fail.
-    let held = dry && (yield* entryAt(lock));
-    if (!dry) {
-      held = yield* makeDirectory(lock, { mode: 0o700 }).pipe(
-        Effect.as(held),
-        Effect.orElseSucceed(() => true),
-      );
-    }
-    if (held) {
+    // A dry run neither takes the lock nor recovers a leftover marker.
+    if (dry && (yield* entryAt(lock))) {
       return yield* lockHeld(lock);
     }
-    // A dispatch stopped by a signal leaves the lock, as a killed one did: what
-    // it had started is for a person to inspect. A bd call that ran out of
-    // time may still have written this request, unless dry or missing an id.
+    const fd = dry ? undefined : yield* holdDispatch(common, lock);
     return yield* locked(repo, common, raw, input).pipe(
+      Effect.provideService(DispatchFd, fd),
+      // A bd call that ran out of time may still have written this request.
       Effect.mapError((error) =>
         !dry && error instanceof DispatchError && error.timedOut && input.requestId
           ? unknownOutcome(error.message, input.requestId)
           : error,
       ),
-      Effect.onExit((exit) =>
-        dry || Exit.hasInterrupts(exit) ? Effect.void : Effect.ignore(remove(lock, { recursive: true })),
-      ),
     );
-  });
+  }).pipe(Effect.scoped);
 
 const locked = (
   repo: string,
@@ -176,6 +166,10 @@ const locked = (
         return yield* fail("legacy PR ownership UNKNOWN; cannot infer absence or start a new desk");
       }
       for (const r of history) {
+        // A branch match alone cannot prove which creation started this desk.
+        if (r.issue === value.id && task?.creation?.status === "creating") {
+          continue;
+        }
         if ((!r.target || r.target.startsWith("task:")) && r.branch === pr.headRefName) {
           r.target = target;
         }

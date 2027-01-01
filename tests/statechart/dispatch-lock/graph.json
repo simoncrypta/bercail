@@ -1,0 +1,31 @@
+{"spec": "DispatchLock.tla", "spec_sha256": "e624f10b2a2508787d06bc05f6d484dacf632d9bffa634545c24bb0431aeb16c",
+ "config": "replay.cfg", "config_sha256": "fba1a8d2a4a7f494155bb418697d1c204a4c93e015e4d3a28c92b882597a8426",
+ "states": [
+  {"start":true,"vars":{"launches":0,"queued":0,"writers":0,"status":"none","phase":"Free","marker":false}},
+  {"start":false,"vars":{"launches":1,"queued":0,"writers":1,"status":"creating","phase":"Writer survives","marker":true}},
+  {"start":false,"vars":{"launches":1,"queued":0,"writers":1,"status":"started","phase":"Writer survives","marker":true}},
+  {"start":false,"vars":{"launches":1,"queued":0,"writers":1,"status":"creating","phase":"Contender refused","marker":true}},
+  {"start":false,"vars":{"launches":1,"queued":0,"writers":1,"status":"started","phase":"Contender refused","marker":true}},
+  {"start":false,"vars":{"launches":1,"queued":0,"writers":0,"status":"creating","phase":"Recoverable","marker":true}},
+  {"start":false,"vars":{"launches":1,"queued":0,"writers":0,"status":"started","phase":"Recoverable","marker":true}},
+  {"start":false,"vars":{"launches":1,"queued":1,"writers":0,"status":"started","phase":"Queued","marker":false}},
+  {"start":false,"vars":{"launches":1,"queued":0,"writers":0,"status":"creating","phase":"Inspect","marker":false}},
+  {"start":false,"vars":{"launches":1,"queued":0,"writers":0,"status":"started","phase":"Inspect","marker":false}},
+  {"start":false,"vars":{"launches":1,"queued":1,"writers":0,"status":"started","phase":"Delivered once","marker":false}}
+ ],
+ "steps": [
+  [0,"Spawn",1],
+  [0,"Save",2],
+  [1,"Compete",3],
+  [2,"Compete",4],
+  [3,"Exit",5],
+  [4,"Exit",6],
+  [5,"Retry",7],
+  [5,"Unclear",8],
+  [6,"Retry",7],
+  [6,"Unclear",9],
+  [7,"Again",10],
+  [8,"Ended",8],
+  [9,"Ended",9],
+  [10,"Ended",10]
+ ]}
