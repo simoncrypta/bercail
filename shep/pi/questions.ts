@@ -2,8 +2,11 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  constants,
+  fstatSync,
   fsyncSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -1241,6 +1244,29 @@ function refuse(error: unknown, parsed: boolean): never {
     );
   fail(`corrupt questions.json${at}: ${why}; not overwritten`);
 }
+// Opening a FIFO can itself block. Check and read the same handle under the lock.
+function readLedger(primary: string): string | undefined {
+  let fd;
+  try {
+    fd = openSync(primary, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const entry = lstatSync(primary, { throwIfNoEntry: false });
+    if (entry?.isSymbolicLink()) fail("questions.json is a dangling link; inspect its target; not overwritten");
+    if (entry) fail("questions.json changed while opening; inspect it and retry; not overwritten");
+    for (const slot of [1, 2, 3]) {
+      if (lstatSync(`${primary}.${slot}`, { throwIfNoEntry: false }))
+        fail("questions.json is missing but has backups; inspect them; not overwritten");
+    }
+    return undefined;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) fail("questions.json is not a regular file; inspect it; not overwritten");
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
 // Keeps the primary, before a write replaces it, as questions.json.1, and the older ones as
 // .2 and .3: a hard link, not a copy. A .1 that already is the primary was kept by a write
 // that stopped before it replaced it, so the retry keeps nothing new; a missing .1 was
@@ -1287,12 +1313,7 @@ export class QuestionStore {
         fail("cannot acquire lock; install flock or retry when the writer finishes");
       const primary = join(this.dir, "questions.json");
       let state: State;
-      let raw: string | undefined;
-      try {
-        raw = readFileSync(primary, "utf8");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
+      const raw = readLedger(primary);
       let parsed = false;
       try {
         state = raw === undefined ? { version: 1, questions: [], selected: null, requests: [] } : JSON.parse(raw);
