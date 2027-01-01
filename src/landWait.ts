@@ -342,6 +342,8 @@ export const landLatest = (root: string, sha: string, branch: string, repo: stri
   });
 
 const NO_LIST: Ci = { status: "pending", runs: [], note: "gh run list printed no list of runs" };
+const RUN_LIMIT = 50;
+const CUT_SHORT = `the run list may be cut short at ${RUN_LIMIT} runs`;
 
 type CiMode = "push" | "pr" | "full";
 
@@ -376,7 +378,7 @@ export const landCi = (root: string, sha: string, branch: string, repo: string, 
           "--json",
           "databaseId,attempt,workflowDatabaseId,name,status,conclusion,url",
           "--limit",
-          "50",
+          String(RUN_LIMIT),
         ]);
         if (ran.code !== 0) {
           return { status: "pending", runs: [], note: `gh run list failed: ${said(ran)}` } satisfies Ci;
@@ -385,6 +387,10 @@ export const landCi = (root: string, sha: string, branch: string, repo: string, 
         const list = read?.value;
         if (read === undefined || !Array.isArray(list)) {
           return NO_LIST;
+        }
+        // A full page can hide another workflow. Check each event before combining runs.
+        if (list.length >= RUN_LIMIT) {
+          return { status: "pending", runs: [], note: CUT_SHORT } satisfies Ci;
         }
         if (!exact(read, list, ["databaseId", "attempt", "workflowDatabaseId"])) {
           return { status: "pending", runs: [], note: inexact("run list") } satisfies Ci;
@@ -429,12 +435,15 @@ export const landCi = (root: string, sha: string, branch: string, repo: string, 
       "--json",
       "databaseId,attempt,headSha,headBranch,status,conclusion",
       "--limit",
-      "50",
+      String(RUN_LIMIT),
     ]);
     if (ran.code !== 0) {
       return ciWith(ci, "pending", `gh run list --workflow ci.yml failed: ${said(ran)}`);
     }
     const runs = yield* listOf(ran);
+    if (Array.isArray(runs?.value) && runs.value.length >= RUN_LIMIT) {
+      return ciWith(ci, "pending", CUT_SHORT);
+    }
     if (runs !== undefined && !exact(runs, runs.value, ["databaseId", "attempt"])) {
       return ciWith(ci, "pending", inexact("run list --workflow ci.yml"));
     }

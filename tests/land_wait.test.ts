@@ -356,6 +356,40 @@ posixOnly(
 );
 
 posixOnly(
+  "a full filtered run list can hide a failed workflow, but two shorter lists can add up to 50",
+  () => {
+    const sha = head();
+    wrapGh(`[[ $1 != api ]] || exit 1\nexec "$REAL" "$@"`);
+    for (const on of ["push", "pull_request"]) {
+      clearInbox();
+      sh(`runs Lint:completed:failure:::::${on} Test{1..50}:completed:success:::::${on}`);
+      expect(waitOn(sha), on).toEqual(said(sha, "timeout"));
+      expect(event().text).toContain("may be cut short at 50 runs");
+    }
+    clearInbox();
+    sh("runs Test{1..49}:completed:success PR:completed:success:::::pull_request");
+    expect(waitOn(sha)).toEqual(said(sha, "ready"));
+  },
+  SLOW,
+);
+
+posixOnly(
+  "a full filtered ci.yml list is inconclusive even when the push list was short",
+  () => {
+    sh("gated; runs CI:completed:success:ci.yml");
+    const sha = head();
+    wrapGh(`if [[ "$*" == *"--workflow ci.yml"* ]]; then
+  "$REAL" "$@" | jq '[range(50) as $id | .[0] + {databaseId: $id}]'
+  exit
+fi
+exec "$REAL" "$@"`);
+    expect(waitOn(sha, "--full", "feature")).toEqual(said(sha, "timeout"));
+    expect(event().text).toContain("may be cut short at 50 runs");
+  },
+  SLOW,
+);
+
+posixOnly(
   "a run GitHub's filtered search misses is read from the latest runs, on the exact commit, ref and workflow only",
   () => {
     vi.stubEnv("UNINDEXED", "1");
