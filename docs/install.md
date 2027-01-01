@@ -38,7 +38,7 @@ The first install trusts the repository's signer, and later installs must match 
 
 ## curl
 
-curl is still supported. It installs the latest release: bercail.dev serves `install.sh` from that release's tag, and the installer downloads that release's portable `bercail.tar.gz`, compiled `bercail` included, and unpacks it in `~/.local/share/bercail/release`, which `bercail update` replaces with the latest release:
+curl is still supported. bercail.dev serves `install.sh` from the latest release's tag. The installer downloads that release's portable `bercail.tar.gz`, compiled `bercail` included. Each install or update unpacks its own copy and points `~/.local/share/bercail/release` at it:
 
 ```bash
 curl -fsSL https://bercail.dev/install.sh | bash

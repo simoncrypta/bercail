@@ -27,8 +27,16 @@ BERCAIL_SOURCE_PATH_FILE="${BERCAIL_SHARE_DIR}/source-path"
 # "client" on a client install: only the Herdr app half is here, and the machine
 # [herdr] backend names runs the rest. It keeps a later update client-only.
 BERCAIL_INSTALL_MODE_FILE="${BERCAIL_SHARE_DIR}/install-mode"
-# The tree a curl install deploys from: its release, unpacked (fetch_release_tree).
+# A download deploying itself must still know it's a curl install after
+# another writer repoints release. HOME may itself be a link.
 BERCAIL_RELEASE_DIR="${BERCAIL_SHARE_DIR}/release"
+_release_tree="${BASH_SOURCE[0]%/lib/common.sh}"
+if [[ "$_release_tree" == */.release-?????? && "${_release_tree%/*}" -ef "$BERCAIL_SHARE_DIR" \
+  && ! -L "$_release_tree" && -f "$_release_tree/.bercail-release" && ! -L "$_release_tree/.bercail-release" \
+  && "$(<"$_release_tree/.bercail-release")" == "$$" ]]; then
+  BERCAIL_RELEASE_DIR="$_release_tree"
+fi
+unset _release_tree
 # The libs every command loads after this file, in order, for install.sh and
 # bin/bercail. The others (review.sh, policy.sh, ...) load with their command.
 BERCAIL_LIBS=(detect deps config skills shell-rc uninstall help omarchy bstack desk shep)
@@ -281,12 +289,57 @@ latest_release_tag() {
   printf '%s' "$ref"
 }
 
+# Also in install.sh: a piped install has no libs yet. Only the lookup
+# link moves. Even through exec, $$ names the process using this download.
+publish_release_tree() {
+  local tree="$1" dest="${1%/*}/release" swap="$1.swap" flags=-Tf
+  [[ "$OSTYPE" != darwin* ]] || flags=-hf
+  rm -f "$tree/archive.tar.gz" "$tree/.bercail-package" || return 1
+  [[ ! -e "$tree/.bercail-release" && ! -L "$tree/.bercail-release" ]] || return 1
+  printf '%s\n' "$$" >"$tree/.bercail-release" || return 1
+  mkdir "$swap" || return 1
+  # A plain folder must move aside first. Keep the backup private too:
+  # an interrupted migration must not block the next download.
+  if [[ -e "$dest" && ! -L "$dest" ]]; then
+    if [[ ! -d "$dest" ]] || ! mv "$dest" "$swap/"; then
+      rmdir "$swap"
+      return 1
+    fi
+  fi
+  # GNU -T / BSD -h: don't follow a peer's link into its tree.
+  if ! ln -s "${tree##*/}" "$swap/new" || ! mv "$flags" "$swap/new" "$dest"; then
+    if [[ ( -d "$swap/release" || -L "$swap/release" ) && ! -L "$dest" ]]; then
+      mv "$flags" "$swap/release" "$dest" || return 1
+    fi
+    rm -rf "$swap"
+    return 1
+  fi
+  rm -rf "$swap" || printf 'warning: could not remove %s\n' "$swap" >&2
+}
+
+# Once a writer exits it can no longer publish. Check the link *after*
+# liveness, or a new writer could publish and exit between the two checks.
+prune_release_trees() {
+  local tree marker pid error current
+  for tree in "$BERCAIL_SHARE_DIR"/.release-??????; do
+    marker="$tree/.bercail-release"
+    [[ -d "$tree" && ! -L "$tree" && -O "$tree" && -f "$marker" && ! -L "$marker" && -O "$marker" ]] || continue
+    IFS= read -r pid <"$marker" || continue
+    [[ "$pid" =~ ^[1-9][0-9]{0,9}$ ]] && ((pid <= 2147483647)) && cmp -s "$marker" - <<<"$pid" || continue
+    error="$(LC_ALL=C kill -0 "$pid" 2>&1)" && continue
+    [[ "$error" == *'No such process' ]] || continue
+    current="$(readlink "$BERCAIL_SHARE_DIR/release")" || return 0
+    [[ "$current" == .release-?????? && -d "$BERCAIL_SHARE_DIR/$current" && ! -L "$BERCAIL_SHARE_DIR/$current" ]] || return 0
+    [[ "$tree" -ef "$BERCAIL_SHARE_DIR/$current" ]] || rm -rf "$tree" || warn "could not remove $tree"
+  done
+}
+
 # A curl install's files come from one commit, as one archive: BERCAIL_ARCHIVE_URL,
 # else BERCAIL_REF (a tag, branch, or sha), else the latest release. Never master
 # by default: master is unreleased trunk. A release tag's (vX.Y.Z) archive is its
 # portable bercail.tar.gz, which carries the compiled bercail (libexec/bercail.mjs);
 # a branch or sha, v018-post-pi16 included, has only GitHub's source archive, under
-# one top folder. Unpacks it over BERCAIL_RELEASE_DIR.
+# one top folder. Sets BERCAIL_RELEASE_DIR to this download, not the link.
 fetch_release_tree() {
   local ref="${BERCAIL_REF:-}" url tmp strip=1
   if [[ -z "${BERCAIL_ARCHIVE_URL:-}" && -z "$ref" ]] && ! ref="$(latest_release_tag)"; then
@@ -298,9 +351,8 @@ fetch_release_tree() {
     url="$BERCAIL_UPSTREAM/releases/download/$ref/bercail.tar.gz" strip=0
   fi
   info "download: $url"
-  ensure_dir "$BERCAIL_SHARE_DIR"
-  # Beside the tree it replaces, so a failed download leaves that one whole.
-  tmp="$(mktemp -d "$BERCAIL_SHARE_DIR/release.XXXXXX")"
+  ensure_dir "$BERCAIL_SHARE_DIR" || return 1
+  tmp="$(mktemp -d "$BERCAIL_SHARE_DIR/.release-XXXXXX")" || return 1
   if ! curl -fsSL "$url" -o "$tmp/archive.tar.gz" \
     || ! tar -xzf "$tmp/archive.tar.gz" -C "$tmp" --strip-components="$strip"; then
     rm -rf "$tmp"
@@ -315,9 +367,13 @@ fetch_release_tree() {
     warn "$url is not a bercail release that updates from an archive (v0.14.0 and older are not); install an older one with its own install.sh: curl -fsSL https://raw.githubusercontent.com/simoncrypta/bercail/<tag>/install.sh | BERCAIL_REF=<tag> bash"
     return 1
   fi
-  # The release's marker says mise or packslip owns the command; here the install does.
-  rm -rf "$tmp/archive.tar.gz" "$tmp/.bercail-package" "$BERCAIL_RELEASE_DIR"
-  mv "$tmp" "$BERCAIL_RELEASE_DIR"
+  if ! publish_release_tree "$tmp"; then
+    rm -rf "$tmp"
+    warn "could not publish $BERCAIL_SHARE_DIR/release; retry the update"
+    return 1
+  fi
+  BERCAIL_RELEASE_DIR="$tmp"
+  prune_release_trees
 }
 
 # Whether the clone at $1 has changes a deploy would copy. Untracked files deploy

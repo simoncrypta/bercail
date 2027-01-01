@@ -7,13 +7,41 @@ set -euo pipefail
 # bercail.dev pins this to the release tag it serves install.sh from.
 BERCAIL_RELEASE=""
 
+# Also in lib/common.sh: a piped install has no libs yet. Only the lookup
+# link moves. Even through exec, $$ names the process using this download.
+publish_release_tree() {
+  local tree="$1" dest="${1%/*}/release" swap="$1.swap" flags=-Tf
+  [[ "$OSTYPE" != darwin* ]] || flags=-hf
+  rm -f "$tree/archive.tar.gz" "$tree/.bercail-package" || return 1
+  [[ ! -e "$tree/.bercail-release" && ! -L "$tree/.bercail-release" ]] || return 1
+  printf '%s\n' "$$" >"$tree/.bercail-release" || return 1
+  mkdir "$swap" || return 1
+  # A plain folder must move aside first. Keep the backup private too:
+  # an interrupted migration must not block the next download.
+  if [[ -e "$dest" && ! -L "$dest" ]]; then
+    if [[ ! -d "$dest" ]] || ! mv "$dest" "$swap/"; then
+      rmdir "$swap"
+      return 1
+    fi
+  fi
+  # GNU -T / BSD -h: don't follow a peer's link into its tree.
+  if ! ln -s "${tree##*/}" "$swap/new" || ! mv "$flags" "$swap/new" "$dest"; then
+    if [[ ( -d "$swap/release" || -L "$swap/release" ) && ! -L "$dest" ]]; then
+      mv "$flags" "$swap/release" "$dest" || return 1
+    fi
+    rm -rf "$swap"
+    return 1
+  fi
+  rm -rf "$swap" || printf 'warning: could not remove %s\n' "$swap" >&2
+}
+
 # A piped install reads every file from one commit, as one archive:
 # BERCAIL_ARCHIVE_URL, else BERCAIL_REF (a tag, branch, or sha), else the release
 # pinned above, else the latest release. Never master by default: master is
 # unreleased trunk. A release tag's (vX.Y.Z) archive is its portable bercail.tar.gz,
 # which carries the compiled bercail; a branch or sha, v018-post-pi16 included,
-# has only GitHub's source archive, under one top folder. Unpacks it where bercail update will replace it, and
-# prints that path.
+# has only GitHub's source archive, under one top folder. Prints the private
+# path, not the link another download can replace.
 fetch_release_tree() {
   local ref="${BERCAIL_REF:-$BERCAIL_RELEASE}" url share="$HOME/.local/share/bercail" tmp strip=1
   if [[ -z "${BERCAIL_ARCHIVE_URL:-}" && -z "$ref" ]]; then
@@ -29,8 +57,8 @@ fetch_release_tree() {
     url="https://github.com/simoncrypta/bercail/releases/download/$ref/bercail.tar.gz" strip=0
   fi
   printf 'bercail: installing from %s\n' "$url" >&2
-  mkdir -p "$share"
-  tmp="$(mktemp -d "$share/release.XXXXXX")"
+  mkdir -p "$share" || return 1
+  tmp="$(mktemp -d "$share/.release-XXXXXX")" || return 1
   if ! curl -fsSL "$url" -o "$tmp/archive.tar.gz" \
     || ! tar -xzf "$tmp/archive.tar.gz" -C "$tmp" --strip-components="$strip"; then
     rm -rf "$tmp"
@@ -44,10 +72,12 @@ fetch_release_tree() {
     printf 'error: %s is not a bercail release that installs from an archive (v0.14.0 and older are not); install an older one with its own install.sh: curl -fsSL https://raw.githubusercontent.com/simoncrypta/bercail/<tag>/install.sh | BERCAIL_REF=<tag> bash\n' "$url" >&2
     return 1
   fi
-  # The release's marker says mise or packslip owns the command; here the install does.
-  rm -rf "$tmp/archive.tar.gz" "$tmp/.bercail-package" "$share/release"
-  mv "$tmp" "$share/release"
-  printf '%s' "$share/release"
+  if ! publish_release_tree "$tmp"; then
+    rm -rf "$tmp"
+    printf 'error: could not publish %s/release; retry the install\n' "$share" >&2
+    return 1
+  fi
+  printf '%s' "$tmp"
 }
 
 local_root() {
@@ -79,6 +109,12 @@ fi
 
 # shellcheck source=lib/common.sh
 source "$ROOT/lib/common.sh"
+if [[ "$ROOT" == */.release-?????? && "${ROOT%/*}" -ef "$BERCAIL_SHARE_DIR" && ! -L "$ROOT" \
+  && -f "$ROOT/.bercail-release" && ! -L "$ROOT/.bercail-release" && "$(<"$ROOT/.bercail-release")" == "$$" ]]; then
+  # Older pins know only the release link and have no cleanup helper.
+  BERCAIL_RELEASE_DIR="$ROOT"
+  if declare -F prune_release_trees >/dev/null; then prune_release_trees; fi
+fi
 for lib in "${BERCAIL_LIBS[@]}"; do
   # shellcheck source=/dev/null
   source "$ROOT/lib/$lib.sh"

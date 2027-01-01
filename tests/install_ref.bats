@@ -71,11 +71,15 @@ piped_install() {
 
 # The one archive fetched is $1, and it is unpacked as the release tree.
 expect_tree_from() {
-  local url="$1" label="$2"
+  local url="$1" label="$2" share="${RELEASE%/*}" tree
   [[ "$(grep -v 'releases/latest' "$LOG")" == "$url" ]] || fail "$label: fetched $(cat "$LOG"), not only $url"
   cmp -s "$ROOT/lib/shep.sh" "$RELEASE/lib/shep.sh" || fail "$label: the archive is not unpacked in $RELEASE"
-  [[ "$(ls -A "$HOME/.local/share/bercail")" == release ]] \
-    || fail "$label: more than the release tree is left: $(ls -A "$HOME/.local/share/bercail")"
+  tree="$(readlink "$RELEASE")" || fail "$label: $RELEASE is not a link"
+  tree="${tree##*/}"
+  [[ "$tree" == .release-?????? && ! -L "$share/$tree" && "$RELEASE" -ef "$share/$tree" ]] \
+    || fail "$label: $RELEASE does not name a private release folder"
+  [[ "$(LC_ALL=C ls -A "$share")" == "$tree"$'\n'release ]] \
+    || fail "$label: more than the release tree is left: $(ls -A "$share")"
 }
 
 # install.sh with the line the Worker pins, so a test does not depend on another.
@@ -194,8 +198,11 @@ archive_commit() {
   expect_tree_from "$ASSET/v9.9.0/bercail.tar.gz" "update"
   [[ "$(grep -c 'releases/latest' "$LOG")" == 1 ]] || fail "update should look the release up once: $(cat "$LOG")"
   [[ ! -e "$RELEASE/lib/describe.sh" ]] || fail "the update kept the retired describe.sh"
+  local previous
+  previous="$(cd -P "$RELEASE" && pwd)"
   LATEST_TAG=v9.9.0 BERCAIL_REF=master remote_update || fail "update BERCAIL_REF: $(cat "$OUT")"
   expect_tree_from "$ARCHIVE/master.tar.gz" "update BERCAIL_REF=master"
+  [[ ! -e "$previous" ]] || fail "the previous download is still at $previous"
 }
 
 @test "no release found, or a download that ends early, stops bercail update and keeps the tree it had" {
@@ -210,10 +217,56 @@ archive_commit() {
   [[ "$(ls -A "$HOME/.local/share/bercail")" == release ]] || fail "left behind: $(ls -A "$HOME/.local/share/bercail")"
 }
 
-@test "a curl install and its update each record the commit their archive was built from" {
+fake_herdr() {
   printf '#!/bin/sh\nexit 0\n' >"$BATS_TEST_TMPDIR/bin/herdr-app"
   printf '#!/bin/sh\nexit 0\n' >"$BATS_TEST_TMPDIR/bin/hc"
   chmod +x "$BATS_TEST_TMPDIR/bin/herdr-app" "$BATS_TEST_TMPDIR/bin/hc"
+}
+
+# Run B between A's lib copy and its copy of the helpers from skills/. Both
+# archives have an unknown build-id. B's update stops before taking lib.lock.
+overlap_update() {
+  local share="${RELEASE%/*}" asset="$BATS_TEST_TMPDIR/asset" helper=skills/handoff/scripts/git-backend.sh
+  fake_herdr
+  BERCAIL_REF=master bash -s -- --yes --client box <"$ROOT/install.sh" >"$OUT" 2>&1 || fail "install: $(cat "$OUT")"
+  echo '# before update' >>"$share/lib/git-backend.sh"
+  echo '# release B' >>"$asset/$helper"
+  printf '#!/bin/sh\necho "update B ran"\n' >"$asset/bin/bercail"
+  (cd "$asset" && ls -A | tar -czf "$BATS_TEST_TMPDIR/asset.tar.gz" -T -)
+  cat >"$BATS_TEST_TMPDIR/bin/cp" <<'EOF'
+#!/usr/bin/env bash
+set -e
+command -p cp "$@"
+if [[ $1 == -R && $2 == */lib/. ]]; then
+  export BERCAIL_REF=v9.9.0
+  if [[ $PEER == update ]]; then
+    "$HOME/.local/bin/bercail" update
+  else
+    bash -s -- --help <"$ROOT/install.sh"
+  fi
+fi
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/cp"
+  : >"$LOG"
+  PEER="$1" BERCAIL_REF=master "$HOME/.local/bin/bercail" update >"$OUT" 2>&1 || fail "update: $(cat "$OUT")"
+  [[ "$(cat "$LOG")" == "$ARCHIVE/master.tar.gz"$'\n'"$ASSET/v9.9.0/bercail.tar.gz" ]] || fail "downloads: $(cat "$LOG")"
+  grep -qF "$2" "$OUT" || fail "peer did not run: $(cat "$OUT")"
+  cmp "$asset/$helper" "$RELEASE/$helper" || fail "peer did not publish B"
+  [[ "$(<"$share/lib/build-id")" == unknown ]]
+  cmp "$ROOT/$helper" "$share/lib/git-backend.sh" || fail "update A did not deploy A's helper"
+  [[ ! -e "$share/source-path" ]] || fail "curl update recorded a clone: $(cat "$share/source-path")"
+}
+
+@test "a second installed update during the lib copy cannot change the first update's source" {
+  overlap_update update 'update B ran'
+}
+
+@test "a piped install during the lib copy cannot change the first update's source" {
+  overlap_update install 'Install (curl'
+}
+
+@test "a curl install and its update each record the commit their archive was built from" {
+  fake_herdr
   need_compiled
   local sha
   sha="$(archive_commit release)"

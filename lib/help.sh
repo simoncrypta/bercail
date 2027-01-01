@@ -27,6 +27,7 @@ Install (recommended: mise + packslip, signed release):
   packslip install github.com/simoncrypta/bercail && bercail install   (no mise)
 
 Install (curl, still supported):
+  Each download gets its own folder. ~/.local/share/bercail/release links to the current one.
   curl -fsSL https://bercail.dev/install.sh | bash
   curl -fsSL https://bercail.dev/install.sh | bash -s -- --yes
   curl -fsSL https://raw.githubusercontent.com/simoncrypta/bercail/master/install.sh | BERCAIL_REF=master bash

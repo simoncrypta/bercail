@@ -223,6 +223,7 @@ update_from_tree() {
   # -ef too: HOME behind a symlink makes the physical path differ.
   if [[ "$src" == "$BERCAIL_RELEASE_DIR" || "$src" -ef "$BERCAIL_RELEASE_DIR" ]]; then
     fetch_release_tree || exit 1
+    src="$BERCAIL_RELEASE_DIR"
   elif is_client_install && [[ -e "$src/.git" ]]; then
     # The clone is checked, and maybe checked out, as itself: never a repo the
     # environment names, as in a git hook's.
