@@ -142,7 +142,7 @@ export const editConfig = (
       return { error: `[${header}] ${key} is a multi-line value in ${file}; change it by hand` };
     }
     // Its first line reads as the key alone, and the lines under it would stay.
-    if (isList && alone && "raw" in alone && alone.raw.startsWith("[")) {
+    if ((isList || change.op === "unset") && alone && "raw" in alone && alone.raw.startsWith("[")) {
       return { error: `[${header}] ${key} is a list bercail cannot read as one line in ${file}; change it by hand` };
     }
     if (change.op === "set" && !isList && alone && "value" in alone && Array.isArray(alone.value)) {

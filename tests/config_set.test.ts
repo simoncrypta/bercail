@@ -261,6 +261,15 @@ posixOnly(
   },
 );
 
+posixOnly("unset refuses a list written over several lines without changing the file", async () => {
+  const text = '[routine.models]\nskip = [\n  "a",\n]\n';
+  writeFileSync(configFile(), text);
+  const run = await fromTerminal("unset", "routine.models", "skip");
+  expect(read()).toBe(text);
+  expect(run).toMatchObject({ status: 1, stdout: "" });
+  expect(run.stderr).toContain("[routine.models] skip is a list bercail cannot read as one line");
+});
+
 posixOnly(
   "set and unset reject malformed arguments without writing and take --expect HASH only as the final option",
   async () => {

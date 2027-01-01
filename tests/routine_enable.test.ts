@@ -223,6 +223,15 @@ posixOnly("disable removes a models routine's preferences with its schedule", as
   expect(read()).toBe("");
 });
 
+posixOnly("disable keeps the whole routine when skip is a list written over several lines", async () => {
+  const text = '[routine.models]\nrun = "models"\nat = "Mon 08:00"\nskip = [\n  "bolt",\n]\n';
+  write(text);
+  const run = await fromTerminal("disable", "models");
+  expect(read()).toBe(text);
+  expect(run).toMatchObject({ status: 1, stdout: "" });
+  expect(run.stderr).toContain("[routine.models] skip is a list bercail cannot read as one line");
+});
+
 posixOnly(
   "enable night runs it every hour by default, and disable removes both its hours and its review budget mode",
   async () => {
