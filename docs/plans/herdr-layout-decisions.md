@@ -25,7 +25,7 @@ A job doesn’t always have a desk or a Herdr space. It’s a beads issue or a
 trail first and gets a desk when Shep dispatches it. Only a job with a live
 desk has a card on the board (Q2314).
 
-**What opens when I click a card?** `Q2310@1` **Review:** “actully I should
+**What opens when I click a card?** `Q2310@1` **Review:** “actually I should
 open the regular herdr view with pi of the desk and shell, tuicr when ready
 for review”. D14 puts the card beside the work or on its own page if
 there’s no desk.
