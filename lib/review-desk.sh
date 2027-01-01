@@ -4,27 +4,31 @@
 # SIGNAL STATUS, under _review_take_over: pass SIGNAL to its job, if there is one yet, and
 # exit with STATUS.
 _review_stop() {
-  trap '' TERM HUP
+  trap '' TERM HUP TSTP CONT
   if [[ ${!:-} != "$previous" ]]; then
     kill -"$1" -- "-$!" 2>/dev/null || :
+    # A stopped pass cannot handle TERM or HUP until it runs again.
+    if [[ $command == run ]]; then kill -CONT -- "-$!" 2>/dev/null || :; fi
     wait -f "$!" || :
   fi
   exit "$2"
 }
 
-# A Ctrl-Z interrupts wait. Pause the job before stopping this shell, then
-# resume it when the caller's group gets CONT and wait again.
-_review_pause() {
-  paused=1
-  if [[ ${!:-} != "$previous" ]]; then kill -TSTP -- "-$!" 2>/dev/null || :; fi
-  kill -STOP "$BASHPID"
-  if [[ ${!:-} != "$previous" ]]; then kill -CONT -- "-$!" 2>/dev/null || :; fi
+# Stay awake: a CONT just before a self-STOP would be lost. A second trap
+# can interrupt the first, so check what was requested again after each send.
+_review_relay() {
+  local signal
+  while [[ ${!:-} != "$previous" && $sent != "$requested" ]]; do
+    signal="$requested"
+    kill -"$signal" -- "-$!" 2>/dev/null || :
+    sent="$signal"
+  done
 }
 
 # In the background of a script Bash ignores Ctrl-C, but Node in its place would not.
 # There it is a job in a group of its own, which a Ctrl-C does not reach.
 _review_take_over() {
-  local previous="${!:-}" command="${1:-}" input output paused status
+  local previous="${!:-}" command="${1:-}" input output status requested=CONT sent=CONT
   export BERCAIL_SELF
   set -- exec_compiled review-pr "$@"
   if ! (kill -INT "$BASHPID"); then
@@ -36,7 +40,8 @@ _review_take_over() {
   trap '_review_stop HUP 129' HUP
   set -m
   if [[ "$command" == run ]]; then
-    trap _review_pause TSTP
+    trap 'requested=TSTP; _review_relay' TSTP
+    trap 'requested=CONT; _review_relay' CONT
     # As Node does on startup, fill closed descriptors before copying them.
     [[ -e /dev/fd/0 ]] || exec </dev/null
     [[ -e /dev/fd/1 ]] || exec >/dev/null
@@ -56,14 +61,19 @@ _review_take_over() {
       exec 0<&"$input" 1>&"$output" {input}<&- {output}>&-
       "$@"
     }
+    # The pass has its own group now. Don't let Bash's job control react
+    # to its stop while we are handling the signal that interrupted wait.
+    set +m
+    _review_relay
   else
     "$@" &
   fi
   # Bash's notice of the job goes nowhere.
   exec 2>/dev/null
   while :; do
-    paused=0 status=0
+    status=0
     wait -f "$!" || status=$?
-    (( paused )) || return "$status"
+    # A signal can interrupt wait even if its trap ran before this wait.
+    if (( status <= 128 )) || ! kill -0 "$!"; then return "$status"; fi
   done
 }

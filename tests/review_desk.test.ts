@@ -407,9 +407,13 @@ it("a background run accepts closed stdin and reports usage with closed stdout",
   expect(background("--bogus 1>&-")).toEqual({ status: 2, output: "error: unknown argument: --bogus\n" });
 });
 
-const stackJob = async (ctx: TestContext) => {
-  const { dir, card, out, stack, stub, start, read, run, need } = setup(ctx);
+const stackJob = async (ctx: TestContext, hook?: string) => {
+  const { dir, home, env, card, out, stack, stub, start, read, run, need } = setup(ctx);
   need(ctx, "pkill");
+  if (hook) {
+    env.BASH_ENV = join(dir, "hook");
+    writeFileSync(env.BASH_ENV, hook);
+  }
   // A stack of one takes the foreground path. Leave just #7 eligible for a pass.
   const file = join(stack, "stack.json");
   writeJson(file, { ...json(file), prs: [pr, { ...pr, number: 8, thin: ["empty_body"] }] });
@@ -441,7 +445,7 @@ const stackJob = async (ctx: TestContext) => {
   };
   const states = () => ({ caller: state(caller), pass: state(pass), pi: state(pi) });
   expect(states()).toEqual({ caller: "running", pass: "running", pi: "running" });
-  return { states, signal: (sig: NodeJS.Signals) => process.kill(-caller, sig) };
+  return { home, read, pass, states, signal: (sig: NodeJS.Signals) => process.kill(-caller, sig) };
 };
 
 it("Ctrl-Z pauses a stack run, its pass and Pi together until CONT", async (ctx) => {
@@ -451,6 +455,43 @@ it("Ctrl-Z pauses a stack run, its pass and Pi together until CONT", async (ctx)
   signal("SIGCONT");
   await expect.poll(states).toEqual({ caller: "running", pass: "running", pi: "running" });
 });
+
+it.for(["before", "after"])("one CONT just %s the relay forwards TSTP resumes the stack run", async (when, ctx) => {
+  const hook = `hold() {
+    local deadline=$((SECONDS + 5))
+    : >"$HOME/held"
+    while [[ ! -e $HOME/release ]]; do
+      (( SECONDS < deadline )) || exit 1
+      sleep 0.01
+    done
+  }
+  kill() {
+    if [[ $1 == -TSTP && ${when} == before ]]; then hold; fi
+    builtin kill "$@" || return
+    if [[ $1 == -TSTP && ${when} == after ]]; then hold; fi
+    if [[ $1 == -TSTP || $1 == -CONT ]]; then echo "$1 \${!#}" >>"$HOME/forwarded"; fi
+  }`;
+  const { home, read, pass, states, signal } = await stackJob(ctx, hook);
+  signal("SIGTSTP");
+  await expect.poll(() => existsSync(join(home, "held"))).toBe(true);
+  const child = when === "before" ? "running" : "paused";
+  await expect.poll(states).toEqual({ caller: "paused", pass: child, pi: child });
+  signal("SIGCONT");
+  writeFileSync(join(home, "release"), "");
+  // Before the delayed TSTP lands, all three can already look running.
+  await expect.poll(() => read(join(home, "forwarded"))).toContain(`-TSTP -${pass}\n-CONT -${pass}\n`);
+  await expect.poll(states).toEqual({ caller: "running", pass: "running", pi: "running" });
+});
+
+for (const sig of ["SIGTERM", "SIGHUP"] as const) {
+  it(`${sig} ends a paused stack run's pass and Pi without fg`, async (ctx) => {
+    const { states, signal } = await stackJob(ctx);
+    signal("SIGTSTP");
+    await expect.poll(states).toEqual({ caller: "paused", pass: "paused", pi: "paused" });
+    signal(sig);
+    await expect.poll(states).toMatchObject({ pass: "gone", pi: "gone" });
+  });
+}
 
 it.for(["running", "paused"])("killing a %s stack run's group leaves no live pass or Pi", async (from, ctx) => {
   const { states, signal } = await stackJob(ctx);
