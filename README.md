@@ -30,14 +30,14 @@ Bercail runs on [Herdr](https://herdr.dev) with a ChatGPT plan, a Claude plan, o
 <details>
 <summary>Install with mise or packslip</summary>
 
-Current release: [v0.22.3](https://github.com/simoncrypta/bercail/releases/tag/v0.22.3).
+Current release: [v0.23.0](https://github.com/simoncrypta/bercail/releases/tag/v0.23.0).
 
 ```bash
 mise use -g packslip:github.com/simoncrypta/bercail   # mise 2026.9.2+
 bercail install
 ```
 
-mise waits 24 hours before it takes a new release. Can't wait? Pin it: `mise use -g packslip:github.com/simoncrypta/bercail@0.22.3`.
+mise waits 24 hours before it takes a new release. Can't wait? Pin it: `mise use -g packslip:github.com/simoncrypta/bercail@0.23.0`.
 
 With packslip alone, run `packslip install github.com/simoncrypta/bercail`.
 
