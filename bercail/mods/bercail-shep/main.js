@@ -720,6 +720,14 @@ function guardClock(card) {
   return ms > 0 ? `${words}${unless} · ${timeLeft(ms)}` : `expired ${at}: ${what}${unless}`;
 }
 
+// The worker, not the clock hitting zero, decides whether the default still holds.
+function homeGuardClock(card) {
+  const { expires, defaults } = card.guard;
+  if (!expires) return "Waiting for you · no deadline";
+  if (defaults && Date.parse(expires) <= Date.now()) return "Due · checking default";
+  return guardClock(card);
+}
+
 // A card's kind, as its title starts.
 const KINDS = { planning: "PLAN", review: "REVIEW", action: "ACTION", guard: "GUARD", land: "LAND" };
 
@@ -1900,7 +1908,7 @@ export default class BercailShep extends View {
       }
       const left = due - Date.now();
       const timer = due === Infinity ? "Waiting" : left > 0 ? timeLeft(left) : "Due";
-      const state = c.reversed ? "Undoing" : c.defaulted ? "Shep picked" : timer;
+      const state = c.guard ? homeGuardClock(c) : c.reversed ? "Undoing" : c.defaulted ? "Shep picked" : timer;
       const tag = [KINDS[c.kind], c.target.issue, state].filter(Boolean).join(" · ");
       const detail = [c.title ? c.prompt : "", team?.join(" · ")].filter(Boolean).join("\n");
       const item = card(
@@ -1913,7 +1921,6 @@ export default class BercailShep extends View {
       ).on_size_change(measure(c.token));
       const only = !c.reversed && decisionsOnly(c);
       if (selected) {
-        const w = cardWords(c);
         item.child(line("n ↓ j next · ↑ k previous", t.ansi6));
         if (choice !== null) item.child(line(`Enter answer “${c.options[choice]}” · Esc cancel`, t.foreground));
         item.child(
@@ -1935,16 +1942,23 @@ export default class BercailShep extends View {
               }),
             ),
         );
-        if (w.timer) item.child(line(w.timer, t.foreground));
+      } else if (only) item.child(line("Answer in Decisions: Enter", t.ansi6));
+      if (selected || c.guard) {
+        const w = cardWords(c);
+        if (w.timer && !c.guard) item.child(line(w.timer, t.foreground));
         if (c.reversed && !c.reversed.choice) item.child(line(`Waiting for Shep to undo “${c.defaulted.choice}”`));
         else if (w.state) item.child(line(w.state, t.ansi3).tooltip(w.why));
         for (const warning of w.warnings) item.child(line(warning, t.ansi3));
         if (w.push) item.child(line(w.push, t.foreground));
         if (c.recommendation) item.child(line(`★ ${c.recommendation.choice}: ${c.recommendation.why}`));
         if (c.advice) item.child(line(`Shep suggests ${c.advice.choice}: ${c.advice.why}`));
-      } else if (only) item.child(line("Answer in Decisions: Enter", t.ansi6));
+      }
       if (c.brief && (selected || !c.deadline || weighty(c))) item.child(line(c.brief));
-      if (selected || c.kind === "planning" || c.kind === "action") {
+      if (c.guard) {
+        // Plain text until guard answers move to Home. The worker can ask before Shep advises.
+        item.child(line(`Allow: ${c.effects?.[0] ?? "The worker runs it once if the checks pass."}`));
+        item.child(line(`Deny: ${c.effects?.[1] ?? "The worker does not run it."}`));
+      } else if (selected || c.kind === "planning" || c.kind === "action") {
         for (const [i, option] of c.options.entries()) {
           const label = choiceLabel(c, option);
           const chip = v_flex()

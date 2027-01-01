@@ -1018,7 +1018,7 @@ it("Home n follows displayed defaults then oldest waits, keeping the selected re
       .map((e) => e.id)
       .filter((id) => id?.startsWith("home-Q"));
   expect(order()).toEqual(["home-Q4@1", "home-Q2@1", "home-Q3@1", "home-Q5@1", "home-Q1@1"]);
-  expect(text(el("home-Q5@1"))).toContain("GUARD · Waiting");
+  expect(text(el("home-Q5@1")).join(" ")).toContain(`Deny after ${hhmm(due(1))}`);
   herdr.panelFocused = false;
   stroke(v, "n");
   herdr.panelFocused = true;
@@ -1174,6 +1174,68 @@ it("Home directs approvals and defaults to Decisions without turning worker advi
   await tick();
   expect(columns()).toContain("shep");
   expect(answers()).toEqual([]);
+});
+
+it("Home shows the whole guard card before and after highlight, without answering", async () => {
+  const soon = new Date(start + 42 * 60000).toISOString();
+  const brief = `Shep ran: example --hash ${"0123456789abcdef".repeat(4)} --last-arg\n${"-old\n".repeat(60)}+final line`;
+  const guard = (token: string, extra: object) =>
+    card(token, {
+      kind: "guard",
+      options: ["Allow", "Deny"],
+      recommendation: null,
+      deadline: null,
+      change: null,
+      ...extra,
+    });
+  const home = await browsing([
+    guard("Q1@1", {
+      prompt: "Run the command?",
+      brief,
+      effects: ["Update demo.", "Keep the old value."],
+      advice: { choice: "Deny", why: "Wrong repo and target" },
+      guard: { expires: soon, defaults: true },
+    }),
+    guard("Q2@1", { prompt: "Change settings?", brief: "Change demo.", guard: { expires: null, defaults: false } }),
+  ]);
+  const read = (n: number) => text(el(`home-Q${n}@1`)).join("\n");
+  const check = (when: string) => {
+    const one = read(1);
+    expect(one, `${when}: full brief`).toContain(brief);
+    expect(one, `${when}: separate advice`).toContain("Shep suggests Deny: Wrong repo and target");
+    expect(one).toContain("Allow: Update demo.");
+    expect(one).toContain("Deny: Keep the old value.");
+    expect(one, `${when}: conditional Allow clock`).toContain(`Allow after ${hhmm(soon)} if still private or local`);
+    expect(one, `${when}: no star`).not.toContain("★");
+    const two = read(2);
+    expect(two, `${when}: waiting`).toContain("Waiting for you");
+    expect(two).toContain("no deadline");
+    expect(two).toMatch(/Allow: .+run/i);
+    expect(two).toMatch(/Deny: .+not run/i);
+    expect(two).not.toContain("Shep suggests");
+    const controls = herdr.els.filter((e) => /^home-(choice|answer|ok|undo)-/.test(e.id ?? ""));
+    expect(controls, `${when}: no controls, even disabled`).toEqual([]);
+  };
+  check("before highlight");
+  press(home, "n", "1", "2");
+  check("after highlight and keys");
+  expect([answers(), columns()], "keys answer nothing").toEqual([[], ["home"]]);
+  later = Date.parse(soon) - start;
+  draw(home);
+  expect(read(1)).toContain("Due · checking default");
+  expect(read(1)).not.toMatch(/Shep picked|defaulted to Allow/);
+  // A body click opens the card in Decisions, not an answer.
+  el("home-Q2@1").on.on_click(null, cx);
+  expect(herdr.calls.at(-1)?.[0]).toBe("bercail-shep.decision:Q2@1");
+  herdr.send(shepCommand(herdr.calls.at(-1)![0]));
+  await tick();
+  v.sync();
+  herdr.panelFocused = false;
+  const panel = copy("decisions");
+  draw(panel);
+  await tick();
+  draw(panel);
+  expect([chosen(), answers()]).toEqual([["decision-Q2@1"], []]);
 });
 
 const homeClick = (id: string) => {

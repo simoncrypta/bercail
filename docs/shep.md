@@ -477,6 +477,8 @@ Press `n` to highlight a card under **Needs you**. The card shows any warnings, 
 
 Answer plans and writes such as commits, pushes and releases on Home. If Home can't identify the action, open the card in Decisions. Use Decisions for guard, review (including a commit that asks for LGTM), land and merge cards.
 
+Read a [guard card](#guard-asks) on Home without highlighting it. The full brief shows the command, what the worker would run and the facts it checked. Scroll to see long arguments and diffs. **Allow** and **Deny** explain the consequences. **Shep suggests** is advice, separate from the worker’s countdown. **Due · checking default** doesn’t mean the command ran. **Waiting for you** has no deadline. Press `Enter` on the highlighted card or click its body to answer in Decisions.
+
 On a **Shep picked** plan or plain commit, **OK** (`o`) makes the pick yours. Shep keeps any work it already did. **Undo** (`r`) sends [Reverse](#reversible-questions) without another choice, even if you selected one before the deadline. To name a replacement, use Decisions. Both actions require a fresh check. Home offers Undo only when the panel can confirm there's no later question on the same topic for that job, even a closed one.
 
 **Undoing** stays on Home without counting toward **Needs you**. `n` skips it, but the arrows still reach it for Discuss. Shep undoes only its own work, then asks again if needed and withdraws the old card. Closing it in Decisions hides it but doesn't cancel the undo.

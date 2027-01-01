@@ -180,11 +180,12 @@ there is one (Q2313, Q2319). After a reversible default, show **Shep picked**.
 OK adopts the pick. Undo requests Reverse. Keep the card until Shep undoes
 only what it did, then ask again (Q2316).
 
-**Guard** (`273:2565`) shows the operation, target and consequences. Give
-Allow and Deny equal weight. Use the worker’s actual eligibility check: a
-qualifying local or private step counts down to Allow after an hour. Otherwise
-show that it waits for Simon and expires without Allow. A policy exemption
-that needs no card is not a pick (Q2317).
+**Guard** (`273:2565`, B10 part 1, Q2763). Home shows the worker’s full
+brief, both consequences and any **Shep suggests** line before highlight.
+Allow and Deny are plain text. Open Decisions to answer. A qualifying local
+or private step counts down to Allow after an hour (Q2317). Other new cards
+wait for Simon without a deadline (Q2591). Older cards keep their original
+expiry. A policy exemption that needs no card is not a pick.
 
 A push beyond the desk’s job goes to a [desk-prompt guard](../shep.md#a-desks-guard-prompt).
 This guard never defaults, even for a local or private target. Simon’s Allow
