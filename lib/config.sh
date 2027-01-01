@@ -672,9 +672,21 @@ describe_install_source() {
 }
 
 record_install_source() {
-  local src kind
+  local src kind probe
+  local -a args=()
   install_src_dir src kind
   [[ "$kind" == tree ]] || return 0
+  # Keep shell-specific redirects here. Only the probe may fall back: a failed
+  # write may already have truncated the record.
+  if [[ "$OSTYPE" == linux* && -x /bin/bash && $- != *C* && -e /dev/stdout &&
+        "$BERCAIL_SOURCE_PATH_FILE" == "$BERCAIL_SHARE_DIR/source-path" && ! -L "$BERCAIL_SOURCE_PATH_FILE" ]] &&
+    ! shopt -q nocasematch &&
+    probe="$(run_compiled install record probe -- "$src" "$BERCAIL_SHARE_DIR" </dev/null 2>/dev/null)" &&
+    [[ "$probe" == install-record-v1 ]]; then
+    [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
+    run_compiled install record write "${args[@]}" -- "$src" "$BERCAIL_SHARE_DIR" </dev/null
+    return
+  fi
   ensure_dir "$BERCAIL_SHARE_DIR"
   if [[ "$DRY_RUN" -eq 1 ]]; then
     info "[dry-run] would record install source $src"

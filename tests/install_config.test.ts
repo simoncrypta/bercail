@@ -256,8 +256,126 @@ for (const engine of ["compiled", "bootstrap"]) {
     expect(result.output).toContain(`→ [dry-run] would record install source ${clone}\n`);
     expect(result.output).toContain(`→ recorded install source: ${clone}\n${clone}/bin/bercail:update --force`);
     expect(calls()).toContain("install source select");
+    expect(calls().filter((call) => call === "install record write")).toHaveLength(engine === "compiled" ? 2 : 0);
   });
 }
+
+function cloneFixture() {
+  const f = fixture();
+  const source = f.env.INSTALL_SRC!;
+  mkdirSync(join(source, "config"), { recursive: true });
+  writeFileSync(join(source, "install.sh"), "");
+  const share = join(f.env.HOME!, ".local/share/bercail");
+  return { ...f, source, share, record: join(share, "source-path") };
+}
+
+linux("record preview leaves the share absent and a real write preserves stdin and the existing inode", () => {
+  const { install, calls, share, record, source } = cloneFixture();
+  expect(install("DRY_RUN=1 record_install_source")).toEqual({
+    status: 0,
+    output: `→ [dry-run] mkdir -p ${share}\n→ [dry-run] would record install source ${source}\n`,
+  });
+  expect(existsSync(share)).toBe(false);
+  mkdirSync(share, { recursive: true });
+  writeFileSync(record, "stale".repeat(80), { mode: 0o600 });
+  const inode = statSync(record).ino;
+  expect(install('record_install_source; read -r rest; echo "$rest"')).toEqual({
+    status: 0,
+    output: `→ recorded install source: ${source}\nrest of install.sh\n`,
+  });
+  expect(read(record)).toBe(`${source}\n`);
+  expect(statSync(record).ino).toBe(inode);
+  expect(statSync(record).mode & 0o777).toBe(0o600);
+  expect(calls().filter((call) => call === "install record write")).toHaveLength(2);
+});
+
+linux("record stops at mkdir's diagnostic and status, before any write", () => {
+  const { install, calls, stub, share } = cloneFixture();
+  stub("mkdir", 'echo "failed: $*" >&2; exit 44');
+  expect(install("record_install_source >/dev/null")).toEqual({ status: 44, output: `failed: -p ${share}\n` });
+  expect(existsSync(share)).toBe(false);
+  expect(calls()).toContain("install record write");
+});
+
+linux("a terminated mkdir reports the signal and stops before recording a source", () => {
+  const { install, calls, stub, share } = cloneFixture();
+  stub("mkdir", 'kill -TERM "$$"');
+  const result = install("record_install_source >/dev/null");
+  expect(result.status).toBe(143);
+  expect(result.output).toContain("Terminated");
+  expect(existsSync(share)).toBe(false);
+  expect(calls()).toContain("install record write");
+});
+
+linux("a missing mkdir names the command and exits 127 without recording a source", () => {
+  const { install, calls, share } = cloneFixture();
+  const result = install(`source "$ROOT/tests/tool_path.sh"
+    tool_path "$PWD/tools" dirname
+    PATH="$PWD/bin:$PWD/tools" record_install_source`);
+  expect(result.status).toBe(127);
+  expect(result.output).toContain("mkdir: command not found");
+  expect(existsSync(share)).toBe(false);
+  expect(calls()).toContain("install record write");
+});
+
+linux("a read-only stdout keeps the preview's printf error and leaves the share absent", () => {
+  const { install, calls, share } = cloneFixture();
+  const result = install('DRY_RUN=1 record_install_source 1<"$INSTALL_SRC/install.sh"');
+  expect(result.status).toBe(1);
+  expect(result.output).toContain("printf: write error: Bad file descriptor");
+  expect(existsSync(share)).toBe(false);
+  expect(calls()).toContain("install record write");
+});
+
+linux("a record beyond the Linux path limit fails at the redirect, not at mkdir", () => {
+  const { install, calls, dir, env } = cloneFixture();
+  env.LONG_DIR = dir + ("/" + "x".repeat(200)).repeat(21).slice(0, 4090 - Buffer.byteLength(dir));
+  const result = install(`BERCAIL_SHARE_DIR=$LONG_DIR
+    BERCAIL_SOURCE_PATH_FILE=$BERCAIL_SHARE_DIR/source-path
+    record_install_source`);
+  expect(result.status).toBe(1);
+  expect(result.output).toContain("/source-path: File name too long");
+  expect(result.output).not.toContain("recorded install source:");
+  expect(calls()).toContain("install record write");
+});
+
+linux("a failed compiled record is never retried, even after a partial write", () => {
+  const { install, cli, share, record, calls } = cloneFixture();
+  mkdirSync(share, { recursive: true });
+  cli(`case "$3 $4" in
+    'record probe') echo install-record-v1 ;;
+    'record write') printf partial >"$HOME/.local/share/bercail/source-path"; echo failure >&2; exit 29 ;;
+    *) exit 1 ;;
+  esac`);
+  expect(install("record_install_source")).toEqual({ status: 29, output: "failure\n" });
+  expect(read(record)).toBe("partial");
+  expect(calls().filter((call) => call === "install record write")).toHaveLength(1);
+});
+
+linux("a failed record probe leaves the write to Bash, including its redirect errors", () => {
+  const { install, cli, record, source, calls } = cloneFixture();
+  cli("echo install-record-v1; exit 1");
+  expect(install("record_install_source").status).toBe(0);
+  expect(read(record)).toBe(`${source}\n`);
+  const failed = install("set -C; record_install_source");
+  expect(failed.status).toBe(1);
+  expect(failed.output).toContain(`${record}: cannot overwrite existing file`);
+  expect(calls()).toContain("install record probe");
+  expect(calls()).not.toContain("install record write");
+});
+
+linux("record preserves Bash's printf diagnostic when stdout or the record is a full device", () => {
+  const { install, record, share, calls } = cloneFixture();
+  mkdirSync(share, { recursive: true });
+  const preview = install("DRY_RUN=1 record_install_source >/dev/full");
+  expect(preview.status).toBe(1);
+  expect(preview.output).toContain("printf: write error:");
+  symlinkSync("/dev/full", record);
+  const failed = install("record_install_source");
+  expect(failed.status).toBe(1);
+  expect(failed.output).toContain("printf: write error:");
+  expect(calls().filter((call) => call === "install record write")).toHaveLength(1);
+});
 
 linux("the compiled selector distinguishes a release alias, a clone and a missing override", () => {
   const { install } = fixture();
@@ -307,12 +425,62 @@ linux("a local install in a newline-ending directory loads that tree, even with 
 });
 
 linux("reconfigure refuses the exact missing path before creating any config", () => {
-  const { dest, env, install } = fixture();
+  const { dest, env, install, calls } = fixture();
   env.INSTALL_SRC += "\n";
-  const result = install('"$ROOT/bin/bercail" reconfigure');
+  const result = install('"$ROOT/bin/bercail" reconfigure >/dev/null');
   expect(result.status).toBe(1);
   expect(result.output).toContain(`no bercail tree at ${env.INSTALL_SRC} to deploy from`);
   expect(existsSync(dest)).toBe(false);
+  expect(calls()).toContain("install reconfigure plan");
+});
+
+linux("reconfigure refuses a client before looking up a source or writing config", () => {
+  const { dest, install, calls } = fixture();
+  expect(
+    install(`mkdir -p "$BERCAIL_SHARE_DIR"
+    echo client >"$BERCAIL_INSTALL_MODE_FILE"
+    "$ROOT/bin/bercail" reconfigure >/dev/null`),
+  ).toEqual({
+    status: 1,
+    output:
+      "error: this is a client install: skills, Pi and bstack live on the backend; run bercail reconfigure there\n",
+  });
+  expect(existsSync(dest)).toBe(false);
+  expect(calls()).toEqual(["install reconfigure plan"]);
+});
+
+linux("a foreign step invalidates the whole plan before reconfigure can write anything", () => {
+  const { dest, install, cli, calls } = fixture();
+  cli(
+    `echo 'install-reconfigure-v1:run:prompt_user_config deploy_skills ensure_pi ensure_tuicr ensure_dolt ensure_statechart_tools deploy_bstack foreign'`,
+  );
+  const result = install('"$ROOT/bin/bercail" reconfigure');
+  expect(result.status).toBe(1);
+  expect(result.output).toContain("no bercail tree");
+  expect(existsSync(dest)).toBe(false);
+  expect(calls()).toContain("install reconfigure plan");
+});
+
+linux("the compiled reconfigure plan lists the deploy steps in order without creating config", () => {
+  const { install, dest } = cloneFixture();
+  expect(install('run_compiled install reconfigure plan -- full "$INSTALL_SRC" "$BERCAIL_SOURCE_PATH_FILE"')).toEqual({
+    status: 0,
+    output:
+      "install-reconfigure-v1:run:prompt_user_config deploy_skills ensure_pi ensure_tuicr ensure_dolt ensure_statechart_tools deploy_bstack sync_omarchy_default_agent\n",
+  });
+  expect(existsSync(dest)).toBe(false);
+});
+
+linux("reconfigure accepts the release and stops on the first failed deploy after config", () => {
+  const { source, share, install, config, calls } = cloneFixture();
+  mkdirSync(share, { recursive: true });
+  symlinkSync(source, join(share, "release"));
+  const result = install('"$ROOT/bin/bercail" reconfigure');
+  expect(result.status, result.output).toBe(1);
+  expect(result.output).toContain(`→ saved default config to ${config}\n`);
+  expect(result.output).toContain("skill source missing");
+  expect(result.output).not.toContain("the desk runs");
+  expect(calls()).toContain("install reconfigure plan");
 });
 
 linux("the read-only probe and an empty template never create a default", () => {

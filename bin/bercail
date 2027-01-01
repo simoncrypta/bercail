@@ -189,25 +189,46 @@ cmd_update() {
 }
 
 cmd_reconfigure() {
-  ! is_client_install \
-    || die "this is a client install: skills, Pi and bstack live on the backend; run bercail reconfigure there"
-  # With no usable source-path, the tree is a curl install's release, which only
-  # bercail update downloads: going on would write config, then stop at the first skill.
-  local src
-  src="$(install_src_dir && printf .)"
-  src="${src%.}"
-  [[ -f "$src/install.sh" && -d "$src/config" ]] \
-    || die "no bercail tree at $src to deploy from, and $BERCAIL_SOURCE_PATH_FILE names none: run ./install.sh in your clone, or bercail update for the latest release"
+  local mode=full src="" plan step
+  local -a steps=() bootstrap=(prompt_user_config deploy_skills ensure_pi ensure_tuicr ensure_dolt
+    ensure_statechart_tools deploy_bstack sync_omarchy_default_agent)
+  if is_client_install; then
+    mode=client
+  else
+    # An older installed lib only prints the path. Keep any trailing newlines.
+    src="$(install_src_dir && printf .)"
+    src="${src%.}"
+  fi
+  if [[ "$OSTYPE" == linux* ]] && ! shopt -q nocasematch &&
+    plan="$(run_compiled install reconfigure plan -- "$mode" "$src" "$BERCAIL_SOURCE_PATH_FILE" </dev/null 2>/dev/null)"; then
+    case "$plan" in
+      install-reconfigure-v1:stop:*) die "${plan#install-reconfigure-v1:stop:}" ;;
+      install-reconfigure-v1:run:*)
+        # Accept only a complete list of this launcher's functions, once each.
+        IFS=' ' read -r -a steps <<<"${plan#install-reconfigure-v1:run:}"
+        [[ "$mode" == full && ${#steps[@]} == "${#bootstrap[@]}" ]] || steps=()
+        for step in "${bootstrap[@]}"; do
+          [[ " ${steps[*]} " == *" $step "* ]] || { steps=(); break; }
+        done
+        ;;
+    esac
+  fi
+  if ((${#steps[@]} == 0)); then
+    [[ "$mode" != client ]] || die "this is a client install: skills, Pi and bstack live on the backend; run bercail reconfigure there"
+    # Only update downloads a missing release. Stop before writing config.
+    [[ -f "$src/install.sh" && -d "$src/config" ]] \
+      || die "no bercail tree at $src to deploy from, and $BERCAIL_SOURCE_PATH_FILE names none: run ./install.sh in your clone, or bercail update for the latest release"
+    steps=("${bootstrap[@]}")
+  fi
   # shellcheck disable=SC2034 # read by lib/omarchy.sh
   RECONFIGURE=1
-  prompt_user_config
-  deploy_skills
-  ensure_pi
-  ensure_tuicr
-  ensure_dolt
-  ensure_statechart_tools || true
-  deploy_bstack
-  sync_omarchy_default_agent
+  for step in "${steps[@]}"; do
+    if [[ "$step" == ensure_statechart_tools ]]; then
+      ensure_statechart_tools || true
+    else
+      "$step"
+    fi
+  done
   info "the desk runs bstack's Pi lead  review=$(read_layout_review)"
 }
 

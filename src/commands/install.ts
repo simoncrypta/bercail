@@ -18,7 +18,7 @@ import { Env, Host, Hyprland, Proc, Which } from "../platform/capabilities.ts";
 import type { Os } from "../platform/Platform.ts";
 import { Platform } from "../platform/Platform.ts";
 import { configValue, readUserConfig, UserConfig } from "../platform/config.ts";
-import { selectSource } from "../platform/posix/installSource.ts";
+import { selectSource, sourceTree } from "../platform/posix/installSource.ts";
 import { shellRc } from "../shellRc.ts";
 import { copier, kind, skillCopy } from "../skillCopy.ts";
 import { skillRetire } from "../skillRetire.ts";
@@ -237,6 +237,80 @@ const source = Command.make(
       yield* Console.log(`install-source-v1:${selection.kind}:${selection.dir}.`);
     }),
 ).pipe(Command.withDescription("Select the source tree for the installer"));
+
+const installRecord = Command.make(
+  "record",
+  {
+    step: Argument.Literals("step", ["probe", "write"]),
+    dry: preview,
+    src: sourceRoot,
+    share: Argument.String("share").pipe(Argument.withSchema(Schema.NonEmptyString)),
+  },
+  ({ step, dry, src, share }) =>
+    Effect.gen(function* () {
+      const { PATH = "" } = yield* (yield* Env).vars;
+      if ([src, share, PATH].some((path) => path.includes("\uFFFD"))) {
+        return yield* new Failed();
+      }
+      if (step === "probe") {
+        return yield* Console.log("install-record-v1");
+      }
+      // Bash owns the redirect diagnostics, including failures after mkdir.
+      // Pass data as arguments only. -p keeps BASH_ENV out of the child.
+      const proc = yield* Proc;
+      const run = Effect.fn(function* (command: string, ...args: Array<string>) {
+        const { exitCode } = yield* proc
+          .run("/bin/bash", ["-p", "-c", command, "bercail install record", ...args], {
+            inheritOutput: true,
+            keepOutputOnSignal: true,
+          })
+          .pipe(failAs("error"));
+        if (exitCode !== 0) {
+          return yield* new ExitWith({ code: exitCode });
+        }
+      });
+      const info = (message: string) => run(String.raw`printf "%s\n" "$1"`, `→ ${message}`);
+      if (dry) {
+        yield* info(`[dry-run] mkdir -p ${share}`);
+        return yield* info(`[dry-run] would record install source ${src}`);
+      }
+      // Keep Bash waiting for mkdir so it reports a signal instead of execing it.
+      yield* run('"$@"; exit $?', "mkdir", "-p", share);
+      yield* run(String.raw`printf "%s\n" "$1" >"$2"`, src, `${share}/source-path`);
+      yield* info(`recorded install source: ${src}`);
+    }),
+).pipe(Command.withDescription("Record the source tree for the next update"));
+
+// Plan only: the steps share the installer's shell and its configuration.
+const refuseReconfigure = (message: string) => Console.log(`install-reconfigure-v1:stop:${message}`);
+const reconfigure = Command.make(
+  "reconfigure",
+  {
+    step: Argument.Literals("step", ["plan"]),
+    mode: Argument.Literals("mode", ["client", "full"]),
+    src: Argument.String("source"),
+    record: Argument.String("record"),
+  },
+  ({ mode, src, record }) =>
+    Effect.gen(function* () {
+      if (src.includes("\uFFFD") || record.includes("\uFFFD")) {
+        return yield* new Failed();
+      }
+      if (mode === "client") {
+        return yield* refuseReconfigure(
+          "this is a client install: skills, Pi and bstack live on the backend; run bercail reconfigure there",
+        );
+      }
+      if (!(yield* sourceTree(Buffer.from(src)))) {
+        return yield* refuseReconfigure(
+          `no bercail tree at ${src} to deploy from, and ${record} names none: run ./install.sh in your clone, or bercail update for the latest release`,
+        );
+      }
+      yield* Console.log(
+        "install-reconfigure-v1:run:prompt_user_config deploy_skills ensure_pi ensure_tuicr ensure_dolt ensure_statechart_tools deploy_bstack sync_omarchy_default_agent",
+      );
+    }),
+).pipe(Command.withDescription("Check the source tree and plan the reconfigure steps"));
 
 const restartFollower = Command.make(
   "restart-follower",
@@ -534,6 +608,8 @@ export const install = Command.make(
     herdrMods,
     shep,
     source,
+    installRecord,
+    reconfigure,
     restartFollower,
     selected,
     copy,
