@@ -557,13 +557,16 @@ const missedUpTo = (head: string, staged: string, branchLog: ReadonlyArray<strin
     return committed ? last : undefined;
   });
 
-const mayRevert = (base: string, reasons: ReadonlyArray<string>) =>
+const inspectHistory = (from: string, tip: string) =>
+  `\nIn the desk, compare git diff --cached with git log -m -p ${from.slice(0, 12)}..${tip.slice(0, 12)}\n`;
+
+const mayRevert = (base: string, reasons: ReadonlyArray<string>, next = "") =>
   Effect.gen(function* () {
     // Bytes, as the patch has them: 120 of a line can end inside a character.
     const lines = reasons.map((why) => `catch-up: ${why}\n`).join("");
     const stdio = yield* Stdio.Stdio;
     yield* Stream.run(Stream.make(Buffer.from(lines, "latin1")), stdio.stderr({ endOnDone: false }));
-    return yield* refuse(`the index may revert trunk work; inspect the patch against ${base.slice(0, 12)}`);
+    return yield* refuse(`the index may revert trunk work; inspect the patch against ${base.slice(0, 12)}${next}`);
   });
 
 // A clean replay lists no conflicts. Ask Git which path it would put back.
@@ -618,7 +621,13 @@ const replayStart = (head: string, staged: string, branchLog: ReadonlyArray<stri
 // A no-op merge overwrites ORIG_HEAD and a switch can carry the index from any
 // earlier checkout. So replaying the patch from every commit in the reflogs must
 // not restore trunk work missing from the index. Fails with why it may.
-const checkHistory = (head: string, staged: string, branchLog: ReadonlyArray<string>, headLog: ReadonlyArray<string>) =>
+const checkHistory = (
+  head: string,
+  staged: string,
+  tip: string,
+  branchLog: ReadonlyArray<string>,
+  headLog: ReadonlyArray<string>,
+) =>
   Effect.gen(function* () {
     // Git shows the branch's reflog for a HEAD one it has not or cannot read, and
     // fails to log a move in one it cannot write only after the branch has moved.
@@ -690,7 +699,15 @@ const checkHistory = (head: string, staged: string, branchLog: ReadonlyArray<str
           exitCode === 0
             ? yield* replayDifference(tree, staged)
             : `${path ? `${path}: ` : ""}the reflogs do not establish the index history for this replay conflict`;
-        return yield* mayRevert(base, [why]);
+        return yield* mayRevert(
+          base,
+          [why],
+          `${inspectHistory(base, tip)}In a bercail desk, leave the staged work untouched. ` +
+            "Report this refusal and the history range above to Shep so it can start a new desk.\n" +
+            "Outside a desk only, choose a new branch and a directory outside this worktree:\n" +
+            `git worktree add -b NEW_BRANCH NEW_DIR ${tip}\n` +
+            "In NEW_DIR, recreate and stage only the intended edits, then run /validate.",
+        );
       }
       if (here.has(old)) {
         earlierOnly = false;
@@ -715,16 +732,19 @@ const checkHistory = (head: string, staged: string, branchLog: ReadonlyArray<str
     const own = new Set(headLog.flatMap((move) => (isCommit(move) ? [idOf(move)] : [])));
     const moved = own.size === 0 ? yield* firstSliceMoves(base, head, staged) : undefined;
     const range = { head, base, staged, missed: conflict.missed, own, moved };
+    const unstamped =
+      inspectHistory(base, tip) +
+      "If every edit is intended, run /validate on this HEAD and index, then retry catch-up.";
     if (undone === undefined) {
       const problem = yield* continuationProblem(range).pipe(Effect.catch((error) => Effect.succeed(error.message)));
       if (problem === undefined) {
         return;
       }
       if (!earlierOnly && !(yield* isFile(DESC_FILE))) {
-        return yield* mayRevert(conflict.base, [problem]);
+        return yield* mayRevert(conflict.base, [problem], unstamped);
       }
     } else if (!(yield* isFile(DESC_FILE))) {
-      return yield* mayRevert(undone.base, [yield* replayDifference(undone.tree, staged)]);
+      return yield* mayRevert(undone.base, [yield* replayDifference(undone.tree, staged)], unstamped);
     }
     const reasons = yield* revertReasons(range, reused);
     if (reasons === undefined) {
@@ -1097,7 +1117,7 @@ export const catchUp = (dir: string) =>
     if (custom.exitCode !== 1) {
       return yield* refuse("cannot verify a plain Git merge; check merge drivers and renormalization");
     }
-    yield* checkHistory(head, staged, branchLog, headLog);
+    yield* checkHistory(head, staged, tip, branchLog, headLog);
 
     // Replay from the actual desk HEAD, never from the tip the index is missing.
     const attrs = `--attr-source=${tip}`;

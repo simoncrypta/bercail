@@ -956,6 +956,37 @@ for (const [when, setup] of [
   });
 }
 
+it("pins recovery to trunk after the desk takes back a rebased commit", (ctx) => {
+  const { sh, stage, describe, refused } = desk(ctx);
+  stage("sed -i '1a inserted' trunk/file; sed -i s/middle/edited/ desk/file");
+  sh(`cd desk; git commit -qm temporary
+    git rebase main || test "$(git diff --name-only --diff-filter=U)" = file
+    printf 'first\\ninserted\\nedited\\nlast\\n' >file
+    git add file; GIT_EDITOR=true git rebase --continue
+    git reset --soft HEAD^`);
+  describe();
+  sh(later);
+  const tip = sh("git -C trunk rev-parse HEAD").trim();
+  const stderr = refused("file: the reflogs do not establish the index history");
+  expect(stderr).toContain(`git worktree add -b NEW_BRANCH NEW_DIR ${tip}`);
+  expect(stderr).not.toContain("retry catch-up");
+});
+
+it("offers recovery by validating the staged subset after a hand fast-forward", (ctx) => {
+  const fixture = desk(ctx);
+  const { sh, stage, describe, refused } = fixture;
+  sh(`sed -i 's/middle/new trunk/' trunk/file; git -C trunk commit -qam changed
+    git -C desk merge -q --ff-only main`);
+  stage("sed -i 's/new trunk/edited/' desk/file; echo theirs >trunk/mine");
+  describe();
+  refused("conflict or failed replay");
+  sh("cd desk; mv .bercail/description.md ../saved; git restore --staged --worktree mine");
+  const stderr = refused("the index may revert trunk work");
+  expect(stderr).toContain("/validate");
+  expect(stderr).toContain("retry catch-up");
+  carriesDescribed(fixture);
+});
+
 it("carries a described first slice that changes a line from a fast-forward", (ctx) => {
   const fixture = desk(ctx);
   fixture.stage();
