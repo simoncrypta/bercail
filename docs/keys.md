@@ -4,9 +4,13 @@ Keyboard and mouse both work: `Ctrl+Shift` keys like the rest of the Herdr app, 
 
 The window opens on **Home**. Press `/` to find a desk by name, job ID or title, or to find another space by name. Use `Up` and `Down` to choose a result, then `Enter` to open it. `Esc` closes search and leaves you on Home.
 
-**Needs you** shows one card per decision, soonest default first, then the oldest waits. Press `n`, `↓` or `j` to highlight the next card, `↑` or `k` for the previous one. The list wraps at both ends. Press `d` or click **Discuss** to talk it over. Press `Enter` or click the card itself to open it in Shep’s Decisions panel. None of these keys answers the question. If Home says decisions are unavailable, it keeps the last list until the next successful read.
+**Needs you** shows one card per decision, soonest default first, then the oldest waits. Press `n`, `↓` or `j` to highlight the next card, `↑` or `k` for the previous one. The list wraps at both ends. Press `d` or click **Discuss** to talk it over. If Home says decisions are unavailable, it keeps the last list until the next successful read.
 
-In [Decisions](shep.md#answering), a plan or action with no deadline starts with nothing selected, even if Shep recommends a choice. Use `1`–`9` or `←` `→` to pick, then `Enter` to answer.
+[Answer a plan or write on Home](shep.md#answering-on-home): pick with `1`–`9` or `←` `→`, then tap `Enter` to answer or `Esc` to clear the pick. With no pick, `Enter` opens the card in [Decisions](shep.md#answering), even when Shep recommends a choice. After answering, press `n` for the next card.
+
+By mouse, click a choice, then **Answer**. On a timed card, **Answer** can take the ★ it names without a pick. Click the card body to open it in Decisions.
+
+Use Decisions for guard, review, land and merge cards, writes Home can’t identify and cards where Shep has already picked. In both views a plan or action with no deadline starts with nothing selected.
 
 **Work in progress** groups the other live desks by project. Click a desk to visit its lead.
 

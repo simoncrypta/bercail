@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { type El, type HerdrState, all as under, setHerdr, text } from "./herdr-stub.ts";
+import { type El, type HerdrState, all as under, elementRecord, setHerdr, text } from "./herdr-stub.ts";
 
 const repo = join(import.meta.dirname, "..");
 const shipped = JSON.parse(readFileSync(join(repo, "bercail/layouts/bercail.json"), "utf8"));
@@ -282,6 +282,12 @@ const draw = (d: any) => {
   herdr.els.length = 0;
   d.render(cx);
   const z = herdr.settings?.zoom ?? 1;
+  const body = el("home-body");
+  if (body) {
+    L().laid = body.kids.map(() => 100);
+    for (const child of body.kids) elementRecord(child).on.on_size_change?.({ width: 316, height: 100 }, cx);
+    return;
+  }
   const cards = herdr.els.filter((e) => /^decision-Q\d+@\d+$/.test(e.id ?? ""));
   L().laid = cards.map((e) => L().heights[e.id!.slice(9)] ?? 100);
   cards.forEach((e, i) => e.on.on_size_change?.({ width: 300, height: z * L().laid[i] }, cx));
@@ -292,14 +298,16 @@ const draw = (d: any) => {
     ?.on.on_size_change?.({ width: z * 300, height: z * (L().view + 40) }, cx);
 };
 const root = (): El => herdr.els.find((e) => e.id === "decisions-root")!;
+// Nav takes the keys for Home; the Decisions panel takes its own.
+const keyboard = () => (el("home-body") ? under(v.render(cx))[0] : root());
 const down = (d: any, k: string, held = false) => {
   later += 50;
   draw(d);
-  root().on.on_key_down({ key: k, keystroke: k, is_held: held }, cx);
+  keyboard().on.on_key_down({ key: k, keystroke: k, is_held: held }, cx);
 };
 const up = (_d: any, k: string) => {
   later += 50;
-  root().on.on_key_up?.({ key: k, keystroke: k }, cx);
+  keyboard().on.on_key_up?.({ key: k, keystroke: k }, cx);
 };
 // The person's first key in the panel, which only settles it (a press may be a repeat of a
 // key held elsewhere until the panel has seen one pressed and released).
@@ -1050,26 +1058,36 @@ const browsing = async (cards: any[]) => {
   return home;
 };
 
-it("Home wraps through displayed revisions with bare keys and never answers, even on a default", async () => {
+const homePlan = (token = "Q1@3", extra = {}) =>
+  card(token, {
+    kind: "planning",
+    target: { action: null },
+    prompt: "Start today?",
+    options: ["Wait", "Start"],
+    recommendation: { choice: "Start", why: "Ready" },
+    ...extra,
+  });
+
+it("Home wraps with bare keys, ignores choices on a default and opens a timed plan after Esc", async () => {
   const past = new Date(start - 60000).toISOString();
   const home = await browsing([
-    card("Q1@1", { kind: "planning", deadline: past, defaulted: { choice: "LGTM", at: past } }),
-    card("Q2@3", { kind: "planning", deadline: new Date(start + 60000).toISOString() }),
+    homePlan("Q1@1", { deadline: past, defaulted: { choice: "Start", at: past } }),
+    homePlan("Q2@3", { deadline: new Date(start + 60000).toISOString() }),
   ]);
   const move = (key: string) => {
-    stroke(v, key);
-    under(v.render(cx))[0].on.on_key_up?.({ key, keystroke: key }, cx);
-    draw(home);
+    press(home, key);
     return clicks().find((id) => id?.startsWith("home-discuss-"));
   };
   expect(move("up")).toBe("home-discuss-Q1@1");
-  expect(text(el("home-Q1@1")).join(" ")).toMatch(/Shep picked.*defaulted to LGTM/);
+  expect(text(el("home-Q1@1")).join(" ")).toMatch(/Shep picked.*defaulted to Start/);
   for (const key of ["1", "right", "o", "r", "x", "a", "shift-j", "ctrl-up"])
     expect(move(key)).toBe("home-discuss-Q1@1");
   expect(move("down")).toBe("home-discuss-Q2@3");
   expect(move("k")).toBe("home-discuss-Q1@1");
   expect(move("j")).toBe("home-discuss-Q2@3");
-  for (const key of ["2", "left", "x", "enter"]) move(key);
+  press(home, "2", "left", "x");
+  expect(text(el("home-Q2@3")).join(" ")).toMatch(/Enter answer.*Wait.*Esc/);
+  press(home, "escape", "enter");
   v.sync();
   await tick();
   expect(columns()).toContain("shep");
@@ -1081,6 +1099,7 @@ it("Home shows plan and write choices at rest, and the consequences, warnings an
   const deadline = new Date(start + 60000).toISOString();
   const plan = {
     kind: "planning",
+    target: { action: null },
     deadline,
     brief,
     options: ["Monthly", "Annual"],
@@ -1091,7 +1110,7 @@ it("Home shows plan and write choices at rest, and the consequences, warnings an
   const push = { approves: "Tag", remote: "origin", url: "example.org/r", refs: ["refs/tags/v1"], commit: "abcd" };
   const home = await browsing([
     card("Q1@1", plan),
-    card("Q2@1", { kind: "action", options: ["Tag"], recommendation: null, push, brief }),
+    card("Q2@1", { kind: "action", target: { action: "push" }, options: ["Tag"], recommendation: null, push, brief }),
     card("Q3@1", { ...plan, status: "stale", reasons: ["head changed"] }),
     card("Q4@1", { brief }),
   ]);
@@ -1107,13 +1126,9 @@ it("Home shows plan and write choices at rest, and the consequences, warnings an
   for (const line of [brief, ...plan.effects, "★ Monthly: Easy to cancel", "Monthly after", "Warning: desk gone."])
     expect(highlighted).toContain(line);
   expect(highlighted).toMatch(/n.*↓.*j.*next.*↑.*k.*previous/);
-  expect(highlighted).toMatch(/Enter open.*d Discuss/);
-  expect(highlighted).not.toMatch(/select|Enter answer/);
-  expect(
-    under(el("home-Q1@1"))
-      .filter((e) => e.on.on_click)
-      .map((e) => e.id),
-  ).toEqual(["home-Q1@1", "home-discuss-Q1@1"]);
+  expect(highlighted).toMatch(/Enter open.*select.*d Discuss/);
+  expect(clicks()).toEqual(expect.arrayContaining(["home-Q1@1", "home-answer-Q1@1", "home-discuss-Q1@1"]));
+  expect(clicks()).not.toContain("home-answer-Q2@1");
   stroke(v, "n");
   draw(home);
   expect(read(2)).toContain('Picking "Tag" lets Shep push commit abcd to origin (example.org/r): refs/tags/v1, once.');
@@ -1138,14 +1153,17 @@ it("Home directs approvals and defaults to Decisions without turning worker advi
     card("Q4@1", action("commit", "LGTM, commit it")),
     card("Q5@1", action("land", "Ship it")),
     card("Q6@1", action("commit")),
-    card("Q7@1", { ...action("merge", "Merge"), deadline: past, defaulted: { choice: "Merge", at: past } }),
+    card("Q7@1", { ...action("commit"), target: {} }),
+    card("Q8@1", action("merge", "Merge")),
+    card("Q9@1", { ...action("merge", "Merge"), deadline: past, defaulted: { choice: "Merge", at: past } }),
   ]);
-  for (let i = 1; i <= 7; i++) {
+  for (let i = 1; i <= 9; i++) {
     const read = () => text(el(`home-Q${i}@1`)).join(" ");
     const approval = i !== 6; // The plain commit asks for no LGTM.
     expect(read().includes("Answer in Decisions: Enter")).toBe(approval);
-    stroke(v, "n");
-    draw(home);
+    press(home, "n", "1");
+    expect(clicks().includes(`home-choice-Q${i}@1-0`)).toBe(!approval);
+    expect(clicks().includes(`home-answer-Q${i}@1`)).toBe(!approval);
     expect(read()).toContain("d Discuss");
     expect(read().includes("Answer in Decisions: Enter")).toBe(approval);
     if (i <= 2) {
@@ -1153,6 +1171,268 @@ it("Home directs approvals and defaults to Decisions without turning worker advi
       expect(read()).not.toContain("★");
     }
   }
+  press(home, "n", "2", "enter"); // Even a guard Deny stays in Decisions.
+  await tick();
+  expect(columns()).toContain("shep");
+  expect(answers()).toEqual([]);
+});
+
+const homeClick = (id: string) => {
+  const button = el(id);
+  expect(button?.on.on_click, id).toBeTypeOf("function");
+  const stop = vi.fn();
+  button.on["on_mouse_down:left"]?.({}, cx);
+  button.on.on_click(null, { ...cx, stop_propagation: stop });
+  el("home-root").on.on_window_mouse_up?.({}, cx);
+  expect(stop, "don't also open Decisions").toHaveBeenCalled();
+};
+
+it("Home answers only the displayed pick on release, then n resumes where the card left", async () => {
+  const cards = [homePlan("Q1@1"), homePlan("Q2@3"), homePlan("Q3@1")];
+  const home = await browsing(cards);
+  press(home, "n", "n");
+  expect(clicks()).not.toContain("home-answer-Q2@3");
+  press(home, "2", "left");
+  expect(text(el("home-Q2@3")).join(" ")).toMatch(/Enter answer.*Wait.*Esc/);
+  down(home, "enter");
+  await tick();
+  expect(answers()).toEqual([]);
+  cards.splice(1, 1); // The read after acceptance no longer lists Q2.
+  up(home, "enter");
+  await tick();
+  press(home, "enter");
+  expect(columns()).toEqual(["home"]);
+  expect(clicks().some((id) => id?.startsWith("home-discuss-"))).toBe(false);
+  press(home, "n");
+  expect(clicks()).toContain("home-discuss-Q3@1");
+  expect(answers()).toMatchObject([{ token: "Q2@3", choice: "Wait", source: "panel picker" }]);
+});
+
+it("Home drops a pick on moving or leaving and never borrows a Decisions pick", async () => {
+  const home = await browsing([homePlan(), homePlan("Q2@1")]);
+  press(home, "n", "1");
+  expect(text(el("home-answer-Q1@3"))).toContain("Answer Wait");
+  press(home, "n", "k");
+  expect(text(el("home-Q1@3")).join(" ")).toContain("Enter open");
+  press(home, "2", "c");
+  v.sync();
+  const panel = copy("decisions");
+  await tick();
+  settle(panel);
+  press(panel, "down", "1");
+  expect(reads("Q1@3")).toContain("Answer Wait");
+  await v.command("home");
+  v.render(cx);
+  await tick();
+  draw(home);
+  if (!clicks().includes("home-discuss-Q1@3")) press(home, "n");
+  expect(text(el("home-Q1@3")).join(" ")).toContain("Enter open");
+  press(home, "enter");
+  expect(columns()).toContain("shep");
+  expect(answers()).toEqual([]);
+});
+
+it.each(["push", "release", "publish"])(
+  "Home requires a %s pick and ignores Answer for half a second",
+  async (action) => {
+    const write = homePlan("Q1@3", { kind: "action", target: { action } });
+    const home = await browsing([write, homePlan("Q2@1")]);
+    press(home, "n");
+    expect(clicks()).not.toContain("home-answer-Q1@3");
+    press(home, "n"); // Click a choice on the card that isn't highlighted.
+    expect(clicks()).toContain("home-discuss-Q2@1");
+    later += 600;
+    homeClick("home-choice-Q1@3-0");
+    draw(home);
+    expect(text(el("home-answer-Q1@3")).join(" ")).toContain("Wait");
+    later += 450;
+    homeClick("home-answer-Q1@3");
+    await tick();
+    expect([answers(), calls("bercail-shep.decision:Q1@3")]).toEqual([[], []]);
+    later += 100;
+    homeClick("home-answer-Q1@3");
+    await tick();
+    expect(answers()).toMatchObject([{ token: "Q1@3", choice: "Wait" }]);
+  },
+);
+
+it("only the timed Home button takes the star, not during a highlight or reorder", async () => {
+  const cards = [homePlan("Q1@3", { deadline: new Date(start + 60000).toISOString() })];
+  const home = await browsing(cards);
+  press(home, "n");
+  expect(text(el("home-answer-Q1@3")).join(" ")).toContain("Start");
+  homeClick("home-answer-Q1@3");
+  later += 600;
+  cards.push(homePlan("Q2@1", { deadline: new Date(start + 30000).toISOString() }));
+  await loadDecisions();
+  draw(home);
+  homeClick("home-answer-Q1@3");
+  await tick();
+  expect(answers()).toEqual([]);
+  later += 550;
+  homeClick("home-answer-Q1@3");
+  await tick();
+  expect(answers()).toMatchObject([{ token: "Q1@3", choice: "Start" }]);
+});
+
+it("Home ignores marked and unmarked Enter repeats, a long press and a changed selection", async () => {
+  const home = await browsing([homePlan()]);
+  press(home, "n", "1");
+  for (const held of [true, false]) {
+    down(home, "enter");
+    down(home, "enter", held);
+    up(home, "enter");
+  }
+  down(home, "enter");
+  later += 400;
+  up(home, "enter");
+  down(home, "enter");
+  press(home, "right");
+  up(home, "enter");
+  await tick();
+  expect(answers()).toEqual([]);
+  press(home, "enter");
+  await tick();
+  expect(answers()).toMatchObject([{ token: "Q1@3", choice: "Start" }]);
+});
+
+it("Home settles on the first key back and reveals an offscreen pick before recording", async () => {
+  const home = await browsing([homePlan()]);
+  press(home, "n", "1");
+  windowActive = false;
+  for (const timer of herdr.timers) timer(cx);
+  windowActive = true;
+  press(home, "enter");
+  await tick();
+  expect(answers()).toEqual([]);
+  L().y = 400;
+  herdr.scrolls = [];
+  press(home, "enter");
+  await tick();
+  expect([answers(), herdr.scrolls]).toEqual([[], [1]]);
+  press(home, "enter");
+  await tick();
+  expect(answers()).toMatchObject([{ token: "Q1@3", choice: "Wait" }]);
+});
+
+it.each([
+  ["superseded", homePlan("Q1@4"), /superseded/],
+  ["changed", homePlan("Q1@3", { status: "stale", reasons: ["head changed"] }), /new commits/],
+  ["fresh again", homePlan("Q1@3", { status: "stale", reasons: ["head changed"] }), /new commits/],
+] as const)("Home refuses a revision %s during Enter, before redraw", async (state, next, reason) => {
+  const home = await browsing([homePlan()]);
+  press(home, "n", "1");
+  down(home, "enter");
+  herdr.exec = panelExec({ cards: [next] });
+  await loadDecisions();
+  if (state === "fresh again") {
+    herdr.exec = panelExec({ cards: [homePlan()] });
+    await loadDecisions();
+  }
+  up(home, "enter");
+  await tick();
+  draw(home);
+  expect(answers()).toEqual([]);
+  expect(texts().find((s) => s.includes("Not recorded")) ?? "").toMatch(reason);
+  expect(clicks()).not.toContain(`home-answer-${next.token}`);
+});
+
+it.each([
+  ["superseded", homePlan("Q1@4"), /superseded/],
+  ["stale", homePlan("Q1@3", { status: "stale", reasons: ["head changed"] }), /new commits/],
+] as const)("Home refuses the displayed Enter answer after a %s poll, before key-down", async (_, next, reason) => {
+  const home = await browsing([homePlan()]);
+  press(home, "n", "1");
+  expect(text(el("home-Q1@3")).join(" ")).toContain("Enter answer");
+  const nav = keyboard();
+  herdr.exec = panelExec({ cards: [next] });
+  await loadDecisions();
+  // down() would repaint Home before the tap.
+  nav.on.on_key_down({ key: "enter", keystroke: "enter", is_held: false }, cx);
+  up(home, "enter");
+  v.sync();
+  await tick();
+  draw(home);
+  expect(answers()).toEqual([]);
+  expect(columns()).toEqual(["home"]);
+  expect(texts().find((s) => s.includes("Not recorded")) ?? "").toMatch(reason);
+  if (next.token === "Q1@3") {
+    expect(text(el("home-Q1@3")).join(" ")).toContain("Enter open");
+    press(home, "enter");
+    expect(columns()).toContain("shep");
+  }
+});
+
+it("Home drops the pick at Due and won't apply an old click after Shep picked", async () => {
+  const deadline = new Date(start + 850).toISOString();
+  const home = await browsing([homePlan("Q1@3", { deadline })]);
+  press(home, "n", "1");
+  later += 600;
+  const button = el("home-answer-Q1@3");
+  expect(button?.on.on_click).toBeTypeOf("function");
+  button.on["on_mouse_down:left"]({}, cx);
+  later += 100;
+  draw(home);
+  expect(texts().join(" ")).toContain("Due");
+  expect(clicks()).not.toContain("home-answer-Q1@3");
+  herdr.exec = panelExec({ cards: [homePlan("Q1@3", { deadline, defaulted: { choice: "Start", at: deadline } })] });
+  await loadDecisions();
+  draw(home);
+  button.on.on_click(null, cx);
+  el("home-root").on.on_window_mouse_up?.({}, cx);
+  await tick();
+  draw(home);
+  expect(answers()).toEqual([]);
+  expect(texts().join(" ")).not.toContain("Enter answer");
+});
+
+it.each(["question is answered", "reply lost"])("Home keeps the reason after the card leaves: %s", async (reason) => {
+  const home = await browsing([homePlan()]);
+  const next = homePlan("Q1@4", { prompt: "Start tomorrow?" });
+  const reply = Promise.withResolvers<void>();
+  herdr.exec = async (cmd, args) => {
+    if (said([cmd, ...args]).startsWith("shep question answer ")) {
+      await reply.promise;
+      if (reason === "reply lost") throw new Error(reason);
+    }
+    return panelExec({ cards: [next] }, { accepted: false, reason })(cmd, args);
+  };
+  press(home, "n", "1", "enter", "enter");
+  await loadDecisions();
+  reply.resolve();
+  await tick();
+  await loadDecisions();
+  draw(home);
+  expect(answers()).toMatchObject([{ token: "Q1@3", choice: "Wait" }]);
+  expect(texts().join(" ")).toContain(reason);
+  expect(text(el("home-Q1@4")).join(" ")).not.toContain(reason);
+  press(home, "n");
+  expect(texts().join(" ")).not.toContain(reason);
+  expect(text(el("home-Q1@4")).join(" ")).toContain("Enter open");
+});
+
+it("Home keeps both refusals when two replies arrive after the cards leave", async () => {
+  const cards = [homePlan("Q1@1", { prompt: "First?" }), homePlan("Q2@1", { prompt: "Second?" })];
+  const home = await browsing(cards);
+  const replies = Promise.withResolvers<void>();
+  herdr.exec = async (cmd, args) => {
+    if (said([cmd, ...args]).startsWith("shep question answer ")) await replies.promise;
+    return panelExec({ cards }, { accepted: false, reason: "already answered" })(cmd, args);
+  };
+  for (const card of cards) {
+    press(home, "n", "1", "enter");
+    await tick();
+    expect(answers().at(-1)?.token).toBe(card.token);
+  }
+  cards.splice(0);
+  await loadDecisions();
+  replies.resolve();
+  await tick();
+  draw(home);
+  for (const prompt of ["First?", "Second?"]) expect(texts().join(" ")).toContain(prompt);
+  el("home-dismiss").on.on_click(null, cx);
+  draw(home);
+  expect(texts().join(" ")).not.toContain("already answered");
 });
 
 it("Home Discuss by key and click opens only the displayed revision and reports a failed launch", async () => {

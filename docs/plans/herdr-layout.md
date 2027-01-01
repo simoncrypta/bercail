@@ -25,8 +25,17 @@ then oldest first among those without a default. Show time left or Waiting.
 `n`, ↓ and `j` follow the displayed order, even after a change of sort.
 ↑ and `k` go back. Wrap at either end (Q2309, Q2313, Q2329, Q2363).
 Highlight a card to read its effects, warnings and keys. `d` opens Discuss.
-Until Home takes a card’s answers, Enter opens it in Decisions. Guard,
-LGTM, land and merge cards say **Answer in Decisions** (Q2685).
+
+**Answer on Home** (B7 part 3, Q2685, Q2686). Accept answers on plan cards
+and on write cards with a known action. Guard, review (including LGTM
+commits), land and merge cards say **Answer in Decisions**. Keep OK and
+Reverse there too.
+
+On Home, Enter opens the card in Decisions until Simon picks with `1`–`9`,
+← → or a click. Then Enter answers and Esc clears the pick. Only the
+**Answer** button can take the ★ without a pick, and only when it names
+the choice on a card with a deadline. After an answer, clear the highlight
+and let `n` continue from that card.
 
 **Work in progress** groups live desks’ job cards by project. Show a desk’s
 other agents on its Home card too. No progress line or step count on cards
@@ -43,8 +52,8 @@ actions by more than color (Q2351).
 
 ## Opening a card
 
-Click the card body, Open, Expand or press Enter on the card. With a desk,
-go straight to its regular Herdr space: Pi and a shell, with tuicr when the
+Click the card body, Open, Expand or press Enter with no choice selected.
+With a desk, go to its regular Herdr space: Pi and a shell, with tuicr when the
 work is ready for review. The card opens in a side panel with the brief,
 choices, history, chat and **Ask the desk**. The terminal narrows to make
 room. Hide the card to get the width back. There’s no intermediate page,
@@ -67,7 +76,9 @@ stateDiagram-v2
     Home --> Page: Open without desk
     Page --> Home: Home
     Home --> Selected: Pick on card
-    Selected --> Submitted: Answer
+    Selected --> Home: Esc
+    Selected --> Submitted: Enter or Answer
+    Home --> Submitted: Answer with ★
 ```
 
 - Home → BesideDesk: open the space with the card visible.
@@ -75,8 +86,12 @@ stateDiagram-v2
 - BesideDesk → Home and Desk → Home: click Home or press Ctrl+Shift+H.
 - Home → Page and Page → Home: open a deskless card and click Home to return.
 - Home → Selected: pick on the small card without opening it or answering.
-- Selected → Submitted: Answer sends the pick for the revision Simon saw.
-  Reject a superseded revision or changed approval target and show why.
+- Selected → Home: Esc clears the pick without leaving the card.
+- Selected → Submitted: Enter or Answer sends the pick for the revision Simon saw.
+- Home → Submitted: Answer sends the ★ it names on a timed card.
+
+Reject a superseded revision or changed approval target. Keep the reason
+visible even if the card leaves.
 
 ### Inside a desk
 
@@ -102,8 +117,8 @@ and lighter Git checks. Drop the review marks and count. Home shows reviews.
 
 ### Keys and focus
 
-`n`, Enter and `c` mean next, open and compose on Home or with card focus,
-not while typing or operating a picker. Put a Home button in every desk.
+`n` and `c` mean next and compose on Home or with card focus, not while
+typing or operating a picker. Put a Home button in every desk.
 Ctrl+Shift+H goes Home from a desk and opens Shep’s terminal from Home.
 Ctrl+Space goes to a space. Leaving a card neither answers nor withdraws it.
 
@@ -147,9 +162,9 @@ versions exist. Undo belongs only to the current eligible answer (Q2336).
 
 ## What a pick can do
 
-The small card takes every choice the [Decisions panel](../shep.md#the-decisions-panel)
-takes, including Guard, push and land. Use the same trusted controls on Home,
-in the side panel and on the deskless page. Pick, then **Answer**. No extra
+The goal: every [Decisions panel](../shep.md#the-decisions-panel) choice on
+the small card, including Guard, push and land. Use the same trusted controls
+on Home, in the side panel and on the deskless page. Pick, then **Answer**. No extra
 confirmation. Show the full brief on every hard-to-undo card, even if that
 makes it taller, and start with nothing selected. Keep the live checks on
 the exact revision and target. Neither chat nor terminal input grants approval

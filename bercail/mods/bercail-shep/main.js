@@ -365,8 +365,8 @@ const diagnostic = (text) => text.replace(/Q\d+@\d+/g, "a question");
 const refusal = (card, note) => `${cardWords(card).title}: “${card.prompt}” — ${note}`;
 
 // A held click or key can outlive the revision on screen. Keep any more specific reply.
-function late(card, current) {
-  if (failures.has(card.token)) return;
+function late(card, current, home = false) {
+  if (!home && failures.has(card.token)) return;
   const w = current && cardWords(current);
   let reason;
   if (!current) {
@@ -377,8 +377,11 @@ function late(card, current) {
   } else if (w.state) reason = w.state;
   else if (card.status !== "fresh") reason = `when pressed, ${cardWords(card).state}`;
   else if (card.deadline && !current.deadline) reason = "the deadline was removed; pick a choice";
+  else if (home && D.error) reason = "can't check the card";
+  else if (home && answerable(current)) reason = "the card changed; pick again";
   else reason = weighty(current) && !weighty(card) ? "the review now needs an explicit choice" : w.timer;
-  failures.set(card.token, refusal(card, `Not recorded: ${reason}.`));
+  const message = refusal(card, `Not recorded: ${reason}.`);
+  (home ? board.failures : failures).set(card.token, message);
   decisionsChanged();
 }
 
@@ -459,6 +462,8 @@ export function loadDecisions() {
     })
     .finally(() => {
       D.loading = null;
+      // Even two reads between frames (changed, then fresh again) cancel a pick.
+      if (board.selected) checkHome(homeNeeds());
       decisionsChanged();
       if (D.again) {
         D.again = false;
@@ -568,8 +573,50 @@ function soonest(cards = D.view?.cards ?? []) {
   return next;
 }
 
-// Nav holds the keyboard. Keep the tokens Home actually drew, not a newer ledger order.
-const board = { order: [], selected: null, open: null, showingJobs: false };
+// Nav holds the keyboard. Keep the cards Home actually drew, not a newer ledger order.
+// A selection is local to Home. A frame binds a press to that selection and order.
+const board = {
+  order: [],
+  cards: [],
+  selected: null,
+  frame: null,
+  pointer: null,
+  resume: [],
+  failures: new Map(),
+  open: null,
+  showingJobs: false,
+};
+
+function highlight(card, choice = null) {
+  board.selected = { card, choice };
+  board.resume = [];
+  board.failures.clear();
+  decisionsChanged();
+}
+
+// A new revision gets no highlight. A changed card keeps the highlight but no pick.
+// A reorder alone keeps both, but a press on the old layout cannot answer.
+function checkHome(needs) {
+  const selected = board.selected;
+  if (!selected) return;
+  const card = needs.find((x) => x.card.token === selected.card.token)?.card;
+  if (!card) board.selected = null;
+  else if (
+    (card !== selected.card && JSON.stringify(card) !== JSON.stringify(selected.card)) ||
+    (selected.choice !== null && !homePickable(card))
+  )
+    board.selected = { card, choice: null };
+  // Keep the painted Enter cue until redraw, even if a poll invalidates the pick.
+  const frame = board.frame;
+  if (!frame || frame.selected !== selected) return;
+  if (selected !== board.selected) frame.changed = card ?? null;
+  else if (
+    frame.can !== homePickable(card) ||
+    board.order.length !== needs.length ||
+    needs.some((x, i) => x.card.token !== board.order[i])
+  )
+    frame.moved = true;
+}
 
 const jobKey = (repo, issue) => `${repo}\u001f${issue}`;
 
@@ -595,14 +642,18 @@ async function readJobs() {
   return { byId, missing };
 }
 
-function homeCards(jobs) {
+function homeNeeds() {
   const needs = [...waiting(), ...defaults()].map((card) => {
     // Older Guards can expire without a default.
     const iso = card.guard ? card.guard.defaults && card.guard.expires : card.status === "fresh" && card.deadline;
     const due = !card.defaulted && iso ? Date.parse(iso) : Infinity;
     return { card, due, repo: JSON.stringify([S.backend, card.target.repo]) };
   });
-  needs.sort((a, b) => a.due - b.due || Date.parse(a.card.createdAt) - Date.parse(b.card.createdAt));
+  return needs.sort((a, b) => a.due - b.due || Date.parse(a.card.createdAt) - Date.parse(b.card.createdAt));
+}
+
+function homeCards(jobs) {
+  const needs = homeNeeds();
   const groups = shared("bercail.desks");
   const ready = machines().some((m) => m.name === S.backend && m.layout === "ready");
   let without = groups && ready && jobs ? new Map(jobs.byId) : null;
@@ -843,11 +894,31 @@ function cardKeys(card, at, busy) {
   ];
 }
 
-// A commit can also approve the staged tree (reviewOf in shep/pi/questions.ts).
+// An older panel omits the action. Never guess which write it approves. A commit
+// can also approve the staged tree (reviewOf in shep/pi/questions.ts).
 const decisionsOnly = (c) =>
-  ["guard", "review", "land"].includes(c.kind) ||
-  ["land", "merge"].includes(c.target.action) ||
-  (c.kind === "action" && c.target.action === "commit" && c.options.some((o) => /^LGTM(?:,|$)/.test(o)));
+  !["planning", "action"].includes(c.kind) ||
+  Boolean(c.guard) ||
+  ["guard", "review", "land", "merge"].includes(c.target.action) ||
+  (c.kind === "action" &&
+    (typeof c.target.action !== "string" || !c.target.action.trim() || c.options.some((o) => /^LGTM(?:,|$)/.test(o))));
+
+const homePickable = (c) =>
+  !D.error &&
+  !decisionsOnly(c) &&
+  !c.defaulted &&
+  !c.reversed &&
+  !c.landing &&
+  !records.get(c.token)?.busy &&
+  (!c.deadline || Number.isFinite(Date.parse(c.deadline))) &&
+  answerable(c);
+
+// Numbers name a choice directly. Arrows wrap, starting at either end of an empty picker.
+function pickIndex(key, n, at) {
+  if (key === "right" && n) return ((at ?? -1) + 1) % n;
+  if (key === "left" && n) return ((at ?? 0) - 1 + n) % n;
+  return /^[1-9]$/.test(key) && Number(key) <= n ? Number(key) - 1 : null;
+}
 
 const choiceLabel = (c, option) => `${option}${option === c.recommendation?.choice ? " ★" : ""}`;
 
@@ -1219,6 +1290,7 @@ export default class BercailShep extends View {
     }
     if (this.role === "home") {
       this.scroll = ScrollHandle.new();
+      this.heights = {};
       watchDecisions(cx, true);
       let readAt = 0;
       // Each read asks every repo, so none run while Home is hidden.
@@ -1308,6 +1380,11 @@ export default class BercailShep extends View {
     }
     if (this.role !== "nav") return;
     this.h = cx.focus_handle();
+    this.unsettle();
+    cx.timer.every(50, () => {
+      if (!window.is_window_active()) board.pointer = null;
+      if (!this.h.is_focused() || !this.homeKeys()) this.unsettle();
+    });
     // A click, a popup closing or a hidden pane taking focus needn't redraw Home.
     // Only Herdr's local status lists overlays such as its command palette.
     cx.timer.every(150, (cx) => {
@@ -1349,9 +1426,70 @@ export default class BercailShep extends View {
     return viewOf(tree) === "home" && find(tree, "work").hidden && find(tree, "shep").hidden;
   }
 
+  // Moving and opening work immediately. Only an explicit pick arms Enter, and
+  // only once a complete key press has settled focus here, as in Decisions.
+  homeDown(e, cx) {
+    if (!this.h.is_focused() || !this.homeKeys()) return this.unsettle();
+    const key = e.keystroke;
+    const was = this.presses[e.key];
+    const repeat = e.is_held || was?.down || Date.now() - was?.up < REPEAT_MS;
+    const press = { down: true, at: Date.now() };
+    this.presses[e.key] = press;
+    const { order, cards, selected, frame } = board;
+    const token = selected?.card.token;
+    const forward = ["n", "down", "j"].includes(key);
+    const back = ["up", "k"].includes(key);
+    const choice = selected && pickIndex(key, selected.card.options.length, selected.choice);
+    if (!forward && !back && choice === null && !["/", "c", "d", "enter", "escape"].includes(key)) return;
+    cx.stop_propagation();
+    if (e.is_held || board.pointer) return;
+    if (forward || back) {
+      if (!order.length) return;
+      const at = order.indexOf(token);
+      const next = back ? Math.max(0, at) - 1 : at + 1;
+      const resume = key === "n" && board.resume.find((id) => order.includes(id));
+      highlight(cards[resume ? order.indexOf(resume) : (next + order.length) % order.length]);
+    } else if (key === "enter") {
+      if (frame?.selected.choice != null) {
+        if (!repeat && this.settled && !records.get(frame.selected.card.token)?.busy && frame.visible())
+          press.frame = frame;
+      } else if (selected?.choice === null && !records.get(token)?.busy) this.command(`decision:${token}`);
+    } else if (key === "d") {
+      if (token) this.discuss(token, cx);
+    } else if (key === "escape") {
+      if (selected) highlight(selected.card);
+    } else if (choice !== null) {
+      if (homePickable(selected.card)) highlight(selected.card, choice);
+    } else this.command(key === "/" ? "search" : "show");
+  }
+
+  homeUp(e, cx) {
+    if (!this.h.is_focused() || !this.homeKeys()) return this.unsettle();
+    const press = this.presses[e.key];
+    this.presses[e.key] = { up: Date.now() };
+    if (press?.down) this.settled = true;
+    if (!press?.frame || e.keystroke !== "enter" || Date.now() - press.at >= HOLD_MS || board.pointer) return;
+    cx.stop_propagation();
+    this.homeAnswer(press.frame, cx);
+  }
+
+  // Never substitute a newer card or choice, even if the press outlived a reload.
+  homeAnswer(frame, cx) {
+    const { card, choice } = frame.selected;
+    const current = D.view.cards.find((c) => c.token === card.token);
+    if (!current || !homePickable(current) || JSON.stringify(current) !== JSON.stringify(card))
+      return late(card, current, true);
+    if (frame.changed !== undefined) return late(card, frame.changed, true);
+    if (frame.moved || frame !== board.frame || frame.selected !== board.selected || !window.is_window_active()) return;
+    if (this.role === "nav" && !frame.visible()) return;
+    const at = choice ?? startChoice(card);
+    if (at !== null) this.record(card, { choice: card.options[at] }, cx);
+  }
+
   async command(raw) {
     const view = this.pending?.target ?? viewOf(layout());
     const [c, arg] = raw.split(/:(.*)/s);
+    if (c === "settings" || c === "search") this.unsettle();
     switch (c) {
       case "toggle":
         if (view === "shep" && !find(layout(), "home")) this.show("space");
@@ -1432,6 +1570,7 @@ export default class BercailShep extends View {
   // Defer the action until the requested view shows.
   show(view, after = null) {
     board.showingJobs = false;
+    if (view !== "home") this.leaveHome();
     if (view === "home" && !find(layout(), "home")) view = "shep";
     if (this.pending) {
       this.pending.target = view;
@@ -1443,11 +1582,17 @@ export default class BercailShep extends View {
     setView(view);
   }
 
+  leaveHome() {
+    this.unsettle();
+    board.pointer = board.frame = board.selected = null;
+  }
+
   // Runs on every render: Herdr re-renders on any live change.
   sync() {
     const tree = layout();
     const view = viewOf(tree);
     if (!view) return view;
+    if (view !== "home" && this.view === "home") this.leaveHome();
     if (this.launch) {
       this.launch = false;
       this.show("home");
@@ -1539,26 +1684,8 @@ export default class BercailShep extends View {
         }
         return div()
           .track_focus(this.h)
-          .on_key_down((e, cx) => {
-            const key = e.keystroke;
-            const forward = ["n", "down", "j"].includes(key);
-            const back = ["up", "k"].includes(key);
-            if (!forward && !back && !["/", "c", "d", "enter"].includes(key)) return;
-            if (!this.h.is_focused() || !this.homeKeys()) return;
-            cx.stop_propagation();
-            const { order, selected } = board;
-            if (forward || back) {
-              if (!order.length) return;
-              const at = order.indexOf(selected);
-              const next = back ? Math.max(0, at) - 1 : at + 1;
-              board.selected = order[(next + order.length) % order.length];
-              decisionsChanged();
-            } else if (key === "enter") {
-              if (selected) this.command(`decision:${selected}`);
-            } else if (key === "d") {
-              if (selected && !e.is_held) this.discuss(selected, cx);
-            } else this.command(key === "/" ? "search" : "show");
-          });
+          .on_key_down((e, cx) => this.homeDown(e, cx))
+          .on_key_up((e, cx) => this.homeUp(e, cx));
       }
       case "settings":
         return this.settings(t);
@@ -1598,6 +1725,24 @@ export default class BercailShep extends View {
           )
           .when(!rail, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(KEY))),
       );
+  }
+
+  // Needs you starts below a full-width heading. Wrapped rows are as tall as
+  // their tallest card. A tall card is revealed at its top, as in Decisions.
+  homeVisible(index, narrow) {
+    const { width, height } = this.scroll.viewport_size();
+    const columns = narrow ? 1 : Math.max(1, Math.floor((width - 128 + 16) / (316 + 16)));
+    let top = (narrow ? 16 : 32) + this.heights.heading + 16;
+    for (let i = 0; i + columns <= index; i += columns) {
+      const row = board.order.slice(i, i + columns);
+      top += Math.max(...row.map((id) => this.heights[id])) + 16;
+    }
+    const h = this.heights[board.order[index]];
+    const y = this.scroll.offset().y;
+    if (height > 0 && top >= y - 1 && top + Math.min(h, height) <= y + height + 1) return true;
+    this.scroll.scroll_to_item(index + 1);
+    decisionsChanged();
+    return false;
   }
 
   home(t) {
@@ -1643,8 +1788,8 @@ export default class BercailShep extends View {
       cx.notify();
     };
     if (board.showingJobs) {
-      board.order = [];
-      board.selected = null;
+      board.order = board.cards = [];
+      board.selected = board.frame = board.pointer = null;
       const rows = [];
       if (!without) rows.push(heading("Jobs unavailable · Checking again soon", t.ansi3, 14));
       else if (!without.size) rows.push(heading("No jobs without a desk", t.muted, 14));
@@ -1680,16 +1825,46 @@ export default class BercailShep extends View {
             .children(rows),
         );
     }
-    board.order = needs.map(({ card }) => card.token);
-    if (!board.order.includes(board.selected)) board.selected = null;
-    const body = [heading(D.view ? `Needs you · ${needs.length}` : "Needs you")];
+    checkHome(needs);
+    board.cards = needs.map(({ card }) => card);
+    board.order = board.cards.map((c) => c.token);
+    if (!board.selected) board.frame = null;
+    const measure =
+      (id) =>
+      ({ height }) => {
+        const h = height / zoom();
+        if (this.heights[id] !== h && board.frame) board.frame.since = Date.now();
+        this.heights[id] = h;
+      };
+    const body = [
+      heading(D.view ? `Needs you · ${needs.length}` : "Needs you")
+        .id("home-needs")
+        .on_size_change(measure("heading")),
+    ];
     if (D.error)
       body.push(heading("Decisions unavailable · Check Shep" + (D.view ? " · Showing last read" : ""), t.ansi3, 13));
     else if (!D.view) body.push(heading("Checking decisions…", t.muted, 13));
-    for (const { card: c, due, team } of needs) {
-      const selected = c.token === board.selected;
+    for (const [index, { card: c, due, team }] of needs.entries()) {
+      const selected = c.token === board.selected?.card.token;
+      const can = homePickable(c);
+      const choice = selected ? board.selected.choice : null;
       if (selected && this.selectedAt !== body.length) this.scroll.scroll_to_item(body.length);
-      if (selected) this.selectedAt = body.length;
+      if (selected) {
+        this.selectedAt = body.length;
+        if (
+          board.frame?.selected !== board.selected ||
+          board.frame.moved ||
+          board.frame.can !== can ||
+          board.frame.narrow !== narrow
+        )
+          board.frame = {
+            selected: board.selected,
+            can,
+            narrow,
+            since: Date.now(),
+            visible: () => this.homeVisible(index, narrow),
+          };
+      }
       const left = due - Date.now();
       const timer = c.defaulted ? "Shep picked" : due === Infinity ? "Waiting" : left > 0 ? timeLeft(left) : "Due";
       const tag = [KINDS[c.kind], c.target.issue, timer].filter(Boolean).join(" · ");
@@ -1701,19 +1876,24 @@ export default class BercailShep extends View {
         `bercail-shep.decision:${c.token}`,
         tag,
         selected,
-      );
+      ).on_size_change(measure(c.token));
       const only = decisionsOnly(c);
       if (selected) {
         const w = cardWords(c);
-        item.child(line("n ↓ j next · ↑ k previous", t.ansi6)).child(
+        item.child(line("n ↓ j next · ↑ k previous", t.ansi6));
+        if (choice !== null) item.child(line(`Enter answer “${c.options[choice]}” · Esc cancel`, t.foreground));
+        item.child(
           h_flex()
             .items_center()
             .flex_wrap()
             .gap(4)
             .text_size(13)
             .when(only, (row) => row.child(div().child("Answer in Decisions:")))
-            .child(div().font_semibold().child("Enter"))
-            .when(!only, (row) => row.child(div().child("open")))
+            .when(choice === null, (row) => row.child(div().font_semibold().child("Enter")))
+            .when(!only && choice === null, (row) => row.child(div().child("open")))
+            .when(can, (row) =>
+              row.child(div().child(`${choice === null ? "· " : ""}1-${Math.min(9, c.options.length)} ←→ select`)),
+            )
             .child(
               link(`home-discuss-${c.token}`, "d Discuss", (_e, cx) => {
                 cx.stop_propagation();
@@ -1731,10 +1911,63 @@ export default class BercailShep extends View {
       if (c.brief && (selected || !c.deadline || weighty(c))) item.child(line(c.brief));
       if (selected || c.kind === "planning" || c.kind === "action") {
         for (const [i, option] of c.options.entries()) {
-          const label = line(choiceLabel(c, option), t.foreground).font_semibold();
-          item.child(selected && c.effects ? v_flex().gap(2).child(label).child(line(c.effects[i])) : label);
+          const label = choiceLabel(c, option);
+          const chip = v_flex()
+            .gap(2)
+            .text_size(13)
+            .child(
+              div()
+                .font_semibold()
+                .child(can ? `${i + 1} ${label}` : label),
+            );
+          if (selected && c.effects) chip.child(div().text_size(12).child(c.effects[i]));
+          if (can) {
+            control(chip, `home-choice-${c.token}-${i}`, (_e, cx) => {
+              cx.stop_propagation();
+              if (homePickable(c) && board.order.includes(c.token)) highlight(c, i);
+            })
+              .px(8)
+              .py(4)
+              .border(1)
+              .border_color(t.border)
+              .rounded(5)
+              .hover((s) => s.border_color(t.ansi6));
+            if (choice === i) chip.bg(t.solid).text_color(t.solid_foreground);
+          }
+          item.child(chip);
         }
       }
+      if (selected && can) {
+        const frame = board.frame;
+        const at = choice ?? startChoice(c);
+        if (at === null) item.child(line("Pick a choice to answer"));
+        else
+          item.child(
+            div()
+              .id(`home-answer-${c.token}`)
+              .cursor_pointer()
+              .rounded(5)
+              .px(8)
+              .py(6)
+              .bg(t.solid)
+              .text_color(t.solid_foreground)
+              .text_size(13)
+              .font_semibold()
+              .on_mouse_down("left", (e, cx) => {
+                cx.stop_propagation();
+                board.pointer =
+                  e.click_count > 1 || Date.now() - frame.since < 500 ? null : { frame, since: frame.since };
+              })
+              .on_click((e, cx) => {
+                cx.stop_propagation();
+                const press = board.pointer;
+                board.pointer = null;
+                if (press?.frame !== frame || press.since !== frame.since || e?.click_count > 1) return;
+                this.homeAnswer(frame, cx);
+              })
+              .child(`Answer ${c.options[at]}`),
+          );
+      } else if (selected && records.get(c.token)?.busy) item.child(line("Checking…"));
       body.push(item);
     }
     if (!board.selected) this.selectedAt = null;
@@ -1785,11 +2018,20 @@ export default class BercailShep extends View {
     const hints = div()
       .text_size(11)
       .text_color(t.muted)
-      .child(`${needs.length ? "n next  ·  Enter open  ·  " : ""}/ search  ·  ${KEY} Shep`);
+      .child(
+        `${needs.length ? `n next  ·  Enter ${board.selected?.choice != null ? "answer" : "open"}  ·  ` : ""}/ search  ·  ${KEY} Shep`,
+      );
     return (
       v_flex()
         .id("home-root")
         .size_full()
+        .on_window_mouse_up("left", (_e, cx) => {
+          const press = board.pointer;
+          if (press)
+            cx.timer.after(0, () => {
+              if (board.pointer === press) board.pointer = null;
+            });
+        })
         // Resizing lays out the existing elements without calling render again.
         .on_size_change(({ width }, cx) => {
           this.homeWidth = width;
@@ -1825,6 +2067,31 @@ export default class BercailShep extends View {
             ),
         )
         .when(Boolean(D.note), (el) => el.child(line(diagnostic(D.note), t.ansi3).px(12).py(6)))
+        .when(board.failures.size > 0, (el) =>
+          el.child(
+            v_flex()
+              .px(12)
+              .py(6)
+              .flex_none()
+              .child(
+                v_flex()
+                  .id("home-refusals")
+                  .max_h(160)
+                  .overflow_y_scrollbar()
+                  .children(
+                    [...board.failures.values()].map((message) => line(diagnostic(message), t.ansi3).flex_none()),
+                  ),
+              )
+              .child(
+                h_flex().child(
+                  link("home-dismiss", "Dismiss", () => {
+                    board.failures.clear();
+                    decisionsChanged();
+                  }),
+                ),
+              ),
+          ),
+        )
         .child(
           (narrow ? v_flex() : h_flex().flex_wrap().items_start().content_start())
             .id("home-body")
@@ -2690,9 +2957,8 @@ export default class BercailShep extends View {
       return cards.some((x) => x.token === token) ? does(() => this.choose(token)) : null;
     }
     if (!c) return null;
-    if (k === "right" && n) return pick(((this.choiceOf(c) ?? -1) + 1) % n);
-    if (k === "left" && n) return pick(((this.choiceOf(c) ?? 0) - 1 + n) % n);
-    if (/^[1-9]$/.test(k) && Number(k) <= n) return pick(Number(k) - 1);
+    const i = pickIndex(k, n, this.choiceOf(c));
+    if (i !== null) return pick(i);
     if (k === "d") return does(() => this.discuss(c.token, cx));
     const f = { enter: this.accept, o: this.confirm, r: this.reverse, x: this.closeCard, a: this.reask }[k];
     return f ? { record: f, card: c } : null;
@@ -2993,6 +3259,7 @@ export default class BercailShep extends View {
     // A reload replaces even unchanged cards while a press holds the old frame.
     // Keep the choice the person saw, but check it against the current revision.
     const current = D.view.cards.find((card) => card.token === c.token);
+    const onHome = this.role !== "decisions";
     if (records.get(c.token)?.busy) return;
     if (fields.outcome === "closed" || fields.outcome === "reask") {
       if (!current || !closable(current) || (fields.outcome === "reask" && !reaskable(current))) return;
@@ -3006,8 +3273,11 @@ export default class BercailShep extends View {
           !takes(current, fields.choice) ||
           !takes(c, fields.choice))
     ) {
-      return late(c, current);
+      return late(c, current, onHome);
     }
+    // The watcher can retire the card before the reply. Remember its neighbours now.
+    const i = board.order.indexOf(c.token);
+    const resume = onHome && [...board.order.slice(i + 1), ...board.order.slice(0, i)];
     const aim = !fields.outcome && this.sel === c.token ? this.aim() : null;
     records.set(c.token, { busy: fields.outcome ?? "answer" });
     D.note = null;
@@ -3041,6 +3311,13 @@ export default class BercailShep extends View {
           failure = `${cardWords(c).title}: couldn't confirm “${c.prompt}”: ${reason}`;
       }
       D.done = !note && done ? { token: c.token, text: done } : null;
+      if (onHome) {
+        if (failure) board.failures.set(c.token, failure);
+        else if (!board.selected || board.selected.card.token === c.token) {
+          board.selected = board.frame = null;
+          board.resume = resume;
+        }
+      }
       if (records.has(c.token)) {
         records.set(c.token, { busy: "checking", note, failure, refused });
         if (!note && aim) this.advance(aim);
