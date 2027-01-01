@@ -9,6 +9,11 @@ Omit a list to keep that role's defaults.
 
 ```toml
 [models]
+shep = ["opus"]
+discuss = ["opus"]
+background = ["deepseek-flash", "terra"] # example, not yet tested on a live CI wait
+lead = ["astra", "opus"]
+autopilot = ["astra", "opus"]
 builder = ["astra", "opus"]
 builder_small = ["deepseek-flash", "sol", "sonnet"]
 judge = ["sol", "sonnet", "glm"]
@@ -20,6 +25,11 @@ provider. Lists require a complete offline Pi catalog and also take exact paid
 `provider/id` entries from it. Check `bercail bstack status`. On a plan limit
 a role tries only its list. The reader fails at once when spent. Other roles
 wait for the first reset.
+
+`lead` and `autopilot` cover desks and headless runs. An explicit `--model`
+still wins. Without an autopilot list, autopilot starts on the lead's model.
+`shep` and `discuss` each override `[shep] model` for that role alone.
+`background` picks the worker started by `bercail shep bg`.
 
 The judge skips all versions of each author's model or blocks review if none
 remain. Only GLM 5.3 can take over after an OpenAI safety stop. `review-pr`

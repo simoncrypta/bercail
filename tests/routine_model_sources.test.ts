@@ -33,9 +33,18 @@ posixOnly("adds role-specific evidence without waking Shep when a board breaks",
 echo 'provider model context max-out thinking
 openai gpt-9-astra 1M 128K yes
 openai gpt-9-sol 1M 128K yes
-opencode-go bolt-2 1M 128K yes'`,
+opencode-go bolt-2 1M 128K yes
+acme red 1M 128K yes
+acme blue 1M 128K yes
+acme gold 1M 128K yes
+acme green 1M 128K yes
+acme violet 1M 128K yes
+acme old 1M 128K yes
+openai gpt-8-astra 1M 128K yes
+opencode big-pickle 1M 128K yes'`,
   );
-  const data = ["GPT 9 Astra", "GPT 9 Sol", "Bolt 2"].map((name, i) => ({
+  const extra = ["Old", "Red", "Blue", "Gold", "Green", "Violet", "GPT 8 Astra", "Big Pickle"];
+  const data = [...extra, "GPT 9 Astra", "GPT 9 Sol", "Bolt 2"].map((name, i) => ({
     name,
     evaluations: { artificial_analysis_intelligence_index: i * 4 + 10 },
     artificial_analysis_intelligence_index_cost: null,
@@ -104,4 +113,19 @@ opencode-go bolt-2 1M 128K yes'`,
   writeJson(`${home}/models`, {});
   writeFileSync(`${home}/failed`, "");
   expect(routine("--dry-run")).toMatch(/Current: plan unknown[\s\S]*PSI Bench unavailable/);
+
+  const lists = "list_shep=acme/red:low acme/blue\nlist_lead=openai/gpt-9-astra:high acme/gold opencode-go/bolt-2";
+  writeFileSync(`${pi}/models`, `${lists}\nclaude=acme/old\nsonnet=acme/old\n`);
+  const chain = (role: string, list: string) => ["env", `BERCAIL_ROLE=${role}`, `BERCAIL_MODEL_LIST=${list}`, ...lead];
+  writeJson(`${pi}/roles.json`, {
+    "bstack-builder": chain("builder", "openai/gpt-9-astra:high acme/green"),
+    "bstack-judge": chain("judge", "openai/gpt-9-astra:high openai/gpt-9-sol:high openai/gpt-8-astra acme/violet"),
+  });
+  const listed = routine("--dry-run");
+  expect(listed).toContain("shep runs acme/red at low");
+  expect(listed).toMatch(/fallback-shep-1 runs acme\/blue at low.*\n.*\n.*HiL-Bench/);
+  expect(listed).toContain("fallback-lead-1: acme/violet looks better than acme/gold");
+  expect(listed).toContain("fallback-builder-1 runs acme/green at high");
+  expect(listed).toMatch(/fallback-judge-1 runs acme\/violet at high.*\n.*\n.*QnA/);
+  expect(listed).not.toMatch(/acme\/old|gpt-8-astra|opencode\/big-pickle/);
 });

@@ -1228,6 +1228,18 @@ it("a lead does not climb back to Opus without a Claude login", async () => {
   expect(desk.entries("bercail-fallback-restore")).toEqual([]);
 });
 
+it.each(["lead", "autopilot", "shep", "discuss", "shep-bg"])("%s takes its own deployed list", async (role) => {
+  vi.stubEnv("BERCAIL_ROLE", role);
+  const key = role === "shep-bg" ? "background" : role;
+  writeFileSync(
+    join(dir, "profile/models"),
+    `${bridgeLines}list_${key}=${astra}:high ${glm}:high ${bridgeOpus}:high\n`,
+  );
+  const desk = host(as(astra), ["openai", "claude-bridge", "opencode-go"]);
+  await desk.turn(gptLimit(as(astra)));
+  expect(desk.setModel.mock.calls).toEqual([[as(glm)]]);
+});
+
 it.each(["builder", "judge", "web-reader"])("a configured %s takes only its ordered list", async (role) => {
   vi.stubEnv("BERCAIL_ROLE", role);
   const first = "openai/gpt-6-luna";

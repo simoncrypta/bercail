@@ -1,16 +1,16 @@
 // Shep and Discuss use the lead's extensions but choose their own model.
 import { Console, Effect, Option } from "effect";
 import { isPlatformError } from "effect/PlatformError";
-import { BRIDGE, catalog, shepFamily, shepModel } from "../bstack.ts";
+import { BRIDGE, catalog, modelList, shepFamily, shepModel } from "../bstack.ts";
 import { ExitWith } from "../commands/failed.ts";
 import { Env, Paths, Proc } from "../platform/capabilities.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
 import { directory, leadProfile, problem, self } from "./context.ts";
 
-export const modelOf = (caller: "run" | "discuss") =>
+export const modelOf = (role: "shep" | "discuss", models: string) =>
   Effect.gen(function* () {
     const records = Option.getOrElse((yield* UserConfig).records, () => []);
-    const pin = configValue(records, ["shep"], "model") ?? "";
+    const pin = modelList(models, role)?.[0] ?? configValue(records, ["shep"], "model") ?? "";
     if (/-free([:#]|$)/i.test(pin)) {
       return yield* problem("[shep] model cannot be a -free model; choose a private model in config.toml");
     }
@@ -19,7 +19,7 @@ export const modelOf = (caller: "run" | "discuss") =>
     }
     // Only run used the rows already printed when the catalog process died.
     const rows = yield* (yield* Proc)
-      .run("pi", ["--offline", "-ne", "-e", BRIDGE, "--list-models"], { keepOutputOnSignal: caller === "run" })
+      .run("pi", ["--offline", "-ne", "-e", BRIDGE, "--list-models"], { keepOutputOnSignal: role === "shep" })
       .pipe(
         Effect.map(({ exitCode, stdout }) => catalog(exitCode, stdout).rows),
         Effect.orElseSucceed(() => []),
@@ -55,7 +55,7 @@ export const prepareRun = (state: string, theme: string) =>
     if (made.exitCode !== 0) {
       return yield* new ExitWith({ code: made.exitCode });
     }
-    const pin = yield* modelOf("run").pipe(Effect.option);
+    const pin = yield* modelOf("shep", profile.value.models).pipe(Effect.option);
     if (Option.isNone(pin)) {
       return undefined;
     }

@@ -1,7 +1,7 @@
 // Secondary evidence only. None of these reads gets the Artificial Analysis key.
 import { Console, Effect, FileSystem, Schema } from "effect";
 import { at, isJsonObject, jsonOf } from "./json.ts";
-import { keyOf, piKey } from "./modelCompare.ts";
+import { keyOf, piKey, reviewRole } from "./modelCompare.ts";
 import { Proc } from "./platform/capabilities.ts";
 
 const scale = "https://labs.scale.com/leaderboard/";
@@ -183,8 +183,8 @@ export const modelContext = Effect.fn(function* (ids: ReadonlyArray<string>, tie
       : (plans.get(id.split("/")[0] ?? "") ?? "plan unknown");
   const model = (id: string) => (id.startsWith("opencode-go/") ? prices?.get(id)?.model : piKey(id));
   return (role: string, current: string, others: ReadonlyArray<string>) => {
-    const review = ["judge", "fallback-sonnet", "fallback-glm"].includes(role);
-    const keys = role === "shep" ? ["hil", "psi-bench"] : review ? ["qna"] : atlas.slice(0, 3);
+    const shep = role === "shep" || role.startsWith("fallback-shep-");
+    const keys = shep ? ["hil", "psi-bench"] : reviewRole(role) ? ["qna"] : atlas.slice(0, 3);
     return [
       `Current: ${plan(current)}`,
       ...others.map((id) => {

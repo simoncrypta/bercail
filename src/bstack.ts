@@ -35,10 +35,18 @@ export const catalog = (exitCode: number, stdout: string) => ({
 });
 export type Catalog = ReturnType<typeof catalog>;
 
+// Desk and Shep launchers share the lead's extensions, not its model list.
+export const profiles = ["lead", "autopilot", "shep", "discuss", "background"] as const;
+export const modelList = (models: string, role: string) =>
+  new RegExp(`^list_${role}=(.+)$`, "m").exec(models)?.[1].split(" ");
+
 export const modelsText = (
   rows: Catalog["rows"],
-  pins: Record<"claude" | "fable" | "gpt" | "opencode" | "sonnet" | "glm", string>,
+  pins: Record<"claude" | "fable" | "gpt" | "opencode" | "sonnet" | "glm", string> & {
+    lists: Record<string, Array<string>>;
+  },
 ) => {
+  const { lists } = pins;
   // A blocked review takes this exact release, not the quota chain's newest GLM.
   const blocked = "opencode-go/glm-5.3";
   return [
@@ -49,6 +57,7 @@ export const modelsText = (
     ...(rows.some(({ id }) => id === blocked) ? [`blocked_review=${blocked}`] : []),
     `sonnet=${pins.sonnet}`,
     `glm=${pins.glm}`,
+    ...profiles.flatMap((role) => (lists[role] ? [`list_${role}=${lists[role].join(" ")}`] : [])),
   ].join("\n");
 };
 

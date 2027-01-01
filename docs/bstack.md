@@ -26,7 +26,7 @@ The lead is the Pi on the desk. It reads the job, picks a [playbook](bstack/02-t
 | Shep | its own terminal | Claude Opus | the [orchestrator](shep.md): jobs, desks, cards |
 | background Shep | a worker with no space | GPT Astra | waits on CI, a desk or a trail, reports, and stops |
 
-Discuss, a card's side conversation, runs on Claude Opus, and `bercail review-pr`'s reviewer on GPT. You can set [ordered model lists](bstack/08-make-it-yours.md#models-and-roles) for both builders, the judge and the web reader. Setup and each update pick the newest model of each plan unless you [pin one](bstack/08-make-it-yours.md). A rate limit pauses a role or moves it to a [stand-in](#how-it-runs).
+Discuss, a card's side conversation, runs on Claude Opus, and `bercail review-pr`'s reviewer on GPT. You can set [ordered model lists](bstack/08-make-it-yours.md#models-and-roles) for each role except `review-pr`. Setup and each update pick the newest model of each plan unless you [pin one](bstack/08-make-it-yours.md). A rate limit pauses a role or moves it to a [stand-in](#how-it-runs).
 
 ## Device sessions
 

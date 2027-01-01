@@ -37,6 +37,7 @@ import { skillIds } from "../skills.ts";
 import { todoState } from "../todo.ts";
 import { fizzyCli } from "../todoBackends.ts";
 import { atLeast, versionIn, XYZ } from "../versions.ts";
+import { resolveLists } from "./bstack.ts";
 import { webNotice } from "./web.ts";
 
 // Exit 1 with what doctor printed and nothing more.
@@ -685,6 +686,7 @@ const sections = Effect.gen(function* () {
     file: string,
     model: (family: Family) => Effect.Effect<string, never, Env | Proc | Which>,
     listing: ReturnType<typeof listModels>,
+    lists: Record<string, Array<string>>,
     ambiguous: boolean,
   ) {
     const pins = FAMILIES.map(value);
@@ -707,6 +709,7 @@ const sections = Effect.gen(function* () {
       opencode: opencode || newestOf(rows, "deepseek"),
       sonnet: newestOf(rows, "sonnet"),
       glm: newestOf(rows, "glm"),
+      lists,
     });
     if (!(yield* readsAs(file, Buffer.from(expected)))) {
       yield* fail("  stale  bstack models (a login or model changed since the last deploy; bercail update)");
@@ -832,7 +835,17 @@ const sections = Effect.gen(function* () {
     const picks = { claude: yield* pick("claude"), fable: yield* pick("fable"), gpt: yield* pick("gpt") };
     const model = (family: Family) => picks[family];
     const ambiguous = ambiguousEnv(yield* (yield* Env).vars);
-    let unsure = !(yield* staleModels(paths.join(profile, "models"), model, listing, ambiguous));
+    let lists: Record<string, Array<string>> = {};
+    if (!ambiguous && records.some(({ section }) => section?.[0] === "models")) {
+      const { rows, complete } = yield* listing;
+      const signedIn = yield* Effect.filter([...providers("gpt"), ...providers("claude")], ready);
+      const resolved = yield* resolveLists(rows, complete, new Set(signedIn)).pipe(Effect.result);
+      if (resolved._tag === "Failure") {
+        return yield* fail(`  invalid  ${resolved.failure.message}`);
+      }
+      lists = resolved.success;
+    }
+    let unsure = !(yield* staleModels(paths.join(profile, "models"), model, listing, lists, ambiguous));
     if (ambiguous) {
       return yield* log("  unchecked  bstack logins and models: this environment cannot reach Pi unchanged");
     }
@@ -855,7 +868,7 @@ const sections = Effect.gen(function* () {
     if (!any) {
       yield* fail("  missing  bstack login: none of Claude Code, openai is ready in Pi");
     }
-    const shep = shepModel(setting("shep", "model") ?? "", (yield* listing).rows);
+    const shep = lists.shep?.[0] ?? shepModel(setting("shep", "model") ?? "", (yield* listing).rows);
     if (/-free([:#]|$)/i.test(shep)) {
       return yield* fail("  refused  [shep] model cannot be a -free model; choose a private model in config.toml");
     }
@@ -863,7 +876,7 @@ const sections = Effect.gen(function* () {
       return;
     }
     // As in bstack_role_model, an old grok setting means the default.
-    const configured = value("lead");
+    const configured = lists.lead?.[0] ?? value("lead");
     const spec = !configured || configured === "grok" ? "gpt" : configured;
     const [, name = "", level] =
       /^(claude|fable|gpt|opus|sonnet|astra|sol)(?:[:#](off|minimal|low|medium|high|xhigh|max))?$/.exec(spec) ?? [];

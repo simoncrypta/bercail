@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import register, { branchPath, openDiscussion } from "../shep/pi/discuss.ts";
+import { shep } from "./shep.ts";
 
 // The live check, as the test sets it: /pick and pick() run it before recording.
 const check = vi.hoisted(() => ({ status: "fresh", reasons: [] as string[] }));
@@ -77,6 +78,21 @@ function ask(
   };
   return new QuestionStore(state).create(`r${++n}`, {}, () => spec);
 }
+
+test("Discuss takes its first deployed model, never Shep's list", (ctx) => {
+  const shell = shep(ctx);
+  state = shell.state;
+  const file = join(state, "pi-sessions", "2026-11-15T12-00-00-000Z_shep-1.jsonl");
+  session(file, "shep-1", shell.home, [user(null, "hi")]);
+  ask({}, { event: "chat", session: "shep-1", entry: null });
+  writeFileSync(shell.config, '[shep]\nmodel = "fake/legacy"\n');
+  const models = join(shell.lead, "..", "models");
+  const list = "list_shep=fake/main fake/other\n";
+  writeFileSync(models, list);
+  expect(shell.launch("discuss", "Q1@1").args).toContain(" --model fake/legacy ");
+  writeFileSync(models, `${list}list_discuss=fake/chat:high fake/other\n`);
+  expect(shell.launch("discuss", "Q1@1").args).toContain(" --model fake/chat:high ");
+});
 
 // What Pi would send: each message's role and text.
 const roles = (file: string) =>

@@ -4,7 +4,7 @@ import { Console, Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { freeModel } from "../../bstack/pi/extensions/model-pin.ts";
 import type { Catalog, PiProvider, Provider } from "../bstack.ts";
-import { BRIDGE, catalog, modelsText, NAMED, newestListed, providers, releases, variant } from "../bstack.ts";
+import { BRIDGE, catalog, modelsText, NAMED, newestListed, profiles, providers, releases, variant } from "../bstack.ts";
 import { bridgeCached, bridgeDeclared, claudeLogin, listModels, piReady } from "../bstackLogins.ts";
 import { deployKeys, mergeModels, reserveBridge } from "../bstackPi.ts";
 import { publishProfile } from "../bstackProfile.ts";
@@ -96,36 +96,7 @@ const loadState = Effect.fn(function* (caller: "deploy" | "status") {
     const level = model === undefined ? "" : variant(rows, model, value("effort") || "high");
     return level === "" ? (model ?? "") : `${model}#${level}`;
   });
-  const lists: Record<string, Array<string>> = {};
-  for (const role of ["builder", "builder_small", "judge", "web_reader"] as const) {
-    // A wrong type disappears from the typed view; only an absent key means defaults.
-    if (!get(records, ["models"], role)) {
-      continue;
-    }
-    const specs = user.config.models?.[role];
-    const error = (why: string) =>
-      Console.error(`error: [models] ${role}: ${why}`).pipe(Effect.andThen(Effect.fail(new Failed())));
-    if (!specs?.length) {
-      return yield* error("set a nonempty list of family names or provider/model ids in config.toml");
-    }
-    if (!complete || !rows.length) {
-      return yield* error("cannot check models: pi --list-models did not return a complete catalog");
-    }
-    const pins: Array<string> = [];
-    for (const spec of specs) {
-      const from = loggedIn(spec);
-      const pin = spec.includes("/") ? spec : newestListed(rows, spec, from.length ? from : providers(spec));
-      const exact = Buffer.from(pin ?? "").toString("latin1");
-      if (!pin || freeModel(pin) || /[\s,#]/.test(pin) || !rows.some(({ id }) => id === exact)) {
-        return yield* error(
-          `${JSON.stringify(spec)}: choose a paid family or exact provider/model from pi --list-models`,
-        );
-      }
-      const level = variant(rows, exact, role === "web_reader" ? "low" : value("effort") || "high");
-      pins.push(level ? `${pin}:${level}` : pin);
-    }
-    lists[role] = pins;
-  }
+  const lists = yield* resolveLists(rows, complete, ready).pipe(failAs("error"));
   const resolve = Effect.fn(function* (spec: string) {
     const [, name, level] =
       /^(claude|fable|gpt|opus|sonnet|astra|sol)(?:[:#](off|minimal|low|medium|high|xhigh|max))?$/.exec(spec) ?? [];
@@ -149,6 +120,42 @@ const loadState = Effect.fn(function* (caller: "deploy" | "status") {
     return "";
   });
   return { value, pi, claude, bridge, rows, complete, loggedIn, pick, resolve, roleModel, lists };
+});
+
+export const resolveLists = Effect.fn(function* (rows: Catalog["rows"], complete: boolean, ready: Set<Provider>) {
+  const user = yield* UserConfig;
+  const records = Option.getOrElse(user.records, () => []);
+  const effort = configValue(records, ["bstack"], "effort") || "high";
+  const lists: Record<string, Array<string>> = {};
+  for (const role of [...profiles, "builder", "builder_small", "judge", "web_reader"] as const) {
+    // A wrong type disappears from the typed view; only an absent key means defaults.
+    if (!get(records, ["models"], role)) {
+      continue;
+    }
+    const specs = user.config.models?.[role];
+    const error = (why: string) => Effect.fail({ message: `[models] ${role}: ${why}` });
+    if (!specs?.length) {
+      return yield* error("set a nonempty list of family names or provider/model ids in config.toml");
+    }
+    if (!complete || !rows.length) {
+      return yield* error("cannot check models: pi --list-models did not return a complete catalog");
+    }
+    const pins: Array<string> = [];
+    for (const spec of specs) {
+      const from = providers(spec).filter((p) => ready.has(p));
+      const pin = spec.includes("/") ? spec : newestListed(rows, spec, from.length ? from : providers(spec));
+      const exact = Buffer.from(pin ?? "").toString("latin1");
+      if (!pin || freeModel(pin) || /[\s,#]/.test(pin) || !rows.some(({ id }) => id === exact)) {
+        return yield* error(
+          `${JSON.stringify(spec)}: choose a paid family or exact provider/model from pi --list-models`,
+        );
+      }
+      const level = variant(rows, exact, role === "web_reader" ? "low" : effort);
+      pins.push(level ? `${pin}:${level}` : pin);
+    }
+    lists[role] = pins;
+  }
+  return lists;
 });
 
 const status = Effect.gen(function* () {
@@ -242,7 +249,7 @@ const resolveModels = Effect.gen(function* () {
   const fable = yield* resolve("fable");
   const gpt = yield* resolve("gpt");
   const opencode = value("opencode");
-  const lead = yield* roleModel("lead");
+  const lead = lists.lead?.[0] ?? (yield* roleModel("lead"));
   const judge = yield* roleModel("judge");
   const build = yield* roleModel("build");
   // Check pins first so a role that inherits a bad pin points to the key to fix.
@@ -264,6 +271,7 @@ const resolveModels = Effect.gen(function* () {
     opencode: opencode || (yield* newest("deepseek")),
     sonnet: yield* newest("sonnet"),
     glm: yield* newest("glm"),
+    lists,
   });
   const sol = yield* resolve("sol");
   const flash = yield* pick("deepseek", ["opencode-go"]);

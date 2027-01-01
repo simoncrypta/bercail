@@ -3,7 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { Console, Effect, FileSystem, Option, Schema } from "effect";
 import inventory from "../lib/bstack-profile.json" with { type: "json" };
-import { BRIDGE } from "./bstack.ts";
+import { BRIDGE, modelList } from "./bstack.ts";
 import { outsideShare } from "./bstackPi.ts";
 import { failAs } from "./commands/failed.ts";
 import { FileError, readText, writeText } from "./files.ts";
@@ -114,7 +114,7 @@ const launchers = Effect.fn(function* (dir: string, resolved: typeof Resolved.Ty
   };
   add("builder", pin(resolved.build), "", lists?.builder);
   add("judge", judge, "", lists?.judge);
-  add("autopilot", lead);
+  add("autopilot", modelList(models, "autopilot")?.[0] ?? lead);
   if (lists?.builder_small || resolved.deepseek) {
     add("builder", pin(resolved.deepseek ?? ""), "-deepseek", lists?.builder_small);
   }

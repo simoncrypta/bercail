@@ -40,6 +40,25 @@ it("doctor accepts the deployed blocked-review pin but reports a changed pin as 
   expect(changed.output).toContain("  stale  bstack models (");
 });
 
+it("doctor reports a lone mistyped model list", (ctx) => {
+  const { healthyHost, config, report } = doctorHost(ctx);
+  healthyHost();
+  appendFileSync(config, '[models]\nlead = "astra"\n');
+  expect(report()).toMatchObject({ status: 1, output: expect.stringContaining("[models] lead") });
+});
+
+it("doctor compares the deployed lists and reports their first pins", (ctx) => {
+  const { healthyHost, config, deploy, report } = doctorHost(ctx);
+  healthyHost();
+  appendFileSync(config, '[models]\nlead = ["astra"]\nshep = ["deepseek-flash", "astra"]\n');
+  deploy();
+  const current = report();
+  expect(current.status, current.output).toBe(0);
+  expect(current.output).toContain("lead=openai/gpt-6.10-astra:high, shep=opencode-go/deepseek-v4.1-flash:high");
+  appendFileSync(config, 'background = ["astra"]\n');
+  expect(report().output).toContain("stale  bstack models");
+});
+
 it("doctor shows Shep's default and override separately from an Astra desk lead", (ctx) => {
   const { healthyHost, config, profile, env, report } = doctorHost(ctx);
   healthyHost();

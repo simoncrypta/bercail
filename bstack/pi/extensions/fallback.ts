@@ -768,8 +768,12 @@ export default function (pi: ExtensionAPI) {
     desk.level = event.level;
     save(active(ctx));
   });
-  // The launcher resolves the list once and strips author families from a judge's list.
-  const listed = process.env.BERCAIL_MODEL_LIST?.split(" ").map((pin) => pin.replace(efforts, ""));
+  // Siblings and the reader carry a launcher-specific list (a judge's excludes authors).
+  // Desks and Shep share a plain Pi argv, so look up their own role in the profile.
+  const list = ["judge", "builder", "web-reader"].includes(role)
+    ? process.env.BERCAIL_MODEL_LIST
+    : routes().get(`list_${role === "shep-bg" ? "background" : role}`);
+  const listed = list?.split(" ").map((pin) => pin.replace(efforts, ""));
   // The role's chain now: its own model, then the configured or default steps.
   const chain = () => {
     if (replacement) return [];

@@ -449,7 +449,7 @@ handoff_headless_comment_text() {
     "$stage" "$binary" "$worktree" "$(handoff_policy_line "$(handoff_policy_json "$worktree")")" "$result" "$session_line"
 }
 
-# want: --model, or empty for the lead's.
+# want: --model, or empty for the stage's default.
 handoff_run_headless() {
   local stage="$1" worktree="$2" issue="$3" resume="$4" dry="$5" want="${6:-}"
   local model session="" resumed=0 prompt bd why
@@ -483,7 +483,13 @@ handoff_run_headless() {
     return 1
   fi
   model="$HANDOFF_PI_MODEL"
-  [[ -z "$want" ]] || model="$(handoff_pi_with_thinking "$want" "$HANDOFF_PI_LEAD")"
+  if [[ -n "$want" ]]; then
+    model="$(handoff_pi_with_thinking "$want" "$HANDOFF_PI_LEAD")"
+  elif [[ "$stage" == autopilot && -f "${HANDOFF_PI_LEAD%/*}/models" ]]; then
+    local first
+    first="$(awk 'sub(/^list_autopilot=/, "") { print $1; exit }' "${HANDOFF_PI_LEAD%/*}/models")"
+    model="${first:-$model}"
+  fi
 
   bd="$(handoff_bd_bin)"
   if handoff_bin_present "$bd"; then

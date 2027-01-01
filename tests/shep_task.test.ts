@@ -1203,9 +1203,13 @@ it.effect("a new desk on a PR's own branch starts at its head, and stage autopil
       "stage autopilot starts a desk only on an open PR's own branch",
     );
     expect(w.spawns).toEqual([]);
+    const profile = join(w.home, ".local/share/bercail/pi");
+    mkdirSync(profile, { recursive: true });
+    writeFileSync(join(profile, "models"), "list_autopilot=private/shared:high\nlist_shep=private/shared:low\n");
     expect(yield* w.dispatch(w.request("r1", { branch: "fix" }))).toMatchObject({
       status: "started",
       creation: { desk: "t21" },
+      warning: expect.stringContaining("private/shared"),
     });
     expect(w.spawnLines()).toEqual([
       expect.stringMatching(/^--branch fix --stage autopilot .*--target pr:12 .*--existing-branch/),

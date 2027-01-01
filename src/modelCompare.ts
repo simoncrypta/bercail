@@ -4,6 +4,10 @@
 // holds only what should wake Shep when it moves: the models, their scores and
 // their costs, never a speed, a rank or a date.
 
+import { modelFamily } from "../bstack/pi/extensions/model-pin.ts";
+
+export const reviewRole = (role: string) => /^(judge|fallback-(judge-|sonnet|glm))/.test(role);
+
 // When a model looks better, in one place. The index is in whole points, and
 // one point is noise.
 const CLEARLY = {
@@ -55,7 +59,7 @@ export const keyOf = (name: string) =>
 export const piKey = (id: string) => keyOf(id.slice(id.indexOf("/") + 1));
 
 export const SKIP_RULE =
-  /^(provider:)?([A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)(?::except=(shep|lead|builder|judge|fallback-(?:gpt|claude|sonnet|glm)))?$/;
+  /^(provider:)?([A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)(?::except=(shep|lead|builder|judge|fallback-(?:gpt|claude|sonnet|glm|(?:shep|lead|builder|judge)-[1-9]\d*)))?$/;
 
 const skips = (rule: string) => {
   const [, provider, name = "", except] = SKIP_RULE.exec(rule) ?? [];
@@ -150,6 +154,10 @@ export const compareModels = (
   context?: (role: string, current: string, others: ReadonlyArray<string>) => string,
 ) => {
   const excluded = skip.map(skips);
+  const lead = roles.find(({ role }) => role === "lead");
+  if (lead) {
+    excluded.push((role, id) => reviewRole(role) && modelFamily(id) === modelFamily(lead.model));
+  }
   const models = listed(scores);
   const from = `Artificial Analysis Intelligence Index ${version}, ${SOURCE}`;
   const findings: Array<{ key: string; title: string; detail: string; context?: string }> = [];

@@ -45,6 +45,13 @@ lead = "gpt"
   const pilot = JSON.parse(run(`${spawn} autopilot ${dry}`).stdout);
   expect(pilot.command).toContain("BERCAIL_ROLE=autopilot");
   hasArgs(pilot.command, "--model", "openai/gpt-6.1-sol:high");
+  appendFileSync(join(profile, "models"), "list_autopilot=provider/model:high other/id\n");
+  const listed = JSON.parse(run(`${spawn} autopilot ${dry}`).stdout);
+  expect(listed.model).toBe("provider/model:high");
+  hasArgs(listed.command, "--model", listed.model);
+  hasArgs(listed.command, "-e", join(profile, "extensions/guard.ts"));
+  const explicit = JSON.parse(run(`${spawn} autopilot ${dry} --model explicit/id:low`).stdout);
+  hasArgs(explicit.command, "--model", "explicit/id:low");
   expect(run(`${spawn} autopilot --branch x`, {}, 1).stderr).toMatch(/--target pr:N.*--existing-branch/);
   const uuid = "0199aaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
   const resumed = JSON.parse(run(`${spawn} bstack ${dry} --resume ${uuid}`).stdout);
@@ -279,6 +286,26 @@ it("the optional builder takes the newest plain Go Flash with the configured eff
     expect(json(join(profile, "roles.json"))).not.toHaveProperty("bstack-builder-deepseek");
     roleIs(profile, "bstack-builder", "openai/gpt-6.3-astra:medium");
   }
+});
+
+it("publishes independent desk and Shep lists without changing the plain Pi lead command", (ctx) => {
+  const { config, profile, deploy } = configured(ctx, "claude-bridge openai");
+  config(`[models]
+lead = ["opus", "astra"]
+autopilot = ["sol"]
+shep = ["astra"]
+discuss = ["opus"]
+background = ["sol", "opus"]`);
+  deploy();
+  const sol = "openai/gpt-6.1-sol:high";
+  expect(json(join(profile, "lead.json")).slice(0, 3)).toEqual(["pi", "--model", opus]);
+  roleIs(profile, "bstack-autopilot", sol);
+  const lines = read(join(profile, "models")).split("\n");
+  expect(lines).toContain(`list_lead=${opus} ${astra}`);
+  expect(lines).toContain(`list_autopilot=${sol}`);
+  expect(lines).toContain(`list_shep=${astra}`);
+  expect(lines).toContain(`list_discuss=${opus}`);
+  expect(lines).toContain(`list_background=${sol} ${opus}`);
 });
 
 it("lists start on their first pin and pass the whole chain in one environment entry", (ctx) => {

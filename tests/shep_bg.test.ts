@@ -141,6 +141,13 @@ function planUsage(ctx: TestContext) {
   return { bg, calls, pin, usage, now };
 }
 
+it("shep bg takes its first deployed model before GPT", (ctx) => {
+  const { bg, calls, pin } = planUsage(ctx);
+  pin("gpt=openai/gpt-6.3-astra#high\nlist_shep=fake/main\nlist_background=fake/worker:low fake/other");
+  bg();
+  expect(read(calls)).toContain("\npi\n--model\nfake/worker:low\n-e\n");
+});
+
 it("shep bg starts on GPT even when limited and reports the last reset of its full plan windows", (ctx) => {
   const { bg, calls, pin, usage, now } = planUsage(ctx);
   const resetsAt = new Date(now + 86_400_000).toISOString();

@@ -118,6 +118,13 @@ it("reports a model it cannot match or score, and guesses none", () => {
   ]);
 });
 
+it("never recommends the lead's family for review, even from a different provider", () => {
+  const roles = ["judge", "fallback-judge-1", "builder"].map((role) => ({ ...lead, role, model: "acme/dart" }));
+  const scores = [now, score("Bolt 3 (High)", 90), score("Dart (High)", 50)];
+  const found = compareModels(9.1, scores, [lead, ...roles], ["other/bolt-3"]);
+  expect(found.map(({ key }) => key)).toEqual(["model:lead", "model:builder"]);
+});
+
 it("looks for a fallback step's model only among the providers it may come from", () => {
   const step = { ...lead, providers: new Set(["acme"]) };
   const scores = [now, score("Comet 5 (High)", 60), score("Dart (High)", 55)];
@@ -207,6 +214,8 @@ posixOnly("rejects a bad skip in the named routine before checking logins", () =
       expect(yield* check(bad), bad).toContain("[routine.weekly] skip");
     }
     expect(yield* check('["bolt:except=shep", "provider:acme"]')).toContain("did not say whether it is logged in");
+    expect(yield* check('["bolt:except=fallback-judge-1"]')).toContain("did not say whether it is logged in");
+    expect(yield* check('["bolt:except=fallback-lead-0"]')).toContain("[routine.weekly] skip");
   }),
 );
 

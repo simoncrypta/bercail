@@ -2,10 +2,10 @@
 // ended without one left behind.
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
-import { BRIDGE, catalog, modelId, providers, releases, shepFamily, shepModel } from "../bstack.ts";
+import { BRIDGE, catalog, modelId, modelList, providers, releases, shepFamily, shepModel } from "../bstack.ts";
 import { deskRoom, roomAndCards, roomText } from "../deskRoom.ts";
 import { errorText } from "../exec.ts";
-import { exists, readJson, realPath } from "../files.ts";
+import { exists, readJson, readText, realPath } from "../files.ts";
 import { decodeFields, loose, parseJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { UserConfig } from "../platform/config.ts";
@@ -151,10 +151,12 @@ const deployedLead = Effect.gen(function* () {
   return "";
 });
 
-const modelWarning = (override?: string) =>
+const modelWarning = (stage: string, override?: string) =>
   Effect.gen(function* () {
     const { config } = yield* UserConfig;
-    const lead = override ?? (yield* deployedLead);
+    const models = yield* readText(join((yield* Paths).data, "pi/models")).pipe(Effect.orElseSucceed(() => ""));
+    const pilot = stage === "autopilot" ? modelList(models, stage)?.[0] : undefined;
+    const lead = override ?? pilot ?? (yield* deployedLead);
     if (lead === "") {
       return "The desk uses Pi's default. Dispatch cannot check it against Shep's model. Check [bstack] lead and your GPT login.";
     }
@@ -162,7 +164,7 @@ const modelWarning = (override?: string) =>
       return undefined;
     }
     // Only a lead of Shep's own family needs Pi's catalog, for the release Shep takes.
-    const setting = config.shep?.model ?? "";
+    const setting = modelList(models, "shep")?.[0] ?? config.shep?.model ?? "";
     const family = shepFamily(setting);
     const related =
       family !== undefined &&
@@ -175,7 +177,7 @@ const modelWarning = (override?: string) =>
       : catalog(1, "");
     const shep = modelId(shepModel(setting, rows));
     return modelId(lead) === shep
-      ? `Desk model ${shep} is also Shep's model. Check the dispatch override or [bstack] lead. Run bercail reconfigure after changing the lead.`
+      ? `Desk model ${shep} is also Shep's model. Check the dispatch override, [models] or [bstack] lead. Run bercail reconfigure after changing the profile.`
       : undefined;
   });
 
@@ -263,7 +265,7 @@ export const create = (repo: string, value: Job, task: Task, opts: Spawn) =>
     const full =
       room.desks === 0 &&
       `No room: ${roomText(room)}. Before another desk, dry-run a new desk and look for this warning again, and tell the person.`;
-    const warnings = [full, yield* modelWarning(creation.model)].filter(Boolean).join(" ");
+    const warnings = [full, yield* modelWarning(creation.stage, creation.model)].filter(Boolean).join(" ");
     if (yield* DryRun) {
       const answer: Answer = {
         status: "would-start",

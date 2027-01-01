@@ -120,6 +120,9 @@ elif [[ ${#argv[@]} -eq 0 ]]; then
     printf 'bercail-desk-agent: %s is missing, or is not a Pi command; run bercail update\n' "$PI_LEAD" >&2
     exit 1
   }
+  if [[ "$role" == autopilot && -z "$model" && -f "${PI_LEAD%/*}/models" ]]; then
+    model="$(awk 'sub(/^list_autopilot=/, "") { print $1; exit }' "${PI_LEAD%/*}/models")"
+  fi
 fi
 
 # A newly dispatched visible desk has a pinned session before the native launch;

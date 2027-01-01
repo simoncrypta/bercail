@@ -21,7 +21,8 @@ compact_at = 220000                  # context tokens at which Pi compacts a des
 # exa_key_ref = "op://Vault/Item/field"  # optional: a 1Password reference, never the key
 # aa_key_ref = "op://Vault/Item/field"   # optional: the same, for the models routine
 
-[models]                             # optional: builder, builder_small, judge, web_reader
+[models]                             # optional: shep, discuss, background, lead, autopilot,
+                                     # builder, builder_small, judge, web_reader
 # judge = ["sol", "sonnet", "glm"]    # first model, then fallbacks
 
 [beads]

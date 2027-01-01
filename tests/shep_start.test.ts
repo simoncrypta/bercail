@@ -107,6 +107,13 @@ it("Shep takes the newest Opus Pi lists at each launch, unless [shep] model name
   }
 });
 
+it("Shep takes its first deployed model before [shep] model", (ctx) => {
+  const { config, lead, launch } = shep(ctx);
+  writeFileSync(config, '[shep]\nmodel = "fake/legacy"\n');
+  writeFileSync(join(lead, "..", "models"), "list_discuss=fake/chat\nlist_shep=fake/main:high fake/other\n");
+  expect(launch("run").args).toContain(" --model fake/main:high ");
+});
+
 it("Shep keeps a release listed before the catalog process died", (ctx) => {
   const { stub, launch } = shep(ctx);
   stub(

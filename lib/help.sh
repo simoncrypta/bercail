@@ -67,7 +67,8 @@ macOS:
 bstack (Pi, bring your own Claude and ChatGPT subscriptions):
   Pi >=1.5.1 with pi-claude-bridge@0.13.4. Claude uses claude auth login; GPT
   uses /login openai in pi. Run bercail bstack setup after installation.
-  [models] builder, builder_small, judge and web_reader take ordered lists.
+  [models] takes ordered lists for shep, discuss, background, lead, autopilot,
+  builder, builder_small, judge and web_reader.
   Run bercail reconfigure after editing them; see bercail bstack status.
 EOF
 }

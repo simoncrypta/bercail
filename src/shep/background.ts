@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { basename, isAbsolute } from "node:path";
 import { Console, Effect, FileSystem, Option } from "effect";
+import { modelList } from "../bstack.ts";
 import { ExitWith } from "../commands/failed.ts";
 import { modelLimit } from "../deskRoom.ts";
 import { hc, hcQuiet } from "../herdr.ts";
@@ -102,7 +103,8 @@ const workerProfile = Effect.gen(function* () {
   // A desk may leave the model to Pi, but a worker needs a known route.
   const pin = (family: string) => new RegExp(`^${family}=(.+)$`, "m").exec(models)?.[1].replace("#", ":");
   const index = argv.indexOf("--model");
-  const model = pin("gpt") ?? pin("fable") ?? (index < 0 ? undefined : argv[index + 1]);
+  const model =
+    modelList(models, "background")?.[0] ?? pin("gpt") ?? pin("fable") ?? (index < 0 ? undefined : argv[index + 1]);
   return { model, extensions: extensions.filter((path) => !path.endsWith("review.ts")) };
 });
 

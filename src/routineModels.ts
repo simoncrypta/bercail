@@ -4,7 +4,8 @@
 //
 // Only the primary sources are required. Context never triggers a finding.
 import { Effect, Option, Schema } from "effect";
-import { modelId, shepModel } from "./bstack.ts";
+import { freeModel } from "../bstack/pi/extensions/model-pin.ts";
+import { modelId, modelList, shepModel } from "./bstack.ts";
 import { claudeLogin, listModels } from "./bstackLogins.ts";
 import { searchAccount } from "./deskSecret.ts";
 import { readJson, readText } from "./files.ts";
@@ -119,9 +120,7 @@ const runnable = Effect.gen(function* () {
   if (claude === undefined) {
     return yield* failed("Claude Code did not say whether it is logged in (claude auth status --json)");
   }
-  const ids = rows
-    .map(({ id }) => id)
-    .filter((id) => (claude || !id.startsWith("claude-bridge/")) && !(id.startsWith("opencode") && /free/i.test(id)));
+  const ids = rows.map(({ id }) => id).filter((id) => (claude || !id.startsWith("claude-bridge/")) && !freeModel(id));
   return { rows, ids };
 });
 
@@ -130,6 +129,12 @@ const WORK = ["gpt", "claude"];
 const REVIEW = ["sonnet", "glm"];
 
 const providerOf = (model: string) => model.split("/", 1)[0] ?? "";
+const LIST_ARG = "BERCAIL_MODEL_LIST=";
+const listOf = (argv: ReadonlyArray<string>) =>
+  argv
+    .find((arg) => arg.startsWith(LIST_ARG))
+    ?.slice(LIST_ARG.length)
+    .split(" ");
 
 export const routineModels = Effect.fn(function* (routine: string) {
   const paths = yield* Paths;
@@ -178,14 +183,17 @@ export const routineModels = Effect.fn(function* (routine: string) {
   // The judge bercail sibling starts for this lead: it can be a stand-in, with its own effort.
   const author = modelOf(leads.model);
   const name = isGpt(author) ? solRole(siblings) : "bstack-judge";
-  const own = Option.getOrElse(Schema.decodeUnknownOption(Argv)(at(siblings, name)), () => []);
-  const started = eligible(siblings, name, own, new Set([author]), isGpt(author));
+  const argvOf = (role: string) => Option.getOrElse(Schema.decodeUnknownOption(Argv)(at(siblings, role)), () => []);
+  const started = eligible(siblings, name, argvOf(name), new Set([author]), isGpt(author));
   if ("refused" in started) {
     return yield* failed(`no judge may start for a lead on ${leads.model}: ${started.refused}`);
   }
   const judge = yield* pinned("judge", started.argv);
-  const shep = shepModel(configValue(records, ["shep"], "model") ?? "", rows);
-  const roles = [roleOf("shep", shep), leads, yield* pinned("builder", at(siblings, "bstack-builder")), judge];
+  const shepList = modelList(models, "shep");
+  const shep = roleOf("shep", shepList?.[0] ?? shepModel(configValue(records, ["shep"], "model") ?? "", rows));
+  const builderArgv = argvOf("bstack-builder");
+  const builder = yield* pinned("builder", builderArgv);
+  const roles = [shep, leads, builder, judge];
 
   // A role on a model that cannot run is a login that failed, not one model less
   // to compare: the findings on that login would drop, and be sent again as new.
@@ -199,19 +207,22 @@ export const routineModels = Effect.fn(function* (routine: string) {
   // A step stands in when a login before it hits its limit, so another model for
   // it comes from its own provider, or one that no other step of its chain is on.
   // It runs at the level of the session it takes over.
-  for (const [chain, first] of [
-    [WORK, leads],
-    [REVIEW, judge],
+  for (const [first, pins, defaults] of [
+    [shep, shepList, []],
+    [leads, modelList(models, "lead"), WORK],
+    [builder, listOf(builderArgv), []],
+    [judge, listOf(started.argv), REVIEW],
   ] as const) {
-    const inChain = [first.model, ...chain.flatMap((name) => modelId(steps.get(name) ?? "") || [])];
-    for (const name of chain) {
-      const model = modelId(steps.get(name) ?? "");
+    const chain = pins
+      ? pins.slice(1).map((pin, i) => [`${first.role}-${i + 1}`, modelId(pin)] as const)
+      : defaults.map((name) => [name, modelId(steps.get(name) ?? "")] as const);
+    const taken = new Set([providerOf(first.model), ...chain.map(([, model]) => providerOf(model))]);
+    for (const [name, model] of chain) {
       // A model a role runs is compared as that role's, and one with no login is no step.
       if (!ids.includes(model) || roles.some((role) => role.model === model)) {
         continue;
       }
       const own = providerOf(model);
-      const taken = new Set(inChain.map(providerOf));
       const providers = new Set(ids.map(providerOf).filter((p) => p === own || !taken.has(p)));
       roles.push({ role: `fallback-${name}`, model, effort: first.effort, providers });
     }

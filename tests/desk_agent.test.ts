@@ -395,6 +395,17 @@ it("a desk on --model records it, and its resume relaunches on it", async () => 
     "the resumed desk runs Pi on the model it had"`);
 });
 
+it("a fresh autopilot desk defaults to its first listed model unless --model wins", async () => {
+  await deskCase(String.raw`
+  local out
+  arrange_lead
+  printf 'list_autopilot=provider/model:high other/id\n' >"$(dirname "$LEAD")/models"
+  out="$(desk --role autopilot)"
+  [[ "$out" == *"[--model] [provider/model:high] [-e] [$GUARD]"* ]] || fail "$out"
+  out="$(desk --role autopilot --model explicit/id)"
+  [[ "$out" == *"[--model] [explicit/id] [-e] [$GUARD]"* ]] || fail "$out"`);
+});
+
 it("--role autopilot runs the lead as bstack's autopilot, and its record restores a plain lead", async () => {
   await deskCase(String.raw`
   local prompt got
@@ -1116,6 +1127,7 @@ it("--resume starts the desk again from its record: its folder, session, flags, 
   local out want pid args
   args="$(jq -cn --arg guard "$GUARD" '["--model","saved/m:low","-e","npm:pi-claude-bridge@0.13.0","-e",$guard,"--agent-dir","/a dir"]')"
   arrange_resume autopilot "$(jq -cn --arg guard "$GUARD" '["--model", "saved/m:low", "-e", "npm:pi-claude-bridge@0.12.0", "-e", $guard, "--agent-dir", "/a dir"]')"
+  printf 'list_autopilot=provider/model:high other/id\n' >"$HOME/.local/share/bercail/pi/models"
   out="$(cd "$BATS_TEST_TMPDIR" && WT_HERDR_SESSION_ID=0199-stale BERCAIL_TASK_RESERVED=1 "$ROOT/bin/bercail-desk-agent" --resume)" \
     || fail "resume: $out"
   [[ "$out" =~ pid=([0-9]+) ]] || fail "pi did not run: $out"
