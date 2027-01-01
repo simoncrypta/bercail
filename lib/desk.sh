@@ -13,8 +13,6 @@
 # shellcheck source=lib/git-backend.sh
 source "$(dirname "${BASH_SOURCE[0]}")/git-backend.sh"
 
-_desk_hc() { "${HC_BIN:-hc}" "$@"; }
-
 # bercail desk agent: a desk's program, picked on the desk's machine, for the
 # desk mod: bercail-desk-agent, else plain Pi.
 _desk_agent() {

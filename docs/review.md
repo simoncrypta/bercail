@@ -53,6 +53,10 @@ If no checkout is found, bercail clones to `~/Work/<repo>` (or `~/Work/<owner>-<
 
 GitHub CLI reads time out after 60 seconds. Repo cloning and native-stack checkout get five minutes. A timed-out command and its children are stopped rather than holding the review open indefinitely.
 
+Ctrl-C during discovery or input gathering stops a foreground script that called `review-pr`. A backend that simply exits 130 does not send a signal.
+
+If `review-pr` stops while publishing the stack, check the worktree and any progress message, then gather again. It replaces files individually and doesn't roll them back together. Stopping after a space or desk opens leaves it open.
+
 If a process is killed during lock recovery, an empty `*.lock.reap` file can remain and block retries. After confirming no gather, pass or open process is using that stack, remove that empty file with `rm` (a folder an older bercail left, with `rmdir`). Do not remove a live process's lock.
 
 Bercail refuses to reuse an unmarked sibling, or switch a review worktree that has edits or is no longer detached. Nor does it replace a file of yours there that git ignores, such as a log or a build output, when the PR has its own at that path: the move stops, names the file, and leaves the worktree and the current PR as they were. During a gather, Ctrl-C waits for Git to finish switching the worktree or for bercail to mark a new one. If a checkout hook asks for input, finish the prompt. With a controlling terminal, Git and its hooks start with SIGINT blocked (GNU `env` on Linux, system Perl on macOS). Without one, Git runs in its own process group. A failed `post-checkout` hook, including one that unblocks SIGINT and is interrupted, or a `kill -9` before the marker is written can leave an unmarked sibling. Inspect it and remove it with `git worktree remove <path>` before retrying. If git itself was killed while making it, git keeps it locked as `initializing`: `git worktree remove -f -f <path>`. Do not force removal of user changes.
@@ -66,5 +70,7 @@ bercail review-pr close https://github.com/OWNER/REPO/pull/123
 ```
 
 This removes what `review-pr <url>` made for that stack: the sibling worktree, the run dir under `~/.local/state/bercail/reviews/`, and the Herdr space with its desk and Stack tab. Any PR of the stack names it. `close N` works from a checkout of the repo, and plain `close` from the review worktree or with `--stack DIR`.
+
+Check the exit status of `close`. An interrupt, termination or hangup can leave cleanup unfinished, even under `nohup`.
 
 Close refuses, and removes nothing, while a gather, a pass, the desk's summary or a `review-pr open` is running, and when the worktree has local changes. A commit made on the detached worktree counts as a local change, since it is on no branch. `--force` drops those changes. Files git ignores go with the worktree either way. It only removes a worktree that review-pr made for that stack. Your checkout, its branches (one made by `review-pr checkout` included) and the space you are looking at stay as they are. With the Herdr app closed, or when it cannot list its spaces, the worktree and run dir still go and close tells you to close the space by hand. Closing a stack that is already gone prints `nothing to close` and succeeds.
