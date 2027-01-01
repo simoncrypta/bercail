@@ -6,6 +6,17 @@ import { cli, read } from "./shep.ts";
 import { ROOT } from "./shell.ts";
 import { json, shepContext, writeJson } from "./shep_context.ts";
 
+it("shep board exits quietly with 141 when head closes the pipe after one line", (ctx) => {
+  const { state, run } = shepContext(ctx);
+  const web = join(state, "../web");
+  mkdirSync(web);
+  // Force a write beyond the pipe buffer even if head hasn't run yet.
+  writeFileSync(join(web, "key-stopped"), "x".repeat(1024 * 1024));
+  const result = run(["bash", "-o", "pipefail", "-c", '"$@" | head -n 1', "board", ...cli, "board"]);
+  expect(result.output).toMatch(/^Desk room: [^\n]+\n$/);
+  expect(result.status).toBe(141);
+});
+
 it("shep board reports the web holder's refusal and how to try again", (ctx) => {
   const { state, ok } = shepContext(ctx);
   const web = join(state, "../web");

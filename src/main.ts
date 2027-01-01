@@ -1,6 +1,7 @@
 // The compiled bercail: packaging/build.sh bundles it into one script and
 // builds it into a Node single executable per OS, with Node's services and
 // the capabilities of the platform it runs on.
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { Effect, Layer, Runtime } from "effect";
 import { InterruptOnChildSigint } from "./git.ts";
@@ -9,6 +10,22 @@ import type { Observation } from "./platform/heavyRecorder.ts";
 import { platformLayer } from "./platform/layer.ts";
 import { detect } from "./platform/Platform.ts";
 import { launcherHelp, prepareCli } from "./usage.ts";
+
+// Wait for the first console.log: touching process.stdout makes a pipe
+// nonblocking, breaking direct writes to fd 1 (e.g. shep diagram).
+subscribe("console.log", function watchStdout() {
+  unsubscribe("console.log", watchStdout);
+  process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+    // Effect's stdout sink handles its own write failures.
+    if (process.stdout.listenerCount("error") > 1) {
+      return;
+    }
+    if (error.code === "EPIPE") {
+      process.exit(141);
+    }
+    throw error;
+  });
+});
 
 const args = process.argv.slice(2);
 
