@@ -7,6 +7,7 @@ import { compact, parseJson } from "../json.ts";
 import { outcomes as outcomesOf, outcomesText } from "../outcomes.ts";
 import { reported } from "../reasons.ts";
 import { runtimeOfInstall } from "../runtime.ts";
+import { shepChats } from "../shep/chats.ts";
 import { shepDiagram } from "../shep/diagram.ts";
 import { stalePis, staleReport } from "../shep/staleCode.ts";
 import { shepStatus } from "../shep/status.ts";
@@ -66,6 +67,13 @@ const status = Command.make("status", {}, () => shepStatus).pipe(
   Command.withDescription("Shep's inbox, delivery receipts, routine loop and background workers"),
 );
 
+const chats = Command.make("chats", {}, () =>
+  shepChats.pipe(
+    Effect.flatMap((text) => Console.log(text)),
+    failAs("bercail shep chats"),
+  ),
+).pipe(Command.withDescription("List local conversations newest first, with your opening words and message count"));
+
 const runtime = Command.make("runtime", {}, () =>
   Effect.gen(function* () {
     yield* Console.log(JSON.stringify(yield* runtimeOfInstall));
@@ -104,5 +112,5 @@ const staleCode = Command.make(
 
 export const shepCommand = Command.make("shep").pipe(
   Command.withDescription("Shep's commands in TypeScript"),
-  Command.withSubcommands([status, task, runtime, outcomes, diagram, staleCode, contextCommand]),
+  Command.withSubcommands([status, chats, task, runtime, outcomes, diagram, staleCode, contextCommand]),
 );

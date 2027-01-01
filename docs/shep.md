@@ -172,6 +172,12 @@ Why Opus? On 2026-12-11, 22 past Shep turns (December 1 to 11) were replayed twi
 
 The replay limits some rows: once 6.3 ran a command Shep had not, it got a stub and saw less than Shep did, which weighs most on the closed-desk and research rows, where many of its reads and searches were stubbed, and on the repeated sends. The desk lead (Opus) graded the turns. The judge runs on GPT, so it checked the evidence behind each claim, not which model did better. The transcripts and per-case notes stay in a private archive, not in the repo.
 
+### Past conversations
+
+`bercail shep chats` lists conversations newest first. Each row shows the local date and time of your first message, its `session:entry` ID, how many messages you typed and a preview of your opening words. The ID stays the same as you add messages.
+
+A gap of more than 30 minutes between your messages starts a new conversation. A session change doesn't. The list reads only Shep's `pi-sessions/`, so Discuss stays separate. Desk news, rollover summaries and Shep's replies don't count. Messages copied by Pi's `/fork` count only once. Previews print locally without saving an index, starting Pi or changing which session continues.
+
 ## Diagrams in chat
 
 Pi draws a `mermaid` block as box art (`markdown.mermaid`, on by default). Shep uses about 15 nodes at most, short labels and at most one labeled edge out of a branching state, then gives the transitions as text. A diagram too wide for the pane, or over 128 nodes, shows as source.

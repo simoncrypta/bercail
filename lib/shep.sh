@@ -15,7 +15,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/shep-context.sh"
 # shellcheck source=lib/scratch.sh
 source "$(dirname "${BASH_SOURCE[0]}")/scratch.sh"
 
-SHEP_USAGE="usage: bercail shep run | status | runtime | outcomes [--repo DIR] [--limit N] [--json] | task dispatch (JSON stdin) | bg --issue ID [--cwd DIR] | discuss Qn@rev | repos [--json] | brief ISSUE [--repo DIR] [--budget CHARS] | history ISSUE [--repo DIR] [--json | --all] | hold ISSUE --repo DIR (--reason TEXT BLOCKER... | --clear) | board [--json] | queue [--repo DIR] [--json] | remember \"RULE\" [--scope SCOPE] [--replaces \"NUMBERED LINE FROM LIST\"] | forget N | list | mistake KEY \"WHAT\" [--group ID] [--repo DIR] [--issue ID] | mistake group ID \"NAME\" --against process|tool|conduct [KEY...] | mistake list | diagram [FILE] | questions [--json [--all]] | question create|revise|advise|reply|answer|withdraw|get|proposal|check|thread|panel|expire|waiting|discuss|closed|push-approval|policy-trust"
+SHEP_USAGE="usage: bercail shep run | status | chats | runtime | outcomes [--repo DIR] [--limit N] [--json] | task dispatch (JSON stdin) | bg --issue ID [--cwd DIR] | discuss Qn@rev | repos [--json] | brief ISSUE [--repo DIR] [--budget CHARS] | history ISSUE [--repo DIR] [--json | --all] | hold ISSUE --repo DIR (--reason TEXT BLOCKER... | --clear) | board [--json] | queue [--repo DIR] [--json] | remember \"RULE\" [--scope SCOPE] [--replaces \"NUMBERED LINE FROM LIST\"] | forget N | list | mistake KEY \"WHAT\" [--group ID] [--repo DIR] [--issue ID] | mistake group ID \"NAME\" --against process|tool|conduct [KEY...] | mistake list | diagram [FILE] | questions [--json [--all]] | question create|revise|advise|reply|answer|withdraw|get|proposal|check|thread|panel|expire|waiting|discuss|closed|push-approval|policy-trust"
 
 shep_state_dir() {
   printf '%s/bercail/shep' "${XDG_STATE_HOME:-$HOME/.local/state}"
@@ -257,6 +257,7 @@ cmd_shep() {
     task) shift; BERCAIL_SPAWN_TIMEOUT="$(toml_value "$BERCAIL_USER_CONFIG" shep spawn_timeout)" \
       run_compiled shep task "$@" ;;
     runtime) run_compiled shep runtime ;;
+    chats) run_compiled shep "$@" ;;
     outcomes) shift; run_compiled shep outcomes "$@" ;;
     # Keep Pi a direct child of the terminal's process.
     discuss) exec_compiled shep context -- "$@" ;;

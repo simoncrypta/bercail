@@ -252,7 +252,7 @@ it("the shep usage names every subcommand", () => {
   expect(result.status).toBe(2);
   expect(result.output).toContain("usage: bercail shep");
   const commands =
-    "run status runtime outcomes bg discuss repos brief history board queue remember forget list diagram questions";
+    "run status chats runtime outcomes bg discuss repos brief history board queue remember forget list diagram questions";
   for (const name of [...commands.split(" "), "task dispatch", "mistake KEY", "mistake group", "mistake list"]) {
     expect(result.output).toMatch(new RegExp(`(?:bercail shep |\\| )${name}\\b`));
   }
