@@ -37,7 +37,7 @@ op_service_account = "~/.config/bercail/secrets/some-repo-agents.op"   # a path,
 model = "opus"                       # the newest Opus, also for Discuss
 compact_at = 250000                  # context tokens at which Pi compacts Shep
 keep_recent = 20000                  # recent tokens kept word for word
-rollover = false                     # true: start a fresh session after the first turn of a new day
+rollover = false                     # true: start a fresh session once a day, after 30 quiet minutes
 spawn_timeout = 600                  # seconds task dispatch gives handoff-spawn to start a desk
 decision_timeout = 30                # minutes a two-way door waits for you, then takes Shep's pick; 0: never
 

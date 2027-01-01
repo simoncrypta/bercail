@@ -7,22 +7,23 @@
 // incomplete board is not a failure: it keeps what answered and says what did not.
 // Each compaction and failure goes to compaction.log in Shep's state folder.
 //
-// With BERCAIL_SHEP_ROLLOVER=1, the first turn of a new day starts a fresh
-// session seeded with the board, questions and those exchanges. /shep-rollover
+// With BERCAIL_SHEP_ROLLOVER=1, after the first turn of a new day and a quiet
+// half hour, start fresh with the board, questions and exchanges. /shep-rollover
 // does it by hand. The token limit always compacts in the current session.
 import type {
   BashToolDetails,
   ContextEvent,
   ExtensionAPI,
   ExtensionContext,
+  InputEvent,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { promisify } from "node:util";
-import { TYPE as NEWS } from "./inbox.ts";
+import { TYPE as NEWS, ROLLOVER_INPUT } from "./inbox.ts";
 import { QuestionStore, projection } from "./questions.ts";
 
 export const DECISIONS = "## Decisions and open questions";
@@ -31,6 +32,7 @@ const CARRIED = "bercail-exchanges";
 const MAX_CARRIED = 5;
 const MAX_CARRIED_TOKENS = 8000;
 const MAX_TOKENS = 4096;
+const QUIET = 30 * 60_000;
 
 export const INSTRUCTIONS = `You are compacting the conversation of Shep, an orchestrator that hands coding jobs to agent desks and reports back to the person.
 
@@ -101,6 +103,12 @@ const plain = (content: string | { type: string; text?: string }[]) =>
 // The complete exchanges on a session's branch, oldest first, less what Pi keeps from
 // `firstKept` on. A rollover seed or a desk's message is user text the person never typed.
 export function exchangesOf(branch: SessionEntry[], firstKept?: string): Exchange[] {
+  return conversation(branch, firstKept).exchanges;
+}
+
+function conversation(branch: SessionEntry[], firstKept?: string) {
+  // An unanswered message still blocks a reset after a resume, even if news followed it.
+  let lastReply = 0;
   const found: (Omit<Exchange, "reply"> & { reply?: string | null })[] = [];
   let open: (typeof found)[number] | undefined;
   let kept = false;
@@ -117,17 +125,22 @@ export function exchangesOf(branch: SessionEntry[], firstKept?: string): Exchang
       if (/^(?:bercail rollover \(|<hc from=)/.test(text)) {
         // One that lands mid-run joins the run, which still ends in the person's reply.
         if (!working) open = undefined;
-      } else if (kept) continue;
-      else if (open && open.reply === undefined) open.said.push(text);
-      else found.push((open = { at: entry.timestamp, said: [text] }));
+      } else if (!kept) {
+        lastReply = Infinity;
+        if (open && open.reply === undefined) open.said.push(text);
+        else found.push((open = { at: entry.timestamp, said: [text] }));
+      }
     } else if (message.role === "assistant") {
       working = message.stopReason === "toolUse";
       if (message.stopReason !== "stop" || !open) continue;
       const text = plain(message.content.filter((b) => b.type === "text"));
-      if (text && !(kept && open.reply !== undefined)) open.reply = kept ? null : text;
+      if (text && !(kept && open.reply !== undefined)) {
+        open.reply = kept ? null : text;
+        lastReply = Date.parse(entry.timestamp);
+      }
     }
   }
-  return found.filter((e): e is Exchange => e.reply !== undefined);
+  return { lastReply, exchanges: found.filter((e): e is Exchange => e.reply !== undefined) };
 }
 
 // Every line is quoted, so nothing in the text can pass for a section of the summary.
@@ -467,30 +480,74 @@ export default function (pi: ExtensionAPI) {
   };
   // Don't try again every turn if a daily or manual rollover failed. Pi makes
   // a new instance of this extension for the next session.
-  let dailyRollover = process.env.BERCAIL_SHEP_ROLLOVER === "1";
+  let rollover: "off" | "armed" | "queued" | "running" = process.env.BERCAIL_SHEP_ROLLOVER === "1" ? "armed" : "off";
   let closed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let typedAt = 0;
+  pi.on("session_start", (_event, ctx) => {
+    const started = ctx.sessionManager.getHeader()?.timestamp;
+    const name = pi.getSessionName();
+    if (!started || (name && name !== "Shep")) return;
+    const date = new Date(started);
+    if (Number.isFinite(date.getTime())) pi.setSessionName(`Shep ${date.toLocaleDateString("sv-SE")}`);
+  });
   pi.on("session_shutdown", () => {
     closed = true;
+    clearTimeout(timer);
+  });
+  // Once shutdown begins Pi can't cancel the switch, but Enter still reaches
+  // this runtime until Pi binds the new one. Don't send it to a retired agent.
+  const submitted: InputEvent[] = [];
+  pi.on("input", (event) => {
+    if (event.source !== "interactive") return;
+    typedAt = Date.now();
+    if (closed && rollover === "running") {
+      submitted.push(event);
+      return { action: "handled" };
+    }
   });
 
-  pi.on("agent_end", (_event, ctx) => {
-    if (!dailyRollover || !newDay(ctx.sessionManager.getHeader()?.timestamp, new Date())) return;
-    dailyRollover = false;
-    const started = Date.now();
-    const tick = () => {
-      if (closed) return;
-      if (!ctx.isIdle() && Date.now() - started < 600000) return void setTimeout(tick, 250);
+  const timestamp = (file: string) => {
+    try {
+      const at = Date.parse(readFileSync(join(state, file), "utf8"));
+      if (!Number.isFinite(at)) throw new Error(`invalid time in ${file}`);
+      return at;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return 0;
+      throw e;
+    }
+  };
+  const delay = (ctx: ExtensionContext) => {
+    if (!ctx.isIdle() || ctx.hasPendingMessages()) return 250;
+    // Resuming another old chat must not start a second session today.
+    const rolled = timestamp("daily-rollover-at");
+    if (rolled && new Date(rolled).toDateString() === new Date().toDateString()) return Infinity;
+    // The inbox saves edits and replies across restarts. The branch also covers
+    // older sessions and replies saved just before a crash.
+    const { lastReply } = conversation(ctx.sessionManager.getBranch());
+    return Math.max(0, Math.max(typedAt, timestamp("talked-at"), lastReply) + QUIET - Date.now());
+  };
+  const schedule = (ctx: ExtensionContext, wait = 0) => {
+    clearTimeout(timer);
+    if (!Number.isFinite(wait)) return; // Check again at the next agent_end.
+    timer = setTimeout(() => {
+      if (closed || rollover !== "armed") return;
       try {
+        const remaining = delay(ctx);
+        if (remaining !== 0) return schedule(ctx, remaining);
+        rollover = "queued";
         // Pi can queue this command before the inbox's agent_settled handler.
-        // Hold deliveries now so no deferred turn outlives the old session.
         pi.events.emit("shep:rollover", true);
         pi.sendUserMessage("/shep-rollover", { expandPromptTemplates: true });
       } catch (e) {
+        rollover = "off";
         pi.events.emit("shep:rollover", false);
         log(`rollover failed: ${message(e)}`);
       }
-    };
-    setTimeout(tick, 0);
+    }, wait);
+  };
+  pi.on("agent_end", (_event, ctx) => {
+    if (rollover === "armed" && newDay(ctx.sessionManager.getHeader()?.timestamp, new Date())) schedule(ctx);
   });
 
   pi.on("session_before_compact", compactor(deps));
@@ -515,16 +572,42 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand("shep-rollover", {
     description: "Start a fresh Shep session seeded with the job board, durable questions and recent exchanges",
     handler: async (_args, ctx) => {
-      pi.events.emit("shep:rollover", true);
+      if (rollover === "running") {
+        ctx.ui.notify("Shep is already resetting. If it stays in this chat, retry /shep-rollover.", "warning");
+        return;
+      }
+      const daily = rollover === "queued";
+      rollover = "running";
+      // Once the command starts, let the inbox deliver even during a slow board read.
+      pi.events.emit("shep:rollover", !daily);
       try {
-        await ctx.waitForIdle();
+        if (!daily) await ctx.waitForIdle();
         if (closed) return;
         const previous = ctx.sessionManager.getSessionFile() ?? "";
+        const draft = ctx.hasUI && ctx.ui.getEditorText();
         const board = await deps.board();
         if (closed) return;
-        // A user turn may have started while the board was being fetched.
-        await ctx.waitForIdle();
-        if (closed) return;
+        if (daily) {
+          const defer = () => {
+            // The inbox observes edits on the next tick. Don't miss the last keystroke.
+            if (ctx.hasUI && draft !== ctx.ui.getEditorText()) typedAt = Date.now();
+            const remaining = delay(ctx);
+            if (remaining === 0) return false;
+            rollover = "armed";
+            pi.events.emit("shep:rollover", false);
+            schedule(ctx, remaining);
+            return true;
+          };
+          if (defer()) return;
+          pi.events.emit("shep:rollover", true);
+          const inbox: { closed?: Promise<void> } = {};
+          pi.events.emit("shep:release-inbox", inbox);
+          await inbox.closed;
+          if (closed || defer()) return;
+        } else {
+          await ctx.waitForIdle();
+          if (closed) return;
+        }
         const exchanges = recent(exchangesOf(ctx.sessionManager.getBranch()));
         const text = seed({
           board,
@@ -535,6 +618,11 @@ export default function (pi: ExtensionAPI) {
         });
         const result = await ctx.newSession({
           parentSession: previous || undefined,
+          withSession: async (next) => {
+            for (const { text, images } of submitted) {
+              await next.sendUserMessage([{ type: "text", text: ROLLOVER_INPUT + text }, ...(images ?? [])]);
+            }
+          },
           setup: async (sm) => {
             // For the next summary or rollover. Before the seed, so Pi's cut keeps or drops both.
             if (exchanges.length) sm.appendCustomEntry(CARRIED, exchanges);
@@ -542,17 +630,23 @@ export default function (pi: ExtensionAPI) {
           },
         });
         if (!result.cancelled) {
+          if (daily) {
+            try {
+              writeFileSync(join(state, "daily-rollover-at"), new Date().toISOString(), { mode: 0o600 });
+            } catch (e) {
+              log(`could not record daily rollover: ${message(e)}`);
+            }
+          }
           log(`rolled over from ${previous}`);
           return;
         }
-        dailyRollover = false;
         log("rollover cancelled");
       } catch (e) {
         if (closed) return;
-        dailyRollover = false;
         log(`rollover failed: ${message(e)}`);
         ctx.ui.notify(`Shep rollover failed: ${message(e)}`, "error");
       }
+      rollover = "off";
       if (!closed) pi.events.emit("shep:rollover", false);
     },
   });

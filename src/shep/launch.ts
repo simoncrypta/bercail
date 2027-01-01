@@ -105,8 +105,6 @@ export const prepareRun = (state: string, theme: string) =>
       "--session-dir",
       `${state}/pi-sessions`,
       "--continue",
-      "--name",
-      "Shep",
     ];
     if (theme) {
       argv.push("--use-theme", theme);

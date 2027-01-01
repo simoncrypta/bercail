@@ -769,6 +769,19 @@ describe("recoverable inbox delivery uses persisted session evidence", () => {
       expect(sent()).toEqual([["t1:finished:1"]]);
     });
 
+    test("Enter forwarded during rollover restarts the pause at the reply", async () => {
+      const input = handlers.input({ source: "extension", text: "bercail rollover input: hi" }, ctx);
+      expect(input).toMatchObject({ action: "transform", text: "hi" });
+      joins();
+      await wait(4 * MIN);
+      await settles();
+      news(1);
+      await wait(3 * MIN - 100);
+      expect(sent()).toEqual([]);
+      await wait(200);
+      expect(sent()).toEqual([["t1:finished:1"]]);
+    });
+
     test("the end of a run Shep started itself is not the person talking", async () => {
       await enter();
       joins();

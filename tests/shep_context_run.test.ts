@@ -81,6 +81,8 @@ it("with an Astra desk lead, Shep uses its own model for Pi and compaction, incl
   expect(args).toContain(" --approve ");
   expect(args).toContain(` -e ${home}/.local/share/bercail/shep/pi/compaction.ts `);
   expect(args).toContain(` --append-system-prompt ${context} `);
+  expect(args).toContain(" --continue ");
+  expect(args).not.toContain(" --name ");
 
   writeFileSync(
     config,

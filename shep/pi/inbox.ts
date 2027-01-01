@@ -22,6 +22,7 @@ import { dirname } from "node:path";
 import { ANSWER_SOURCES, DEFAULT_SOURCE, QuestionStore, RELEASE_TAG, tokenOf } from "./questions.ts";
 
 export const TYPE = "bercail-desk-event";
+export const ROLLOVER_INPUT = "bercail rollover input: ";
 const FILE = /^[A-Za-z0-9._-]+\.json$/;
 export const KEEP_MS = 30 * 24 * 3600 * 1000;
 const POLL_MS = 15000;
@@ -828,7 +829,7 @@ export default function (pi: ExtensionAPI) {
     unwatchEditor = ctx.ui.onTerminalInput(() => {
       // Pi hands the key to the editor after this returns.
       setTimeout(() => {
-        if (!active || ctx.ui.getEditorText() === text) return;
+        if (!unwatchEditor || ctx.ui.getEditorText() === text) return;
         text = ctx.ui.getEditorText();
         talked();
       }, 0);
@@ -988,22 +989,12 @@ export default function (pi: ExtensionAPI) {
   const later = () => {
     if (active && !soon) soon = setTimeout(drain, 200);
   };
-  // Pi defers turns queued at agent_settled until after all its handlers.
-  // Leave deliveries on disk for the new session, or resume if the switch fails.
-  pi.events?.on("shep:rollover", (held) => {
-    rollingOver = held === true;
-    if (!rollingOver) later();
-  });
   const settled = () => {
     if (soon) clearTimeout(soon);
     drain();
   };
 
-  pi.on("session_start", async (_event, context) => {
-    await stop();
-    ctx = context;
-    mkdirSync(inbox, { recursive: true });
-    mkdirSync(delivered, { recursive: true });
+  const acquire = async () => {
     // flock execs the helper: no inherited-lock grandchild. Parent death closes
     // stdin, releasing the kernel lock without PID reuse or expiring leases.
     helper = spawn(
@@ -1032,6 +1023,32 @@ export default function (pi: ExtensionAPI) {
       status("Inbox paused: consumer lock lost; restart Shep to recover");
     });
     active = true;
+    later();
+  };
+  // Pi can still accept input while it waits for the lock helper to exit.
+  // Release before the last quiet check, keeping the editor listener alive.
+  let released = false;
+  pi.events?.on("shep:release-inbox", (request) => {
+    if (!active) return;
+    active = false;
+    released = true;
+    helper?.stdin?.end();
+    (request as { closed: Promise<void> }).closed = closed;
+  });
+  pi.events?.on("shep:rollover", (held) => {
+    rollingOver = held === true;
+    if (!rollingOver && released) {
+      released = false;
+      void acquire();
+    } else if (!rollingOver) later();
+  });
+  pi.on("session_start", async (_event, context) => {
+    await stop();
+    ctx = context;
+    mkdirSync(inbox, { recursive: true });
+    mkdirSync(delivered, { recursive: true });
+    await acquire();
+    if (!active) return;
     try {
       talkedAt = Date.parse(readFileSync(talkFile, "utf8"));
     } catch {} // nothing said yet
@@ -1041,16 +1058,17 @@ export default function (pi: ExtensionAPI) {
     } catch {}
     poll = setInterval(later, POLL_MS);
     poll.unref?.();
-    later();
   });
   // message_end runs before Pi appends; only schedule a later disk check.
   pi.on("message_end", later);
   pi.on("context", verify);
   pi.on("turn_end", verify);
   pi.on("input", (event) => {
-    // Not Shep's own sendUserMessage, nor a program's prompt over RPC.
-    // Sending empties the editor, which already counts as talk.
-    if (event.source === "interactive") typedAt = Date.now();
+    // Pi labels even a forwarded Enter as extension input. Restore the text
+    // before later hooks and count its reply like any other typed message.
+    const forwarded = event.source === "extension" && event.text.startsWith(ROLLOVER_INPUT);
+    if (forwarded || event.source === "interactive") typedAt = Date.now();
+    if (forwarded) return { action: "transform", text: event.text.slice(ROLLOVER_INPUT.length) };
   });
   pi.on("message_start", (event) => {
     if (!typedAt || event.message.role !== "user") return;

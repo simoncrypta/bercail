@@ -537,7 +537,7 @@ bercail writes `compaction` into Shep's workspace `.pi/settings.json` at each st
 [shep]
 compact_at = 250000   # context tokens at which Pi compacts Shep; 0 leaves Pi's threshold
 keep_recent = 20000   # recent tokens kept word for word
-rollover = false      # true: start a fresh session after the first turn of a new day
+rollover = false      # true: start a fresh session once a day, after 30 quiet minutes
 ```
 
 `compact_at` becomes `reserveTokens = window - compact_at`. The default is 250k because most of Shep's context is `bd`, `hc` and log output, stale once a job moves on and resent every turn. Keeping 20k recent tokens leaves more room between summaries. A `compact_at` that cannot be placed leaves Pi's threshold, with a word at start; on a window of 250k or less, the default leaves it silently. A `claude-bridge` reserve is never below bstack's 40000. Changes apply at the next start.
@@ -550,7 +550,11 @@ Up to five recent exchanges are copied word for word: what you typed and Shep's 
 
 ### Rollover
 
-At the token limit, Shep summarizes in the same session even with `rollover = true`. That setting starts a fresh session once idle after the first turn of a new day. `/shep-rollover` does it by hand whatever the setting. If rollover fails, Shep logs the error and stops trying automatically for that session.
+Shep names new sessions `Shep YYYY-MM-DD` by their local start date. Relaunching keeps the date or a name you chose. At the token limit, Shep summarizes in the same session even with `rollover = true`.
+
+With rollover on, the first turn on a later day makes a reset due, even in a resumed session. Shep waits until it's idle, you have no unanswered message and 30 minutes have passed since your last edit, message or Shep's reply to you. Desk news still comes through. Shep checks again after reading the board and releasing the inbox lock. If you press Enter once Pi has begun replacing the chat, your message goes to the new one. It saves the last automatic reset time in `daily-rollover-at` beside the inbox, so reopening an older chat doesn't trigger a second reset that day.
+
+`/shep-rollover` starts fresh by hand without waiting for quiet, whatever the setting. If a reset is underway, Shep tells you to retry. If rollover fails, Shep logs the error and stops trying automatically for that session.
 
 The first saved message names the old session's file and includes the board, the questions and the same recent exchanges. They carry on through sessions you say nothing in. After rollover or compaction, [standing rules](#standing-rules) still come straight from `preferences.md`, not the saved message or summary. `/resume` goes back to an old session. Once you write in it, `bercail shep run` continues it.
 

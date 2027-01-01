@@ -384,6 +384,8 @@ function fakePi() {
     handlers,
     commands,
     events: { emit: vi.fn() },
+    getSessionName: vi.fn<() => string | undefined>(),
+    setSessionName: vi.fn(),
     sent,
     on: (name: string, fn: (...args: any[]) => any) => {
       handlers[name] = fn;
@@ -398,7 +400,8 @@ function fakePi() {
 const idle = (c: object, header: string) => ({
   ...c,
   isIdle: () => true,
-  sessionManager: { getHeader: () => ({ timestamp: header }) },
+  hasPendingMessages: () => false,
+  sessionManager: { getHeader: () => ({ timestamp: header }), getBranch: (): any[] => [], getSessionFile: () => "/s" },
 });
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
@@ -835,6 +838,159 @@ describe("registration, the log, and the rollover switch, through the default ex
     expect(logLines().at(-1)).toContain("threshold compaction failed (aborted) with Shep's summary");
   });
 
+  test("Shep names a session by its local start date and leaves the name alone on relaunch", () => {
+    const pi = shep("0");
+    const context = idle({}, new Date(2026, 0, 1, 23, 59).toISOString());
+    pi.getSessionName.mockReturnValueOnce("Shep").mockReturnValue("Shep 2026-01-01");
+    pi.handlers.session_start?.({ reason: "startup" }, context);
+    pi.handlers.session_start?.({ reason: "resume" }, context);
+    expect(pi.setSessionName.mock.calls).toEqual([["Shep 2026-01-01"]]);
+  });
+
+  describe("daily reset", () => {
+    const quiet = 30 * 60_000;
+    const yesterday = "2026-11-10T12:00:00";
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-11-12T12:00:00"));
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    test("Enter during a switch goes to the new chat, and resuming the old one cannot reset twice", async () => {
+      const resume = () => {
+        const pi = shep("1");
+        const context = idle({}, yesterday);
+        pi.handlers.session_start?.({ reason: "resume" }, context);
+        pi.handlers.agent_end!({}, context);
+        vi.advanceTimersByTime(0);
+        return pi;
+      };
+      const first = resume();
+      const sendUserMessage = vi.fn();
+      expect(first.sent).toHaveLength(1);
+      await (first.commands["shep-rollover"] as any).handler("", {
+        ...idle({}, yesterday),
+        newSession: async (o: any) => {
+          first.handlers.session_shutdown!({ reason: "new" });
+          first.handlers.input!({ source: "interactive", text: "mid-switch" });
+          await o.setup({ appendMessage: () => {} });
+          await o.withSession?.({ sendUserMessage });
+          return { cancelled: false };
+        },
+      });
+      expect(sendUserMessage.mock.calls).toEqual([[[{ type: "text", text: "bercail rollover input: mid-switch" }]]]);
+      expect(resume().sent).toEqual([]);
+      vi.setSystemTime(new Date("2026-11-13T00:01:00"));
+      expect(resume().sent).toHaveLength(1);
+    });
+
+    test("an overlapping manual command says how to retry even if talk interrupts the reset", async () => {
+      const pi = shep("1");
+      const context = { ...idle({}, yesterday), ui: { notify: vi.fn() } };
+      pi.handlers.agent_end!({}, context);
+      vi.advanceTimersByTime(0);
+      const command = pi.commands["shep-rollover"] as any;
+      const reading = command.handler("", context);
+      pi.handlers.input?.({ source: "interactive", text: "wait" }, context);
+      await command.handler("", context);
+      await reading;
+      expect(context.ui.notify).toHaveBeenCalledWith(expect.stringContaining("/shep-rollover"), "warning");
+    });
+
+    test("an unreadable quiet time stops the reset with a diagnostic", () => {
+      const pi = shep("1");
+      writeFileSync(join(dir, "compaction.log"), "");
+      writeFileSync(join(dir, "talked-at"), "");
+      pi.handlers.agent_end!({}, idle({}, yesterday));
+      vi.advanceTimersByTime(0);
+      expect(pi.sent).toEqual([]);
+      expect(logLines().at(-1)).toContain("talked-at");
+    });
+
+    test("a resumed reply and a later edit each get 30 minutes, without holding news", () => {
+      const pi = shep("1");
+      const context = idle({}, yesterday);
+      const reply = { ...replied("a", "done"), timestamp: new Date().toISOString() };
+      context.sessionManager.getBranch = () => [said("u", "hi"), reply, news("n"), replied("b", "noted")];
+      pi.handlers.session_start?.({ reason: "resume" }, context);
+      pi.handlers.agent_end!({}, context);
+      vi.advanceTimersByTime(quiet - 1);
+      expect(pi.sent).toEqual([]);
+      writeFileSync(join(dir, "talked-at"), new Date().toISOString());
+      vi.advanceTimersByTime(quiet - 1);
+      expect(pi.events.emit).not.toHaveBeenCalled();
+      expect(pi.sent).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(pi.sent).toHaveLength(1);
+    });
+
+    test("an unanswered message survives a failed reply, desk news and a resume", () => {
+      const pi = shep("1");
+      const context = idle({}, yesterday);
+      const branch = [said("u", "please check"), replied("a", "", "error"), news("n"), replied("b", "noted")];
+      context.sessionManager.getBranch = () => branch;
+      pi.handlers.session_start?.({ reason: "resume" }, context);
+      pi.handlers.agent_end!({}, context);
+      vi.advanceTimersByTime(quiet * 2);
+      expect(pi.sent).toEqual([]);
+      branch.push(...pairs(1));
+      pi.handlers.agent_end!({}, context);
+      vi.advanceTimersByTime(0);
+      expect(pi.sent).toHaveLength(1);
+    });
+
+    test("a busy Pi never times out into a reset, even with a queued message at idle", () => {
+      const pi = shep("1");
+      const context = idle({}, yesterday);
+      context.isIdle = () => false;
+      pi.handlers.agent_end!({}, context);
+      vi.advanceTimersByTime(quiet);
+      context.hasPendingMessages = () => true;
+      context.isIdle = () => true;
+      vi.advanceTimersByTime(1000);
+      expect(pi.sent).toEqual([]);
+      context.hasPendingMessages = () => false;
+      vi.advanceTimersByTime(1000);
+      expect(pi.sent).toHaveLength(1);
+    });
+
+    test.each(["message", "edit", "busy", "queued", "closing", "none"])("before switching: %s", async (change) => {
+      const pi = shep("1");
+      const context = { ...idle({}, yesterday), newSession: vi.fn(async () => ({ cancelled: false })) };
+      const enter = () => pi.handlers.input!({ source: "interactive", text: "wait" }, context);
+      pi.events.emit.mockImplementation((name, request) => {
+        if (change === "closing" && name === "shep:release-inbox") request.closed = Promise.resolve().then(enter);
+      });
+      pi.handlers.agent_end!({}, context);
+      vi.advanceTimersByTime(0);
+      const command = pi.commands["shep-rollover"] as any;
+      expect(pi.sent[0]?.text).toBe("/shep-rollover");
+      const running = command.handler("", context);
+      await Promise.resolve();
+      expect(pi.events.emit).toHaveBeenLastCalledWith("shep:rollover", false);
+      if (change === "message") enter();
+      if (change === "edit") writeFileSync(join(dir, "talked-at"), new Date().toISOString());
+      if (change === "busy") context.isIdle = () => false;
+      if (change === "queued") context.hasPendingMessages = () => true;
+      await running;
+      expect(context.newSession).toHaveBeenCalledTimes(change === "none" ? 1 : 0);
+      if (change !== "none") {
+        expect(pi.events.emit).toHaveBeenLastCalledWith("shep:rollover", false);
+        context.isIdle = () => true;
+        context.hasPendingMessages = () => false;
+        vi.advanceTimersByTime(quiet);
+        expect(pi.sent).toHaveLength(2);
+      }
+    });
+
+    test("manual rollover does not wait for quiet or an answer", async () => {
+      writeFileSync(join(dir, "talked-at"), new Date().toISOString());
+      expect((await rollover("echo board", [said("u", "hi")])).seeded).toHaveLength(1);
+    });
+  });
+
   test("rollover off: a session from an earlier day does not roll over", async () => {
     const pi = shep("0");
     await pi.handlers.agent_end?.({}, idle({}, "2020-01-01T12:00:00"));
@@ -876,18 +1032,5 @@ describe("registration, the log, and the rollover switch, through the default ex
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  test("no rollover while Pi is busy; it starts once Pi is idle", async () => {
-    const pi = shep("1");
-    let busy = true;
-    pi.handlers.agent_end!(
-      {},
-      { isIdle: () => !busy, sessionManager: { getHeader: () => ({ timestamp: "2020-01-01T12:00:00" }) } },
-    );
-    await tick();
-    expect(pi.sent).toHaveLength(0);
-    busy = false;
-    await vi.waitFor(() => expect(pi.sent).toHaveLength(1), { timeout: 2000 });
   });
 });
