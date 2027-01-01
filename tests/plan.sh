@@ -11,7 +11,6 @@
 #                    place of vitest, the tests/*.test.ts files: longest first
 #                    by tests/weights.tsv, each to the shard with the least of
 #                    its kind so far
-#   --vitest         only vitest, or the .test.ts files --affected names
 #   --smoke          with --affected, the smoke files (file_tags=smoke) too
 # The same tree gives every shard the same split, so each file runs in exactly
 # one of them. A file missing from weights.tsv counts as the mean; a stale
@@ -58,6 +57,20 @@ readers() {
   fi
   rm -f "$tmp"
   return 1
+}
+
+# A partial trace cannot add new source paths. Count only explicit reads:
+# a whole-tree copier (*) does not keep a missing path off the full plan.
+check_recordings() {
+  local missing
+  readers || return 1
+  missing="$(git ls-files -- ':!tests/readers/*.reads' ':!docs/*.md' ':!AGENTS.md' ':!LICENSE' |
+    awk 'FILENAME != "-" { for (i = 2; i <= NF; i++) known[$i] = 1; next }
+         !($0 in known) { missing++ }
+         END { print missing + 0 }' /dev/fd/3 -)" || return 1
+  if ((missing > 200)); then
+    printf '::warning::%d tracked non-doc paths have no recorded reader. Record the full suite again: bash tests/trace.sh\n' "$missing"
+  fi
 }
 
 # What the change since BASE (committed, staged, unstaged or new; both sides
@@ -249,12 +262,16 @@ shard() {
     }'
 }
 
-base="" part="" only="" smoke=0 local_only=0
+# The nightly check asks for the full plan once, then each shard asks for its part.
+if [[ $# == 0 && "${GITHUB_EVENT_NAME:-}" == schedule ]]; then
+  check_recordings >&2 || printf '::warning::Could not check tests/readers/. Check the recordings and Git index.\n' >&2
+fi
+
+base="" part="" smoke=0 local_only=0
 while (($#)); do
   case "$1" in
     --affected) base="${2:?--affected needs a base, such as origin/master}"; shift 2 ;;
     --shard) part="${2:?--shard needs I/N}"; shift 2 ;;
-    --vitest) only=vitest; shift ;;
     --smoke) smoke=1; shift ;;
     --local) local_only=1; shift ;;
     *) printf 'tests/plan.sh: unknown option %s\n' "$1" >&2; exit 2 ;;
@@ -263,8 +280,7 @@ done
 if [[ -n "$part" ]]; then
   [[ "$part" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && ((BASH_REMATCH[1] <= BASH_REMATCH[2])) ||
     { printf 'tests/plan.sh: --shard takes I/N with 1 <= I <= N, not %s\n' "$part" >&2; exit 2; }
-  [[ -z "$only" ]] || { printf 'tests/plan.sh: --shard deals files and --vitest lists vitest; give one\n' >&2; exit 2; }
-  only=shard i="${BASH_REMATCH[1]}" n="${BASH_REMATCH[2]}"
+  i="${BASH_REMATCH[1]}" n="${BASH_REMATCH[2]}"
 fi
 [[ -n "$base" || "$smoke" -eq 0 ]] || { printf 'tests/plan.sh: --smoke goes with --affected\n' >&2; exit 2; }
 [[ -n "$base" || "$local_only" -eq 0 ]] || { printf 'tests/plan.sh: --local goes with --affected\n' >&2; exit 2; }
@@ -275,8 +291,4 @@ if [[ -n "$base" ]]; then affected "$base"; else all_items; fi |
   else
     cat
   fi |
-  case "$only" in
-    shard) vitest_files | shard "$i" "$n" ;;
-    vitest) grep -E '^(vitest|tests/[^/]+\.test\.ts)$' || true ;;
-    *) cat ;;
-  esac
+  if [[ -n "$part" ]]; then vitest_files | shard "$i" "$n"; else cat; fi

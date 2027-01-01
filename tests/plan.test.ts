@@ -124,20 +124,40 @@ it("a shard deals the .test.ts files in place of vitest, apart from the .bats fi
     || fail "shard 1: $(plan --shard 1/2 | paste -sd ' ')"
   [[ "$(plan --shard 2/2 | paste -sd ' ')" == "tests/b.bats tests/y.test.ts" ]] \
     || fail "shard 2: $(plan --shard 2/2 | paste -sd ' ')"
-  [[ "$(plan --vitest)" == vitest ]] || fail "--vitest: $(plan --vitest)"
   plan | grep -qx vitest || fail "the whole suite has no vitest"`);
 });
 
-it("a shard out of range, or a shard with --vitest, is refused", async (ctx) => {
+it("a shard out of range is refused", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
   local bad
   for bad in 0/8 9/8 1 a/b; do
     run plan --shard "$bad"
     [[ "$status" -eq 2 && "$output" == *"--shard takes I/N"* ]] || fail "$bad: $status $output"
-  done
-  run plan --shard 1/2 --vitest
-  [[ "$status" -eq 2 ]] || fail "--shard with --vitest: $status $output"`);
+  done`);
+});
+
+it("only the nightly plan warns above 200 tracked non-doc paths with no recorded reader", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  mkdir "$tree/tests/readers"
+  git -C "$tree" ls-files | paste -sd' ' >"$tree/tests/readers/a.bats.reads"
+  printf '*\n' >"$tree/tests/readers/c.bats.reads"
+  printf 'lib/last.sh\n' >"$tree/tests/readers/gone.bats.reads"
+  touch "$tree"/{AGENTS.md,LICENSE,docs/new.md} "$tree"/lib/{1..200}.sh
+  git -C "$tree" add -A
+  touch "$tree/lib/last.sh"
+  local full
+  full="$(plan)"
+  GITHUB_EVENT_NAME=schedule run --separate-stderr plan
+  [[ "$status" == 0 && "$output" == "$full" && -z "$stderr" ]] || fail "at limit: $output $stderr"
+  git -C "$tree" add lib/last.sh
+  GITHUB_EVENT_NAME=push run --separate-stderr plan
+  [[ "$status" == 0 && -z "$stderr" ]] || fail "push: $stderr"
+  GITHUB_EVENT_NAME=schedule run --separate-stderr plan --shard 1/4
+  [[ "$status" == 0 && -z "$stderr" ]] || fail "shard: $stderr"
+  GITHUB_EVENT_NAME=schedule run --separate-stderr plan
+  [[ "$status" == 0 && "$output" == "$full" && "$stderr" == *'::warning::201 '*'bash tests/trace.sh'* ]] || fail "above limit: $output $stderr"`);
 });
 
 it("a changed path runs the test files that opened it, the whole-tree copiers and the smoke file", async (ctx) => {
@@ -209,8 +229,8 @@ it.for([
   git -C "$tree" add -A
   git -C "$tree" commit -qm routines
   printf 'more\n' >>"$tree/src/${source}.ts"
-  run plan --affected HEAD --vitest
-  [[ "$status" == 0 && "$output" == "$(printf 'tests/%s.test.ts\n' "$@")" ]] || fail "$output"`);
+  run plan --affected HEAD
+  [[ "$status" == 0 && "$output" == $'tests/c.bats\n'"$(printf 'tests/%s.test.ts\n' "$@")"$'\ntests/suite.bats' ]] || fail "$output"`);
   },
 );
 
@@ -233,7 +253,6 @@ it("changed test files run themselves, and one the table has no row for runs on 
   touch "$tree/tests/new.bats" "$tree/tests/foo.test.ts"
   [[ "$(plan --affected base)" == $'tests/a.bats\ntests/foo.test.ts\ntests/new.bats\ntests/suite.bats' ]] \
     || fail "$(plan --affected base)"
-  [[ "$(plan --affected base --vitest)" == tests/foo.test.ts ]] || fail "--vitest: $(plan --affected base --vitest)"
   git -C "$tree" add -A
   git -C "$tree" commit -qm new
   git -C "$tree" branch -qf base

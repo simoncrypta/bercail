@@ -290,21 +290,6 @@ git_tree() {
   [[ "$status" -eq 0 && "$(cat "$MEET/ran")" == a ]] || fail "--once took the outer repo's tree for this one: $output"
 }
 
-# CI's shards (tests/plan.sh): each runs its own files, and vitest runs alone.
-@test "run.sh --shard runs only that shard's files, and --vitest only vp test" {
-  ran_file a
-  ran_file b
-  printf 'tests/a.bats\t10\ntests/b.bats\t1\n' >"$tree/tests/weights.tsv"
-  printf '#!/bin/sh\necho vp "$@" >>"$MEET/ran"\n' >"$tree/node_modules/.bin/vp"
-  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --shard 2/2
-  [[ "$status" -eq 0 ]] || fail "status $status: $output"
-  [[ "$(cat "$MEET/ran")" == b ]] || fail "shard 2 ran: $(cat "$MEET/ran")"
-  : >"$MEET/ran"
-  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --vitest
-  [[ "$status" -eq 0 ]] || fail "status $status: $output"
-  [[ "$(cat "$MEET/ran")" == "vp test --maxWorkers "* ]] || fail "--vitest ran: $(cat "$MEET/ran")"
-}
-
 @test "run.sh --shard runs its .test.ts files with vp test, and a shard with none never calls vp" {
   ran_file a
   ran_file b
@@ -461,8 +446,9 @@ SH
   [[ "$output" == *"--shard 2/2 runs 0 .bats files"* ]] || fail "no word on what it runs: $output"
   [[ ! -e "$MEET/ran" ]] || fail "an empty shard ran: $(cat "$MEET/ran")"
   # The canary looks at what the run's own processes left, a test or not.
+  touch "$tree/tests/x.test.ts"
   printf '#!/bin/sh\nsleep 303 </dev/null >/dev/null 2>&1 &\necho $! >>"$MEET/pid"\n' >"$tree/node_modules/.bin/vp"
-  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --vitest
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" tests/x.test.ts
   [[ "$status" -ne 0 ]] || fail "a process left by vp test passed the run: $output"
   grep -qE "^ *$(cat "$MEET/pid") sleep \(run.bats: run.sh --shard with nothing to run" <<<"$output" \
     || fail "the process and the test that left it are not named: $output"

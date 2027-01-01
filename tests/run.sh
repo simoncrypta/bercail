@@ -6,11 +6,11 @@
 # ran in.
 # With no arguments, the TypeScript unit tests (tests/*.test.ts) run after them
 # with vp test. The live proofs (real Pi, tagged `live`) run only with --live.
-# --shard I/N, --affected BASE and --vitest run what tests/plan.sh lists for
-# them instead: CI's shards, and the tests a branch's change needs. A shard
-# runs its .test.ts files with vp test after its .bats files. Each of the three,
-# and a run that names a .test.ts, prints each file's time as a `weight` line,
-# the line tests/weights.tsv takes.
+# --shard I/N and --affected BASE run what tests/plan.sh lists for them
+# instead: CI's shards, and the tests a branch's change needs. A shard
+# runs its .test.ts files with vp test after its .bats files. These runs and
+# runs naming a .test.ts print each file's time as a `weight` line for
+# tests/weights.tsv.
 # A full run that passes records the checkout's tree in .bercail/tests-passed;
 # --once runs the full suite unless that record names the tree as it is now.
 # Either run fails when a test wrote the person's bercail or Herdr state or
@@ -92,20 +92,19 @@ source lib/slots.sh
 slot_enter tests/run.sh "$@"
 full=$(($# == 0)) tree=""
 ((!full)) || tree="$(tree_id)" || tree=""
-vitest=$full bats_run=1 weights=0
+bats_run=1 weights=0
 if ((${#specs[@]})); then
   set -- ${rest[@]+"${rest[@]}"}
-  vitest=1 weights=1 bats_run=$(($# > 0))
+  weights=1 bats_run=$(($# > 0))
 fi
-if [[ "${1:-}" =~ ^--(shard|affected|vitest)$ ]]; then
+if [[ "${1:-}" =~ ^--(shard|affected)$ ]]; then
   plan=("$@")
   [[ "$1" != --affected ]] || plan+=(--local)
   items="$(bash tests/plan.sh "${plan[@]}")"
   mapfile -t files < <(grep '\.bats$' <<<"$items" || true)
   mapfile -t specs < <(grep '\.test\.ts$' <<<"$items" || true)
-  vitest=0 also=""
-  ! grep -qx vitest <<<"$items" || vitest=1 also=" and vitest"
-  ((!${#specs[@]})) || vitest=1 also=" and ${#specs[@]} .test.ts files"
+  also=""
+  ((!${#specs[@]})) || also=" and ${#specs[@]} .test.ts files"
   printf 'tests/run.sh: %s runs %d .bats files%s\n' "$*" "${#files[@]}" "$also"
   # Each test's time, to see what makes a shard long, and each file's below.
   set -- --timing ${files[@]+"${files[@]}"}
@@ -301,7 +300,7 @@ fi
 if [[ -f "$tmp/report.xml" ]]; then
   sed -nE 's|^<testsuite name="([^"]*)".* time="([^"]*)".*|weight tests/\1\t\2|p' "$tmp/report.xml"
 fi
-if ((vitest)); then
+if ((full || ${#specs[@]})); then
   reporters=()
   ((!weights)) || reporters=(--reporter=default --reporter=junit --outputFile.junit="$tmp/vitest.xml")
   "$vp" test --maxWorkers "$share" ${specs[@]+"${specs[@]}"} ${reporters[@]+"${reporters[@]}"} || rc=$?
