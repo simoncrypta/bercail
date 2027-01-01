@@ -954,11 +954,15 @@ test("a push the scratch read does not cover asks as before, and the hard rules 
     ["git -c url.x.pushInsteadOf=../ push ../o.git main", scratch],
     ["git push --repo=https://example.com/r.git ../o.git main", scratch],
     ["git push --receive-pack=x ../o.git main", scratch],
-    ["git push --tags ../o.git", scratch],
+    ["git push --follow-tags ../o.git", scratch],
+    ["git push --follow-tags ../o.git :", scratch],
+    ["git push --tags ../o.git :old", scratch],
     ["git push --recurse-submodules=on-demand ../o.git main", scratch],
   ] as const)
     expect(decided(command, input).action, command).toBe("ask");
   for (const [command, input, reason] of [
+    ["git push --tags --force ../o.git", scratch, /Force-push/],
+    ["git push --follow-tags ../o.git +main", scratch, /starting with \+/],
     ["git push --force ../o.git main", scratch, /Force-push/],
     ["git push ../o.git +main", scratch, /starting with \+/],
     ["git push ../o.git :main", scratch, /Deleting main/],
@@ -969,8 +973,9 @@ test("a push the scratch read does not cover asks as before, and the hard rules 
     expect(decided(command, input), command).toMatchObject({ action: "block", reason: expect.stringMatching(reason) });
 });
 
-test("the extension reads a push's URLs with git and lets only a scratch repo through", async () => {
+test("the extension checks the scratch destination of tags and pushes with git", async () => {
   const scratchRoot = mkdtempSync(join(tmpdir(), "guard-scratch-"));
+  const outside = mkdtempSync(join(tmpdir(), "guard-outside-"));
   vi.stubEnv("BERCAIL_SCRATCH_ROOT", scratchRoot);
   vi.stubEnv("BERCAIL_ROLE", "");
   try {
@@ -982,16 +987,16 @@ test("the extension reads a push's URLs with git and lets only a scratch repo th
     };
     const work = join(root, "w");
     run(root, "init", "-q", "--bare", "o.git");
-    run(root, "init", "-q", "-b", "main", "w");
-    run(work, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "--allow-empty", "-m", "i");
+    const local = join(root, "local");
+    for (const dir of [work, local, outside]) {
+      run(root, "init", "-q", "-b", "main", dir);
+      run(dir, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "--allow-empty", "-m", "i");
+    }
     run(work, "remote", "add", "origin", join(root, "o.git"));
-    // A link in the scratch folder to a repo outside it.
-    symlinkSync(process.cwd(), join(root, "link.git"));
+    // Both a symlink and a worktree under scratch point outside it.
+    symlinkSync(join(outside, ".git"), join(root, "link.git"));
     run(work, "remote", "add", "linked", "../link.git");
-    // A worktree in the scratch folder whose refs are this checkout's: read, never written.
-    const gitDir = spawnSync("git", ["rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).stdout.trim();
-    mkdirSync(join(root, "wt"));
-    writeFileSync(join(root, "wt/.git"), `gitdir: ${gitDir}\n`);
+    run(outside, "worktree", "add", "-q", "--detach", join(root, "wt"));
     run(work, "remote", "add", "worktree", "../wt");
     run(work, "remote", "add", "real", "https://example.com/r.git");
     const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
@@ -1001,29 +1006,89 @@ test("the extension reads a push's URLs with git and lets only a scratch repo th
         return { code: out.status ?? 1, stdout: out.stdout, stderr: out.stderr };
       }
       const policy = { push: "ask", agent_may_release: false };
-      return { code: 0, stdout: JSON.stringify({ repo: work, policy }), stderr: "" };
+      return { code: 0, stdout: JSON.stringify({ repo: args.at(-1), policy }), stderr: "" };
     });
     const confirm = vi.fn(async () => false);
     guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
-    const ctx = { hasUI: true, cwd: work, ui: { confirm } };
-    const push = async (command: string, calls = 1) => {
+    const ctx = { hasUI: true, cwd: local, ui: { confirm } };
+    const call = async (command: string, calls = 1) => {
       const content = Array.from({ length: calls }, (_, i) => ({ type: "toolCall", id: i ? `q${i}` : "p" }));
       await handlers.message_end({ message: { role: "assistant", content } }, ctx);
       return handlers.tool_call({ toolName: "bash", toolCallId: "p", input: { command } }, ctx);
     };
     const asks = async (command: string, calls = 1) => {
       confirm.mockClear();
-      expect(await push(command, calls), command).toMatchObject({ block: true });
+      expect(await call(command, calls), command).toMatchObject({ block: true });
       expect(confirm, command).toHaveBeenCalledOnce();
     };
     const warnings = join(process.env.XDG_STATE_HOME!, "bercail/guard-warnings.jsonl");
     const lastWarning = () => JSON.parse(readFileSync(warnings, "utf8").trim().split("\n").pop()!);
-    const bare = realpathSync(join(root, "o.git"));
-    for (const command of ["git push -q origin main", "git push ../o.git main", `git -C ${work} push origin main`]) {
+    const warns = async (command: string, destination: string) => {
       confirm.mockClear();
-      expect(await push(command), command).toBeUndefined();
-      expect(confirm, command).not.toHaveBeenCalled();
-      expect(lastWarning(), command).toMatchObject({ kind: "warning", reasons: [expect.stringContaining(bare)] });
+      const result = await call(command);
+      expect.soft({ result, prompts: confirm.mock.calls.length, log: lastWarning() }, command).toMatchObject({
+        result: undefined,
+        prompts: 0,
+        log: { command, kind: "warning", reasons: [expect.stringContaining(destination)] },
+      });
+    };
+    const common = realpathSync(join(local, ".git"));
+    await warns("git tag feat", common);
+    await asks(`git -C ${outside} tag feat`);
+    await asks(`git -C ${root}/wt tag feat`);
+    await asks(`git -C ${root} tag feat`); // Not a repo: the Git read fails.
+    await asks("git tag feat && true");
+    await asks("git tag feat", 2);
+    for (const flag of ["-a", "-m msg", "-s", "-f", "-d"]) await asks(`git tag ${flag} feat`);
+    for (const role of ["judge", "discuss", "shep-bg"]) {
+      vi.stubEnv("BERCAIL_ROLE", role);
+      confirm.mockClear();
+      expect(await call("git tag feat"), role).toMatchObject({ block: true });
+      expect(confirm, role).not.toHaveBeenCalled();
+    }
+    vi.stubEnv("BERCAIL_ROLE", "");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", join(root, "global"));
+    for (const value of ["true", "invalid"]) {
+      run(local, "config", "--global", "tag.gpgSign", value);
+      await asks("git tag feat");
+    }
+    run(local, "config", "--global", "--unset", "tag.gpgSign");
+    run(local, "config", "tag.gpgSign", "true");
+    await asks("git tag feat");
+    run(local, "config", "--unset", "tag.gpgSign");
+    ctx.cwd = work;
+    const tag = `git -C ${local} tag feat HEAD`;
+    await warns(tag, common);
+    await asks("git tag feat"); // Even a scratch remote rules out local tag approval.
+
+    const bare = realpathSync(join(root, "o.git"));
+    for (const command of ["git push -q origin main", "git push ../o.git main", `git -C ${work} push origin main`])
+      await warns(command, bare);
+    run(outside, "remote", "add", "origin", bare);
+    await warns("git push origin refs/tags/feat", bare);
+    for (const args of ["--tags origin", "--follow-tags origin main", "--tags origin main refs/tags/feat"]) {
+      await warns(`git push ${args}`, bare);
+      await warns(`git -C ${outside} push ${args}`, bare);
+    }
+    await asks("git push --tags");
+    await asks("git push --follow-tags origin");
+    await asks("git push --tags real");
+    await asks("git push --tags linked");
+    await asks("git push --follow-tags linked main");
+    // git remote omits file-based remotes, and git config cannot see their push mappings.
+    const legacy = join(root, "legacy");
+    run(root, "init", "-q", legacy);
+    for (const [folder, contents] of [
+      ["remotes", `URL: ${bare}\nPush: refs/heads/main:refs/heads/archive\n`],
+      ["branches", `${bare}#archive\n`],
+    ]) {
+      const dir = join(legacy, ".git", folder);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "old"), contents);
+      await asks(`git -C ${legacy} tag feat`);
+      await asks(`git -C ${legacy} push --tags old`);
+      await asks(`git -C ${legacy} push --follow-tags old main`);
+      rmSync(join(dir, "old"));
     }
     // A real remote, a link out of the scratch folder, a repo that is not there.
     await asks("git push real main");
@@ -1046,6 +1111,7 @@ test("the extension reads a push's URLs with git and lets only a scratch repo th
     run(root, "init", "-q", "--bare", "w/grp");
     run(work, "config", "remotes.grp", "real");
     await asks("git push grp main");
+    await asks("git push --tags grp");
     run(work, "config", "--unset", "remotes.grp");
     // Whatever a group's name ends in.
     run(root, "init", "-q", "--bare", "w/grpinsteadof");
@@ -1058,10 +1124,7 @@ test("the extension reads a push's URLs with git and lets only a scratch repo th
     await asks("git push sub main");
     mkdirSync(join(root, "g"));
     writeFileSync(join(root, "g/HEAD"), "ref: refs/heads/main\n");
-    writeFileSync(
-      join(root, "g/commondir"),
-      `${spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).stdout.trim()}\n`,
-    );
+    writeFileSync(join(root, "g/commondir"), `${join(outside, ".git")}\n`);
     run(work, "remote", "add", "gitdir", "../g");
     await asks("git push gitdir main");
     await asks("git push . main");
@@ -1079,10 +1142,16 @@ test("the extension reads a push's URLs with git and lets only a scratch repo th
     for (const [key, value, command] of [
       ["remote.origin.pushurl", "https://example.com/r.git", "git push origin main"],
       ["url.https://example.com/.pushInsteadOf", root, "git push origin main"],
+      ["url.https://example.com/.pushInsteadOf", root, "git push --tags origin"],
       ["remote.../o.git.url", "https://example.com/r.git", "git push ../o.git main"],
       ["submodule.recurse", "true", "git push origin main"],
       ["remote.origin.receivepack", "git-receive-pack", "git push origin main"],
       ["remote.origin.vcs", "x", "git push origin main"],
+      ["remote.origin.vcs", "x", "git push --follow-tags origin main"],
+      ["remote.origin.push", "+main:main", "git push --tags origin"],
+      ["remote.origin.push", ":main", "git push --follow-tags origin main"],
+      ["remote.origin.mirror", "true", "git push --tags origin"],
+      ["remote.origin.mirror", "true", "git push --follow-tags origin main"],
     ]) {
       run(work, "config", key, value);
       await asks(command);
@@ -1092,19 +1161,24 @@ test("the extension reads a push's URLs with git and lets only a scratch repo th
     run(work, "config", "--add", "remote.origin.pushurl", join(root, "o.git"));
     run(work, "config", "--add", "remote.origin.pushurl", join(root, "w/grp"));
     await asks("git push origin main");
+    await asks("git push --tags origin");
+    await asks("git push --follow-tags origin main");
     run(work, "config", "--unset-all", "remote.origin.pushurl");
-    expect(await push("git push origin main")).toBeUndefined();
+    expect(await call("git push origin main")).toBeUndefined();
     // A root in a shared /var/tmp that others can write to, or a link someone put there.
     chmodSync(scratchRoot, 0o777);
+    await asks(tag);
     await asks("git push origin main");
     chmodSync(scratchRoot, 0o700);
     symlinkSync(scratchRoot, `${scratchRoot}-link`);
     vi.stubEnv("BERCAIL_SCRATCH_ROOT", `${scratchRoot}-link`);
+    await asks(tag);
     await asks("git push origin main");
   } finally {
     rmSync(`${scratchRoot}-link`, { force: true });
     vi.unstubAllEnvs();
     rmSync(scratchRoot, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });
 
