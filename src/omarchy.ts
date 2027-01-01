@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import { Console, Effect, FileSystem, Option } from "effect";
 import { ExitWith, Failed, failAs } from "./commands/failed.ts";
+import { sourceExists } from "./files.ts";
 import { Paths, Proc, Which } from "./platform/capabilities.ts";
 import { variable } from "./platform/env.ts";
 import { isFile } from "./repo.ts";
@@ -138,6 +139,9 @@ export const bindings = (home: string, step: "bindings" | "lua" | "conf", omarch
     const kind = step === "bindings" ? ((yield* isFile(`${base}.lua`)) ? "lua" : "conf") : step;
     const file = `${base}.${kind}`;
     if (!(yield* isFile(file))) {
+      if (step === "bindings" && !(yield* sourceExists(`${base}.lua`)) && !(yield* sourceExists(`${base}.conf`))) {
+        return yield* Console.log("missing");
+      }
       yield* Console.error(`warning: hypr bindings not found: ${base}.lua or ${base}.conf`);
       return yield* new Failed();
     }

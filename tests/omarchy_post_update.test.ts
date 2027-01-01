@@ -83,6 +83,32 @@ it("an upgrade warns and continues when the CLI predates Omarchy setup", () => {
   expect(out).toContain("warning: skipping desktop integration");
 });
 
+it("Omarchy installs the hook without a bindings file and can add the shortcut later", () => {
+  const { home, hook, libs } = installer();
+  mkdirSync(join(home, ".local/share/omarchy"), { recursive: true });
+  const hypr = join(home, ".config/hypr");
+  const out = libs("deploy_omarchy_integration");
+  expect(out).toMatch(/warning: .*bindings\.lua.*bindings\.conf.*bercail update/);
+  expect(out).not.toContain("already launches");
+  expect(existsSync(hypr)).toBe(false);
+  expect(readFileSync(hook)).toEqual(readFileSync(shipped));
+
+  mkdirSync(hypr);
+  const lua = join(hypr, "bindings.lua");
+  writeFileSync(lua, "");
+  libs("deploy_omarchy_integration");
+  expect(readFileSync(lua, "utf8")).toContain('launch = "herdr-app"');
+});
+
+it("Omarchy still reports a broken bindings link as an error", () => {
+  const { home, libs } = installer();
+  mkdirSync(join(home, ".local/share/omarchy"), { recursive: true });
+  const lua = join(home, ".config/hypr/bindings.lua");
+  mkdirSync(dirname(lua), { recursive: true });
+  symlinkSync("absent.lua", lua);
+  expect(libs("deploy_omarchy_integration", 1)).toContain(lua);
+});
+
 it("Omarchy gets the post-update hook", () => {
   const { hook } = installed();
   expect(readFileSync(hook)).toEqual(readFileSync(shipped));

@@ -26,6 +26,10 @@ patch_hypr_herdr_binding() {
   local kind file
   local -a args=()
   kind="$(_omarchy_install bindings)" || return
+  if [[ "$kind" == missing ]]; then
+    warn "skipping the Herdr shortcut: no ~/.config/hypr/bindings.lua or bindings.conf; run 'bercail update' once one exists"
+    return 0
+  fi
   if [[ -z "$kind" ]]; then
     info "hypr already launches the Herdr app — skipping"
     return 0
