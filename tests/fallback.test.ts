@@ -1,7 +1,16 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -676,6 +685,40 @@ it.each([
   expect(on()).toBe(home);
   expect(args()[1]).toBe(`${home}:${level}`);
 });
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "an automatic stand-in and return do not repeat the user's save warning",
+  async () => {
+    vi.stubEnv("HC_TERMINAL_ID", "t9");
+    const records = join(dir, "bercail/desk-sessions");
+    mkdirSync(records, { recursive: true });
+    const record = join(records, "t9.json");
+    const args = ["--model", `${kimi}:high`];
+    writeFileSync(record, JSON.stringify({ pid: process.pid, address: "t9", args }));
+    const { desk, branch, on, user } = await sizedDesk(kimi);
+    desk.ctx.hasUI = true;
+    desk.setModel.mockImplementation(async (model) => {
+      desk.ctx.model = model;
+      branch.push({ type: "model_change", modelId: desk.ctx.model.id });
+      await desk.emit("model_select", { source: "set", model });
+      return true;
+    });
+    chmodSync(records, 0o500);
+    try {
+      await desk.setModel(as(astra));
+      await desk.settle(gptLimit(as(astra)), undefined, undefined, 0);
+      expect(on()).toBe(bridgeOpus);
+      vi.setSystemTime(now + hour * 1000);
+      await user();
+      expect(on()).toBe(astra);
+      expect(JSON.parse(readFileSync(record, "utf8")).args).toEqual(args);
+      const notices = desk.ctx.ui.notify.mock.calls.filter(([text]: string[]) => text?.includes("desk record"));
+      expect(notices).toEqual([[expect.stringContaining(astra), "warning"]]);
+    } finally {
+      chmodSync(records, 0o700);
+    }
+  },
+);
 
 it("desk model picking the active stand-in keeps it as home after reset without model_select", async () => {
   vi.stubEnv("HC_TERMINAL_ID", "t9");

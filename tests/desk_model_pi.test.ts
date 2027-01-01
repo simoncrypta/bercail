@@ -1,8 +1,9 @@
 // `bercail desk model` on the desk's side: the bercail-desk extension in a fake
 // Pi session. A request file switches the model; chat text never does.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { parseArgs } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import { requestedModel } from "../bstack/pi/extensions/model-pin.ts";
@@ -64,13 +65,19 @@ type Model = { provider: string; id: string };
 type Call = string[];
 
 // A fake Pi session: models it knows, the calls the extension makes.
-function session({ idle = true, login = true } = {}) {
+function session({ idle = true, login = true, delayed = false } = {}) {
   const models: Model[] = [
     { provider: "fake", id: "opus" },
     { provider: "fake", id: "fable" },
   ];
+  const branch: { type: string; modelId: string }[] = [];
   const s = {
     idle,
+    pick(model: Model, level: string) {
+      s.model = model;
+      s.thinking = level;
+      branch.push({ type: "model_change", modelId: model.id });
+    },
     model: models[0]!,
     thinking: "high",
     calls: [] as Call[],
@@ -88,13 +95,17 @@ function session({ idle = true, login = true } = {}) {
     async setModel(model: Model) {
       s.calls.push(["setModel", `${model.provider}/${model.id}`]);
       if (!login) return false;
-      s.model = model;
-      s.thinking = "medium"; // Pi resets the level to its default
+      s.pick(model, "medium"); // Pi resets the level before model_select
+      await s.handlers.thinking_level_select?.({ level: s.thinking }, s.ctx);
+      if (delayed) await setImmediate(); // An earlier model_select hook can await I/O.
+      await s.handlers.model_select?.({ source: "set", model }, s.ctx);
       return true;
     },
     setThinkingLevel(level: string) {
       s.calls.push(["setThinkingLevel", level]);
+      if (level === s.thinking) return;
       s.thinking = level;
+      void s.handlers.thinking_level_select?.({ level }, s.ctx);
     },
     getThinkingLevel: () => s.thinking,
     appendEntry(type: string, data: unknown) {
@@ -116,7 +127,7 @@ function session({ idle = true, login = true } = {}) {
       find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
     },
     cwd: "/work",
-    sessionManager: { getSessionFile: () => "/tmp/ses.jsonl", getSessionId: () => "uuid-1" },
+    sessionManager: { getSessionFile: () => "/tmp/ses.jsonl", getSessionId: () => "uuid-1", getBranch: () => branch },
   };
   return s;
 }
@@ -161,6 +172,7 @@ describe("a model request file", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    if (process.platform !== "win32") chmodSync(dirname(record), 0o700);
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -199,6 +211,160 @@ describe("a model request file", () => {
       await s.handlers.thinking_level_select?.({ level: s.thinking }, s.ctx);
     }
     expect(args()).toEqual(base.args);
+    expect(s.notes).toEqual([]);
+  });
+
+  const permissionTest = test.skipIf(process.platform === "win32" || process.getuid?.() === 0);
+  permissionTest.each([
+    { pick: "/model", delayed: false },
+    { pick: "/model", delayed: true },
+    { pick: "desk model", delayed: false },
+    { pick: "desk model", delayed: true },
+  ])(
+    "$pick (delayed: $delayed) warns once when the desk record cannot be saved but the switch succeeds",
+    async ({ pick, delayed }) => {
+      const s = session({ delayed });
+      desk(s.pi);
+      if (pick === "desk model") ask("fake/fable:low");
+      else writeFileSync(record, JSON.stringify(base));
+      chmodSync(dirname(record), 0o500);
+      if (pick === "desk model") await modelWatch(s.pi, s.ctx)();
+      else await s.pi.setModel({ provider: "fake", id: "fable" });
+      await setImmediate();
+      expect(s.model.id).toBe("fable");
+      expect(args()).toEqual(base.args);
+      expect(s.notes).toEqual([
+        ["warning", expect.stringMatching(/running fake\/fable.*not save.*restart or restore.*previous model/i)],
+      ]);
+      if (pick === "desk model") {
+        expect(answer()).toMatchObject({ status: "switched", model: "fake/fable:low", warning: s.notes[0]![1] });
+        expect(s.notes[0]![1]).toContain("fake/fable:low");
+      }
+    },
+  );
+
+  permissionTest("cycling back warns again even if the intervening model event arrives late", async () => {
+    const s = session();
+    desk(s.pi);
+    writeFileSync(record, JSON.stringify(base));
+    chmodSync(dirname(record), 0o500);
+    const cycle = (model: Model) => s.handlers.model_select!({ source: "cycle", model }, s.ctx);
+    const fable = { provider: "fake", id: "fable" };
+    s.pick(fable, "high");
+    await cycle(fable);
+    const third = { provider: "fake", id: "third" };
+    s.pick(third, "high");
+    const gate = Promise.withResolvers<void>();
+    const pending = gate.promise.then(() => cycle(third));
+    s.pick(fable, "high");
+    await cycle(fable);
+    expect(s.notes).toHaveLength(2);
+    gate.resolve();
+    await pending;
+    const warning = ["warning", expect.stringContaining("fake/fable")];
+    expect(s.notes).toEqual([warning, warning]);
+    expect(args()).toEqual(base.args);
+  });
+
+  permissionTest("an old cycle to the same model cannot repeat the final pick's warning", async () => {
+    const s = session();
+    desk(s.pi);
+    const saved = ["--model", "fake/fable:low"];
+    writeFileSync(record, JSON.stringify({ ...base, args: saved }));
+    chmodSync(dirname(record), 0o500);
+    const fable = { provider: "fake", id: "fable" };
+    const third = { provider: "fake", id: "third" };
+    s.pick(fable, "low");
+    const gate = Promise.withResolvers<void>();
+    const pending = gate.promise.then(() => s.handlers.model_select!({ source: "cycle", model: fable }, s.ctx));
+    s.pick(third, "low");
+    await s.handlers.model_select!({ source: "cycle", model: third }, s.ctx);
+    s.pick(fable, "high");
+    await s.handlers.model_select!({ source: "set", model: fable }, s.ctx);
+    gate.resolve();
+    await pending;
+    expect(s.notes).toEqual([
+      ["warning", expect.stringContaining("fake/third:low")],
+      ["warning", expect.stringContaining("fake/fable:high")],
+    ]);
+    expect(args()).toEqual(saved);
+  });
+
+  permissionTest("desk model never saves Pi's temporary thinking level before the final pick", async () => {
+    const s = session();
+    desk(s.pi);
+    ask("fake/fable:low");
+    const select = s.handlers.model_select!;
+    s.handlers.model_select = (event, ctx) => {
+      chmodSync(dirname(record), 0o500);
+      return select(event, ctx);
+    };
+    await modelWatch(s.pi, s.ctx)();
+    expect(answer()).toMatchObject({ status: "switched", model: "fake/fable:low", warning: expect.any(String) });
+    expect(args()).toEqual(base.args);
+  });
+
+  permissionTest.each([true, false])(
+    "an overtaken command never silences the live pick (command first: %s)",
+    async (first) => {
+      const s = session();
+      desk(s.pi);
+      ask("fake/fable:low");
+      chmodSync(dirname(record), 0o500);
+      const entered = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const select = s.handlers.model_select!;
+      s.handlers.model_select = async (event, ctx) => {
+        entered.resolve();
+        await gate.promise;
+        return select(event, ctx);
+      };
+      const command = modelWatch(s.pi, s.ctx)();
+      await entered.promise;
+      s.pick({ provider: "fake", id: "third" }, "low");
+      const manual = () => select({ source: "cycle", model: s.model }, s.ctx);
+      if (!first) await manual();
+      gate.resolve();
+      await command;
+      if (first) await manual();
+      expect(s.notes).toEqual([["warning", expect.stringContaining("Running fake/third:low")]]);
+      expect(answer()).toMatchObject({
+        status: "switched",
+        warning: expect.stringContaining("Switched to fake/fable:low"),
+      });
+      expect(args()).toEqual(base.args);
+    },
+  );
+
+  permissionTest("a late desk model event cannot silence the next manual pick", async () => {
+    const s = session();
+    desk(s.pi);
+    ask("fake/fable:low");
+    chmodSync(dirname(record), 0o500);
+    const third = { provider: "fake", id: "third" };
+    s.pick(third, "low");
+    await s.handlers.model_select!({ source: "set", model: third }, s.ctx);
+
+    const think = s.handlers.thinking_level_select!;
+    const gate = Promise.withResolvers<void>();
+    let late: Promise<unknown> | undefined;
+    s.handlers.thinking_level_select = (event, ctx) => {
+      if (s.thinking !== "low") return think(event, ctx);
+      late = gate.promise.then(() => think(event, ctx));
+      return late;
+    };
+    await modelWatch(s.pi, s.ctx)();
+    // The command has replied. Its thinking hook finishes during the next pick.
+    s.pick(third, "low");
+    gate.resolve();
+    await late;
+    await s.handlers.model_select!({ source: "set", model: third }, s.ctx);
+    expect(args()).toEqual(base.args);
+    expect(s.notes).toEqual([
+      ["warning", expect.stringContaining("fake/third:low")],
+      ["warning", expect.stringContaining("fake/fable:low")],
+      ["warning", expect.stringContaining("fake/third:low")],
+    ]);
   });
 
   test("switches the desk's model and level, answers, logs, relabels and tells the person", async () => {

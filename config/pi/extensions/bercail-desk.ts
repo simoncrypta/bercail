@@ -8,6 +8,7 @@
 // chat text from another agent can switch the desk's model.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
@@ -43,7 +44,7 @@ export type QuotaPause = {
   poll?: () => Promise<string | undefined>;
 };
 // The model and thinking level to resume, even while a stand-in is running.
-export type ModelHome = { model?: string };
+export type ModelHome = { model?: string; automatic?: boolean };
 // A question to the fallback, which holds the rule: why the session has no room on MODEL.
 export type ModelSize = {
   ctx: ExtensionContext;
@@ -281,7 +282,7 @@ export function withModel(args: unknown, model: string): unknown[] {
   return found ? out : ["--model", model, ...out];
 }
 
-function saveModel(model: string) {
+function saveModel(model: string, status: string): string | undefined {
   const record = !siblingRole() && deskRecordPath(process.env);
   const prev = record && readJSON(record);
   if (!prev || prev.address !== process.env.HC_TERMINAL_ID || prev.pid !== process.pid) return;
@@ -289,7 +290,9 @@ function saveModel(model: string) {
   if (JSON.stringify(args) === JSON.stringify(prev.args)) return;
   try {
     writeAtomic(record, `${JSON.stringify({ ...prev, args })}\n`);
-  } catch {}
+  } catch {
+    return `${status}, but bercail could not save it to the desk record. Restart or restore will use the previous model and thinking level.`;
+  }
 }
 
 // The request, when it is for this process. Renamed before it is read, so a
@@ -358,6 +361,21 @@ export async function switchModel(
   return { status: "switched", from, model: `${model.provider}/${model.id}:${pi.getThinkingLevel()}` };
 }
 
+// A request saves only its final level, not Pi's intermediate reset. Pi fires
+// thinking_level_select without awaiting it, so mark the request's own events.
+const switchingByRequest = new AsyncLocalStorage<boolean>();
+
+// A delayed cycle can arrive after another pick of the same model. Pi appends
+// a distinct model_change before dispatching each pick's hooks.
+const warnedPicks = new WeakSet<object>();
+function warnSave(ctx: ExtensionContext, warning: string) {
+  if (!ctx.hasUI) return;
+  const pick = ctx.sessionManager.getBranch().findLast((entry) => entry.type === "model_change");
+  if (pick && warnedPicks.has(pick)) return;
+  if (pick) warnedPicks.add(pick);
+  ctx.ui.notify(warning, "warning");
+}
+
 // Logged in the session, the record, and the bercail.model label, so restore
 // and `bercail shep brief` show the model the desk runs on now.
 async function takeModelRequest(
@@ -379,21 +397,28 @@ async function takeModelRequest(
     (request.start_ticks !== undefined && request.start_ticks !== startTicks(readFileSync("/proc/self/stat", "utf8")))
   )
     return;
-  const result = { id: request.id, ...(await switchModel(pi, ctx, request, pause?.check)) };
+  const result = {
+    id: request.id,
+    ...(await switchingByRequest.run(true, switchModel, pi, ctx, request, pause?.check)),
+  };
+  let warning: string | undefined;
   if (result.status === "switched") {
     pi.appendEntry("bercail-desk-model", { from: result.from, to: result.model, by: "bercail desk model" });
-    saveModel(result.model);
+    // A manual pick can overtake the request. Its own hook tells the desk.
+    const active = current(pi, ctx) === result.model;
+    warning = saveModel(result.model, `${active ? "Running" : "Switched to"} ${result.model}`);
+    if (warning && active) warnSave(ctx, warning);
     try {
       await pi.exec("hc", ["label", env.HC_TERMINAL_ID!, `bercail.model=${result.model}`], { timeout: 5000 });
     } catch {}
-    if (ctx.hasUI) ctx.ui.notify(`bercail desk model: ${result.from} → ${result.model}`, "info");
+    if (ctx.hasUI && !warning) ctx.ui.notify(`bercail desk model: ${result.from} → ${result.model}`, "info");
   } else if (ctx.hasUI) {
     ctx.ui.notify(`bercail desk model refused: ${result.reason}`, "warning");
   }
   try {
     // Esc can stop the run while Pi changes model or hc updates the label.
     const stopped = result.status === "switched" ? pause?.signal.reason : undefined;
-    writeAtomic(path.replace(/\.json$/, ".done.json"), `${JSON.stringify({ ...result, stopped })}\n`, 0o600);
+    writeAtomic(path.replace(/\.json$/, ".done.json"), `${JSON.stringify({ ...result, stopped, warning })}\n`, 0o600);
   } catch {}
   return result.status === "switched" ? result.model.replace(/:[^:]+$/, "") : undefined;
 }
@@ -532,15 +557,26 @@ export default function (pi: ExtensionAPI) {
   // The wrapper loads us last. Fallback has already distinguished a pick from
   // its own setModel, including Pi's thinking reset before model_select.
   const remember = (ctx: ExtensionContext) => {
+    if (switchingByRequest.getStore()) return;
     const home: ModelHome = {};
     pi.events.emit("bercail:model-home", home);
-    const model = home.model ?? current(pi, ctx);
-    if (model) saveModel(model);
+    const running = current(pi, ctx);
+    const model = home.model ?? running;
+    if (!model) return;
+    const warning = saveModel(model, `Running ${running}`);
+    if (!home.automatic) return warning;
   };
+  // Only the model pick warns, not its thinking reset or a cycle overtaken
+  // while an earlier extension was handling the event.
   pi.on("model_select", (event, ctx) => {
-    if (event.source !== "restore") remember(ctx);
+    if (event.source === "restore" || !ctx.model) return;
+    if (event.model?.provider !== ctx.model.provider || event.model.id !== ctx.model.id) return;
+    const warning = remember(ctx);
+    if (warning) warnSave(ctx, warning);
   });
-  pi.on("thinking_level_select", (_event, ctx) => remember(ctx));
+  pi.on("thinking_level_select", (_event, ctx) => {
+    remember(ctx);
+  });
   // During a quota wait, fallback owns the switch so it cannot race the reset.
   let paused = false;
   pi.events.on("bercail:quota-pause", (data) => {

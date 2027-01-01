@@ -174,6 +174,22 @@ posixOnly("a desk by name gets a request for its own Pi, and says what it switch
   }),
 );
 
+posixOnly("desk model reports a save warning on stderr but the switch succeeds", () =>
+  Effect.gen(function* () {
+    const warning = "Could not save the model to the desk record.";
+    const result = yield* withAnswer(
+      (id) => ({ id, status: "switched", model: "fake/fable", from: "fake/opus", warning }),
+      "t9",
+      "fake/fable",
+    );
+    expect(result).toEqual({
+      exit: 0,
+      stdout: ["t9 switched to fake/fable (was fake/opus)"],
+      stderr: [`warning: ${warning}`],
+    });
+  }),
+);
+
 // A background Shep has no space or desk session. Its Pi publishes runtime/PID.json.
 const background = (os: "linux" | "macos" = "linux", pid = process.pid) => {
   terminal("t9", "t9", "agent", { pid, labels: { "bercail.role": "agent", "bercail.shep": "bg" } });

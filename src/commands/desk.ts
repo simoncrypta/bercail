@@ -310,6 +310,10 @@ const model = Command.make("model", { desk: deskArg, model: modelArg }, ({ desk,
       yield* Console.log(
         `${address} switched to ${raw(at(answer, "model"))} (was ${raw(at(answer, "from"))})${suffix}`,
       );
+      const warning = at(answer, "warning");
+      if (typeof warning === "string") {
+        yield* Console.error(`warning: ${shown(warning)}`);
+      }
     } else {
       return yield* die(`${address} refused ${model}: ${raw(at(answer, "reason"))}`);
     }
@@ -320,6 +324,7 @@ const model = Command.make("model", { desk: deskArg, model: modelArg }, ({ desk,
     `Switch at idle, after tool calls or during a quota pause. Builders and judges require native Pi on Linux.
 For a background Shep, use the worker name or address from bercail shep bg.
 The same outcomes and exit codes apply: 0 switched, 1 refused or unknown_outcome, 2 bad model format.
+If the desk cannot save the switch for restart or restore, the command warns on stderr and still exits 0.
 Without a matching reply the switch can still happen. Check the bercail.model label with hc get DESK --json.`,
   ),
 );

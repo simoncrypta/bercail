@@ -157,7 +157,9 @@ export default function (pi: ExtensionAPI) {
   // The notice that a session too large for its way back stays put, shown once a stay.
   let stayed: string | undefined;
   pi.events.on("bercail:model-home", (data) => {
-    if (desk) (data as ModelHome).model = `${desk.name}:${desk.level}`;
+    const home = data as ModelHome;
+    if (desk) home.model = `${desk.name}:${desk.level}`;
+    home.automatic = switching;
   });
   // The desk extension takes the hand switch; the rule is here.
   pi.events.on("bercail:model-size", (data) => {
