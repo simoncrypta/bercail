@@ -5691,6 +5691,11 @@ test.each([
   "wrangler dev -r",
   "wrangler kv namespace list --temporary",
   "wrangler secrets-store store create test",
+  "wrangler check startup --args=--",
+  "wrangler check startup --args value",
+  'npx wrangler check startup "$FLAGS"',
+  "xargs wrangler check startup",
+  "export WRANGLER_SEND_METRICS=false; npx wrangler deploy --dry-run",
   "xargs wrangler dev",
   "xargs wrangler containers build . --tag app",
   "xargs wrangler kv key put k v --binding KV",
@@ -5805,6 +5810,7 @@ test("wrangler asks when it acts on Cloudflare, through any runner; its local st
     "wrangler deploy --config=site/wrangler.jsonc --outdir dist --dry-run",
     'npx wrangler -c site/wrangler.jsonc deploy --dry-run --outdir "${TMPDIR}/out"',
     "wrangler types",
+    "wrangler check startup",
     "wrangler whoami",
     "wrangler init --help",
     "wrangler --install-skills=false types",
@@ -5948,6 +5954,13 @@ test.each([
 });
 
 test.each([
+  "export CF_SEND_TELEMETRY=false; npx cf deploy --help",
+  "CF_SEND_TELEMETRY=false npx cf deploy --help",
+  "cd site && CF_SEND_TELEMETRY=false npx cf dev --port 18787 --ip 127.0.0.1",
+  "export WRANGLER_SEND_METRICS=false; cf dev",
+  "WRANGLER_SEND_METRICS=false cf --help",
+  "export CF_SEND_TELEMETRY=false WRANGLER_SEND_METRICS=false; npx cf --help 2>&1 | head",
+  "CF_SEND_TELEMETRY=false WRANGLER_SEND_METRICS=false npx cf dev",
   "cd site && npx cf dev --help 2>&1 | grep -E -- '--(port|ip|local|remote)' | head",
   'for x in workers d1; do cf "$x" --help; done',
   "for cmd in dev deploy; do\n npx cf $cmd --help 2>&1\ndone",
@@ -5979,6 +5992,18 @@ test.each([
 });
 
 test.each([
+  "export CF_SEND_TELEMETRY=false {HOME}>&1; npx cf deploy --help",
+  "CF_SEND_TELEMETRY=false cf dev {HOME}>&1",
+  "export WRANGLER_SEND_METRICS=false <<EOF\n${X:=other}\nEOF\ncf --help",
+  "export CF_SEND_TELEMETRY=false {HOME}<<'EOF'\nEOF\nnpx cf --help",
+  "export npm_config_script_shell=other CF_SEND_TELEMETRY=false; npx cf deploy --help",
+  "export NODE_OPTIONS=--require=other; CF_SEND_TELEMETRY=false npx cf dev",
+  "WRANGLER_SEND_METRICS=false NODE_OPTIONS=--require=other npx cf dev",
+  "CF_SEND_TELEMETRY=$VALUE npx cf --help",
+  "export CF_SEND_TELEMETRY=false; npx cf deploy",
+  "WRANGLER_SEND_METRICS=false cf dev --remote",
+  "CF_SEND_TELEMETRY=false npx cf deploy --help false",
+  "CF_SEND_TELEMETRY=false npx cf deploy --dry-run",
   "cd site && npx cf dev --remote 2>&1 | head",
   "cf dev -- --help",
   "cf dev --help -- -r",

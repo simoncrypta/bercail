@@ -4553,6 +4553,8 @@ function wranglerWrites(args: string[], hidden?: boolean, added?: boolean): bool
     if (["--help", "-h", "--version", "-v", "--install-skills=false", "--no-install-skills"].includes(word)) continue;
     if (!/^\w[\w-]*$/.test(word)) return true;
     if (wranglerReads.get(group)?.includes(word)) {
+      // Startup inserts --args before deploy's --dry-run. A forwarded -- ends option parsing there.
+      if (group === "check" && word === "startup") return !!added || keys.has("args") || args.some(expands);
       if (!group && word === "dev") return !!added || short("r") || keys.has("r") || keys.has("tunnel");
       if ((group === "containers" || group === "cloudchamber") && word === "build")
         return !!added || short("p") || keys.has("p") || keys.has("push");
@@ -4740,6 +4742,18 @@ function cfDiscoveryLoop(segments: Segment[]): Segment | undefined {
     if (cfWrites(args)) return;
   }
   return body;
+}
+
+const cfTelemetry = (word: string) => /^(CF_SEND_TELEMETRY|WRANGLER_SEND_METRICS)=(true|false|0|1)$/.test(word);
+
+// Ignore telemetry settings only for direct or bare npx cf help and dev. cfWrites
+// still checks the arguments, including whether dev can reach the account.
+function cfHelpOrDev(segment: Segment, words: string[]): boolean {
+  const at = words[0] === "npx" ? 1 : 0;
+  if (words[at] !== "cf") return false;
+  if (!segment.words.slice(0, -words.length).every(cfTelemetry)) return false;
+  const args = words.slice(at + 1);
+  return args[0] === "dev" || (args.at(-1) === "--help" && args.slice(0, -1).every((w) => /^\w[\w-]*$/.test(w)));
 }
 
 // Check the source words too: unparen can drop an escaped parenthesis, and under
@@ -4964,6 +4978,8 @@ export function decideBash(
   // Trust a cf dev wrapper only at the start or after plain directory changes.
   // Other commands can redefine the wrapper, for example with an alias.
   let onlyCds = depth === 0;
+  // A quoted or empty heredoc can set a named fd without leaving any body words.
+  let cfPrelude = depth === 0 && !command.includes("<<") && !command.includes("\\");
   const discovery = depth === 0 && !input.hiddenArgs && !command.includes("\\") && cfDiscoveryLoop(segments);
   // The split reading can invent a command from the tail of D=$(...)/cloudflare.
   // Only the joined reading knows whether the path belongs to the assignment.
@@ -5157,18 +5173,23 @@ export function decideBash(
     if (["export", "declare", "typeset", "local", "source", ".", "eval"].includes(words[0])) envSet = true;
     if (words[0] === "set" && words.some((word) => /^-[a-z]*a/.test(word) || word === "allexport"))
       envSet = allExport = true;
+    cfPrelude &&=
+      !segment.pastFunction && !segment.subs.length && !segment.verbatim.some(Boolean) && fdOnly(segment.redirects);
     // An assignment before the program may change what runs, and a wrapper may add
     // words (xargs from its input, env -S from a string).
+    const changed = envSet || (raw[0] !== words[0] && !(onlyCds && wrappedCfDev(segment, raw, words)));
     const hiddenArgs =
       input.hiddenArgs ||
-      envSet ||
       segment.subs.length > 0 ||
       !!segment.unclosed ||
       segment.inexact ||
-      (raw[0] !== words[0] && !(onlyCds && wrappedCfDev(segment, raw, words))) ||
+      (changed && !(cfPrelude && cfHelpOrDev(segment, words))) ||
       raw.includes("") ||
       undefined;
     onlyCds &&= bareCd && !segment.subs.length;
+    cfPrelude &&=
+      bareCd ||
+      (segment.words[0] === "export" && segment.words.length > 1 && segment.words.slice(1).every(cfTelemetry));
     const whole = joined?.[index];
     const assignedPath =
       whole?.words.length === 1 &&
