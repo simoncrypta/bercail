@@ -54,7 +54,8 @@ async function failingDrive(ctx: TestContext) {
   printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/mise"
   printf '#!/bin/sh\nexec "%s" "$@"\n' '${process.execPath}' >"$BATS_TEST_TMPDIR/bin/node"
   export HERDR_APP_BIN="$BATS_TEST_TMPDIR/bin/herdr-app"
-  for tool in bd herdr-app claude entire gh; do
+  export HERDR_APP_CONFIG_DIR="$BATS_TEST_TMPDIR" ENTIRE_PLUGIN_DIR="$BATS_TEST_TMPDIR"
+  for tool in bd herdr-app claude entire entire-brain entire-graph gh origin tuicr; do
     printf '#!/bin/sh\necho "$0 $*" >>"$BATS_TEST_TMPDIR/host-calls"\n' >"$BATS_TEST_TMPDIR/bin/$tool"
     chmod +x "$BATS_TEST_TMPDIR/bin/$tool"
   done
@@ -64,11 +65,15 @@ async function failingDrive(ctx: TestContext) {
   # shellcheck disable=SC2016 # expands in the stand-in
   printf '%s\n' '#!/bin/sh' \
     'case "$1 $2" in' \
+    '  "reconfigure ") tuicr --version ;;' \
     '  "doctor ") bd dolt status --json' \
     '    claude auth status --json; entire auth status; gh repo view' \
+    '    [ "$HERDR_APP_CONFIG_DIR" = "$BATS_TEST_TMPDIR" ] && echo HERDR_APP_CONFIG_DIR >>"$BATS_TEST_TMPDIR/host-calls"' \
+    '    [ -z "$ENTIRE_PLUGIN_DIR" ] || "$ENTIRE_PLUGIN_DIR/bin/entire-brain" version' \
+    '    entire-brain version; entire-graph version' \
     '    herdr-app status; bare=$?' \
     '    "${"${HERDR_APP_BIN:-herdr-app}"}" status; echo "herdr status: $bare $?" ;;' \
-    '  "shep repos"|"shep run") bd list --all --json --limit 0 ;;' \
+    '  "shep repos"|"shep run") bd list --all --json --limit 0; origin repo view --json mirrorStatus ;;' \
     'esac' \
     'd="$XDG_STATE_HOME/bercail/routines/verify-tick"' 'mkdir -p "$d" && echo "{}" >"$d/runs.jsonl"' 'exit 1' \
     >"$tree/bin/bercail"

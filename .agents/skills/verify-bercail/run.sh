@@ -81,6 +81,7 @@ fi
 real_pi="$(mise which pi 2>/dev/null || command -v pi || true)"
 # --- launch: nothing below can reach the real HOME or a real Herdr core ---
 unset BASH_ENV HC_TERMINAL_ID HC_SESSION HC_SCOPE HC_TERMINAL_SOCKET EXA_API_KEY
+unset HERDR_APP_CONFIG_DIR ENTIRE_PLUGIN_DIR
 export __MISE_BASH_ENV_LOADED=1
 export HOME="$box/home" XDG_CONFIG_HOME="$box/home/.config" XDG_DATA_HOME="$box/home/.local/share" XDG_CACHE_HOME="$box/home/.cache"
 export XDG_STATE_HOME="$box/state" XDG_RUNTIME_DIR="$box/run" INSTALL_SRC="$repo"
@@ -114,15 +115,15 @@ chmod +x "$box/bin/op"
 
 # Doctor and Shep resolve the main checkout even in this HOME. In a private
 # PID and network namespace, even bd list can delete its live Dolt pointers.
-# The drive also probes the Herdr window, account logins and repo visibility.
-for tool in bd herdr-app claude entire gh; do
+# Reconfigure tries to install tuicr if it can't find it on PATH.
+for tool in bd herdr-app claude entire entire-brain entire-graph gh origin tuicr; do
   printf '#!/bin/sh\necho "%s: offline in verify-bercail" >&2\nexit 1\n' "$tool" >"$box/bin/$tool" || exit 1
   chmod +x "$box/bin/$tool" || exit 1
+  if [[ "$(command -v "$tool")" != "$box/bin/$tool" ]]; then
+    echo "verify-bercail: $tool does not resolve to the stand-in" >&2
+    exit 1
+  fi
 done
-if [[ "$(command -v herdr-app)" != "$HERDR_APP_BIN" ]]; then
-  echo 'verify-bercail: herdr-app does not resolve to the stand-in' >&2
-  exit 1
-fi
 
 # hc: one live desk at a bare shell. Every call is logged.
 cat >"$box/bin/hc" <<'HC'
