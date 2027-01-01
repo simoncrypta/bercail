@@ -145,6 +145,7 @@ assert_this_tree() {
   [[ -x "$home/.local/bin/bercail" ]] || fail "$tag: bin/bercail is not executable"
   [[ -f "$home/.local/share/bercail/lib/desk.sh" ]] || fail "$tag: lib/desk.sh missing"
   [[ ! -e "$home/.local/share/bercail/lib/describe.sh" ]] || fail "$tag: installed the retired describe.sh"
+  [[ ! -e "$home/.local/share/bercail/lib/desk-secret.sh" ]] || fail "$tag: installed the retired desk-secret.sh"
   run in_home "$home" bash "$home/.local/bin/bercail" describe unknown --bad
   [[ "$status" == 2 && "$output" == 'bercail describe: unknown option: --bad' ]] || fail "$tag: $status: $output"
   [[ -f "$home/.local/share/bercail/pi-extensions/bercail-desk.ts" ]] \
@@ -439,7 +440,7 @@ EOF
   local out
   out="$(reload_config :)"
   grep -qx 'started: update restarted=1 ref=' <<<"$out" || fail "$out"
-  if grep -qxF 'fetch: lib/describe.sh' <<<"$out"; then fail "fetched retired describe.sh: $out"; fi
+  if grep -qxE 'fetch: lib/(describe|desk-secret)\.sh' <<<"$out"; then fail "fetched a retired library: $out"; fi
   if grep -q 'went on' <<<"$out"; then fail "the old code went on: $out"; fi
 }
 
