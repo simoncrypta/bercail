@@ -9,12 +9,14 @@ import {
   readFileSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
 import { isolate, ROOT } from "./shell.ts";
 
 const cli = join(ROOT, "bin/bercail");
+const proof = join(ROOT, "tests/proof.sh");
 const fix = "bercail sandbox <dir> -- <command>";
 
 function sandbox(ctx: TestContext) {
@@ -133,4 +135,62 @@ it("bercail sandbox takes a relative DIR as the folder under the working dir, wh
   const result = run([cli, "sandbox", "box", "--", "hc", "ls"], { cwd: dir, env: { CDPATH: "." } });
   expect(result.status, result.output).toBe(3);
   expect(readFileSync(calls, "utf8")).toBe(`ls|${box}/home|${box}/run|unset|unset\n`);
+});
+
+function proofBox() {
+  const { dir, run, stub } = isolate();
+  const box = join(dir, "proof box");
+  const bin = join(box, "bin");
+  mkdirSync(bin, { recursive: true });
+  const fake = (name: string) => writeFileSync(join(bin, name), '#!/bin/sh\nprintf ran >"$1"\n', { mode: 0o755 });
+  fake("proof-tool");
+  return { box, bin, run, stub, fake, marker: join(dir, "ran") };
+}
+
+it("proof.sh refuses a BASH_ENV that puts a different tool first, before the command starts", () => {
+  const { box, run, stub, marker } = proofBox();
+  stub("proof-tool", 'printf wrong >"$1"');
+  const startup = join(box, "startup");
+  writeFileSync(startup, 'export PATH="$DECOY:$PATH"\n');
+  const result = run([proof, box, "proof-tool", "--", "proof-tool", marker], {
+    env: { BASH_ENV: startup, DECOY: join(box, "../bin") },
+  });
+  expect(result.status, result.output).not.toBe(0);
+  expect(result.output).toContain("BASH_ENV");
+  expect(existsSync(marker)).toBe(false);
+});
+
+it.each(["missing", "shopt", "link", "noexec"])("proof.sh refuses the second fake (%s) before starting", (bad) => {
+  const { box, bin, run, fake, marker } = proofBox();
+  fake("shopt"); // A Bash builtin wins even over an executable first on PATH.
+  symlinkSync("proof-tool", join(bin, "link"));
+  writeFileSync(join(bin, "noexec"), "exit 0");
+  const result = run([proof, box, "proof-tool", bad, "--", "proof-tool", marker]);
+  expect(result.status, result.output).not.toBe(0);
+  expect(result.output).toContain(bad);
+  expect(existsSync(marker)).toBe(false);
+});
+
+it("proof.sh gives nested Bash only the box and its tools, preserving arguments and exit status", () => {
+  const { box, bin, run, stub, fake } = proofBox();
+  const tools = ["gt", "gh", "bd", "tuicr", "origin", "herdr-app", "claude", "pi"];
+  for (const name of tools) fake(name);
+  stub("caller-only", "exit 9");
+  const script = `command -v "$@"
+    command -v caller-only && exit 9
+    [[ ! -v BASH_ENV && -z \${!GIT_@} ]] || exit 8
+    printf '%s\\n' "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$TMPDIR" "$0"
+    exit 37`;
+  const result = run([proof, box, ...tools, "--", "bash", "-c", script, "two words", ...tools], {
+    env: { BASH_ENV: "", GIT_DIR: "elsewhere", GIT_WORK_TREE: "elsewhere" },
+  });
+  expect(result.status, result.output).toBe(37);
+  expect(result.output.trimEnd().split("\n")).toEqual([
+    ...tools.map((name) => join(bin, name)),
+    `${box}/home`,
+    `${box}/home/.config`,
+    `${box}/run`,
+    `${box}/tmp`,
+    "two words",
+  ]);
 });

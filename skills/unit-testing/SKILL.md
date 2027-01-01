@@ -46,6 +46,8 @@ assuming the rule holds.
   them first on `PATH`, inside the temp dir. Unset the variables that lead to
   live sockets and state (`HC_*`, `HERDR_*`, `BERCAIL_*`, `BEADS_*`, `BD_*`,
   `BASH_ENV`).
+- In bercail, put executable fakes in `$box/bin` under `TMPDIR`. For a probe or
+  harness run `env -u BASH_ENV tests/proof.sh "$box" gh bd -- CMD` (name each fake).
 - Each leak on record was one variable left pointing at real state: the
   handoff log (bercail-4k9), Herdr core templates through `XDG_CONFIG_HOME`
   (bercail-8ut), and review desk events in the real Shep inbox (bercail-7hw).

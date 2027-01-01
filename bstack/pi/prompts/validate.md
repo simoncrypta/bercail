@@ -11,6 +11,7 @@ Check claims in the description and report against the source and run output. Tr
 
 1. Re-read the job (the beads issue when there is one) and check each part of it is done.
 2. If `bercail catch-up` reports `added and removed lines: unchanged` for an already verified patch, skip local retests. Carry the results into step 6. Otherwise test each revision without duplicating the verify skill's tests. In bercail, never run the full suite locally. Check new and changed tests against `unit-testing`: each fails without the change and touches no real state. Prose needs no new test. Never pin its wording.
+   In bercail, put executable fakes in `$box/bin` under `TMPDIR`. Run one-off probes and harnesses with `env -u BASH_ENV tests/proof.sh "$box" gh bd -- CMD`, naming each fake.
 3. Follow the verify skill's schedule. Leave staged-tree checks until after step 5.
 4. Run the `unslop` skill on the diff: debug output, dead code, narrating comments, unrelated edits.
 5. Stage everything with `git add`. Desks stage their work for the person's review; Shep or the person commits and integrates it the way the repo's git policy says. So stage, and do not commit, even when the policy lets agents commit.
