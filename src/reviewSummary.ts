@@ -1,8 +1,7 @@
 // review-pr's stack summary: the review desk's short brief of a stack whose cards are
 // all ready, for the Stack tab.
 import { Effect, Option, Schema } from "effect";
-import { die } from "./commands/config.ts";
-import { ExitWith, Failed } from "./commands/failed.ts";
+import { die, ExitWith, Failed } from "./commands/failed.ts";
 import { heedSignal } from "./git.ts";
 import { herdrQuiet } from "./herdr.ts";
 import { at, compact } from "./json.ts";

@@ -36,7 +36,7 @@ import { tryLease } from "../scratch.ts";
 import { skillIds } from "../skills.ts";
 import { todoState } from "../todo.ts";
 import { fizzyCli } from "../todoBackends.ts";
-import { atLeast, versionIn, XYZ } from "../versions.ts";
+import { atLeast, minimum, piVersionUnfit, versionIn, XYZ } from "../versions.ts";
 import { resolveLists } from "./bstack.ts";
 import { webNotice } from "./web.ts";
 
@@ -82,9 +82,6 @@ const PI_KEYS_SHADOWED = String.raw`
   | .key as $a | .value | (if type == "string" then [.] elif type == "array" then map(strings) else [] end)[]
   | norm("+") as $k | select($layout | has($k))
   | "Pi \($a) (\($k)): the bercail layout takes \($herdr[$k]) for \($layout[$k] | tostring); bind it to another key in \($file)") catch empty`;
-
-// dep_min: the minimum lib/deps.json sets for a tool.
-export const minimum = (name: string) => deps.find((dep) => dep.name === name)?.min ?? "";
 
 // The providers the fallback found dead (fallback.ts writes the log): the last record per provider of the last day.
 const DEAD = String.raw`[inputs | fromjson? | objects | select(((.at // "") | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch 0) > now - 86400)]
@@ -143,20 +140,6 @@ const utf8 = (bytes: string) => Buffer.from(bytes, "latin1").toString();
 const captured = (stdout: string) => stdout.replaceAll("\0", "").replace(/\n+$/, "");
 // A todo CLI's latin1 stdout as $(...) keeps it, a newline after, for jq's stdin.
 const heard = (stdout: string) => Buffer.from(`${captured(stdout)}\n`, "latin1");
-
-// _desk_pi_version_unfit: why a Pi whose --version exited OK or not and
-// printed OUT cannot run a desk's lead, or nothing.
-export const piVersionUnfit = (ok: boolean, out: string) => {
-  const min = minimum("pi");
-  const version = versionIn(out);
-  return !ok
-    ? "fails on --version"
-    : version === undefined
-      ? "gives no version for --version"
-      : atLeast(version, min)
-        ? undefined
-        : `is Pi ${version}, older than the ${min} bercail needs`;
-};
 
 // What /bin/bash runs in the folder and
 // environment an interactive shell's startup leaves: the file on PATH a desk

@@ -1,12 +1,13 @@
 // What this machine keeps of a trail job: its record and its comments.
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
+import type { Option } from "effect";
 import { Clock, Effect } from "effect";
 import { exists, makeDirectory, readDirectory, readJson, readText, rename, sourceExists, writeText } from "../files.ts";
 import { isJsonObject, parseJson } from "../json.ts";
 import { Paths } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
-import { JobError, run, trailNumber } from "./trails.ts";
+import { forTrail, JobError, ownTrail, run, trailNumber } from "./trails.ts";
 
 // ~/.local/state/bercail/jobs/<repo-key>/: the repo's folder name and a hash
 // of its main checkout's path, so two clones never share records.
@@ -72,7 +73,7 @@ export const comments = (repo: string, id: string) =>
 
 // One line, appended: a comment never rewrites another. The author is bd's:
 // BEADS_ACTOR (an agent's role and terminal), else git's user.name, else USER.
-export const addComment = (repo: string, id: string, text: string) =>
+const addComment = (repo: string, id: string, text: string) =>
   Effect.gen(function* () {
     if (!text.trim()) {
       return yield* new JobError({ message: "the comment is empty; pass its text on stdin" });
@@ -90,4 +91,14 @@ export const addComment = (repo: string, id: string, text: string) =>
     yield* makeDirectory(yield* jobDir(repo), { recursive: true, mode: 0o700 });
     yield* writeText(yield* commentsFile(repo, id), JSON.stringify(comment) + "\n", { mode: 0o600, flag: "a" });
     return comment;
+  });
+
+// job comment, and desk answer's note on a trail: TEXT is read once the trail is the repo's.
+export const commentTrail = <E, R>(repo: Option.Option<string>, id: string, text: Effect.Effect<string, E, R>) =>
+  Effect.gen(function* () {
+    const main = yield* forTrail(repo, id);
+    // The trail must be this repo's: a comment never points at a trail that is not.
+    yield* ownTrail(main, id);
+    yield* addComment(main, id, yield* text);
+    return main;
   });

@@ -12,13 +12,12 @@ import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Clock, Console, Effect, FileSystem, Option, Schema } from "effect";
 import { isPlatformError } from "effect/PlatformError";
-import { minimum, piVersionUnfit } from "../commands/doctor.ts";
-import { die } from "../commands/config.ts";
-import { Failed } from "../commands/failed.ts";
+import { die, Failed } from "../commands/failed.ts";
 import { readText, realPath } from "../files.ts";
 import { at, parseJson } from "../json.ts";
 import { Env, Paths, Proc, Which } from "../platform/capabilities.ts";
 import { quoted } from "../quoted.ts";
+import { minimum, piVersionUnfit } from "../versions.ts";
 
 export { quoted };
 

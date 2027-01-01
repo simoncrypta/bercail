@@ -20,6 +20,7 @@ import { deskJob } from "../desk/job.ts";
 import { OptionalLocks } from "../git.ts";
 import { makeDirectory, readText, realPath, remove, rename, writeText } from "../files.ts";
 import { isPi } from "../dispatch/owner.ts";
+import { commentTrail } from "../jobs/records.ts";
 import { at } from "../json.ts";
 import { omarchyTheme } from "../omarchy.ts";
 import { Env, Paths, Proc, Processes, Which } from "../platform/capabilities.ts";
@@ -57,9 +58,7 @@ import {
   text,
 } from "../desk/resume.ts";
 import type { RestoreFact } from "../desk/resume.ts";
-import { die } from "./config.ts";
-import { Failed, usage } from "./failed.ts";
-import { commentTrail } from "./job.ts";
+import { die, Failed, usage } from "./failed.ts";
 
 // bash's ^[^/[:space:]]+/[^[:space:]]+$, with any Unicode space a space, as the
 // desk extension's parseModel reads it.

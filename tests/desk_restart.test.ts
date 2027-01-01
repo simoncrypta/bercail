@@ -32,7 +32,7 @@ import { ConfigProvider, Effect, Exit, Fiber, Layer } from "effect";
 import * as PlatformError from "effect/PlatformError";
 import { TestClock, TestConsole } from "effect/testing";
 import deps from "../lib/deps.json" with { type: "json" };
-import { die } from "../src/commands/config.ts";
+import { die } from "../src/commands/failed.ts";
 import { atShell, jqRead, piPick, resumeCommand } from "../src/desk/resume.ts";
 import { Proc, ProcError, ProcTimeout } from "../src/platform/capabilities.ts";
 import { platformLayer } from "../src/platform/layer.ts";

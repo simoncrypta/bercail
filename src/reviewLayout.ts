@@ -1,7 +1,6 @@
 // After publication, still under the gather's context.lock.
 import { Clock, Console, Effect } from "effect";
-import { die } from "./commands/config.ts";
-import { ExitWith, Failed } from "./commands/failed.ts";
+import { die, ExitWith, Failed } from "./commands/failed.ts";
 import { heedSigint } from "./git.ts";
 import { writeWhole } from "./notify/inbox.ts";
 import { Env, Proc } from "./platform/capabilities.ts";

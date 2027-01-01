@@ -4,8 +4,7 @@
 import { open } from "node:fs/promises";
 import { constants } from "node:os";
 import { Clock, Deferred, Effect, Exit } from "effect";
-import { die } from "./commands/config.ts";
-import { ExitWith } from "./commands/failed.ts";
+import { die, ExitWith } from "./commands/failed.ts";
 import { makeDirectory, readText, remove, writeText } from "./files.ts";
 import { heedSignal } from "./git.ts";
 import { compact } from "./json.ts";

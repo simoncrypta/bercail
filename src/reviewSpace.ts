@@ -1,7 +1,6 @@
 // The review space in the Herdr app, and its Stack tab: the bercail-review mod.
 import { Console, Effect } from "effect";
-import { die } from "./commands/config.ts";
-import { Failed } from "./commands/failed.ts";
+import { die, Failed } from "./commands/failed.ts";
 import { focusedSpace, herdr, herdrQuiet, keepFocus, spaceOn, spaceTabs } from "./herdr.ts";
 import { at, compact, jsonOf } from "./json.ts";
 import { Paths } from "./platform/capabilities.ts";

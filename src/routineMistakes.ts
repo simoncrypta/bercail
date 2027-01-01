@@ -7,9 +7,9 @@
 //
 // A source that fails fails the run, as in the rules query.
 import { Cause, Console, Effect, FileSystem, Option } from "effect";
-import { forTrail } from "./commands/job.ts";
 import { OptionalLocks } from "./git.ts";
 import { job } from "./jobs/show.ts";
+import { forTrail } from "./jobs/trails.ts";
 import { at, byBytes, compact, isJsonObject, jsonOf } from "./json.ts";
 import { fromIso } from "./land.ts";
 import { writeWhole } from "./notify/inbox.ts";

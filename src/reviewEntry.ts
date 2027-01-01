@@ -1,8 +1,7 @@
 // review-pr's starting PR, from a URL or an open branch. Close takes the same URLs.
 import { Buffer } from "node:buffer";
 import { Console, Effect, FileSystem, Option } from "effect";
-import { die } from "./commands/config.ts";
-import { ExitWith, usage } from "./commands/failed.ts";
+import { die, ExitWith, usage } from "./commands/failed.ts";
 import { forgeDetails, forgeRunner, forgeView, forgeViews } from "./commands/reviewForge.ts";
 import { gatherGit } from "./commands/reviewGit.ts";
 import { makeDirectory, nodeMessage, realPath, writeText } from "./files.ts";

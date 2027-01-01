@@ -4,7 +4,7 @@ import { rmdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { Cause, Effect, FileSystem } from "effect";
 import { isPlatformError } from "effect/PlatformError";
-import { die } from "./commands/config.ts";
+import { die } from "./commands/failed.ts";
 import { forgeRunner } from "./commands/reviewForge.ts";
 import { entryAt, nodeMessage, readText } from "./files.ts";
 import { gitOut } from "./git.ts";

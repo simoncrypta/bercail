@@ -6,36 +6,19 @@
 //   bercail job id trail:<n> [--repo DIR]              the trail's Entire id and URL, for a question
 //   bercail job merge trail:<n> [--change R/N] [--repo DIR]   merge its change; complete once none is open
 //   bercail job supersede trail:<n> --with trail:<m>|<commit> [--repo DIR]   record where the work landed
-import { resolve } from "node:path";
 import { Console, Effect, Option, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { entireExtension } from "../entireExtension.ts";
 import { mergeJob, supersedeJob } from "../jobs/merge.ts";
-import { addComment } from "../jobs/records.ts";
+import { commentTrail } from "../jobs/records.ts";
 import { job, list, listText, showText } from "../jobs/show.ts";
-import { JobError, mainOf, ownTrail, trailNumber, trailShow } from "../jobs/trails.ts";
+import { forTrail, repoOf, trailShow } from "../jobs/trails.ts";
 import { readRunLog } from "../piLog.ts";
 import { failAs, usage } from "./failed.ts";
 
 const repoFlag = Flag.String("repo").pipe(Flag.optional, Flag.withDescription("the trail's repo (default: here)"));
 const jsonFlag = Flag.Boolean("json").pipe(Flag.withDefault(false), Flag.withDescription("print JSON"));
 const idArgument = Argument.String("trail").pipe(Argument.withDescription("trail:<n>"));
-
-// The repo's main checkout, from --repo or here.
-const repoOf = (repo: Option.Option<string>) => {
-  const dir = Option.getOrElse(repo, () => process.cwd());
-  return mainOf(resolve(dir)).pipe(
-    Effect.mapError(() => new JobError({ message: `${dir} is not a git checkout; pass the trail's repo with --repo` })),
-  );
-};
-
-// The checks every op on one trail runs first: the repo, then the id.
-export const forTrail = (repo: Option.Option<string>, id: string) =>
-  Effect.gen(function* () {
-    const main = yield* repoOf(repo);
-    yield* trailNumber(id);
-    return main;
-  });
 
 const report = failAs("bercail job");
 
@@ -45,16 +28,6 @@ const show = Command.make("show", { id: idArgument, repo: repoFlag, json: jsonFl
     yield* Console.log(json ? JSON.stringify(value) : yield* showText(value));
   }).pipe(report),
 ).pipe(Command.withDescription("The trail and its comments"));
-
-// job comment, and desk answer's note on a trail: TEXT is read once the trail is the repo's.
-export const commentTrail = <E, R>(repo: Option.Option<string>, id: string, text: Effect.Effect<string, E, R>) =>
-  Effect.gen(function* () {
-    const main = yield* forTrail(repo, id);
-    // The trail must be this repo's: a comment never points at a trail that is not.
-    yield* ownTrail(main, id);
-    yield* addComment(main, id, yield* text);
-    return main;
-  });
 
 const comment = Command.make("comment", { id: idArgument, repo: repoFlag }, ({ id, repo }) =>
   Effect.gen(function* () {

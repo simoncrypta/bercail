@@ -3,7 +3,7 @@
 // person's moves.
 import { closeSync, openSync } from "node:fs";
 import { Console, Effect, FileSystem } from "effect";
-import { die } from "./commands/config.ts";
+import { die } from "./commands/failed.ts";
 import { exists, readText, realPath, writeText } from "./files.ts";
 import { gitOk, gitOut } from "./git.ts";
 import { at, isJsonObject, pretty, savedJson } from "./json.ts";

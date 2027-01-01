@@ -18,8 +18,7 @@
 import { closeSync, openSync } from "node:fs";
 import type { Schema } from "effect";
 import { Console, Effect, FileSystem, Option } from "effect";
-import { die } from "./commands/config.ts";
-import { ExitWith } from "./commands/failed.ts";
+import { die, ExitWith } from "./commands/failed.ts";
 import { forgeRunner } from "./commands/reviewForge.ts";
 import { exists, nodeMessage, readText } from "./files.ts";
 import { git, gitOk, gitOut, heedSigint } from "./git.ts";

@@ -1,8 +1,7 @@
 // review-pr close: remove one stack's worktree, desk, run dir and space.
 import { dirname, isAbsolute, resolve } from "node:path";
 import { Console, Effect, FileSystem, Schema } from "effect";
-import { die } from "./commands/config.ts";
-import { ExitWith } from "./commands/failed.ts";
+import { die, ExitWith } from "./commands/failed.ts";
 import { directoryEntries, exists, readDirectory, readText, realPath } from "./files.ts";
 import { git, gitOk, gitOut, heedSignal } from "./git.ts";
 import { focusedSpace, hasHelper, hcQuiet, herdr, herdrQuiet, keepFocus, spaceDesk, spaceOn } from "./herdr.ts";

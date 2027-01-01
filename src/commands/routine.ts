@@ -20,8 +20,8 @@ import { routineSchedule } from "../routineSchedule.ts";
 import { routineShow } from "../routineShow.ts";
 import { routineAsk, routinePause } from "../routineWrite.ts";
 import { AT, NAME, ROUTINE_BUILTINS, routineEntries, routineLabel } from "../routines.ts";
-import { die, editArg, editConfigFile, editFlags } from "./config.ts";
-import { ExitWith, Failed, usage as usageError } from "./failed.ts";
+import { editArg, editConfigFile, editFlags } from "./config.ts";
+import { die, ExitWith, Failed, usage as usageError } from "./failed.ts";
 
 const usage = usageError(
   "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when> [--command <json>]] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start",

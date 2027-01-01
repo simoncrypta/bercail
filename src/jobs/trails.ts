@@ -7,7 +7,8 @@
 //
 // Entire has no dependency field: a line "Blocked by: #12, #15" in a trail's
 // body names the trails of its project that must close or merge first.
-import { Clock, Effect, Schema } from "effect";
+import { resolve } from "node:path";
+import { Clock, Effect, Option, Schema } from "effect";
 import { runner } from "../exec.ts";
 import { realPath } from "../files.ts";
 import { decodeFields, decodeRecord, loose, nullable, parseJson } from "../json.ts";
@@ -76,6 +77,22 @@ export const mainOf = (dir: string) =>
   Effect.gen(function* () {
     const first = (yield* run("git", ["worktree", "list", "--porcelain"], yield* realPath(dir))).split("\n")[0];
     return yield* realPath(first.slice("worktree ".length));
+  });
+
+// The repo's main checkout, from --repo or here.
+export const repoOf = (repo: Option.Option<string>) => {
+  const dir = Option.getOrElse(repo, () => process.cwd());
+  return mainOf(resolve(dir)).pipe(
+    Effect.mapError(() => new JobError({ message: `${dir} is not a git checkout; pass the trail's repo with --repo` })),
+  );
+};
+
+// The checks every op on one trail runs first: the repo, then the id.
+export const forTrail = (repo: Option.Option<string>, id: string) =>
+  Effect.gen(function* () {
+    const main = yield* repoOf(repo);
+    yield* trailNumber(id);
+    return main;
   });
 
 const entireBin = Effect.map(variable("ENTIRE_BIN"), (bin) => bin || "entire");

@@ -2,9 +2,9 @@
 import { basename } from "node:path";
 import { Console, Effect, Option } from "effect";
 import { Failed } from "./commands/failed.ts";
-import { commentTrail, forTrail } from "./commands/job.ts";
+import { commentTrail } from "./jobs/records.ts";
 import { job } from "./jobs/show.ts";
-import { isTrail } from "./jobs/trails.ts";
+import { forTrail, isTrail } from "./jobs/trails.ts";
 import { bd, bdIssue } from "./shep/context.ts";
 import { given, recordTodo, resolveTodo, TodoError } from "./todo.ts";
 import { createCard, targetOf } from "./todoBackends.ts";

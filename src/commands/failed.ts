@@ -5,6 +5,9 @@ export class Failed extends Schema.TaggedError<Failed>()("Failed", {}) {
   readonly [Runtime.errorReported] = false;
 }
 
+export const die = (message: string) =>
+  Console.error(`error: ${message}`).pipe(Effect.andThen(Effect.fail(new Failed())));
+
 // A command's domain failure, as one line on stderr: "<prefix>: <message>", unless
 // it is said already. A defect is a bug, and is still reported whole.
 export const failAs =

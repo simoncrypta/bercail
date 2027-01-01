@@ -3,8 +3,7 @@
 import { Buffer } from "node:buffer";
 import { open as openFile } from "node:fs/promises";
 import { Config, Console, Effect, FileSystem, Option, Predicate, Schema, Stdio, Stream } from "effect";
-import { die } from "./commands/config.ts";
-import { Failed } from "./commands/failed.ts";
+import { die, Failed } from "./commands/failed.ts";
 import { entryAt, readText } from "./files.ts";
 import { heedSigint } from "./git.ts";
 import { herdr, herdrQuiet, spaceTabs } from "./herdr.ts";

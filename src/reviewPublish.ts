@@ -1,8 +1,7 @@
 // The gather under context.lock, after the forge and Git reads.
 import { rm } from "node:fs/promises";
 import { Console, Effect, FileSystem } from "effect";
-import { die } from "./commands/config.ts";
-import { ExitWith, Failed } from "./commands/failed.ts";
+import { die, ExitWith, Failed } from "./commands/failed.ts";
 import { nodeMessage, readText, writeText } from "./files.ts";
 import { heedSigint } from "./git.ts";
 import { isoNow } from "./notify/inbox.ts";

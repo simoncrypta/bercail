@@ -2,8 +2,7 @@
 // it. They only read: a worktree passes when review-pr marked it for this stack
 // and nothing in it would be lost.
 import { Console, Effect, FileSystem, Schema } from "effect";
-import { die } from "./commands/config.ts";
-import { ExitWith, Failed } from "./commands/failed.ts";
+import { die, ExitWith, Failed } from "./commands/failed.ts";
 import { readText, realPath } from "./files.ts";
 import { git, gitOut } from "./git.ts";
 import { quoted } from "./quoted.ts";

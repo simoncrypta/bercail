@@ -4,7 +4,7 @@ import { gitOk, gitOut } from "../git.ts";
 import { saved } from "../reviewCard.ts";
 import { GatheredPr, Order, reviewOid } from "../reviewFlags.ts";
 import { reviewSnapshot } from "../reviewSnapshot.ts";
-import { die } from "./config.ts";
+import { die } from "./failed.ts";
 
 // Fetch objects only. The source checkout and its other worktrees share refs and FETCH_HEAD.
 const fetchObjects = (cwd: string, specs: ReadonlyArray<string>) =>

@@ -1,6 +1,6 @@
 // PATH.lock points to its owner's pid. One whose owner is gone is taken over.
 import { Effect, FileSystem, Option } from "effect";
-import { die } from "./commands/config.ts";
+import { die } from "./commands/failed.ts";
 import type { Failed } from "./commands/failed.ts";
 import { entryAt, readDirectory } from "./files.ts";
 import { reviewLock } from "./reviewCard.ts";

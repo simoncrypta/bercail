@@ -21,8 +21,7 @@ import { spawnSummary, summarize } from "../reviewSummary.ts";
 import { endedBySignal, stoppable } from "../reviewTurn.ts";
 import { localStack } from "../reviewClose.ts";
 import { closeArgs, entryArgs, reviewEntry, reviewInputs } from "../reviewEntry.ts";
-import { die } from "./config.ts";
-import { ExitWith, Failed, usage } from "./failed.ts";
+import { die, ExitWith, Failed, usage } from "./failed.ts";
 
 // A short write must not leave the desk using a partial result.
 const write = (bytes: Buffer) =>
