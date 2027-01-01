@@ -168,6 +168,128 @@ test.each([
   blocked(command, { ...tui, role: "shep-bg" });
 });
 
+const beadsDesk = { ...tui, selfTerminal: "t1", alone: true };
+
+test("beads consent: ask for each standalone pull, not help or ordinary bd calls", () => {
+  for (const command of ["bd dolt pull --help", "bd dolt status", "bd list", "bd comment bc-1 'bd dolt pull'"])
+    allowed(command, headless);
+  asked("bd dolt pull", beadsDesk);
+  asked("bd -C /other dolt pull origin", beadsDesk);
+  asked("bd dolt pull --remote --help", beadsDesk);
+  asked("bd dolt pull --help=false", beadsDesk);
+});
+
+test("beads consent: only an interactive desk on its own terminal can ask for a pull", () => {
+  for (const role of ["shep", "shep-bg", "builder", "autopilot", "judge"])
+    blocked("bd dolt pull", { ...beadsDesk, role });
+  blocked("bd dolt pull", { ...tui, alone: true });
+  blocked("bd dolt pull", { ...beadsDesk, hasUI: false });
+  blocked("bd dolt pull", { ...beadsDesk, alone: false });
+});
+
+test.each([
+  "bd dolt pull && bd list",
+  "env bd dolt pull",
+  "env -iC . bd dolt pull",
+  "env -a sync bd dolt pull",
+  "xargs bd dolt pull",
+  "bash -c 'bd dolt pull'",
+  "bd dolt pull | cat",
+])("beads consent: refuse a pull inside another command: %s", (command) => blocked(command, beadsDesk));
+
+test.each(["edit", "write"])("beads consent: block any %s to the store's .env", (tool) => {
+  assertEqual(decideTool(tool, undefined, beadsDesk, ".env").action, "allow");
+  assertEqual(decideTool(tool, undefined, beadsDesk, ".beads/.env").action, "block");
+});
+
+test.each([
+  "echo OTHER=1 >> .beads/.env",
+  "cd -- .beads && echo OTHER=1 > .env",
+  "env -C.beads tee .env",
+  "env -iC .beads tee .env",
+  "env -C .beads sh -c 'tee .env'",
+  "env -S 'tee .beads/.env'",
+  "tee .beads/.env",
+  "cp config .beads/.env",
+  "cp src/.env .beads/",
+  "cp -v -t .beads/ src/.env",
+  "cp -vt .beads/ src/.env",
+  "cp -vt.beads/ src/.env",
+  "ln -s config .beads/.env",
+  "sed -i s/one/two/ .beads/.env",
+])("beads consent: refuse shell writes to the store's .env: %s", (command) => {
+  allowed(command.replace(".beads", "app"), beadsDesk);
+  blocked(command, beadsDesk);
+});
+
+test("beads consent: check redirects in the shell's folder, even with a partial path", () => {
+  allowed("env -C .beads echo ok > .env", beadsDesk);
+  blocked("echo OK > $(pwd)/.beads/.env", beadsDesk);
+  blocked("echo $(tee .beads/.env", beadsDesk);
+});
+
+test("beads consent: env -C follows links before .. but leaves outer redirects in the shell", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "guard-beads-"));
+  try {
+    mkdirSync(join(cwd, ".beads/deep"), { recursive: true });
+    symlinkSync(".beads/deep", join(cwd, "alias"));
+    const input = { ...beadsDesk, cwd };
+    blocked("env -C alias/.. tee .env", input);
+    blocked("env -C alias/.. sh -c 'tee .env'", input);
+    blocked("cd -P alias/.. && tee .env", input);
+    blocked("cd -P alias && cd .. && tee .env", input);
+    allowed("cd alias && cd .. && tee .env", input);
+    allowed("env -C alias/.. echo ok > .env", input);
+    allowed("cd alias/.. && tee .env", input);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("beads consent: a directory alias still names the store's .env when the file points outside", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "guard-beads-"));
+  try {
+    mkdirSync(join(cwd, ".beads"));
+    symlinkSync(".beads", join(cwd, "store"));
+    symlinkSync("../settings", join(cwd, ".beads/.env"));
+    const input = { ...beadsDesk, cwd };
+    assertEqual(decideTool("write", undefined, input, "store/.env").action, "block");
+    blocked("tee store/.env", input);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("beads consent: changing into a linked .beads keeps the store name", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "guard-beads-"));
+  try {
+    mkdirSync(join(cwd, "app"));
+    mkdirSync(join(cwd, "storage"));
+    symlinkSync("storage", join(cwd, ".beads"));
+    assertEqual(realpathSync(join(cwd, ".beads")), realpathSync(join(cwd, "storage")));
+    const input = { ...beadsDesk, cwd };
+    blocked("env -C .beads tee .env", input);
+    blocked("cd -P .beads && tee .env", input);
+    allowed("env -C app tee .env", input);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("beads consent: follow a symlink to the store's .env", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "guard-beads-"));
+  try {
+    mkdirSync(join(cwd, ".beads"));
+    writeFileSync(join(cwd, ".beads/.env"), "OTHER=1\n");
+    symlinkSync(".beads/.env", join(cwd, "config"));
+    const input = { ...beadsDesk, cwd };
+    assertEqual(decideTool("edit", undefined, input, "config").action, "block");
+    blocked("echo OTHER=2 > config", input);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test("ordinary bd calls and documented migration reads need no approval", () => {
   for (const command of [
     "bd ready",

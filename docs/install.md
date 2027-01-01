@@ -114,7 +114,7 @@ bd 1.5 needs a one-way migration of every store an older bd made. bd 1.4 refuses
 
 Test with a write, because reads can mislead. Before the migration, bd 1.5 refuses to read or write issues in an embedded store. In a server-mode store it still reads them and refuses only writes, so a handoff starts without its comment on the issue. On a store with a remote, bd can print that it is "auto-applying" the migration when it has changed nothing.
 
-`bd dolt pull` brings in a migration someone else pushed, and the guard doesn't ask about it. After that pull, bd 1.4 can no longer open the clone. The [release notes](https://github.com/gastownhall/beads/releases/tag/v1.5.0) cover shared servers and Gas City.
+Even bd 1.4 can pull a migration that leaves it unable to open the clone. The guard asks before each standalone `bd dolt pull` in a desk and refuses other agent pulls. It also refuses writes it recognizes to `.beads/.env`. Before running bd, check that file yourself. Remove `BD_ALLOW_MIGRATE` and `BD_ALLOW_REMOTE_MIGRATE`, or even `bd list` could migrate the store. The [release notes](https://github.com/gastownhall/beads/releases/tag/v1.5.0) cover shared servers and Gas City.
 
 ### A daily private copy
 

@@ -206,6 +206,8 @@ These ask with a UI and are refused headless: a Brain command that spends your t
 
 A beads migration is one-way. The guard asks before `bd migrate` or any `bd` command the agent runs with `BD_ALLOW_MIGRATE` or `BD_ALLOW_REMOTE_MIGRATE` set. Headless and read-only sessions refuse instead. Without those variables, plain previews like `bd migrate --dry-run` and `bd migrate --inspect` run unasked. The guard still asks if a wrapper like `xargs` can add arguments.
 
+The guard refuses recognized writes to `.beads/.env`, even unrelated edits. A migration setting there survives the command. The guard doesn't inspect existing contents. A `bd dolt pull` can bring in a [migration](install.md#moving-a-store-to-bd-15) without warning. Run it directly in a desk, alone in its message, with no wrapper or other shell command. Use an absolute folder instead of `..` with `-C`. Each pull needs its own yes. The guard refuses other agent pulls.
+
 Every warning and every refusal, a "no" from you included, is appended to `~/.local/state/bercail/guard-warnings.jsonl`, beside the approvals: time, terminal, role, folder, tool, command (URL credentials masked), `kind` (`warning` or `refusal`) and `reasons`. `bercail doctor` counts the last week's. A warning seen often is evidence for a fix: `jq -r 'select(.kind == "warning") | .reasons[]' ~/.local/state/bercail/guard-warnings.jsonl | sort | uniq -c`.
 
 ### Scripts that combine calls

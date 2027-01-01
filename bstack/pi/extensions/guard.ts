@@ -303,6 +303,10 @@ const trailHeadless =
 const bdMigrateAsk =
   "Allow bd to migrate the beads store? Migration is one-way. Migrating two clones separately can break sync permanently.";
 const bdMigrateHeadless = "A beads migration needs the person's yes. Leave it to the person or ask from a desk.";
+const bdPullAsk = "Allow this bd dolt pull? It can bring in a one-way beads migration from the remote.";
+const bdPullRefused = "A bd dolt pull can migrate the beads store. Run it directly in a desk, alone in its message.";
+const bdEnvFile = "Only the person may edit .beads/.env. A migration setting there survives the command.";
+const deskAddress = /^[\w.-]+$/;
 const cleanupAsk =
   "Retire this worktree? bercail cleanup archives its .bercail/, ends its desk, removes the worktree and closes its space. It may delete the local branch only once its work is on the trunk.";
 const cleanupGoneAsk =
@@ -900,11 +904,19 @@ function tempRoot(path: string | undefined): string | undefined {
 }
 
 // Where TARGET is from BASE, or undefined when the guard cannot tell.
-function placeIn(base: string | undefined, target: string): string | undefined {
+function placeIn(base: string | undefined, target: string, physical = false): string | undefined {
   if (/[$`]/.test(target)) return undefined;
   const full = isAbsolute(target) ? target : base === undefined ? undefined : `${base}/${target}`;
   if (full === undefined) return undefined;
   const root = tempRoot(full);
+  // chdir and cd -P follow links even if .. comes in a later command.
+  if (physical && !root) {
+    try {
+      return canonical(full);
+    } catch {
+      return undefined;
+    }
+  }
   const out = resolve(full);
   if (root && out !== root && !out.startsWith(`${root}/`)) return undefined;
   return out;
@@ -1413,9 +1425,11 @@ function skipEnv(words: string[], i: number, dropped?: Dropped): number {
       continue;
     }
     if (!word.startsWith("-")) break;
-    const name = word.split("=")[0];
-    if (dropped && (name === "-C" || name === "--chdir")) dropped.dir = chdirValue(words, i);
-    const split = /^(?:-[iv]*S(.+)?|--split-string(?:=(.*))?)$/s.exec(word);
+    // In env -iC DIR, -C still takes DIR as its value.
+    const option = word.replace(/^-[iv]+(?=[aCuS])/, "-");
+    if (dropped && option.startsWith("-C")) dropped.dir = option.slice(2) || words[i + 1] || "";
+    if (dropped && /^--chdir(?:=|$)/.test(option)) dropped.dir = chdirValue(words, i);
+    const split = /^(?:-S(.+)?|--split-string(?:=(.*))?)$/s.exec(option);
     if (dropped && split) {
       // env inserts these words before the remaining arguments. Keep both readings.
       let next = i + 1;
@@ -1423,7 +1437,8 @@ function skipEnv(words: string[], i: number, dropped?: Dropped): number {
       dropped.splitArgv ??= [...(segmentsOf(value)[0]?.words ?? []), ...words.slice(next)];
     }
     i++;
-    if (!word.includes("=") && ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"].includes(name)) i++;
+    if (["-a", "--argv0", "-u", "--unset", "-C", "--chdir", "-S", "--split-string", "--env0-from"].includes(option))
+      i++;
   }
   return i;
 }
@@ -2832,35 +2847,35 @@ function decideToolUpdate(words: string[], input: GuardInput): GuardDecision {
   return ask(toolUpdateAsk, "setup");
 }
 
-// Only recheck env -S as a command for bd, not for an argument that mentions bd.
-function startsBd(raw: string[], depth: number): boolean {
+// Recheck env -S when it starts bd or a file writer, not when an argument mentions one.
+function startsBdOrWriter(raw: string[], depth: number): boolean {
   // At the limit let decideBash refuse the unread child.
   if (depth > 4) return true;
   const dropped: Dropped = { names: [] };
   const words = commandWords(raw, dropped);
-  if (dropped.splitArgv && startsBd(["env", ...dropped.splitArgv], depth + 1)) return true;
+  if (dropped.splitArgv && startsBdOrWriter(["env", ...dropped.splitArgv], depth + 1)) return true;
   if (!words.length) return false;
   words[0] = basename(words[0]);
-  if (words[0] === "bd") return true;
+  if (words[0] === "bd" || writeTargets(words).length) return true;
   const inner = runWords(words);
-  if (inner && startsBd(inner.words, depth + 1)) return true;
+  if (inner && startsBdOrWriter(inner.words, depth + 1)) return true;
   return shellScripts(words).some((script) =>
-    segmentsOf(script).some((s) => startsBd(unparen(s.words, s.quoted), depth + 1)),
+    segmentsOf(script).some((s) => startsBdOrWriter(unparen(s.words, s.quoted), depth + 1)),
   );
 }
 
-// bd 1.4's global and migrate flags that take a value, even one spelled --dry-run.
+// bd 1.4's global, migrate and dolt pull flags that take a value, even --dry-run or --help.
 // --format is a hidden alias for --json that takes the format as its value.
 const bdValue = new Set(
   (
     "--actor --database --db --directory --dolt-auto-commit --format --mem-profile --idle-timeout --output --source-db " +
-    "--from --id --ids-file --include --label --priority --status --to --type"
+    "--from --id --ids-file --include --label --priority --status --to --type --remote --strategy"
   ).split(" "),
 );
 
 // Cobra takes the last boolean before --. Only the parent command honors --inspect,
 // and even there --update-repo-id takes precedence. Schema has no dry run.
-function bdMigrates(words: string[], exact: boolean): boolean {
+function bdMigration(words: string[], exact: boolean): "migrate" | "pull" | undefined {
   const path: string[] = [];
   const flags = new Map<string, boolean>();
   for (let i = 1; i < words.length && words[i] !== "--"; i++) {
@@ -2868,15 +2883,19 @@ function bdMigrates(words: string[], exact: boolean): boolean {
     if (bdValue.has(word) || /^-[qvh]*C$/.test(word)) i++;
     else if (word.startsWith("-")) {
       const [key, value] = word.split("=");
-      flags.set(/^-[qvh]*h$/.test(key) ? "--help" : key, value === undefined || /^(1|t|T|TRUE|true|True)$/.test(value));
+      const enabled = value === undefined || /^(1|t|T|TRUE|true|True)$/.test(value);
+      if (/^-[qvh]*h[qv]+$/.test(key)) flags.set("--help", true);
+      else flags.set(/^-[qvh]*h$/.test(key) ? "--help" : key, enabled);
     } else if (word) path.push(word);
   }
   const [verb, sub] = path;
-  if (verb !== "migrate") return false;
-  if (!exact || words.some((word) => /[$`*?[\]{}]/.test(word))) return true;
-  if (flags.get("--help") || sub === "legacy-sqlite") return false;
-  if (!sub && flags.get("--inspect") && !flags.get("--update-repo-id")) return false;
-  return !flags.get("--dry-run") || sub === "schema";
+  const pull = verb === "dolt" && sub === "pull";
+  if (!pull && verb !== "migrate") return undefined;
+  if (!exact || words.some((word) => /[$`*?[\]{}]/.test(word))) return pull ? "pull" : "migrate";
+  if (flags.get("--help")) return undefined;
+  if (pull) return "pull";
+  if (sub === "legacy-sqlite" || (!sub && flags.get("--inspect") && !flags.get("--update-repo-id"))) return undefined;
+  return !flags.get("--dry-run") || sub === "schema" ? "migrate" : undefined;
 }
 
 // bercail job merge and supersede run entire trail merge and update for a trail
@@ -3144,39 +3163,50 @@ const valueFlag: Record<string, RegExp> = {
 const scriptFlag: Record<string, RegExp> = { sed: /^(-[^-]*[ef]|--expression|--file)/, perl: /^-[^-]*[eE]/ };
 const chmodMode = /^[0-7]{1,4}$|^[ugoa]*[-+=][-+=rwxXstugoa,]*$/;
 
-// The files redirects write; a target the guard cannot read is left out.
-function redirectTargets(redirects: Redirect[]): string[] {
-  return redirects.flatMap(({ op, target }) =>
-    target !== undefined && (fileWrites.has(op) || (op === ">&" && !fdTarget.test(target))) ? [target] : [],
-  );
+// A substitution can leave the name visible even when the whole target is unknown.
+function redirectTargets(redirects: Redirect[], partial = false): string[] {
+  return redirects.flatMap(({ op, target, text }) => {
+    const path = target ?? (partial ? text : undefined);
+    return path !== undefined && (fileWrites.has(op) || (op === ">&" && !fdTarget.test(path))) ? [path] : [];
+  });
 }
 
-// redirected: redirectTargets' files.
-function writeTargets(words: string[], redirected: string[]): string[] {
-  const targets = [...redirected];
+function writeTargets(words: string[]): string[] {
+  const targets: string[] = [];
   const [name, ...args] = words;
   // One pass, so a flag's value (touch -r -r FILE) is never read as a flag or as --.
   const valued = valueFlag[name];
+  const copies = toDestination.has(name) || name === "mv";
   const plain: string[] = [];
+  let dest: string | undefined;
+  let makesDirs = false;
   let ended = false;
   for (let i = 0; i < args.length; i++) {
-    if (ended || !args[i].startsWith("-")) plain.push(args[i]);
-    else if (args[i] === "--") ended = true;
-    else if (valued?.test(args[i])) i++;
+    const arg = args[i];
+    if (ended || !arg.startsWith("-")) plain.push(arg);
+    else if (arg === "--") ended = true;
+    else if (valued?.test(arg)) i++;
+    else if (copies) {
+      // -t takes the rest of its cluster or the next word, even in cp -vt DIR.
+      const target = /^(?:-[^-Stmog]*t|--target-directory(?:=|$))(.*)$/s.exec(arg);
+      if (target) dest = target[1] || args[++i];
+      else if (name === "install" && (arg === "--directory" || /^-[bcCDpsv]*d/.test(arg))) makesDirs = true;
+    }
   }
   // With no flag to give it, the first operand is sed's or perl's script, or chmod's mode.
   const given = args.some((arg) => scriptFlag[name]?.test(arg) || /^--reference(=|$)/.test(arg));
   if (((name === "sed" || name === "perl") && !given) || (name === "chmod" && !given && chmodMode.test(plain[0] ?? "")))
     plain.shift();
-  const makesDirs = name === "install" && args.some((arg) => arg === "--directory" || /^-[^-]*d/.test(arg));
   if (everyOperand.has(name) || makesDirs || (inPlace[name] && args.some((arg) => inPlace[name].test(arg))))
     targets.push(...plain);
   if (name === "dd") targets.push(...args.filter((arg) => arg.startsWith("of=")).map((arg) => arg.slice(3)));
-  if (toDestination.has(name) && !makesDirs) {
-    // -t DIR, -tDIR or --target-directory=DIR names the destination up front.
-    const t = args.findIndex((arg) => /^(-t|--target-directory)(=|$)|^-t./.test(arg));
-    if (t >= 0) targets.push(args[t].replace(/^(--target-directory|-t)=?/, "") || (args[t + 1] ?? ""));
-    else if (plain.length > 1) targets.push(plain.at(-1)!);
+  if (copies && !makesDirs) {
+    if (!dest && plain.length > 1) dest = plain.pop();
+    if (dest) {
+      targets.push(dest);
+      // A directory destination keeps the source's name: cp src/.env .beads/.
+      if (plain.some((src) => basename(src) === ".env")) targets.push(`${dest}/.env`);
+    }
     // ln with one operand makes the link in the current dir, under the target's name.
     else if (name === "ln" && plain.length === 1) targets.push(basename(plain[0]));
   }
@@ -3257,7 +3287,7 @@ const refusalTriggers = new RegExp(
     String.raw`\b(git|gh|gt|origin|entire(-brain|-graph)?|push|op|basecamp|fizzy|wtype|ydotool|dotoolc?|xdotool|evemu-\w+|hyprctl|uinput|sudo(edit)?|doas|pkexec|run0|wrangler)\b|--remote\b|(?:^|[\s;&|(/])(?:cf|cloudflare)(?:@\S*)?(?=[\s;&|)]|$)`,
     String.raw`question\s+(answer|pick)|shep\s+pick|policy\s+trust|bercail\s+(todo|config\s+(set|unset)|routine\s+(enable|disable))`,
     String.raw`web\s+restart|web-holder\.ts|key-stopped|\b(hc|bd)\b`,
-    String.raw`config\.toml|policy-trust\.json|questions\.(json|lock)|todo\.json|(handoffs|retired)\.jsonl|desk-prompts/|bercail/shep`,
+    String.raw`config\.toml|policy-trust\.json|questions\.(json|lock)|todo\.json|(handoffs|retired)\.jsonl|desk-prompts/|bercail/shep|\.(beads|env)\b`,
   ].join("|"),
 );
 
@@ -3320,6 +3350,33 @@ function writesGuardFiles(targets: string[], input: GuardInput, literal = false)
   const files = input.protectedFiles ?? [];
   const dirs = input.protectedDirs ?? [];
   return targets.some((target) => protectedTarget(target, input, files, dirs, literal));
+}
+
+// Any checkout's .beads/.env, by name or through a link. Unlike a protected
+// folder, .beads itself and its other files are not migration settings.
+function writesBeadsEnv(targets: string[], input: GuardInput, literal = false): boolean {
+  return targets.some((target) => {
+    const path = literal ? target : expandDirs(target, input.home);
+    const unknown = !literal && (/[$`]/.test(path) || path.startsWith("~"));
+    return (input.cwds ?? [input.cwd]).some((cwd) => {
+      const full = isAbsolute(path) ? path : cwd && `${cwd}/${path}`;
+      if (!full || unknown)
+        return (
+          basename(path) === ".env" ||
+          (unknown && /[$`]/.test(basename(path)) && basename(dirname(full ?? path)) === ".beads")
+        );
+      try {
+        // The directory can be an alias even when .env itself links out of it.
+        return (
+          resolve(full).endsWith("/.beads/.env") ||
+          (basename(full) === ".env" && basename(canonical(dirname(full))) === ".beads") ||
+          canonical(full).endsWith("/.beads/.env")
+        );
+      } catch {
+        return true; // A link loop leaves the target unknown.
+      }
+    });
+  });
 }
 
 function writesTodoFiles(targets: string[], input: GuardInput, literal = false): boolean {
@@ -3955,8 +4012,14 @@ function worse(current: GuardDecision, next: GuardDecision): GuardDecision {
 }
 
 // Where a cd or pushd leaves the shell, or undefined when the guard cannot tell.
-function cdTarget(words: string[], cwd: string | undefined, home: string | undefined): string | undefined {
+function cdTarget(
+  words: string[],
+  cwd: string | undefined,
+  home: string | undefined,
+  physical = false,
+): string | undefined {
   const args = words.slice(1).filter((word) => !/^-[LPe@]+$/.test(word));
+  if (args[0] === "--") args.shift();
   let target = args[0] ?? home;
   if (target === undefined || target === "-" || /[$`*?]/.test(target)) return undefined;
   if (target === "~" || target.startsWith("~/")) {
@@ -3964,7 +4027,7 @@ function cdTarget(words: string[], cwd: string | undefined, home: string | undef
     target = home + target.slice(1);
   }
   if (target.startsWith("~")) return undefined;
-  return placeIn(cwd, target);
+  return placeIn(cwd, target, physical);
 }
 
 // NAME=value set once, outside a pipe or a skipped branch, and only to a
@@ -4890,12 +4953,16 @@ function decideWrites(
   redirects: Redirect[],
   here: GuardInput,
   subbed = false,
+  runHere = here,
 ): GuardDecision {
   let decision: GuardDecision = allow;
   const redirected = redirectTargets(redirects);
   const devices = redirects.flatMap(({ target }) => target ?? []);
   if (fakesInput(words, [...raw, ...devices])) decision = worse(decision, block(syntheticInput));
-  const targets = writeTargets(words, redirected);
+  const files = writeTargets(words);
+  const targets = [...redirected, ...files];
+  // env -C moves the writer but not the shell that opens the redirects.
+  if (writesBeadsEnv(redirectTargets(redirects, true), here) || writesBeadsEnv(files, runHere)) return block(bdEnvFile);
   // Past the cap only a destination that starts with / as written is placed: not ~ (quoted,
   // it stays relative), a $VAR, a redirect whose target the guard could not read, or a file
   // writer given a substitution, which may be its destination.
@@ -5129,13 +5196,14 @@ export function decideBash(
     if (dropped.names.includes("xargs")) here.xargs = true;
     if (here.xargs || dropped.splitArgv) here.wrapperArgs = true;
     // env -C moves the command and any child shell, not the outer redirects.
-    let scriptDirs = cwds;
+    const dir = dropped.dir && (proofRole(input.role) ? proofPath(dropped.dir, here) : dropped.dir);
+    // Keep both names: .beads can itself be a link to a differently named directory.
+    const at = dir ? [...new Set(cwds.flatMap((cwd) => [placeIn(cwd, dir), placeIn(cwd, dir, true)]))] : cwds;
+    const writer = dir ? { ...here, cwds: at } : here;
+    const scriptDirs = dir ? [...cwds, ...at] : cwds; // Never grant git a new trusted cwd.
     if (proofRole(input.role)) {
-      const dir = dropped.dir && proofPath(dropped.dir, here);
-      const at = dir ? cwds.map((cwd) => placeIn(cwd, dir)) : cwds;
-      if (dir) scriptDirs = [...cwds, ...at]; // Never grant git a new trusted cwd.
       if (
-        usesPersonalState(raw, { ...here, cwds: at }, basename(words[0] ?? "") === "cp" ? "cp" : "shell") ||
+        usesPersonalState(raw, writer, basename(words[0] ?? "") === "cp" ? "cp" : "shell") ||
         usesPersonalState(
           redirects.flatMap(({ target }) => target ?? []),
           here,
@@ -5187,7 +5255,8 @@ export function decideBash(
     // env -S can supply the whole command. Check that reading too, without replacing the original one.
     if (dropped.splitArgv) {
       const splitWords = ["env", ...dropped.splitArgv];
-      if (startsBd(splitWords, depth)) decision = worse(decision, decideBash(argvText(splitWords), runHere, depth + 1));
+      if (startsBdOrWriter(splitWords, depth))
+        decision = worse(decision, decideBash(argvText(splitWords), { ...runHere, cwds: at }, depth + 1));
       const argv = program(splitWords);
       if (argv[0]) argv[0] = basename(argv[0]);
       if (guardKill(argv[0])) return block(broadKill);
@@ -5306,6 +5375,8 @@ export function decideBash(
         cwds.flatMap((cwd) => {
           const to = unseen ? undefined : cdTarget(words, cwd, input.home);
           const dirs = redirects.length || defined ? [cwd, to] : [to];
+          if (!unseen && words.slice(1).some((arg) => /^-[LPe@]*P/.test(arg)))
+            dirs.push(cdTarget(words, cwd, input.home, true));
           // Keep the unknown cwd for git. A known expansion can only add a path to check.
           if ((!to || words.includes("--")) && !unseen && proofRole(input.role) && !input.boxed) {
             const expanded = words.filter((word) => word !== "--").map((word) => proofPath(word, input));
@@ -5447,8 +5518,22 @@ export function decideBash(
     decision = worse(decision, decideSpaceClose(words, here));
     decision = worse(decision, decideToolUpdate(words, here));
     decision = worse(decision, decideJob(words, here));
-    if (words[0] === "bd" && (here.bdMigrate || bdMigrates(words, exact && !here.xargs)))
-      decision = worse(decision, noChange(input.role) ?? askOr(here, bdMigrateAsk, bdMigrateHeadless));
+    if (words[0] === "bd") {
+      const migration = bdMigration(words, exact && !here.xargs);
+      if (migration === "pull") {
+        // Compare the argv before basename stripped the program's path.
+        const direct =
+          input.role === "" &&
+          input.hasUI &&
+          deskAddress.test(input.selfTerminal ?? "") &&
+          input.alone &&
+          depth === 0 &&
+          segments.length === 1 &&
+          runsAsTyped(command, input, raw);
+        decision = worse(decision, direct ? ask(bdPullAsk) : block(bdPullRefused));
+      } else if (migration || here.bdMigrate)
+        decision = worse(decision, noChange(input.role) ?? askOr(here, bdMigrateAsk, bdMigrateHeadless));
+    }
     if (questionOp(words, "answer")) decision = worse(decision, block(answerCommand));
     if (runsPicker(words)) decision = worse(decision, block(pickCommand));
     if (!help && startsWebHolder(words)) return block(webHolderOnly);
@@ -5478,7 +5563,7 @@ export function decideBash(
       decision = worse(decision, askOr(here, landSweepAsk, headless, "publish"));
     if (runsLandWorker(words)) decision = worse(decision, block(landWorker));
     decision = worse(decision, decideAccountCli(words, input.role));
-    decision = worse(decision, decideWrites(words, raw, redirects, here, subbed));
+    decision = worse(decision, decideWrites(words, raw, redirects, here, subbed, writer));
     const prCheckout = words[0] === "gh" && forgePlain[1] === "pr" && forgePlain[2] === "checkout";
     const checkoutRefused = prCheckout && !help ? noChange(input.role) : undefined;
     if (checkoutRefused) decision = worse(decision, checkoutRefused);
@@ -5549,6 +5634,7 @@ export function decideTool(
   if (tool === "edit" || tool === "write") {
     const scratch = tool === "write" && paths.length > 0 && paths.every((path) => readOnlyWrite(path, input));
     if (noChange(input.role) && !scratch) return block(readOnlyTool);
+    if (writesBeadsEnv(paths, input, true)) return block(bdEnvFile);
     if (writesGuardFiles(paths, input, true)) return block(protectedFile);
     if (writesTodoFiles(paths, input, true)) return block(todoFile);
     const { tmpdir } = input;
@@ -8354,7 +8440,7 @@ function deskPromptOf(
   may: Reach[],
 ): DeskPrompt | undefined {
   const address = process.env.HC_TERMINAL_ID ?? "";
-  if (role !== "" || !/^[\w.-]+$/.test(address)) return undefined;
+  if (role !== "" || !deskAddress.test(address)) return undefined;
   return {
     v: 1,
     id: randomUUID(),

@@ -437,6 +437,26 @@ test("an answer with no nonce, or whose receipt cannot be written, answers nothi
   expect(await asked).toStrictEqual({ yes: true });
 });
 
+test("beads consent: a desk's yes allows one pull and no more", async () => {
+  fresh();
+  vi.stubEnv("HC_TERMINAL_ID", "t1");
+  vi.stubEnv("BERCAIL_ROLE", "");
+  const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+  const exec = vi.fn(async () => ({ code: 0, stdout: JSON.stringify({ repo: "/work", policy: {} }), stderr: "" }));
+  guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+  const confirm = vi.fn(async () => false).mockResolvedValueOnce(true);
+  const ctx = { hasUI: true, cwd: "/work", ui: { confirm } };
+  const pull = async (id: string) => {
+    const input = { command: "bd dolt pull" };
+    const content = [{ type: "toolCall", id, name: "bash", arguments: input }];
+    await handlers.message_end({ message: { role: "assistant", content } }, ctx);
+    return handlers.tool_call({ toolName: "bash", toolCallId: id, input }, ctx);
+  };
+  expect(await pull("first")).toBeUndefined();
+  expect(await pull("again")).toMatchObject({ block: true });
+  expect(confirm).toHaveBeenCalledTimes(2);
+});
+
 test("the extension publishes a desk's prompt and takes an answer: a No refuses with its reason, a Yes runs with a warning", async () => {
   fresh();
   vi.stubEnv("HC_TERMINAL_ID", "t1");
