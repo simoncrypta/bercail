@@ -777,6 +777,31 @@ it("scratch and the temp dir: an odd root, leases live, gone, held and odd, df's
   expect(report().output).toContain(high);
 });
 
+for (const [problem, advice] of [
+  ["missing flock", "install flock"],
+  ["unreadable lease", "permissions"],
+  ["failed flock", "could not check the lease lock"],
+] as const) {
+  it(`doctor explains why a sweep keeps an ended run's folder: ${problem}`, (ctx) => {
+    const { env, script, report } = doctorHost(ctx);
+    if (problem === "unreadable lease" && process.getuid?.() === 0) ctx.skip("root can read a mode 000 lease");
+    const root = env.BERCAIL_SCRATCH_ROOT!;
+    const folder = join(root, "4194304");
+    const lease = join(root, ".4194304");
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    writeFileSync(lease, "", { mode: problem === "unreadable lease" ? 0 : 0o600 });
+    script("ps", "exit 1");
+    if (problem !== "missing flock") script("flock", "exit 69");
+    const { output, status } = report();
+    expect(status).toBe(1);
+    const line = output.split("\n").find((row) => row.includes(folder));
+    expect(line).toContain(advice);
+    expect(line).toContain("bercail scratch sweep");
+    expect(line).not.toContain("removes it");
+    if (problem === "unreadable lease") expect(line).toContain(lease);
+  });
+}
+
 it("heavy work: no folder, an invalid count, no flock, all free, a held slot and a waiter", async (ctx) => {
   const host = doctorHost(ctx);
   const { state, config, bin, need, setup, report } = host;

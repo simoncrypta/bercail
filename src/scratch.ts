@@ -274,13 +274,11 @@ export const removeEntry = <R = never>(
 const lockLease = (fd: number, lease: string, stderr: "inherit" | "ignore") =>
   lockFd("flock", fd, lease, ["-n", "-x"], stderr);
 
-// Whether a process still shares LEASE's lock. Lets go at once: doctor only looks.
-export const leaseHeld = (lease: string) =>
+// Try the sweep's lock and let go at once: doctor only looks.
+export const tryLease = (lease: string) =>
   openLock(lease, "r").pipe(
     Effect.flatMap((fd) => lockLease(fd, lease, "ignore")),
     Effect.scoped,
-    Effect.as(false),
-    Effect.catch((error) => Effect.succeed(error._tag === "FlockFailed" && error.busy)),
   );
 
 // Don't stop the sweep itself, its caller or their ancestors. A match there

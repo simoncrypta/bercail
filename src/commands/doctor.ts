@@ -32,7 +32,7 @@ import { entireSettings, physical, tilde } from "../repo.ts";
 import { routineLoopStatus } from "../routineList.ts";
 import { routineEntries } from "../routines.ts";
 import { bounded, runtimeOfInstall } from "../runtime.ts";
-import { leaseHeld } from "../scratch.ts";
+import { tryLease } from "../scratch.ts";
 import { skillIds } from "../skills.ts";
 import { todoState } from "../todo.ts";
 import { fizzyCli } from "../todoBackends.ts";
@@ -1677,20 +1677,34 @@ const sections = Effect.gen(function* () {
     // The glob .[0-9]* in its order, the leases among them.
     for (const pid of names.flatMap((name) => /^\.([0-9]+)$/.exec(name)?.[1] ?? []).sort()) {
       const dir = `${root}/${pid}`;
+      const lease = `${root}/.${pid}`;
       if (
-        !(yield* is(`${root}/.${pid}`, "File")) ||
+        !(yield* is(lease, "File")) ||
         !(yield* is(dir, "Directory")) ||
         (ps !== undefined && (yield* said(ps, ["-p", pid])).ok) ||
         (grep !== undefined &&
-          (yield* processes.inEnvironment(`TMPDIR=${dir}`).pipe(Effect.orElseSucceed(() => false)))) ||
-        (yield* leaseHeld(`${root}/.${pid}`))
+          (yield* processes.inEnvironment(`TMPDIR=${dir}`).pipe(Effect.orElseSucceed(() => false))))
       ) {
         continue;
+      }
+      const lock = yield* tryLease(lease).pipe(Effect.result);
+      let advice = "bercail scratch sweep removes it";
+      if (lock._tag === "Failure") {
+        const error = lock.failure;
+        if (error._tag === "FlockFailed" && error.busy) {
+          continue;
+        }
+        advice =
+          error._tag === "FlockOpen"
+            ? `cannot open ${lease}: check its read permissions, then run bercail scratch sweep`
+            : (yield* found("flock")) === undefined
+              ? "flock not found: install flock, then run bercail scratch sweep"
+              : `could not check the lease lock: ${error.message}. Check flock before running bercail scratch sweep`;
       }
       // $(du -sh DIR | cut -f1): each line's first field.
       const sized = du === undefined ? "" : (yield* said(du, ["-sh", dir])).out;
       const size = sized.split("\n").map((line) => line.split("\t")[0]);
-      yield* log(`  leftover  ${dir} (${size.join("\n") || "?"}; bercail scratch sweep removes it)`);
+      yield* log(`  leftover  ${dir} (${size.join("\n") || "?"}; ${advice})`);
       leftover = true;
     }
     if (!leftover) {
