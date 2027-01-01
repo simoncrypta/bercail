@@ -47,8 +47,8 @@ const line = (pid: number) => `a job in /w, pid ${pid}, since 10:00:00`;
 const pidOf = (job: string | number) => 1000 + Number(job);
 const changed = <A>(from: Of<A>, to: Of<A>) => Object.keys(to).filter((key) => from[key] !== to[key]);
 
-// For each step, the shortest way to it and the step. A path that a longer one
-// starts with is dropped: the longer one makes the same comparisons.
+// Extend a path already at the step's source. Only replay the shortest way
+// there when no path ends there: each repeated prefix takes real locks.
 function stepPaths(graph: Graph) {
   const steps = graph.steps.filter(([, action]) => action !== "Rest");
   const outOf = new Map<number, number[]>();
@@ -66,12 +66,13 @@ function stepPaths(graph: Graph) {
       queue.push(next);
     }
   }
-  const paths = steps.map(([from], k) => {
-    if (!to.has(from)) throw new Error(`the graph lists state ${from}, but no path reaches it`);
-    return [...to.get(from)!, k];
+  const endingAt = graph.states.map(() => [] as number[][]);
+  steps.forEach(([from, , dest], k) => {
+    const prefix = endingAt[from]!.pop() ?? to.get(from);
+    if (!prefix) throw new Error(`the graph lists state ${from}, but no path reaches it`);
+    endingAt[dest]!.push([...prefix, k]);
   });
-  const begun = new Set(paths.flatMap((p) => p.slice(1).map((_, n) => p.slice(0, n + 1).join())));
-  return { steps, actionsFrom, paths: paths.filter((p) => !begun.has(p.join())) };
+  return { steps, actionsFrom, paths: endingAt.flat() };
 }
 
 class World {
