@@ -65,9 +65,11 @@ plan even when CI needs the full suite:
 ## The whole suite on GitHub
 
 Require a passing `github.sh wait` for the staged tree on each revision,
-at any stakes, even when no tests were skipped locally. For a pure replay
-of a verified patch, reuse the original run URL instead. Land CI still gates
-the exact commit.
+at any stakes, even when no tests were skipped locally. Only reuse a green
+run when `/validate` allows it: `bercail catch-up` succeeded on the verified
+tree, its `added and removed lines` verdict was `unchanged` or `rebuilt reader rows only`,
+and nothing else was edited. Record the original tree, run URL and exit code.
+Land CI still gates the exact commit.
 
 Q2573@1 lets every bercail desk run only the `bercail-verify/` push and delete that `github.sh` prints
 without asking per job. Check the staged diff first. The guard still decides each command.

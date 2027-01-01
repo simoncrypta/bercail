@@ -1836,7 +1836,7 @@ it("reader conflict retraces just the conflicting rows once on the merged tree",
   expect(status, output).toBe(0);
   expect(output).toContain(`regenerated ${patched}`);
   expect(output).toContain(`regenerated ${untouched}`);
-  expect(output).toContain("added and removed lines: changed");
+  expect(output).toContain("added and removed lines: rebuilt reader rows only");
   expect(sh('cat "$HOME/traces"').trim().split(" ").sort()).toEqual(["tests/install.test.ts", "tests/policy.bats"]);
   expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse HEAD"));
   expect(sh(`cd desk; git diff --quiet; git show :${patched}; git show :${untouched}`)).toBe(
@@ -1851,6 +1851,18 @@ it("reader conflict still traces other staged tests once when trunk took part of
   expect(output).toContain(`regenerated ${patched}`);
   expect(output).toContain("added and removed lines: changed");
   expect(sh('cat "$HOME/traces"').trim().split(" ").sort()).toEqual(["tests/c.bats", "tests/policy.bats"]);
+});
+
+it("reader conflict counts a second row taken by trunk unless catch-up rebuilt it", (ctx) => {
+  const { sh, catchUp } = readerConflict(
+    ctx,
+    `echo both >trunk/${untouched}; echo both >desk/${untouched}`,
+    `echo traced >${patched}`,
+  );
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(output).toContain("added and removed lines: changed");
+  expect(sh(`cd desk; git show :${untouched}; git show :${patched}`)).toBe("both\ntraced\n");
 });
 
 it("reader conflict alongside a real conflict refuses unchanged without tracing", (ctx) => {

@@ -112,10 +112,11 @@ it against the original.
      For `rebase` on a staged change, ask the desk to fetch the trunk, run
      `bercail catch-up <worktree>` and pass its `added and removed lines`
      verdict to `/validate`. Never prescribe a soft reset onto the new tip:
-     that stages a revert. Keep a passing review only if `bercail catch-up`
-     reports `added and removed lines: unchanged` and nothing else was edited
-     since review. The desk reports the reviewed and caught-up tree IDs.
-     Any other edit needs a fresh review. Check the pick separately with
+     that stages a revert. Keep a passing review only if catch-up succeeded,
+     the verdict was `unchanged` or, in bercail, `rebuilt reader rows only`,
+     and nothing else was edited since review. The desk reports the reviewed
+     and caught-up tree IDs. Any other edit needs a fresh review and, in
+     bercail, a full GitHub run. Check the pick separately with
      `bercail shep question check`.
      Put a change of spec in the issue too. A desk that opened a new session,
      or moved to another branch of its checkout, still takes it: repeat the
@@ -937,7 +938,8 @@ and `--issue` when there is one, and say so in one line with its link:
   environment variable names, never a literal `/tmp/<name>`: `/tmp` holds RAM
   and keeps a file for days, and the guard warns.
 - In the bercail repo, check `tests.out` before any ship card (size picks too) or `land stack` entry.
-  For deferred files, require the staged tree's green GitHub verify URL (original run for a pure replay) or send the change back.
+  For deferred files, require the staged tree's green GitHub verify URL or send the change back.
+  Accept the original run only when `/validate` allows reuse after catch-up.
 - One land card, where the repo takes one: its trusted policy says
   `push = "main"`, `integrate = "direct"` and names `required_ci`, on git
   backend `gh`; or, for a `trail:<n>` job on git backend `entire`, it says

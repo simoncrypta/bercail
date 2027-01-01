@@ -130,8 +130,9 @@ run, any reviewing model worked on the change or the review is incomplete.
 
 - Run `/validate` (`@pi_dir@/prompts/validate.md`) on every change, including
   single-file fixes. Prove it, `git add`, write the description and get an
-  independent review of the staged tree. Keep a passing review only if
-  `bercail catch-up` reports `added and removed lines: unchanged` and nothing
+  independent review of the staged tree. Keep a passing review only when
+  `/validate` allows it: `bercail catch-up` succeeded, its `added and removed lines`
+  verdict was `unchanged` or, in bercail, `rebuilt reader rows only`, and nothing
   else was edited since review. Report the reviewed and caught-up tree IDs.
   Leave the change uncommitted for human review in tuicr. A judge's verdict
   never replaces the person's LGTM.

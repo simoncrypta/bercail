@@ -1249,13 +1249,15 @@ export const catchUp = (dir: string) =>
         yield* Console.log(`catch-up: staged ${text(path)}`);
       }
     }
-    const unchanged = !readers && before === (tree === merged ? replayed : yield* changedLines(tip, tree));
-    const changed = unchanged ? "unchanged" : "changed";
+    // On a reader retry, before and replayed omit exactly the conflicting rows.
+    // If they match, only those rows could have been staged above.
+    const after = readers || tree === merged ? replayed : yield* changedLines(tip, tree);
+    const verdict = before !== after ? "changed" : readers ? "rebuilt reader rows only" : "unchanged";
     const now = (yield* gitOut(["symbolic-ref", "-q", "HEAD"])).out || "HEAD";
     yield* verify(tree);
     for (const row of readers?.rows ?? []) {
       yield* Console.log(`catch-up: regenerated ${row}`);
     }
     const on = `${short(now)} on ${short(ref)} (${tip.slice(0, 12)})`;
-    yield* Console.log(`catch-up: ${on}; added and removed lines: ${changed}`);
+    yield* Console.log(`catch-up: ${on}; added and removed lines: ${verdict}`);
   });
