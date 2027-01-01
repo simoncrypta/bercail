@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# --check runs the selection, or nothing when it is the whole suite: the four
-# shards run it all, since Vitest alone has outgrown one runner. A branch, a
-# PR and a land candidate (bercail-land/**) select what their change needs,
-# a land candidate with the smoke files too. A master push whose commit
-# already passed ci.yml on a land candidate runs no tests. Master's other
-# pushes, tags, the nightly and manual runs run everything, and so does a
-# desk's verify ref (bercail-verify/**, verify-bercail's github.sh).
+# --check runs the selection or hands a full suite to the shards: Vitest
+# alone has outgrown one runner. Land can reuse a verify run of its tree,
+# master a land run of its commit. Both still lint.
 # --shard I/N always plans the whole suite, never against a moving branch ref.
 # The job installs the tools its tests need before running tests/run.sh.
 set -euo pipefail
@@ -28,13 +24,29 @@ landed_run() {
   printf '%s\n' "$url"
 }
 
-args=("$@") full="" items="" run_url=""
+# Same tree means the same workflow and planner, which always run the whole
+# suite for a verify push. The snapshot and land commits can have different IDs.
+verified_run() {
+  local tree url
+  tree="$(git rev-parse "$GITHUB_SHA^{tree}")" || return 0
+  url="$(TREE="$tree" gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=100" --jq '
+    [.workflow_runs[] | select(.head_commit.tree_id == env.TREE and .event == "push"
+      and .head_repository.full_name == env.GITHUB_REPOSITORY
+      and .path == ".github/workflows/ci.yml" and .status == "completed" and .conclusion == "success"
+      and ((.head_branch // "") | startswith("bercail-verify/")))][0].html_url // empty' 2>/dev/null)" || return 0
+  printf '%s\n' "$url"
+}
+
+args=("$@") shard_count=4 shards="" items="" run_url=""
 if [[ "${1:-}" == --check ]]; then
   args=()
   case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
     pull_request:*) args=(--affected "origin/$GITHUB_BASE_REF") ;;
     # The land worker waits on this exact candidate before updating master.
-    push:refs/heads/bercail-land/*) args=(--affected origin/master --smoke) ;;
+    push:refs/heads/bercail-land/*)
+      run_url="$(verified_run)"
+      [[ -n "$run_url" ]] || args=(--affected origin/master --smoke)
+      shard_count=8 ;;
     push:refs/heads/master) run_url="$(landed_run)" ;;
     # A desk's staged tree, whose change needs the whole suite.
     push:refs/heads/bercail-verify/*) ;;
@@ -44,26 +56,29 @@ if [[ "${1:-}" == --check ]]; then
     # Assigned first: a plan that fails stops here, not in the check. The
     # whole suite includes vitest, so this sends it to the shards too.
     items="$(bash tests/plan.sh ${args[@]+"${args[@]}"})"
-    ! grep -Fxq vitest <<<"$items" || { items="" full=1; }
+    if grep -Fxq vitest <<<"$items"; then
+      items=""
+      shards="$(jq -cn --argjson n "$shard_count" '[range(1; $n+1) | "\(.)/\($n)"]')"
+    fi
   fi
 else
   items="$(bash tests/plan.sh "$@")"
 fi
 if [[ -n "$run_url" ]]; then
-  printf 'This commit passed on its land candidate, so no tests run here: %s\n' "$run_url"
-elif [[ -n "$full" ]]; then
+  printf 'Skipping tests based on this successful CI run: %s\n' "$run_url"
+elif [[ -n "$shards" ]]; then
   printf 'The shards run the whole suite, the .bats and the .test.ts files.\n'
 else
   printf 'tests/plan.sh %s:\n%s\n' "${args[*]}" "${items:-  nothing to run}"
 fi
 {
-  [[ -n "$full" ]] || printf 'args=%s\n' "${args[*]}"
+  [[ -n "$shards" ]] || printf 'args=%s\n' "${args[*]}"
   [[ -z "$items" ]] || printf 'run=1\n'
   ! grep -q '\.bats$' <<<"$items" || printf 'bats=1\n'
   ! grep -Eqx 'tests/handoff_beads\.(bats|test\.ts)' <<<"$items" || printf 'tools=github:gastownhall/beads@%s\n' "${BD_VERSION:?}"
   ! grep -Eqx 'tests/statechart\.(bats|test\.ts)' <<<"$items" || printf 'statechart=1\n'
-  [[ -z "$full" ]] || printf 'full=1\n'
-  [[ -z "$full" ]] && ! grep -Fxqf <(printf '%s\n' "${windows[@]}") <<<"$items" || printf 'windows=%s\n' "${windows[*]}"
+  [[ -z "$shards" ]] || printf 'shards=%s\n' "$shards"
+  [[ -z "$shards" ]] && ! grep -Fxqf <(printf '%s\n' "${windows[@]}") <<<"$items" || printf 'windows=%s\n' "${windows[*]}"
 } >>"$GITHUB_OUTPUT"
 if [[ ! -e ~/.config/bercail/config.toml ]]; then
   mkdir -p ~/.config/bercail
