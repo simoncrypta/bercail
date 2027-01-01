@@ -5561,6 +5561,58 @@ test("only Shep writes to Fizzy; every role reads, and no role logs in, trusts a
   assertMatch((decideTool("bash", "fizzy card create x", discuss) as Decision).reason ?? "", /Discuss branch/);
 });
 
+for (const cli of ["node src/main.ts", "node libexec/bercail.mjs"]) {
+  const writes = [
+    "/w",
+    "--gone /w",
+    "run -- off /w / '' '' /w",
+    "run -- off /w / '' --check /w",
+    "remove /w",
+    "branches --apply /backup -- /w",
+  ];
+  test.each(writes)(`CLI entry points: ask before ${cli} cleanup %s`, (args) => {
+    asked(`${cli} cleanup ${args}`, tui);
+  });
+  test.each(writes)(`CLI entry points: refuse ${cli} cleanup %s headless`, (args) => {
+    blocked(`${cli} cleanup ${args}`, headless, /only where the person can say yes/);
+  });
+  test.each([
+    "--help",
+    "--check /w",
+    "run -- off /w / '' '' --check /w",
+    "check -- /w",
+    "space -- /w",
+    "branches -- /w",
+  ])(`CLI entry points: allow ${cli} cleanup %s`, (args) => {
+    for (const input of [tui, headless]) allowed(`${cli} cleanup ${args}`, input);
+  });
+  test.each(["guard ask 0123456789ab", "land run Q1@1", "land sweep /work", "job merge trail:3", "shep pick"])(
+    `CLI entry points: ${cli} %s gets the same decision as bercail`,
+    (args) => {
+      for (const input of [tui, { ...tui, role: "shep" }])
+        assertDeepEqual(decision(`${cli} ${args}`, input), decision(`bercail ${args}`, input), input.role);
+    },
+  );
+}
+
+test("CLI entry points: check is a worktree name for the launcher, not the routine's read", () => {
+  asked("bercail cleanup check", tui);
+  allowed("libexec/bercail cleanup check -- /w", headless);
+  const native = { ...headless, cwd: "/work/libexec" };
+  allowed("./bercail cleanup check -- /w", native);
+  allowed("./bercail cleanup run -- off /w / '' '' --check /w", native);
+  blocked("./bercail cleanup run -- off /w / '' '' /w", native);
+});
+
+test("CLI entry points: let a desk read in a sandbox, run another CLI or print a command", () => {
+  const cli = "bercail sandbox /box -- node /work/src/main.ts";
+  allowed(`${cli} cleanup check -- /box/repo`, tui);
+  allowed(`${cli} cleanup run -- off /box/repo / '' '' --check /box/repo`, tui);
+  allowed(`${cli} job show trail:3 --repo /box/repo`, tui);
+  allowed("node other/main.ts cleanup /w", tui);
+  allowed("echo node src/main.ts cleanup /w", tui);
+});
+
 test("bercail cleanup asks the person in every role that can write, and nowhere runs unasked", () => {
   const shep = { role: "shep", hasUI: true, cwd: "/work", policies: none };
   const cleanups = [

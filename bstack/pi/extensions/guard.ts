@@ -22,7 +22,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -2948,12 +2948,44 @@ function setsTodoTarget(words: string[]): boolean {
   return args !== undefined && (args[0] === "route" || (args[0] === "target" && ["add", "rm"].includes(args[1])));
 }
 
-// bercail cleanup deletes a worktree, so the person says yes first. Its
-// --check on one worktree only reads.
-function decideCleanup(words: string[], input: GuardInput): GuardDecision {
+// lib/common.sh runs the native CLI, the portable bundle or the checkout's src/main.ts.
+function bercailEntry(word = "", cwd?: string): "launcher" | "compiled" | undefined {
+  const name = basename(word);
+  if (name === "bercail") {
+    // A bare name uses PATH, even from libexec. ./bercail uses the current directory.
+    const path = word.includes("/") ? (placeIn(cwd, word) ?? normalize(word)) : word;
+    return basename(dirname(path)) === "libexec" ? "compiled" : "launcher";
+  }
+  if (name === "bercail.mjs") return "compiled";
+  if (name === "main.ts" && [".", "src"].includes(basename(dirname(normalize(word))))) return "compiled";
+}
+
+// bin/bercail supplies five positional arguments before the person's words. Even
+// an empty CDPATH or terminal counts: --check in a caller field is not a check.
+function cleanupRunCheck(words: string[]): boolean {
+  return (
+    words.length === 11 &&
+    !!bercailEntry(words[0]) &&
+    words[1] === "cleanup" &&
+    words[2] === "run" &&
+    words[3] === "--" &&
+    words[9] === "--check" &&
+    !words[10].startsWith("-")
+  );
+}
+
+// Only a check or a routine read on one worktree runs without the person's yes.
+function decideCleanup(words: string[], input: GuardInput, unread: boolean): GuardDecision {
   const plain = plainWords(words);
-  if (basename(plain[0] ?? "") !== "bercail" || plain[1] !== "cleanup") return allow;
+  const entry = bercailEntry(plain[0], input.cwd);
+  if (!entry || plain[1] !== "cleanup") return allow;
   if (words.length === 4 && words[1] === "cleanup" && words[2] === "--check" && !words[3].startsWith("-")) return allow;
+  if (entry === "compiled" && words[1] === "cleanup") {
+    if (words.length === 3 && words[2] === "--help") return allow;
+    const onePath = (words.length === 5 && words[3] === "--") || (words.length === 4 && !words[3].startsWith("-"));
+    if (onePath && ["check", "space", "branches"].includes(words[2])) return allow;
+    if (!unread && cleanupRunCheck(words)) return allow;
+  }
   if (readOnlyRole(input.role)) return block(readOnly);
   if (!input.hasUI) return block(cleanupHeadless);
   if (input.role === "shep-bg") return block(backgroundOnly);
@@ -3023,7 +3055,7 @@ function bdMigration(words: string[], exact: boolean): "migrate" | "pull" | unde
 // job, so each gets the answer that entire command gets.
 function decideJob(words: string[], input: GuardInput): GuardDecision {
   const plain = plainWords(words);
-  if (basename(plain[0] ?? "") !== "bercail" || plain[1] !== "job") return allow;
+  if (!bercailEntry(plain[0]) || plain[1] !== "job") return allow;
   if (plain[2] === "merge") return decideEntire("merge", ["entire", "trail", "merge"], undefined, input);
   if (plain[2] === "supersede") return decideEntire("trail", ["entire", "trail", "update"], undefined, input);
   return allow;
@@ -3080,20 +3112,20 @@ function decideDeskAnswer(command: string, input: GuardInput, depth: number): Gu
 // bercail land: Shep's commit and CI wait for a desk's branch.
 function isLand(words: string[]): boolean {
   const plain = plainWords(words);
-  return plain.some((word, i) => basename(word) === "bercail" && plain[i + 1] === "land");
+  return plain.some((word, i) => bercailEntry(word) && plain[i + 1] === "land");
 }
 
 // bercail land sweep: a delete of every landed CI ref on origin, but for its --dry-run, which only reads.
 function sweepsLand(words: string[]): boolean {
   const plain = plainWords(words);
-  return plain.some((word, i) => basename(word) === "bercail" && plain[i + 1] === "land" && plain[i + 2] === "sweep");
+  return plain.some((word, i) => bercailEntry(word) && plain[i + 1] === "land" && plain[i + 2] === "sweep");
 }
 
 // bercail land run, or the ledger's land steps: only the person's pick starts them.
 function runsLandWorker(words: string[]): boolean {
   const plain = plainWords(words);
   return (
-    plain.some((word, i) => basename(word) === "bercail" && plain[i + 1] === "land" && plain[i + 2] === "run") ||
+    plain.some((word, i) => bercailEntry(word) && plain[i + 1] === "land" && plain[i + 2] === "run") ||
     ["land-create", "land-claim", "land-step", "land-result", "land-tell"].some((op) => questionOp(words, op))
   );
 }
@@ -3193,12 +3225,7 @@ function decideHcInput(words: string[], input: GuardInput, subs: boolean): Guard
 function startsWebHolder(words: string[]): boolean {
   if (basename(words[0]) === "web-holder.ts") return true;
   const plain = plainWords(words);
-  return plain.some(
-    (word, i) =>
-      ["bercail", "bercail.mjs", "main.ts"].includes(basename(word)) &&
-      plain[i + 1] === "web" &&
-      plain[i + 2] === "restart",
-  );
+  return plain.some((word, i) => bercailEntry(basename(word)) && plain[i + 1] === "web" && plain[i + 2] === "restart");
 }
 
 // Only the guard launches the worker, and only bercail land sweep runs its land-sweep.
@@ -3207,8 +3234,7 @@ function runsGuardAsk(words: string[]): boolean {
   if (basename(words[0] ?? "") === "guard-ask.ts") return true;
   const plain = plainWords(words);
   return plain.some(
-    (word, i) =>
-      basename(word) === "bercail" && plain[i + 1] === "guard" && ["ask", "land-sweep"].includes(plain[i + 2]),
+    (word, i) => bercailEntry(word) && plain[i + 1] === "guard" && ["ask", "land-sweep"].includes(plain[i + 2]),
   );
 }
 
@@ -3217,7 +3243,7 @@ function runsPicker(words: string[]): boolean {
   const plain = plainWords(words);
   return (
     questionOp(words, "pick") ||
-    plain.some((word, i) => basename(word) === "bercail" && plain[i + 1] === "shep" && plain[i + 2] === "pick")
+    plain.some((word, i) => bercailEntry(word) && plain[i + 1] === "shep" && plain[i + 2] === "pick")
   );
 }
 
@@ -5397,7 +5423,11 @@ function readBash(
       staticArgs && raw.length <= 2 && ["cd", "pushd", "popd"].includes(raw[0]) && !raw[1]?.startsWith("-");
     if (!help && !bareRead && !bareCd) graphiteAliases = undefined;
     const dropped: Dropped = { names: [] };
-    const words = program(raw, dropped);
+    // Keep the launcher's empty caller fields on both readings, including under node.
+    const caller = empties === false && raw.includes("") ? commandWords(raw) : undefined;
+    const keep =
+      caller && cleanupRunCheck(basename(caller[0] ?? "") === "node" ? (runWords(caller)?.words ?? []) : caller);
+    const words = keep ? commandWords(raw, dropped) : program(raw, dropped);
     // A prefix lasts for this program and its children. An export, even by name after
     // a separate assignment, or a plain assignment under set -a reaches later segments.
     if (dropped.bdMigrate) here.bdMigrate = true;
@@ -5595,6 +5625,8 @@ function readBash(
           ((typed[k] === word || typed[k] === `'${word}'`) && hashRefspec.test(word)),
       ) &&
       words.length === raw.length;
+    // Keep src/main.ts distinct from another project's main.ts before stripping paths.
+    const invoked = words[0].includes("/") ? words.slice() : words;
     // /usr/bin/git is git.
     if (words[0].includes("/")) words[0] = basename(words[0]);
     // A cd in a pipe or in the background may run in a subshell: where the shell is, is unknown.
@@ -5761,10 +5793,10 @@ function readBash(
       if (!here.boxed) decision = worse(decision, noChange(input.role) ?? allow);
       branchMoved = true;
     }
-    if (!help) decision = worse(decision, decideCleanup(words, here));
+    if (!help) decision = worse(decision, decideCleanup(invoked, runHere, unread));
     decision = worse(decision, decideSpaceClose(words, here));
     decision = worse(decision, decideToolUpdate(words, here));
-    decision = worse(decision, decideJob(words, here));
+    decision = worse(decision, decideJob(invoked, here));
     if (words[0] === "bd") {
       const migration = bdMigration(words, exact && !here.xargs);
       if (migration === "pull") {
@@ -5782,7 +5814,7 @@ function readBash(
         decision = worse(decision, noChange(input.role) ?? askOr(here, bdMigrateAsk, bdMigrateHeadless));
     }
     if (questionOp(words, "answer")) decision = worse(decision, block(answerCommand));
-    if (runsPicker(words)) decision = worse(decision, block(pickCommand));
+    if (runsPicker(invoked)) decision = worse(decision, block(pickCommand));
     if (!help && startsWebHolder(words)) return block(webHolderOnly);
     if (guardKill(words[0])) {
       // Only this Pi's direct children. A wrapper or another flag could widen or invert the match.
@@ -5800,15 +5832,15 @@ function readBash(
     if (isRoutineAsk(words)) decision = worse(decision, block(routineAsk));
     if (
       ["guard-create", "guard-default", "guard-wait", "guard-claim"].some((op) => questionOp(words, op)) ||
-      runsGuardAsk(words)
+      runsGuardAsk(invoked)
     )
       decision = worse(decision, block(guardAskCommand));
     if (writesTodo(words) && input.role !== "shep") decision = worse(decision, block(basecampWrite));
     if (setsTodoTarget(words) && input.role !== "shep") decision = worse(decision, block(todoTargets));
-    if (isLand(words) && input.role !== "shep") decision = worse(decision, block(landCommand));
-    if (sweepsLand(words) && !words.includes("--dry-run"))
+    if (isLand(invoked) && input.role !== "shep") decision = worse(decision, block(landCommand));
+    if (sweepsLand(invoked) && !words.includes("--dry-run"))
       decision = worse(decision, askOr(here, landSweepAsk, headless, "publish"));
-    if (runsLandWorker(words)) decision = worse(decision, block(landWorker));
+    if (runsLandWorker(invoked)) decision = worse(decision, block(landWorker));
     decision = worse(decision, decideAccountCli(words, input.role));
     decision = worse(decision, decideWrites(words, raw, redirects, here, subbed, writer));
     const prCheckout = words[0] === "gh" && forgePlain[1] === "pr" && forgePlain[2] === "checkout";
@@ -6588,7 +6620,8 @@ export function guardOperation(command: string, cwd: string | undefined, home: s
   const program = basename(started[0] ?? "");
   if (
     wrapped &&
-    (["git", "gt", "bercail", "entire", "herdr-app"].includes(program) ||
+    (bercailEntry(started[0]) ||
+      ["git", "gt", "entire", "herdr-app"].includes(program) ||
       interpreters.has(program) ||
       Object.hasOwn(notRun, program))
   )
@@ -6597,7 +6630,11 @@ export function guardOperation(command: string, cwd: string | undefined, home: s
   const plain = plainWords(words);
   const named = [basename(words[0]), ...words.slice(1)];
   const merges = [named, entireValueReading(named)].some((reading) => reading && entireKind(reading) === "merge");
-  if (basename(words[0]) === "bercail" && plain[1] === "cleanup") {
+  const entry = bercailEntry(words[0], dir);
+  if (entry && plain[1] === "cleanup") {
+    // The worker runs the launcher, which could read a private verb as a worktree name.
+    if (entry === "compiled")
+      return "a cleanup is handed off only through the bercail launcher; run bercail cleanup <worktree>";
     // --gone takes the absolute path its handoff names, which is gone: nothing to place.
     if (words.length === 4 && words[1] === "cleanup" && words[2] === "--gone" && words[3].startsWith("/"))
       return { kind: "cleanup", path: words[3], gone: true };
@@ -6612,7 +6649,7 @@ export function guardOperation(command: string, cwd: string | undefined, home: s
   }
   // bercail job merge trail:<n> [--change <repo>/<n>] [--repo DIR]: the trail's change, pinned
   // as a trail merge's, that the worker merges and then closes the trail with.
-  if (basename(words[0]) === "bercail" && plain[1] === "job" && plain[2] === "merge") {
+  if (entry && plain[1] === "job" && plain[2] === "merge") {
     if (words[1] !== "job" || words[2] !== "merge")
       return "a trail job merge is handed off only as bercail job merge trail:<n> [--change <repo>/<n>] [--repo DIR]";
     const flags: Record<string, string> = {};
@@ -7722,13 +7759,7 @@ async function pinConfigEdit(read: Read, dir: string, words: string[]) {
 // refuses both verbs. Once the preview reads otherwise, the card is stale.
 async function pinPolicyTrust(read: Read, dir: string, words: string[]) {
   const [program, area, verb, target, ...rest] = words;
-  if (
-    basename(program) !== "bercail" ||
-    area !== "policy" ||
-    verb !== "trust" ||
-    rest.length ||
-    target?.startsWith("-")
-  )
+  if (!bercailEntry(program) || area !== "policy" || verb !== "trust" || rest.length || target?.startsWith("-"))
     fail("a policy trust is handed off only as bercail policy trust [repo]");
   const repo = realpathSync(placeIn(dir, target ?? ".") ?? fail("its repo names no one folder"));
   const bin = process.env.BERCAIL_BIN || "bercail";

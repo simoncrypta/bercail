@@ -770,6 +770,25 @@ test("a delete of a landed CI ref from a subfolder, a relative -C or after a cd 
   expect(guardOperation(`cd ${repo} && ${landDelete(ref, sha)}`, dir, dir)).toMatch(/with no cd/);
 });
 
+test.each(["src/main.ts", "libexec/bercail.mjs", "libexec/bercail", "./bercail"])(
+  "%s never hands off the compiled cleanup grammar to the launcher",
+  (cli) => {
+    const cwd = cli === "./bercail" ? join(repo, "libexec") : repo;
+    for (const args of [repo, `--gone ${repo}.gone`, "run", `run -- off ${repo} / home self ${repo}`, `remove ${repo}`])
+      expect(guardOperation(`${cli} cleanup ${args}`, cwd, dir)).toMatch(/launcher/);
+    expect(op("bercail cleanup run", cwd)).toStrictEqual({ kind: "cleanup", path: join(cwd, "run") });
+  },
+);
+
+test.each(["src/main.ts", "libexec/bercail.mjs"])(
+  "%s never hands off a runner in place of a pinned operation",
+  (cli) => {
+    expect(op(`${cli} job merge trail:41`)).toStrictEqual(op("bercail job merge trail:41"));
+    for (const args of [`cleanup ${repo}`, "job merge trail:41"])
+      expect(guardOperation(`node ${cli} ${args}`, repo, dir)).toMatch(/card would not pin/);
+  },
+);
+
 test("a cleanup pins the worktree's real path, branch and HEAD; a trail merge, its one change", async () => {
   const worktree = join(dir, "repo.topic");
   git("worktree", "add", "-q", worktree, "feature");
@@ -1700,7 +1719,8 @@ test("a policy trust pins bercail itself in the repo's real path, the file's sha
     defaults: false,
     why: "trusting a repo's policy file is the person's call, and only their Allow makes it",
   });
-  expect(await pin("bercail policy trust", repo)).toStrictEqual(facts);
+  for (const cli of ["bercail", "src/main.ts", "libexec/bercail.mjs"])
+    expect(await pin(`${cli} policy trust`, repo)).toStrictEqual(facts);
   // The file changed meanwhile: another hash, so the card is stale.
   writeFileSync(join(repo, ".bercail/policy.toml"), 'push = "branch"\n');
   expect(changedFacts(facts, await pin(`bercail policy trust ${repo}`, dir))).toStrictEqual([
