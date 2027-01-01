@@ -1805,6 +1805,82 @@ TRACE`);
   return { ...fixture, replay, checkReplay };
 }
 
+function readerConflict(ctx: TestContext, setup: string, trace: string) {
+  const fixture = desk(
+    ctx,
+    `git -C trunk remote add origin https://github.com/simoncrypta/bercail.git
+    mkdir -p trunk/tests/readers
+    cp trunk/file trunk/tests/install.test.ts; touch trunk/tests/policy.bats
+    echo base >trunk/${untouched}; echo base >trunk/${patched}
+    git -C trunk add -A; git -C trunk commit -qm readers`,
+  );
+  fixture.stage(`echo trunk >trunk/${patched}; echo desk >desk/${patched}
+    echo edit >desk/tests/c.bats
+    ${setup}
+    cat >trunk/tests/trace.sh <<'TRACE'
+${recorder(`echo "$*" >>"$HOME/traces"\n${trace}`)}
+TRACE`);
+  fixture.describe();
+  return fixture;
+}
+
+it("reader conflict retraces just the conflicting rows once on the merged tree", (ctx) => {
+  const { sh, catchUp } = readerConflict(
+    ctx,
+    `echo trunk >trunk/${untouched}; echo desk >desk/${untouched}
+    echo trunk >>trunk/tests/install.test.ts; sed -i '1i desk' desk/tests/install.test.ts`,
+    `[[ $(cat ${patched}) == trunk && $(cat ${untouched}) == trunk ]] || exit 1
+    cat "$desk/tests/install.test.ts" >${untouched}`,
+  );
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(output).toContain(`regenerated ${patched}`);
+  expect(output).toContain(`regenerated ${untouched}`);
+  expect(output).toContain("added and removed lines: changed");
+  expect(sh('cat "$HOME/traces"').trim().split(" ").sort()).toEqual(["tests/install.test.ts", "tests/policy.bats"]);
+  expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse HEAD"));
+  expect(sh(`cd desk; git diff --quiet; git show :${patched}; git show :${untouched}`)).toBe(
+    "trunk\ndesk\nfirst\nmiddle\nlast\ntrunk\n",
+  );
+});
+
+it("reader conflict still traces other staged tests once when trunk took part of the patch", (ctx) => {
+  const { sh, catchUp } = readerConflict(ctx, `cp desk/mine trunk; echo edit >desk/tests/policy.bats`, ":");
+  const { status, output } = catchUp();
+  expect(status, output).toBe(0);
+  expect(output).toContain(`regenerated ${patched}`);
+  expect(output).toContain("added and removed lines: changed");
+  expect(sh('cat "$HOME/traces"').trim().split(" ").sort()).toEqual(["tests/c.bats", "tests/policy.bats"]);
+});
+
+it("reader conflict alongside a real conflict refuses unchanged without tracing", (ctx) => {
+  const { sh, refused } = readerConflict(ctx, "echo trunk >trunk/file; echo desk >desk/file", ":");
+  refused("conflict or failed replay");
+  expect(sh('test ! -e "$HOME/traces"')).toBe("");
+});
+
+it("reader conflict refuses before moving when the sparse checkout excludes the test and recorder", (ctx) => {
+  const { sh, refused } = readerConflict(ctx, "", ":");
+  sh("git -C desk sparse-checkout set --no-cone '/*' '!/tests/*' '/tests/readers/'");
+  expect(sh(`cd desk; test -f ${patched}; test ! -e tests/policy.bats; git ls-files -t tests/policy.bats`)).toBe(
+    "S tests/policy.bats\n",
+  );
+  refused("conflict or failed replay");
+});
+
+it("reader conflict leaves trunk's row and reports the original tree when tracing fails", (ctx) => {
+  const { sh, catchUp } = readerConflict(ctx, "", "exit 3");
+  const staged = sh("git -C desk write-tree").trim();
+  const { status, output } = catchUp();
+  expect(status, output).toBe(1);
+  expect(output).toContain("retracing failed after the fast-forward");
+  expect(output).toContain(`original staged tree: ${staged}`);
+  expect(output).not.toContain("regenerated");
+  expect(sh("git -C desk rev-parse HEAD")).toBe(sh("git -C trunk rev-parse HEAD"));
+  expect(sh(`cd desk; git diff --quiet; git show :${patched}`)).toBe("trunk\n");
+  expect(sh('cat "$HOME/traces"')).toBe("tests/policy.bats\n");
+});
+
 const dropsDeleted = `echo file >${untouched}
 echo file mine >${patched}`;
 const moveTrunk = "cd trunk; echo later >later; git add later; git commit -qm later";

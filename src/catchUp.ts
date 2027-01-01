@@ -981,9 +981,9 @@ const checkoutFiles = (gitDir: string, staged: string, merged: string, added: Bu
 
 const recordingDiff = ["diff", ...DIFF, "--binary", "-U3"];
 
-const stageReaders = (merged: string, recorded: string) =>
+const stageReaders = (merged: string, recorded: string, paths: ReadonlyArray<string> = ["tests/readers/*.reads"]) =>
   Effect.gen(function* () {
-    const patch = yield* read([...recordingDiff, merged, recorded, "--", "tests/readers/*.reads"]);
+    const patch = yield* read([...recordingDiff, merged, recorded, "--", ...paths]);
     // --index requires both the row on disk and the index to match the replay.
     if (patch) {
       yield* read(["apply", "--index", "-p0", "--whitespace=nowarn"], patch);
@@ -992,40 +992,107 @@ const stageReaders = (merged: string, recorded: string) =>
   });
 
 // Only bercail's own tests have reader rows.
-const readerTests = Effect.gen(function* () {
+const inBercail = Effect.gen(function* () {
   const url = ((yield* originUrl(".")) ?? "").replace(/\.git$/, "");
   const github = UPSTREAM.replace("https://github.com/", "");
-  const ours = [UPSTREAM, `git@github.com:${github}`, `ssh://git@github.com/${github}`].includes(url);
-  if (!ours || !(yield* isDirectory("tests/readers")) || !(yield* isFile("tests/trace.sh"))) {
+  return [UPSTREAM, `git@github.com:${github}`, `ssh://git@github.com/${github}`].includes(url);
+});
+
+const readerTests = Effect.gen(function* () {
+  if (!(yield* inBercail) || !(yield* isDirectory("tests/readers")) || !(yield* isFile("tests/trace.sh"))) {
     return "";
   }
   const globs = [":(glob)tests/*.test.ts", ":(glob)tests/*.bats"];
   return yield* must("diff", "--cached", "--name-only", "--diff-filter=ACMR", "--", ...globs);
 });
 
-const retrace = Effect.gen(function* () {
-  const tests = yield* readerTests;
-  if (tests === "") {
-    return undefined;
-  }
-  const fs = yield* FileSystem.FileSystem;
-  const dir = yield* fs.makeTempDirectoryScoped();
-  const result = `${dir}/tree`;
-  const env = { ...(yield* childEnv), BERCAIL_CATCH_UP_TREE: result };
-  const options = { env, inheritOutput: true, keepOutputOnSignal: true };
-  const traced = yield* (yield* Proc).run("bash", ["tests/trace.sh", ...tests.split("\n")], options).pipe(
-    Effect.flatMap(heedSigint),
-    Effect.map((ran) => ran.exitCode === 0),
-    Effect.orElseSucceed(() => false),
+const rowsAt = (tree: string, rows: ReadonlyArray<string>, allowMissing = false) =>
+  Effect.gen(function* () {
+    const listed = yield* must("--literal-pathspecs", "ls-tree", tree, "--", ...rows);
+    const files = listed.split("\n").filter(Boolean);
+    if ((!allowMissing && files.length !== rows.length) || files.some((entry) => !entry.startsWith("100644 blob "))) {
+      return undefined;
+    }
+    return listed;
+  });
+
+// Omit just the conflicting desk rows. A retry must merge cleanly: some
+// conflicts (like a directory rename) have no entry in Git's list of paths.
+const retryReaders = (head: string, staged: string, tip: string, replay: ReadonlyArray<string>, stdout: string) =>
+  Effect.gen(function* () {
+    const [list = ""] = stdout.split("\n\n", 1);
+    const rows = list.split("\n").slice(1);
+    const tests: Array<string> = [];
+    for (const row of rows) {
+      const name = /^tests\/readers\/([\w-][\w.-]*\.(?:bats|test\.ts))\.reads$/.exec(row)?.[1];
+      if (!name) {
+        return undefined;
+      }
+      tests.push(`tests/${name}`);
+    }
+    if (!rows.length || !(yield* inBercail)) {
+      return undefined;
+    }
+    const theirs = yield* rowsAt(tip, rows);
+    if (!theirs || !(yield* rowsAt(staged, rows)) || (yield* rowsAt(head, rows, true)) === undefined) {
+      return undefined;
+    }
+    const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+    const options = { env: { GIT_INDEX_FILE: `${dir}/index` } };
+    const restore = ["--literal-pathspecs", "restore", `--source=${head}`, "--staged", "--", ...rows];
+    if (!(yield* gitOk(["read-tree", staged], options)) || !(yield* gitOk(restore, options))) {
+      return undefined;
+    }
+    const scratch = yield* gitOut(["write-tree"], options);
+    if (!scratch.ok) {
+      return undefined;
+    }
+    const merged = yield* must(...replay, scratch.out);
+    if ((yield* rowsAt(merged, rows)) !== theirs) {
+      return undefined;
+    }
+    const inputs = ["tests/trace.sh", ...tests];
+    const entries = (yield* must("--literal-pathspecs", "ls-tree", merged, "--", ...inputs)).split("\n");
+    if (entries.length !== inputs.length || entries.some((entry) => !/^100(?:644|755) blob /.test(entry))) {
+      return undefined;
+    }
+    // The recorder needs files on disk, including inputs arriving from trunk.
+    const paths = [...inputs, ...rows];
+    if (/^S /m.test(yield* must("ls-files", "-t", "--", ...paths))) {
+      return undefined;
+    }
+    if ((yield* must("config", "--bool", "--default=false", "core.sparseCheckout")) === "true") {
+      const names = `${paths.join("\0")}\0`;
+      if ((yield* read(["sparse-checkout", "check-rules", "-z"], names)) !== names) {
+        return undefined;
+      }
+    }
+    return { merged, scratch: scratch.out, rows, tests };
+  }).pipe(
+    Effect.scoped,
+    Effect.orElseSucceed(() => undefined),
   );
-  if (!traced) {
-    return yield* refuse("retracing failed after the fast-forward; check tests/readers/");
-  }
-  return (yield* fs.readFileString(result).pipe(Effect.orElseSucceed(() => ""))).trim();
-}).pipe(
-  Effect.scoped,
-  Effect.catchTag("PlatformError", () => refuse("cannot make a temporary folder for the trace")),
-);
+
+const retrace = (tests: ReadonlySet<string>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* fs.makeTempDirectoryScoped();
+    const result = `${dir}/tree`;
+    const env = { ...(yield* childEnv), BERCAIL_CATCH_UP_TREE: result };
+    const options = { env, inheritOutput: true, keepOutputOnSignal: true };
+    const traced = yield* (yield* Proc).run("bash", ["tests/trace.sh", ...tests], options).pipe(
+      Effect.flatMap(heedSigint),
+      Effect.map((ran) => ran.exitCode === 0),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!traced) {
+      return yield* refuse("retracing failed after the fast-forward; check tests/readers/");
+    }
+    return (yield* fs.readFileString(result).pipe(Effect.orElseSucceed(() => ""))).trim();
+  }).pipe(
+    Effect.scoped,
+    Effect.catchTag("PlatformError", () => refuse("cannot make a temporary folder for the trace")),
+  );
 
 // Moves the desk at DIR to trunk's tip, its staged patch replayed on top.
 export const catchUp = (dir: string) =>
@@ -1098,10 +1165,11 @@ export const catchUp = (dir: string) =>
 
     // Replay from the actual desk HEAD, never from the tip the index is missing.
     const attrs = `--attr-source=${tip}`;
-    const replay = ["merge-tree", "--write-tree", "--name-only", `--merge-base=${head}`, tip, staged];
-    const { exitCode, stdout } = yield* git([attrs, ...replay]);
-    let merged = stdout.trimEnd();
-    if (exitCode) {
+    const replay = [attrs, "merge-tree", "--write-tree", "--name-only", `--merge-base=${head}`, tip];
+    const { exitCode, stdout } = yield* git([...replay, staged]);
+    const readers = exitCode === 1 ? yield* retryReaders(head, staged, tip, replay, stdout) : undefined;
+    let merged = readers?.merged ?? stdout.trimEnd();
+    if (exitCode && !readers) {
       // Git separates the list of conflicting paths from its messages with a blank line.
       const [, path, next] = stdout.split("\n", 3);
       const edits = exitCode === 1 && path === weightsPath && next === "" && (yield* weightEdits(".", head, staged));
@@ -1117,7 +1185,7 @@ export const catchUp = (dir: string) =>
     const entries = (yield* patchEntries(staged, merged)).split("\0");
     yield* checkAttributes(entries);
     const added = yield* checkInTheWay(entries);
-    const before = yield* changedLines(head, staged);
+    const before = yield* changedLines(head, readers?.scratch ?? staged);
     if (
       (yield* gitOut(["symbolic-ref", "-q", "HEAD"])).out !== branch ||
       (yield* gitOut(["write-tree"])).out !== staged ||
@@ -1154,9 +1222,11 @@ export const catchUp = (dir: string) =>
       });
     yield* verify(merged);
     const failed = (error: Refused) => refuse(`${error.message}; ${recover}`);
-    // An unchanged replay must not wait for a test slot or add a row to the reviewed patch.
+    // When the rest replayed unchanged, trace only the conflicting rows.
     const replayed = yield* changedLines(tip, merged).pipe(Effect.catch(failed));
-    const recorded = before === replayed ? undefined : yield* retrace.pipe(Effect.catch(failed));
+    const normal = before === replayed ? "" : yield* readerTests.pipe(Effect.catch(failed));
+    const tests = new Set([...(readers?.tests ?? []), ...normal.split("\n").filter(Boolean)]);
+    const recorded = tests.size ? yield* retrace(tests).pipe(Effect.catch(failed)) : undefined;
     let tree = merged;
     if (recorded !== undefined) {
       // Retracing can take minutes. Check the replay before touching any rows.
@@ -1164,7 +1234,12 @@ export const catchUp = (dir: string) =>
       if (recorded.length !== merged.length || !/^[0-9a-f]+$/.test(recorded)) {
         return yield* refuse(`no reader tree from tests/trace.sh; ${recover}`);
       }
-      const expected = yield* stageReaders(merged, recorded).pipe(Effect.catch(failed));
+      if (readers && !(yield* rowsAt(recorded, readers.rows).pipe(Effect.catch(failed)))) {
+        return yield* refuse(`missing or invalid reader rows from tests/trace.sh; ${recover}`);
+      }
+      // A partial trace can also prune unrelated orphan rows.
+      const paths = normal === "" ? readers?.rows : undefined;
+      const expected = yield* stageReaders(merged, recorded, paths).pipe(Effect.catch(failed));
       tree = yield* current("write-tree");
       // Another writer can stage even a reader row while git applies the recordings.
       if ((yield* read([...recordingDiff, merged, tree, "--"])) !== expected) {
@@ -1174,10 +1249,13 @@ export const catchUp = (dir: string) =>
         yield* Console.log(`catch-up: staged ${text(path)}`);
       }
     }
-    const after = tree === merged ? replayed : yield* changedLines(tip, tree);
-    const changed = before === after ? "unchanged" : "changed";
+    const unchanged = !readers && before === (tree === merged ? replayed : yield* changedLines(tip, tree));
+    const changed = unchanged ? "unchanged" : "changed";
     const now = (yield* gitOut(["symbolic-ref", "-q", "HEAD"])).out || "HEAD";
     yield* verify(tree);
+    for (const row of readers?.rows ?? []) {
+      yield* Console.log(`catch-up: regenerated ${row}`);
+    }
     const on = `${short(now)} on ${short(ref)} (${tip.slice(0, 12)})`;
     yield* Console.log(`catch-up: ${on}; added and removed lines: ${changed}`);
   });
