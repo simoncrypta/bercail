@@ -67,7 +67,7 @@
     "source": "github:gastownhall/beads",
     "min": null,
     "why": null,
-    "known": "1.5.0",
+    "known": "1.5.1",
     "pinned_in": [".github/workflows/ci.yml:BD_VERSION"],
     "notes": "1.4.0 and 1.5.0 each refuse an older bd's store until it is migrated, one way: bd migrate schema, or any command when BD_ALLOW_MIGRATE or BD_ALLOW_REMOTE_MIGRATE is set, in .beads/.env too. An unmigrated server-mode store still answers 1.5.0's reads and refuses its writes. Migrating is the person's call, never an agent's, after a backup made with the old bd outside .beads/. The steps are in docs/install.md#moving-a-store-to-bd-15. bercail never upgrades a bd that is there. bd's doctor ranks an rc above the final release. Dolt servers started by bd before 1.4.1 need a restart to pick up the private secure_file_priv directory.",
     "install": {
@@ -392,7 +392,7 @@
     "source": "action:jdx/mise-action",
     "min": null,
     "why": null,
-    "known": "5.6.2",
+    "known": "5.9.0",
     "pinned_in": [".github/actions/setup/action.yml:jdx/mise-action"],
     "notes": null
   },

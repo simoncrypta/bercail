@@ -103,7 +103,7 @@ bd's [sync setup guide](https://beads.gascity.com/getting-started/sync-setup) ma
 
 ### Moving a store to bd 1.5
 
-bd 1.5 needs a one-way migration of every store an older bd made. bd 1.4 refuses the store afterwards, and only a backup takes you back. bercail never upgrades a bd that is there and never migrates a store: both are yours to do, for all of a store's machines and clones together.
+Use [bd 1.5.1](https://github.com/gastownhall/beads/releases/tag/v1.5.1) for every client of a shared store to prevent lockouts when clients use different home directories. From 1.5.0, replace the binaries only. From 1.4 or earlier, the migration below is one-way: bd 1.4 refuses the store afterwards, and only a backup takes you back. bercail never upgrades a bd that is there and never migrates a store: both are yours to do, for all of a store's machines and clones together.
 
 1. Pause Shep, routines, desks and other bd clients. If the store has a Dolt remote, use the old bd to run `bd dolt pull`, then `bd dolt push`, in every clone. Finish with the clone that will migrate, so it has everyone's work.
 2. In each clone, stop the server if there is one (`bd dolt stop`), then keep a full private copy of `.beads` outside the repo.
