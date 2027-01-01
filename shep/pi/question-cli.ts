@@ -32,6 +32,7 @@ import {
   commitIs,
   isAncestor,
   landFacts,
+  landProof,
   mergeReversible,
   mergeReview,
   policyChange,
@@ -215,6 +216,10 @@ async function main() {
     if (!input || Object.keys(input).join() !== "why" || typeof input.why !== "string")
       throw new Error("guard-default reads {why} on stdin");
     result = store.defaultGuard(args[0]!, args[1]!, input.why);
+  } else if (op === "land-proof") {
+    if (args.length !== 4 || args.some((arg) => !arg)) throw new Error("land-proof requires WORKTREE ISSUE TRUNK BASE");
+    console.log(landProof(args[0]!, args[1]!, args[2]!, args[3]!));
+    return;
   } else if (op === "land-claim") {
     // A land card's worker: the person's Ship it, claimed once.
     if (args.length !== 1 || !/^Q[1-9]\d*@[1-9]\d*$/.test(args[0]!))
@@ -278,10 +283,10 @@ async function main() {
       // A land card, its facts pinned here from the worktree and its job. They are read
       // before the ledger's lock, which a remote read must not hold; a replay of the same
       // request still gets its receipt, and a failed read fails only a new one.
-      const keys = Object.keys(input).filter((key) => key !== "tag");
+      const keys = Object.keys(input).filter((key) => key !== "tag" && key !== "stackProof");
       if (keys.sort().join() !== "issue,origin,prompt,requestId,worktree")
         throw new Error(
-          "land-create fields must be requestId, prompt, origin, worktree and issue, and tag for a release",
+          "land-create fields must be requestId, prompt, origin, worktree and issue, optionally stackProof and tag for a release",
         );
       let read: QuestionSpec | Error;
       try {
@@ -460,7 +465,10 @@ const landing = (q: Question) => shipped(q) && !q.landing?.result;
 // The brief is each effect the pick allows, with its target, written from those facts. The
 // store checks every fact is there.
 function landSpec(input: Record<string, any>, questions: Question[]): QuestionSpec {
-  const { target, land: read, warnings, policy, trail } = landFacts(input.worktree, input.issue);
+  const { target, land: read, warnings, policy, trail, stackError } = landFacts(input.worktree, input.issue);
+  if (!trail && !read.stackProof) throw new Error(stackError);
+  if (input.stackProof !== undefined && input.stackProof !== read.stackProof)
+    throw new Error("the stack proof changed since preflight; ask a new land card");
   if (warnings.length) throw new Error(`a land card binds to its desk: ${warnings.join("; ")}`);
   // The profile one pick lands, read from the policy this card pins, whose hash its checks compare.
   const p = policy.policy;

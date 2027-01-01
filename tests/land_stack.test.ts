@@ -145,6 +145,7 @@ git init -q --bare ../origin.git; git remote add origin ../origin.git; git remot
 n=0; for file in ${files.join(" ")}; do
   n=$((n + 1)); git worktree add -q -b "d$n" "../d$n" main; cd "../d$n"
   jq -nc --arg n "$n" --arg p "$PWD" '{path: $p, issue: "app-\\($n)"}' >>"$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  printf '[{"id":"app-%s"}]' "$n" >"$BD/app-$n.json"
   printf '%s\\n' "$n" >>"$file"; described "d$n: add it" "$file"; cd ../repo
 done
 printf 'high_stakes = "high.txt"\\n' >>.bercail/policy.toml; git add -u`);
@@ -206,6 +207,8 @@ posixOnly("a conflict, changed patch, high stakes or unlanded parent stops the s
   sh("cp ../d1/a.txt .; git add a.txt");
   moveTrunk("same.txt");
   refused("its patch would change", one);
+  sh('mv "$BD/app-1.json" "$BD/saved"');
+  refused(`${one} cannot join: cannot verify app-1`, one);
   // app-1 was cut from app-0's branch, which the trunk does not have.
   sh(`jq -n --arg h "$(git commit-tree -p main -m parent "$(git -C ../d1 write-tree)")" \
       '[{id: "app-1", metadata: {bercail_task: {stack: {parents: [{task: "task:app-0", head: $h}]}}}}]' >"$BD/app-1.json"`);

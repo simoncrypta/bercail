@@ -623,7 +623,7 @@ handoff_spawn_main() {
   local stage="" worktree="" resume="" dry=0
   local base="" fresh="" model="" target="" fork_reason="" adopt_reason="" adopt_session="" staged="" last="" session="" lock="" prior path prior_main own retired created="" owned=0 reuse_space="" vacant
   local existing=0 reuse=0 released="" role="" check_model="" parent="" cut="" issue_error
-  local base_head="" base_task="" warning=""
+  local base_head="" base_task="" warning="" partial_cut=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -820,6 +820,10 @@ handoff_spawn_main() {
           && vacant="$(handoff_space_vacant "$(jq -r '.space // empty' <<<"$prior")")" \
           && [[ -z "$vacant" || -z "$reuse_space" || "$vacant" == "$reuse_space" ]]; then
           reuse_space="${vacant:-$reuse_space}"
+          # The first partial spawn cut the branch. Later attempts only restore tracking.
+          if [[ -n "$base_head" && -z "$partial_cut" ]]; then
+            partial_cut="$(jq -r '.cut // empty' <<<"$prior")"
+          fi
           continue
         fi
         handoff_die "original task already has a handoff: $prior; use bercail shep task dispatch, never a new preparation branch"
@@ -868,8 +872,6 @@ handoff_spawn_main() {
     [[ "$parent" == refs/heads/* ]] && parent="${parent#refs/heads/}" || parent=""
     wt switch --create "$branch" --base "$base" --no-cd --no-hooks \
       || handoff_die "wt switch --create $branch --base $base failed"
-    # Where the branch starts: bercail land checks that a parent's cut is on the trunk.
-    cut="$(git -C "$main" rev-parse --verify --quiet "refs/heads/$branch^{commit}" || true)"
   else
     # A dirty copy is a patch on the local trunk; it stays there.
     [[ "$dirty" == 1 ]] || fresh="$(handoff_fresh_base "$main")"
@@ -882,6 +884,8 @@ handoff_spawn_main() {
   if [[ -z "$adopt_reason" && "$reuse" -eq 0 && "$existing" -eq 1 ]]; then
     handoff_setup_worktree "$main" "$sibling" "$branch" "$owned" ""
   elif [[ -z "$adopt_reason" && "$reuse" -eq 0 ]]; then
+    # Record every new cut before setup. Reopening a kept branch makes no cut.
+    cut="$(git -C "$main" rev-parse --verify --quiet "refs/heads/$branch^{commit}" || true)"
     handoff_setup_worktree "$main" "$sibling" "$branch" "$owned" \
       "${base:-${fresh:-$(wt -C "$main" step eval '{{ default_branch }}' </dev/null 2>/dev/null)}}"
   fi
@@ -900,11 +904,26 @@ handoff_spawn_main() {
   backend="$(git_backend "$sibling")" || track_rc=$?
   [[ "$track_rc" -ne 130 ]] || exit 130
   if [[ -n "$base_head" ]]; then
+    # Setup can stop before writing a handoff. Read the creation entry, not
+    # the current head: the child can already have commits of its own.
+    if [[ -z "$partial_cut" ]]; then
+      local first
+      first="$(git -C "$sibling" reflog show --format='%H %gs' "refs/heads/$branch" -- | tail -1)" || first=""
+      [[ "${first#* }" == "branch: Created from "* ]] && partial_cut="${first%% *}"
+    fi
     if handoff_retry_parent "$sibling" "$base" "$base_head" "$main" "$base_task" "$backend"; then
-      parent="$base" cut="$base_head"
+      parent="$base" cut="$partial_cut"
     else
       warning="Not tracking $branch on $base. Check that $branch holds $base_head, $base still points there and trunk does not hold it."
-      base=""
+      # Never hide a later or unknown cut behind the tracking pin.
+      if [[ -z "$partial_cut" ]]; then
+        parent="$base"
+      elif [[ "$partial_cut" != "$base_head" ]] \
+        && git -C "$sibling" --no-replace-objects merge-base --is-ancestor "$base_head" "$partial_cut"; then
+        parent="$base" cut="$partial_cut"
+      else
+        base=""
+      fi
     fi
   fi
   # An adopted or existing branch already has its place in any stack; so does a
@@ -999,8 +1018,11 @@ handoff_spawn_main() {
      | if .agent_started and (.space // "") != "" and (.desk // "") != "" then .
        else .ok = false | .error = "partial visible creation; inspect these facts, do not relaunch" end' <<<"$json")"
   [[ -z "$warning" ]] || json="$(jq -c --arg w "$warning" '. + {warning:$w}' <<<"$json")"
+  # Without an explicit base the starting commit names it, not a parent branch.
+  base="${base:-$cut}"
   [[ -z "$base" ]] || json="$(jq -c --arg base "$base" '. + {base:$base}' <<<"$json")"
-  [[ -z "$cut" ]] || json="$(jq -c --arg cut "$cut" --arg parent "$parent" '. + {cut:$cut} + (if $parent == "" then {} else {parent:$parent} end)' <<<"$json")"
+  [[ -z "$cut" ]] || json="$(jq -c --arg cut "$cut" '. + {cut:$cut}' <<<"$json")"
+  [[ -z "$parent" ]] || json="$(jq -c --arg parent "$parent" '. + {parent:$parent}' <<<"$json")"
   [[ -z "$model" ]] || json="$(jq -c --arg model "$model" '. + {model:$model}' <<<"$json")"
   [[ -z "$adopt_reason" ]] || json="$(jq -c --arg r "$adopt_reason" '. + {adoptReason:$r}' <<<"$json")"
   handoff_remember "$json"

@@ -193,6 +193,16 @@ export const landAsk = (dir: string, tag?: string) =>
         );
       }
     }
+    // A direct card must prove its parent before we touch a merge. The ledger
+    // reads it again at creation, so flattening cannot silently change the pin.
+    let stackProof: string | undefined;
+    if (!trail) {
+      const proof = yield* shepQuestion(["land-proof", root, issue, trunk, remote]);
+      if (proof.code !== 0 || !/^[0-9a-f]{64}\n?$/.test(proof.stdout)) {
+        return yield* stop("could not verify the stack; no land card was put up");
+      }
+      stackProof = captured(proof.stdout);
+    }
     const flattens = merging && (!trail || (yield* gitOk(["-C", root, "merge-base", "--is-ancestor", "HEAD", remote])));
     yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
@@ -225,6 +235,7 @@ export const landAsk = (dir: string, tag?: string) =>
         }
         // A trail's shapes are the ledger's to check, against the branch on origin and its cards.
         if (!trail && (remote === "" || ready.head !== remote)) {
+          yield* undo;
           return yield* stop(
             `HEAD in ${root} is ${chars(ready.head, 12)}, not ${trunk} on origin (${chars(remote, 12)}): the desk brings its staged change onto ${trunk}'s tip and runs /validate again, so the tree the person reviews is the tree that lands`,
           );
@@ -236,6 +247,7 @@ export const landAsk = (dir: string, tag?: string) =>
           origin: { event: `land-ask:${issue}`, session: "shep", entry: null },
           worktree: root,
           issue,
+          ...(stackProof === undefined ? null : { stackProof }),
           ...(tag === undefined ? null : { tag }),
         });
         const created = yield* shepQuestion(["land-create"], { stdin: `${request}\n` });

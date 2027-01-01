@@ -1354,6 +1354,8 @@ it("a new desk branch starts on origin's trunk when the base moved, with no upst
   out="$(_desk_spawn 2>"$BATS_TEST_TMPDIR/moved.err")" || fail "spawn failed: $out $(cat "$BATS_TEST_TMPDIR/moved.err")"
   [[ "$(git -C "$DESK_REPO.feat" rev-parse HEAD)" == "$MOVED" ]] \
     || fail "the desk must start on the fetched base $MOVED: $(cat "$DESK_HERDR_LOG")"
+  jq -e --arg h "$MOVED" '.base == $h and .cut == $h and (has("parent") | not)' "$DESK_STATE/bercail/handoffs.jsonl" >/dev/null \
+    || fail "missing default cut at origin: $out"
   [[ -z "$(git -C "$DESK_REPO" config --get branch.feat.merge)" ]] || fail "the desk branch must not track the trunk"`);
 });
 
@@ -1366,7 +1368,9 @@ it("a new desk branch stays on a local trunk that has commits origin lacks", asy
   git -C "$DESK_REPO" commit -q --allow-empty -m 'merged here, not pushed'
   mine="$(git -C "$DESK_REPO" rev-parse "$trunk")"
   out="$(_desk_spawn 2>"$BATS_TEST_TMPDIR/moved-local.err")" || fail "spawn failed: $out $(cat "$BATS_TEST_TMPDIR/moved-local.err")"
-  [[ "$(git -C "$DESK_REPO.feat" rev-parse HEAD)" == "$mine" ]] || fail "the desk must keep the local trunk's unpushed work"`);
+  [[ "$(git -C "$DESK_REPO.feat" rev-parse HEAD)" == "$mine" ]] || fail "the desk must keep the local trunk's unpushed work"
+  jq -e --arg h "$mine" '.base == $h and .cut == $h and (has("parent") | not)' <<<"$out" >/dev/null \
+    || fail "missing local default cut: $out"`);
 });
 
 it("--existing-branch checks out a PR branch at origin's head and fast-forwards a stale local branch", async () => {
@@ -1383,7 +1387,7 @@ it("--existing-branch checks out a PR branch at origin's head and fast-forwards 
   grep -qxF "wt -C $(cd "$DESK_REPO.feat" && pwd -P) hook pre-start --foreground project:" "$DESK_HERDR_LOG" \
     || fail "and the project's hooks, with no base, as wt switch gives none: $(cat "$DESK_HERDR_LOG")"
   [[ "$(git -C "$DESK_REPO.feat" rev-parse HEAD)" == "$PR_HEAD" ]] || fail "the desk starts at origin's head $PR_HEAD"
-  jq -e '.ok and .branch == "feat" and .desk == "t9"' <<<"$out" >/dev/null || fail "$out"`);
+  jq -e '.ok and .branch == "feat" and .desk == "t9" and ([has("base", "parent", "cut")] | any | not)' <<<"$out" >/dev/null || fail "$out"`);
 });
 
 it("a --branch spawn skips wt's hooks, then copies, runs the project's pre-start and opens the space, in order", async () => {
@@ -1618,6 +1622,37 @@ const stackedRetry = String.raw`
   export FAKE_BD_KNOWN="$ISSUE app-1"
   retry() { _desk_spawn --reuse-worktree --base fix --base-head "$pin" --base-task app-1; }
 `;
+
+it("stacked retry with no creation record does not invent a cut from the pin", async () => {
+  await handoff(String.raw`${stackedRetry}
+  printf '[git]\n"%s" = "origin"\n' "$DESK_REPO" >"$BERCAIL_CONFIG"
+  _fake_logger "$DESK_BIN" origin "$log"
+  git -C "$DESK_REPO" worktree add -qb feat "$DESK_REPO.feat" fix
+  git -C "$DESK_REPO" reflog expire --expire=all refs/heads/feat
+  out="$(retry)" || fail "retry: $out"
+  jq -e '.ok and .parent == "fix" and (has("cut") | not)' <<<"$out" >/dev/null || fail "invented cut: $out"`);
+});
+
+it.each(["desk", "copy", "moved"])("stacked retry keeps the partial checkout's actual cut: %s", async (failure) => {
+  await handoff(String.raw`${stackedRetry}
+  printf '[git]\n"%s" = "origin"\n' "$DESK_REPO" >"$BERCAIL_CONFIG"
+  _fake_logger "$DESK_BIN" origin "$log"
+  git -C "$DESK_REPO" switch -q fix
+  echo more >>"$DESK_REPO/file.txt"
+  git -C "$DESK_REPO" commit -qam more
+  local actual
+  actual="$(git -C "$DESK_REPO" rev-parse HEAD)"
+  git -C "$DESK_REPO" switch -q "$trunk"
+  ${failure === "desk" ? "DESK_HC_RUN_FAIL=1" : "DESK_WT_FAIL=copy"} _desk_spawn --base fix && fail "expected partial creation"
+  if [[ ${failure} != moved ]]; then git -C "$DESK_REPO" branch -f fix "$pin"; fi
+  out="$(retry)" || fail "retry: $out"
+  jq -es --arg h "$actual" '.[-1].ok and all(.[]; .cut == $h and .parent == "fix")' \
+    "$DESK_STATE/bercail/handoffs.jsonl" >/dev/null || fail "retry changed the cut: $out"
+  if [[ ${failure} == moved ]]; then
+    jq -e '.warning | contains("fix")' <<<"$out" >/dev/null || fail "no tracking warning: $out"
+  fi
+  [[ "$(git -C "$DESK_REPO.feat" rev-parse HEAD)" == "$actual" ]] || fail "moved the child"`);
+});
 
 for (const backend of ["gt", "origin"]) {
   it.each([false, true])(`stacked retry restores only missing ${backend} tracking (tracked: %s)`, async (tracked) => {

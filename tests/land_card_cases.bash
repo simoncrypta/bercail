@@ -608,6 +608,217 @@ lc_forged_card() {
   [[ "$(git -C "$MAIN" rev-parse HEAD)" == "$base" ]] || fail "the main checkout got a commit"
 }
 
+# Keep the original job so a case can remove just the stack after a check.
+card_stack() {
+  cp "$STATE/issue-app-1.json" "$STATE/unstacked"
+  jq --arg h "$1" --arg p "$HOME/Work/app.parent" '.metadata.bercail_task.stack = {reason: "asked",
+    parents: [{task: "task:app-2", path: $p, branch: "parent", head: $h}]}' "$STATE/unstacked" >"$STATE/issue-app-1.json"
+  echo closed >"$STATE/status-app-2"
+  jq -nc --arg r "$2" '{id: "app-2", close_reason: $r}' >"$STATE/issue-app-2.json"
+}
+
+# A cut with work the trunk never got, even if the parent landed a revised change.
+parent_cut() {
+  echo parent >"$MAIN/parent.txt"
+  git -C "$MAIN" add parent.txt
+  git -C "$MAIN" commit-tree -p master -m parent "$(git -C "$MAIN" write-tree)"
+  git -C "$MAIN" rm -qf parent.txt
+}
+
+lc_dropped_parent() {
+  local cut base tree gd out
+  cut="$(parent_cut)"
+  base="$(trunk)"
+  gd="$(git -C "$WT" rev-parse --absolute-git-dir)"
+  card_stack "$cut" dropped
+  if [[ "$1" == retained ]]; then
+    git -C "$WT" checkout "$cut" -- parent.txt
+    described "$WT" "file: add a line"
+  fi
+  tree="$(git -C "$WT" write-tree)"
+  out="$("$BERCAIL" land ask "$WT" 2>&1)" && fail "asked with dropped parent: $out"
+  [[ "$out" == *app-2* ]] || fail "wrong refusal: $out"
+  [[ "$(git -C "$WT" rev-parse HEAD)" == "$base" && "$(git -C "$WT" write-tree)" == "$tree" && ! -e "$gd/MERGE_HEAD" ]] || fail "the desk moved"
+  [[ "$(question json | jq '.questions | length')" == 0 ]] || fail "a card"
+}
+
+lc_dropped_retained() { lc_dropped_parent retained; }
+lc_dropped_clean() { lc_dropped_parent clean; }
+
+lc_stack_adopted() {
+  local cut tree out file="$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  cut="$(parent_cut)"
+  git -C "$WT" checkout "$cut" -- parent.txt
+  described "$WT" "file: add a line"
+  tree="$(git -C "$WT" write-tree)"
+  jq -c --arg h "$cut" '. + {base:"parent",parent:"parent",cut:$h}' "$file" >"$STATE/cut"
+  jq -c '. + {adoptReason:"desk gone"}' "$file" >"$STATE/adopted"
+  jq --slurpfile r "$STATE/adopted" '.metadata.bercail_task.creation.result = $r[0]' "$STATE/issue-app-1.json" >"$STATE/job"
+  mv "$STATE/job" "$STATE/issue-app-1.json"
+  cat "$STATE/cut" "$STATE/adopted" >"$file"
+  out="$("$BERCAIL" land ask "$WT" 2>&1)" && fail "adoption hid the cut: $out"
+  [[ "$out" == *parent* && "$(git -C "$WT" write-tree)" == "$tree" ]] || fail "wrong refusal: $out"
+  cp "$STATE/adopted" "$file"
+  out="$("$BERCAIL" land ask "$WT" 2>&1)" && fail "adoption without its original handoff: $out"
+  [[ "$(question json | jq '.questions | length')" == 0 ]] || fail "a card"
+}
+
+lc_stack_reopened() {
+  local cut tree out file="$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  cut="$(parent_cut)"
+  git -C "$WT" checkout "$cut" -- parent.txt
+  described "$WT" "file: add a line"
+  tree="$(git -C "$WT" write-tree)"
+  # Restart kept login but replaced the task's stack and creation record.
+  jq -c --arg repo "$MAIN" '. + {repo:$repo,target:"task:app-1"}' "$file" >"$STATE/reopened"
+  jq -c --arg h "$cut" '. + {path:(.path + "-old"),base:"parent",parent:"parent",cut:$h}' "$STATE/reopened" >"$file"
+  # Another repo's matching issue and branch do not replace this cut.
+  jq -c --arg h "$(trunk)" '. + {repo:(.repo + "-other"),path:(.path + "-other"),base:"master",cut:$h}' "$STATE/reopened" >>"$file"
+  cat "$STATE/reopened" >>"$file"
+  jq --slurpfile r "$STATE/reopened" '.metadata.bercail_task.creation.result = $r[0]' "$STATE/issue-app-1.json" >"$STATE/job"
+  mv "$STATE/job" "$STATE/issue-app-1.json"
+  out="$("$BERCAIL" land ask "$WT" 2>&1)" && fail "new checkout hid the cut: $out"
+  [[ "$out" == *"stacked on parent"* && "$(git -C "$WT" write-tree)" == "$tree" ]] || fail "wrong refusal: $out"
+  [[ "$(question json | jq '.questions | length')" == 0 ]] || fail "a card"
+  # A default fresh spawn records the trunk commit instead of a parent branch.
+  git -C "$WT" rm -qf parent.txt
+  described "$WT" "file: add a line"
+  jq -c --arg h "$(trunk)" '. + {base:$h,cut:$h}' "$STATE/reopened" >>"$file"
+  ask || fail "refused a fresh trunk cut"
+}
+
+lc_stack_retried() {
+  local cut tree out file="$XDG_STATE_HOME/bercail/handoffs.jsonl"
+  cut="$(parent_cut)"
+  git -C "$WT" checkout "$cut" -- parent.txt
+  described "$WT" "file: add a line"
+  tree="$(git -C "$WT" write-tree)"
+  # Old retries wrote the tracking pin, now on trunk, over the later cut.
+  card_stack "$(trunk)" dropped
+  jq -c --arg h "$(trunk)" '. + {ok:true,base:"parent",parent:"parent",cut:$h}' "$file" >"$STATE/retry"
+  jq -c --arg h "$cut" '. + {ok:false,agent_started:false,cut:$h}' "$STATE/retry" >"$file"
+  cat "$STATE/retry" >>"$file"
+  jq --slurpfile r "$STATE/retry" '.metadata.bercail_task.creation.result = $r[0]' "$STATE/issue-app-1.json" >"$STATE/job"
+  mv "$STATE/job" "$STATE/issue-app-1.json"
+  out="$("$BERCAIL" land ask "$WT" 2>&1)" && fail "retry hid the cut: $out"
+  [[ "$out" == *"stacked on app-2"* && "$(git -C "$WT" write-tree)" == "$tree" ]] || fail "wrong refusal: $out"
+  [[ "$(question json | jq '.questions | length')" == 0 ]] || fail "a card"
+
+  # When setup left no partial line, a replacement branch at the pin
+  # cannot corroborate the original cut, even in the same checkout.
+  jq -c '. + {at:"2026-01-01T00:00:01Z"}' "$STATE/retry" >"$file"
+  git -C "$WT" branch -m original
+  GIT_COMMITTER_DATE=2026-01-02T00:00:00Z git -C "$WT" switch -qc login
+  out="$("$BERCAIL" land ask "$WT" 2>&1)" && fail "replacement branch proved the old cut: $out"
+  [[ "$out" == *"stacked on app-2"* && "$(git -C "$WT" write-tree)" == "$tree" ]] || fail "wrong refusal: $out"
+  [[ "$(question json | jq '.questions | length')" == 0 ]] || fail "a card"
+}
+
+lc_stack_unknown() {
+  local cut base tree out
+  cut="$(parent_cut)"
+  card_stack "$cut" dropped
+  git -C "$WT" checkout "$cut" -- parent.txt
+  described "$WT" "file: add a line"
+  base="$(trunk)"
+  tree="$(git -C "$WT" write-tree)"
+  mv "$XDG_STATE_HOME/bercail/handoffs.jsonl" "$STATE/saved"
+  out="$("$BERCAIL" land "$WT" 2>&1)" && fail "committed without handoff: $out"
+  [[ "$out" == *handoff* && "$(git -C "$WT" rev-parse HEAD)" == "$base" && "$(git -C "$WT" write-tree)" == "$tree" ]] || fail "wrong refusal: $out"
+}
+
+lc_stack_conflict() {
+  local token
+  card_stack "$(parent_cut)" "Landed on master as $(trunk)"
+  token="$(ask)" || fail "ask"
+  pick "$token" | jq -e .accepted >/dev/null || fail "pick"
+  jq '.metadata.bercail_task = {branch:"different",owner:{cwd:"/elsewhere"}}' "$STATE/issue-app-2.json" >"$STATE/conflict"
+  mv "$STATE/conflict" "$STATE/issue-app-2.json"
+  question land-check "$token" | jq -e '.status == "stale" and any(.reasons[]; contains("app-2"))' || fail "fresh on conflicting parent"
+}
+
+lc_stack_symbolic() {
+  local file="$XDG_STATE_HOME/bercail/handoffs.jsonl" parent=master cut
+  cut="$(trunk)"
+  if [[ "$1" == stacked ]]; then
+    parent=parent
+    cut="$(parent_cut)"
+    card_stack "$cut" dropped
+  fi
+  jq -c --arg h "$cut" --arg p "$parent" '. + {base:"HEAD",parent:$p,cut:$h}' "$file" >"$STATE/cut"
+  mv "$STATE/cut" "$file"
+  jq --slurpfile r "$file" '.metadata.bercail_task.creation.result = $r[0]' "$STATE/issue-app-1.json" >"$STATE/job"
+  mv "$STATE/job" "$STATE/issue-app-1.json"
+}
+
+lc_stack_head_trunk() {
+  lc_stack_symbolic trunk
+  ask || fail "refused HEAD recorded as master"
+}
+
+lc_stack_head_parent() {
+  local out
+  lc_stack_symbolic stacked
+  out="$("$BERCAIL" land ask "$WT" 2>&1)" && fail "ignored the recorded parent: $out"
+  [[ "$out" == *"stacked on app-2"* ]] || fail "wrong refusal: $out"
+}
+
+lc_stack_tag() {
+  git -C "$WT" tag login "$(trunk)"
+  ask || fail "tag hid the branch"
+}
+
+lc_stack_landed() {
+  card_stack "$(trunk)" "Landed on master as $(trunk)"
+  lc_one_pick
+  card Q1@1 | jq -e '.land.stackProof | test("^[a-f0-9]{64}$")' >/dev/null || fail "no stack proof"
+}
+
+lc_stack_during_merge() {
+  local c1 moved tree gd desc out before
+  merging_desk
+  card_stack "$c1" dropped
+  before="$(git -C "$WT" reflog)"
+  out="$("$BERCAIL" land ask "$WT" 2>&1)" && fail "asked with dropped parent: $out"
+  [[ "$out" == *app-2* && "$(git -C "$WT" reflog)" == "$before" ]] || fail "flattened before checking: $out"
+  merge_as_it_was
+  mv "$STATE/unstacked" "$STATE/issue-app-1.json"
+  card_stack "$moved" "Landed on master as $moved"
+  ledger_node <<'SH'
+if [ "$2" = land-create ]; then mv "$STATE/unstacked" "$STATE/issue-app-1.json"; fi
+SH
+  out="$("$BERCAIL" land ask "$WT" 2>&1)" && fail "asked on another stack: $out"
+  [[ ! -e "$STATE/unstacked" && "$out" == *"the desk's merge is as it was"* ]] || fail "refusal: $out"
+  merge_as_it_was
+  [[ "$(question json | jq '.questions | length')" == 0 ]] || fail "a card"
+}
+
+lc_stack_during_ci() {
+  local base token out sha
+  base="$(trunk)"
+  card_stack "$(parent_cut)" "Landed on master as $base"
+  echo "7 completed success" >"$STATE/ci"
+  token="$(ask)" || fail "ask"
+  pick "$token" | jq -e .accepted >/dev/null || fail "pick"
+  cat >"$STATE/on-ci" <<'SH'
+#!/bin/sh
+echo '{"id":"app-2","close_reason":"dropped"}' >"$STATE/issue-app-2.json"
+SH
+  chmod +x "$STATE/on-ci"
+  out="$(run_worker 2>&1)" || fail "worker: $out"
+  [[ "$(trunk)" == "$base" ]] || fail "trunk moved: $out"
+  sha="$(result "$token" | jq -er 'select(.outcome == "changed" and .step == "trunk") | .commit')" || fail "worker said: $out"
+  [[ "$(ref "$(card "$token" | jq -r .land.ciRef)")" == "$sha" && "$(git -C "$WT" rev-parse HEAD)" == "$sha" ]] || fail "wrong refs"
+  ! grep -q '^bd close' "$LOG" || fail "job closed"
+}
+
+lc_stack_removed() {
+  card_stack "$(trunk)" "Landed on master as $(trunk)"
+  moved_fact stack
+}
+
+lc_stack_legacy() { moved_fact legacy; }
+
 # A land card picked, then FACT moved before its worker ran: the chain stops
 # at changed in its first check, commits nothing, pushes nothing, and tells
 # Shep once.
@@ -618,6 +829,8 @@ moved_fact() {
   token="$(ask)" || fail "ask"
   pick "$token" | jq -e .accepted >/dev/null || fail "pick"
   case "$fact" in
+    stack) mv "$STATE/unstacked" "$STATE/issue-app-1.json" ;;
+    legacy) jq 'del(.questions[0].land.stackProof)' "$SHEP/questions.json" >"$SHEP/q.tmp"; mv "$SHEP/q.tmp" "$SHEP/questions.json" ;;
     tree) printf 'more\n' >>"$WT/file.txt"; git -C "$WT" add file.txt ;;
     head) git -C "$WT" commit -q --allow-empty -m "a desk commit" ;;
     branch) git -C "$WT" checkout -q -b elsewhere ;;
@@ -634,6 +847,7 @@ moved_fact() {
     || fail "result $(card "$token" | jq -c .landing.result)"
   [[ "$(trunk)" == "$base" && "$(git --git-dir="$ORIGIN" for-each-ref | wc -l)" == 1 ]] || fail "something was pushed"
   [[ "$(git -C "$WT" rev-parse HEAD)" == "$head" ]] || fail "HEAD moved"
+  ! grep -q '^bd close' "$LOG" || fail "job closed"
   # The job's branch too, when the desk switched off it.
   [[ "$fact" != branch || "$(git -C "$WT" rev-parse login)" == "$base" ]] || fail "login moved"
   [[ "$(events | jq -s length)" == 1 ]] || fail "want one event: $(ls "$INBOX")"
@@ -1337,20 +1551,19 @@ T cleanup $WT
 T sync $MAIN
 T close app-1
 T landed " ]] || fail "log: $(log_steps "$token")"
-  [[ "$(grep -E '^(gh|bd) ' "$LOG")" == "bd show app-1 --json
-gh workflow list --repo o/app --json id,path --limit 1000
+  # The ledger reads the desk, then land proof independently reads its stack.
+  local facts="bd show app-1 --json
 bd show app-1 --json
-gh workflow list --repo o/app --json id,path --limit 1000
-bd show app-1 --json
-gh workflow list --repo o/app --json id,path --limit 1000
+gh workflow list --repo o/app --json id,path --limit 1000"
+  [[ "$(grep -E '^(gh|bd) ' "$LOG")" == "$facts
+$facts
+$facts
 gh api repos/o/app/actions/runs?per_page=100
 gh run list --repo o/app --commit $sha --branch ${ci_ref#refs/heads/} --event push --json databaseId,workflowDatabaseId,headBranch,headSha,attempt,status,conclusion --limit 100
 gh api repos/o/app/actions/runs?per_page=100
 gh run list --repo o/app --commit $sha --branch ${ci_ref#refs/heads/} --event push --json databaseId,workflowDatabaseId,headBranch,headSha,attempt,status,conclusion --limit 100
-bd show app-1 --json
-gh workflow list --repo o/app --json id,path --limit 1000
-bd show app-1 --json
-gh workflow list --repo o/app --json id,path --limit 1000
+$facts
+$facts
 bd show app-1 --json --readonly
 bd show app-1 --json
 bd close app-1 --reason Landed on master as $sha from land card $token" ]] || fail "argv: $(grep -E '^(gh|bd) ' "$LOG")"

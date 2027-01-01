@@ -193,12 +193,17 @@ describe("a land card", () => {
       "gh",
       `test "$*" = 'workflow list --repo o/app --json id,path --limit 1000' || test "$*" = 'workflow list --repo o/fork --json id,path --limit 1000' || exit 2\n/bin/cat '${dir}/workflows.json'`,
     );
+    writeFileSync(join(dir, "stack-proof"), "a".repeat(64) + "\n");
     // bercail is a link to the installed copy, which the card pins by its real path.
     fake(
       "bercail-1",
       [
         `case "$1 $2 $3 $4" in`,
         `  "policy show --json ${repo}") /bin/cat '${dir}/land-policy.json' ;;`,
+        `  "land proof ${wt} app-1")`,
+        `    test "$PWD:$5:$#" = '${wt}:master:6' || exit 2`,
+        `    test -f '${dir}/stack-proof' || { echo 'parent not landed' >&2; exit 1; }`,
+        `    /bin/cat '${dir}/stack-proof' ;;`,
         `  "describe check --json ${wt}") /bin/cat '${dir}/describe.json' ;;`,
         `  "describe commit ${wt} "|"describe commit --reviewed-by "*) test -f '${dir}/commit.txt' || exit 1; /bin/cat '${dir}/commit.txt'; test "$3" != --reviewed-by || printf 'Reviewed-by: %s\\n' "$4" ;;`,
         `  *) exit 2 ;;`,
@@ -207,6 +212,70 @@ describe("a land card", () => {
     );
     rmSync(join(dir, "bin/bercail"));
     symlinkSync(join(dir, "bin/bercail-1"), join(dir, "bin/bercail"));
+  });
+
+  test("preflight checks the push tip and binds the destination without printing it", () => {
+    const base = wgit("rev-parse", "HEAD");
+    const preflight = () => call("land-proof", undefined, [wt, "app-1", "master", base]);
+    const pin = sha256(JSON.stringify(["git@github.com:o/app.git", "a".repeat(64)]));
+    expect(preflight()).toMatchObject({ status: 0, stdout: `${pin}\n`, stderr: "" });
+    git("remote", "set-url", "--push", "origin", "git@github.com:o/fork.git");
+    expect(create({ stackProof: pin }).stderr).toMatch(/stack proof changed/);
+    const fork = join(dir, "github/o/fork.git");
+    const moved = ogit("commit-tree", "-p", base, "-m", "moved", `${base}^{tree}`);
+    execFileSync("git", ["--git-dir", fork, "fetch", "-q", origin, `${moved}:master`], { env });
+    const refused = preflight();
+    expect(refused).toMatchObject({ status: 1, stdout: "", stderr: expect.stringMatching(/push destination/) });
+    expect(refused.stderr).not.toContain("github.com");
+    expect(ok("json").questions).toEqual([]);
+  });
+
+  test("land-create independently verifies the stack, including with no preflight pin", () => {
+    const proof = join(dir, "stack-proof");
+    rmSync(proof);
+    expect(create().stderr).toMatch(/parent not landed/);
+    writeFileSync(proof, "a".repeat(64) + "\nextra\n");
+    expect(create().stderr).toMatch(/invalid stack proof/);
+    writeFileSync(proof, "a".repeat(64));
+    const stackProof = call("land-proof", undefined, [wt, "app-1", "master", wgit("rev-parse", "HEAD")]).stdout.trim();
+    writeFileSync(proof, "b".repeat(64));
+    expect(create({ stackProof }).stderr).toMatch(/stack proof changed/);
+    expect(ok("json").questions).toEqual([]);
+    writeFileSync(proof, "a".repeat(64));
+    expect(ok("land-create", input({ stackProof })).land.stackProof).toBe(stackProof);
+  });
+
+  test("changed stack evidence stops a pick and the worker; landed still checks the original base", () => {
+    const base = wgit("rev-parse", "HEAD");
+    ok("land-create", input());
+    const proof = join(dir, "stack-proof");
+    writeFileSync(proof, "b".repeat(64));
+    expect(check()).toMatchObject({ status: "stale", reasons: ["stackProof changed"] });
+    expect(pick("p1", "Ship it").accepted).toBe(false);
+    writeFileSync(proof, "a".repeat(64));
+    expect(pick("p2", "Ship it").accepted).toBe(true);
+    wgit("commit", "-qm", "the tree");
+    const commit = wgit("rev-parse", "HEAD");
+    const worker = (...flags: string[]) => ok("land-check", undefined, ["Q1@1", commit, ...flags]);
+    writeFileSync(proof, "b".repeat(64));
+    expect(worker()).toMatchObject({ status: "stale", reasons: ["stackProof changed"] });
+    ogit("fetch", "-q", wt, "login:master");
+    writeFileSync(proof, "a".repeat(64));
+    writeFileSync(join(dir, "argv"), "");
+    expect(worker("--landed")).toMatchObject({ status: "fresh" });
+    expect(readFileSync(join(dir, "argv"), "utf8")).toContain(`bercail-1 land proof ${wt} app-1 master ${base}\n`);
+  });
+
+  test("a legacy direct receipt stays readable but cannot pass a pick or worker check", () => {
+    ok("land-create", input());
+    edit("questions/questions.json", (state) => {
+      delete state.questions[0].land.stackProof;
+      delete state.requests[0].result.land.stackProof;
+    });
+    expect(ok("land-create", input()).id).toBe("Q1");
+    expect(check()).toMatchObject({ status: "stale", reasons: [expect.stringMatching(/no stack proof/)] });
+    expect(pick("p1", "Ship it").accepted).toBe(false);
+    expect(ok("land-check", undefined, ["Q1@1"]).status).toBe("stale");
   });
 
   test("advice leaves the worker's land brief and facts intact and grants no claim", () => {
@@ -258,6 +327,7 @@ describe("a land card", () => {
         review: { required: false, highStakes: [] },
         reviewer: null,
         profile: "direct",
+        stackProof: sha256(JSON.stringify(["git@github.com:o/app.git", "a".repeat(64)])),
       },
     });
     expect(JSON.parse(created.stdout).land.trail).toBeUndefined();
@@ -426,7 +496,7 @@ describe("a land card", () => {
         "origin's URL",
         () => git("remote", "set-url", "origin", "git@github.com:o/fork.git"),
         () => git("remote", "set-url", "origin", "git@github.com:o/app.git"),
-        ["url changed", "github changed"],
+        ["url changed", "github changed", "stackProof changed"],
       ],
       [
         "the description's tree",

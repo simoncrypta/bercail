@@ -150,8 +150,8 @@ const prepare = (dirs: ReadonlyArray<string>, main: string, trunk: string, tip: 
           const reason = pick?.reason ?? "no LGTM";
           return yield* refuse(`${root} needs the person's review (${high}): ${reason}; ask for LGTM, ship it`);
         }
-        const why = yield* stacked(root, trunk, branch);
-        if (why) {
+        const why = yield* stacked(root, trunk, branch, tip);
+        if (typeof why === "string") {
           return yield* refuse(`${root} cannot join: ${why}`);
         }
         const leaveOut = (reason: string) =>

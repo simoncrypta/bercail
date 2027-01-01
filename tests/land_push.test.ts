@@ -69,6 +69,12 @@ posixOnly(
       "git rm -q .github/workflows/ci.yml; printf 'integrate = \"pr\"\\n' >.bercail/policy.toml; git add -f .bercail/policy.toml; described; runs Deps:completed:success:deps.yml",
       desk,
     );
+    expect(land(desk).stderr).toContain("cannot verify the handoff");
+    sh(
+      `jq -nc --arg p "$PWD" '{path:$p,issue:"app-1"}' >"$XDG_STATE_HOME/bercail/handoffs.jsonl"
+      printf '[{"id":"app-1"}]' >"$BD/app-1.json"`,
+      desk,
+    );
     const ran = land(desk);
     expect(ran.status, ran.stderr).toBe(0);
     const sha = sh("git rev-parse HEAD", desk);

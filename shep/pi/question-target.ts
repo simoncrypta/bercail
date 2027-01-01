@@ -1027,12 +1027,61 @@ const githubOf = (url: string) =>
     url,
   )?.[1] ?? null;
 
+const landBin = () =>
+  isAbsolute(bercail())
+    ? realpathSync(bercail())
+    : fail("a land card reads through the bercail the CLI runs as: set BERCAIL_SHEP_BIN to its path");
+
+// Both sides of a flatten read the actual push destination. Only the digest crosses
+// the preflight boundary. Keep a proof failure beside the other facts so a worker
+// can still say what else changed, such as a worktree no longer registered.
+function landDestination(
+  worktree: string,
+  trunk: string,
+  direct: { bin: string; issue: string; expected?: string; landedBase?: string } | null,
+) {
+  const url = pushUrl(worktree, "origin");
+  let base: string | null;
+  try {
+    base = remoteTip(worktree, url, `refs/heads/${trunk}`) || null;
+  } catch (error) {
+    if (!direct) throw error;
+    return fail(`could not read ${trunk} at origin's push destination`);
+  }
+  if (!direct) return { url, base };
+  if (direct.expected !== undefined && base !== direct.expected)
+    fail(`${trunk} at origin's push destination differs from the tip land ask read; ask again`);
+  // After the worker pushes, the new tip must be its commit, but the evidence
+  // for its parent still belongs to the exact base the person picked.
+  const pin = direct.landedBase ?? base;
+  if (!pin || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(pin))
+    return { url, base, stackError: `could not read ${trunk} at origin's push destination` };
+  const read = spawnSync(direct.bin, ["land", "proof", worktree, direct.issue, trunk, pin], {
+    cwd: worktree,
+    env: targetEnv(),
+    encoding: "utf8",
+    timeout: 60000,
+  });
+  if (read.error || read.status !== 0)
+    return { url, base, stackError: read.stderr?.trim() || read.error?.message || "could not verify the stack proof" };
+  if (!/^[0-9a-f]{64}\n?$/.test(read.stdout)) return { url, base, stackError: "invalid stack proof from bercail" };
+  return { url, base, stackProof: sha256(JSON.stringify([url, read.stdout.trim()])) };
+}
+
+export function landProof(worktree: string, issue: string, trunk: string, expected: string) {
+  if (!/^\w[\w.-]*$/.test(issue) || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(expected))
+    fail("land-proof requires a beads issue and a full commit id");
+  if (trunk !== trunkOf(worktree)) fail("the trunk changed before land ask could verify the stack");
+  const read = landDestination(worktree, trunk, { bin: landBin(), issue, expected });
+  return read.stackProof ?? fail(read.stackError!);
+}
+
 // A land card's target and facts, read from its worktree, its job's handoff record, origin
 // and GitHub: what land-create pins, and what its check reads again. A desk that does not
 // check out is a warning and leaves the space and session null; a fact that cannot be read
 // is null, and the ledger refuses to pin it. bercail is the one the CLI runs as
 // (BERCAIL_SELF), by its real path, for these reads and for the worker.
-export function landFacts(dir: string, issue: string) {
+export function landFacts(dir: string, issue: string, landedBase?: string) {
   text(dir, "worktree");
   text(issue, "issue");
   const onTrail = /^trail:[1-9]\d{0,8}$/.test(issue);
@@ -1047,9 +1096,7 @@ export function landFacts(dir: string, issue: string) {
   let found: { space: string; session: string } | string = `${issue}'s handoff record names no desk`;
   if (desk) found = deskFacts(desk, issue, worktree);
   if (typeof found === "string") warnings.push(found);
-  const bin = isAbsolute(bercail())
-    ? realpathSync(bercail())
-    : fail("a land card reads through the bercail the CLI runs as: set BERCAIL_SHEP_BIN to its path");
+  const bin = landBin();
   // A linked worktree git lists: never the main checkout, which git lists first.
   const listed = git(worktree, "worktree", "list", "--porcelain")
     .split("\n")
@@ -1064,14 +1111,12 @@ export function landFacts(dir: string, issue: string) {
   const registered = listed.slice(1).includes(worktree);
   const main = listed[0] ?? fail("git lists no main checkout");
   const trunk = trunkOf(worktree);
-  const url = pushUrl(worktree, "origin");
+  const { url, base, stackProof, stackError } = landDestination(
+    worktree,
+    trunk,
+    job ? null : { bin, issue, landedBase },
+  );
   const github = githubOf(url);
-  const remote = run("git", ["ls-remote", "--end-of-options", url, `refs/heads/${trunk}`], worktree, 60000);
-  const base =
-    remote
-      .split("\n")
-      .find((line) => line.endsWith(`\trefs/heads/${trunk}`))
-      ?.split("\t")[0] ?? null;
   // The repo's policy, as its main checkout has it: a desk that edits the file on its branch
   // does not change the policy that lands it.
   const policy = policyOf(main, repo, bin);
@@ -1151,6 +1196,7 @@ export function landFacts(dir: string, issue: string) {
     review: { required: reviewRequired, highStakes: described?.change?.high_stakes ?? [] },
     reviewer,
     profile: job ? "trail" : "direct",
+    ...(stackProof && { stackProof }),
     ...(job && {
       trail: {
         id: issue,
@@ -1168,7 +1214,7 @@ export function landFacts(dir: string, issue: string) {
     found: onBranch!.found,
     remoteBranch: remoteTip(worktree, url, target.branch ?? ""),
   };
-  return { target, land, warnings, policy, trail };
+  return { target, land, warnings, policy, trail, stackError };
 }
 
 // A trail job, read only where the repo's policy lands one (integrate = "pr"): through bercail
@@ -1333,10 +1379,11 @@ export function checkLand(question: Question, commit?: string, landed = false) {
   if (question.status === "superseded" || question.status === "withdrawn")
     reasons.push(`question is ${question.status}`);
   try {
-    const now = landFacts(question.target.worktree!, question.target.issue!);
-    ({ target: current, warnings } = now);
     const t = question.target;
     const trail = question.land!.profile === "trail";
+    if (!trail && !question.land!.stackProof) reasons.push("this card has no stack proof; ask a new land card");
+    const now = landFacts(t.worktree!, t.issue!, landed && !trail ? t.base! : undefined);
+    ({ target: current, warnings } = now);
     const own =
       commit !== undefined &&
       now.target.head === commit &&
@@ -1362,7 +1409,8 @@ export function checkLand(question: Question, commit?: string, landed = false) {
     // tree, and tag is what Shep asked: none is a fact read here. The worker reads the tag's
     // absence itself, right before the trunk push.
     for (const key of Object.keys(question.land!) as (keyof QuestionLand)[])
-      if (key === "trail") {
+      if (key === "stackProof" && now.stackError) reasons.push(now.stackError);
+      else if (key === "trail") {
         const [was, is] = [question.land!.trail!, now.land.trail];
         const linked = was.change === null && commit !== undefined;
         if (!is || was.id !== is.id || was.trailId !== is.trailId || was.url !== is.url) reasons.push("trail changed");

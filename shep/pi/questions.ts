@@ -78,6 +78,8 @@ export interface QuestionLand {
    * the desk's branch pushed and merged as its trail's change once the trail's gates passed.
    * Absent on a card asked before trails, which is direct. */
   profile?: "direct" | "trail";
+  /** The direct stack proof bound to the push URL. Older cards without it are stale. */
+  stackProof?: string;
   /** origin's one push URL, and the GitHub repo it names (a trail card's may name none). */
   url: string;
   github: string | null;
@@ -519,12 +521,14 @@ function land(value: QuestionSpec) {
     "bercail",
     "review",
     "reviewer",
-    ...optional(l, ["profile", "trail", "tag"]),
+    ...optional(l, ["profile", "trail", "tag", "stackProof"]),
   ]);
   if (l.profile !== undefined && l.profile !== "direct" && l.profile !== "trail")
     fail("a land card's profile is direct or trail");
   const trail = l.profile === "trail";
   if (trail !== (l.trail !== undefined)) fail("a trail card, and only it, pins its trail");
+  if (l.stackProof !== undefined && (trail || typeof l.stackProof !== "string" || !/^[0-9a-f]{64}$/.test(l.stackProof)))
+    fail("only a direct land card pins a stack proof, by its sha256");
   for (const key of ["url", "bercail"] as const) text(l[key], key);
   if (!trail || l.github !== null) text(l.github, "github");
   if (trail) {

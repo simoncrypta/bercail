@@ -126,6 +126,106 @@ posixOnly(
   SLOW,
 );
 
+posixOnly("a closed unproved parent offers a separate rebuild even with only the child's file staged", () => {
+  sh('stacked; parent closed dropped; own_change; mv parent.txt "$TMPDIR/leftover"');
+  expect(sh("git diff --cached --name-only")).toBe("file.txt");
+  const ran = refusedStacked("is stacked on bercail-p1");
+  expect(ran.stderr).toContain("new job");
+  expect(ran.stderr).not.toContain("Land bercail-p1 first");
+});
+
+posixOnly("reopening an existing branch cannot hide its original handoff cut", () => {
+  sh(`stacked
+    printf '[{"id":"bercail-c1"}]' >"$BD/bercail-c1.json"
+    handoff --arg c "$(git rev-parse parent)" '. + {cut:$c, parent:"parent"}'
+    f="$XDG_STATE_HOME/bercail/handoffs.jsonl"
+    jq -c 'del(.base,.cut,.parent) + {branch:"feature"}' "$f" >"$TMPDIR/reopen"
+    cat "$TMPDIR/reopen" >>"$f"`);
+  refusedStacked("is stacked on parent");
+});
+
+posixOnly("a default trunk cut cannot replace the missing job record", () => {
+  sh(`stacked; own_change; mv parent.txt "$TMPDIR/leftover"
+    handoff --arg h "$(git rev-parse main)" '. + {base:$h,cut:$h,target:"task:bercail-c1"}'`);
+  rmSync(join(dir, "bd/bercail-c1.json"));
+  const before = head();
+  const ran = land(repo);
+  refusedWith(ran, before, ran.stderr);
+  expect(ran.stderr).toContain("cannot verify bercail-c1's stack");
+});
+
+posixOnly("an unreadable stack or a reply for another job cannot authorize a direct land", () => {
+  sh("stacked; restack");
+  const child = join(dir, "bd/bercail-c1.json");
+  const original = readFileSync(child, "utf8");
+  for (const stack of [null, {}, { parents: [] }, { parents: [{ task: "task:bercail-p1" }] }]) {
+    const job = JSON.parse(original);
+    job[0].metadata.bercail_task.stack = stack;
+    writeFileSync(child, JSON.stringify(job));
+    refusedStacked("has an invalid stack");
+  }
+  writeFileSync(child, original);
+  sh('parent closed "Landed on main as $(git rev-parse main)"');
+  const parent = join(dir, "bd/bercail-p1.json");
+  writeFileSync(parent, readFileSync(parent, "utf8").replace("bercail-p1", "bercail-other"));
+  const before = head();
+  const ran = land(repo);
+  refusedWith(ran, before, ran.stderr);
+  expect(ran.stderr).toContain("bd could not read bercail-p1");
+});
+
+posixOnly("when the parent advances during spawn, prove the actual cut and bind both commits", () => {
+  sh(`stacked; parent closed dropped
+    on_trunk parent.txt 'more work' parent
+    handoff --arg h "$(git rev-parse main)" '. + {parent:"parent",cut:$h}'`);
+  const actual = sh("git rev-parse main");
+  const prove = (tip: string) => land("proof", repo, "bercail-c1", "main", tip);
+  const digest = prove(actual).stdout.trim();
+  expect(digest).toMatch(/^[0-9a-f]{64}$/);
+  // The pin alone is on this trunk, not the additional work in the cut.
+  expect(prove(cut()).stderr).toContain("is stacked on bercail-p1");
+  sh(`pinned ${actual}`);
+  const changed = prove(actual).stdout.trim();
+  expect(changed).toMatch(/^[0-9a-f]{64}$/);
+  expect(changed).not.toBe(digest);
+});
+
+posixOnly("an old retry after setup stopped before the first handoff cannot hide a later cut", () => {
+  sh(`stacked; parent closed dropped
+    pin="$(git rev-parse main)"
+    pinned "$pin"
+    handoff --arg h "$pin" '. + {ok:true,parent:"parent",cut:$h}'
+    restack`);
+  const prove = (tip: string) => land("proof", repo, "bercail-c1", "main", tip);
+  const refused = prove(sh("git rev-parse main"));
+  expect(refused.status, refused.stdout).toBe(1);
+  expect(refused.stderr).toContain("is stacked on bercail-p1");
+  expect(prove(cut()).stdout.trim()).toMatch(/^[0-9a-f]{64}$/);
+  // Without that creation entry, the old retry looks like an ordinary cut at the pin.
+  sh("git reflog expire --expire=all refs/heads/feature");
+  expect(prove(sh("git rev-parse main")).stderr).toContain("is stacked on bercail-p1");
+  sh('parent closed "Landed on main as $(git rev-parse main)"');
+  expect(prove(sh("git rev-parse main")).stdout.trim()).toMatch(/^[0-9a-f]{64}$/);
+});
+
+posixOnly("the card's parent proof follows its exact base, not a newer tracking ref or a replacement commit", () => {
+  sh("stacked; parent closed dropped; git update-ref refs/remotes/origin/main parent");
+  const base = sh("git rev-parse main");
+  const prove = (tip: string) => land("proof", repo, "bercail-c1", "main", tip);
+  expect(prove(cut()).stdout.trim()).toMatch(/^[0-9a-f]{64}$/);
+  sh("git replace parent main");
+  expect(prove(base).stderr).toContain("is stacked on bercail-p1");
+  sh(`parent closed "Landed on main as ${base}"`);
+  const first = prove(base).stdout.trim();
+  expect(first).toMatch(/^[0-9a-f]{64}$/);
+  sh(`parent closed "Landed on main as $(git rev-parse main^)"`);
+  const second = prove(base).stdout.trim();
+  expect(second).toMatch(/^[0-9a-f]{64}$/);
+  expect(second).not.toBe(first);
+  sh(`handoff --arg c ${base} '. + {parent:"parent",cut:$c}'`);
+  expect(prove(base).stderr).toContain("conflicts");
+});
+
 posixOnly(
   "where the policy integrates direct, a desk whose job bd cannot read is refused, with bd's error",
   () => {
@@ -154,9 +254,13 @@ posixOnly(
     rmSync(join(dir, "bd/bercail-c1.json"));
     refusedStacked("is stacked on parent");
     plain();
-    // A line that names no local parent (a commit, tag or remote base), or dispatch's record without a stack, is no stack.
+    // A line that names no local parent (a commit, tag or remote base) is no stack.
     green();
-    for (const update of ["del(.parent)", '. + {parent: "main"}', 'del(.cut, .parent) | .base = "main"']) {
+    for (const update of [
+      "del(.parent)",
+      '. + {base: "main", parent: "main"}',
+      'del(.cut, .parent) | .base = "main"',
+    ]) {
       sh(`handoff '${update}'`);
       expect(land(repo).status, update).toBe(0);
       sh(`git reset -q --soft HEAD^; handoff --arg c ${CUT} '. + {base: "parent", cut: $c, parent: "parent"}'`);
@@ -165,8 +269,13 @@ posixOnly(
       join(dir, "bd/bercail-c1.json"),
       '[{"id": "bercail-c1", "status": "in_progress", "metadata": {"bercail_task": {"v": 2}}}]',
     );
+    // A missing task pin cannot erase the actual cut. A Not stacked desk
+    // whose branch missed the parent and started on trunk can still land.
+    clearLog();
+    refusedStacked("is stacked on parent");
+    sh(`own_change; mv parent.txt "$TMPDIR/leftover"; handoff --arg c "$(git rev-parse main)" '.cut = $c'`);
     expect(land(repo).status, "Not stacked record").toBe(0);
-    sh("git reset -q --soft HEAD^");
+    sh(`git reset -q --soft ${CUT}; git checkout HEAD -- parent.txt; retree; handoff --arg c ${CUT} '.cut = $c'`);
     plain();
     // The parent lands: the recorded cut is on the trunk.
     sh(`git branch -f main ${CUT}`);

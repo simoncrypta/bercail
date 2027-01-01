@@ -2,6 +2,7 @@
 // text, and start the background wait for its CI in an hc terminal (land --wait,
 // src/landWait.ts). The land card's ask and worker are src/landCard.ts.
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import type { Schema } from "effect";
 import { Console, Effect, FileSystem, Stdio, Stream } from "effect";
 import { readEnv, repeatBdRead } from "./bd.ts";
@@ -9,7 +10,7 @@ import { Failed, ExitWith } from "./commands/failed.ts";
 import { quoted } from "./desk/resume.ts";
 import { baseMoved, DESC_FILE, meta, mergeHeads, policyAt, printed, styleOf, trunkRefs } from "./describe.ts";
 import { childEnv, git, gitOk, gitOut } from "./git.ts";
-import { isJsonObject, jsonOf, messageOf } from "./json.ts";
+import { at, isJsonObject, jsonOf, messageOf } from "./json.ts";
 import { landUnchecked, noCi } from "./landWait.ts";
 import type { Env } from "./platform/capabilities.ts";
 import { Paths, Proc } from "./platform/capabilities.ts";
@@ -466,14 +467,13 @@ const bdIssue = (dir: string, id: string) =>
       why = error === "" ? "" : captured(jqRaw(error));
     }
     if (rc === 0) {
-      // jq -c 'if type == "array" then .[0] else . end', then select(type == "object" and .id).
       const read = raw === "" ? undefined : yield* jsonOf(raw);
-      if (read !== undefined) {
-        const one = Array.isArray(read) ? (items(read)[0] ?? null) : read;
-        return isJsonObject(one) && or(one.id, false) !== false ? ({ rc: 0, job: one } as const) : ({ rc: 1 } as const);
+      const one = Array.isArray(read) && read.length === 1 ? items(read)[0] : read;
+      if (isJsonObject(one) && one.id === id) {
+        return { rc: 0, job: one } as const;
       }
       rc = 2;
-      why = "bd answered with no JSON";
+      why = read === undefined ? "bd answered with no JSON" : `expected exactly one issue named ${id}`;
     } else if (rc === 1 && why.startsWith("no issues found")) {
       return { rc: 1 } as const;
     }
@@ -511,26 +511,57 @@ export const fromIso = (value: Json) => {
   return at === -1 ? undefined : at;
 };
 
-// The last handoff record for ROOT, or null, as jq -c 'select(.path == $p)' |
-// tail -n 1 read notify_handoffs_file: under XDG_STATE_HOME as written, a ..
-// after a link the kernel's to resolve. A value that is no object is jq's error
-// for that value alone: jq goes on to the next.
+// Keep file order. Like jq, continue past non-objects. Leave any .. after
+// a link in XDG_STATE_HOME for the kernel to resolve.
+const handoffs = Effect.gen(function* () {
+  const paths = yield* Paths;
+  const text = yield* FileSystem.FileSystem.use((fs) =>
+    fs.readFileString(paths.join(paths.bstackState ?? paths.state, "handoffs.jsonl")),
+  ).pipe(Effect.orElseSucceed(() => ""));
+  return (yield* jsonLines(text)).filter(isJsonObject);
+});
+
 export const handoffFor = (root: string) =>
+  Effect.map(handoffs, (lines) => lines.findLast((line) => line.path === root) ?? null);
+
+const oid = (value: Json): value is string => typeof value === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(value);
+
+const differs = (value: Json, wanted: Json) => value !== undefined && wanted !== undefined && value !== wanted;
+
+// Older jobs can lack checkout details. A detail we do have must agree with the cut.
+const conflicts = (metadata: Json, issue: string, main: string, branch: Json, path: Json) => {
+  const record = at(metadata, "bercail_task");
+  const owner = at(record, "owner");
+  const creation = at(record, "creation");
+  const created = at(creation, "result");
+  const target = at(record, "target");
+  return (
+    [metadata, record, creation, created].some((v) => v !== undefined && !isJsonObject(v)) ||
+    (owner !== undefined && owner !== null && !isJsonObject(owner)) ||
+    (target !== undefined &&
+      (typeof target !== "string" || (target.startsWith("task:") && target !== `task:${issue}`))) ||
+    [record, owner, created].some((r) => differs(at(r, "branch"), branch)) ||
+    differs(at(owner, "cwd"), path) ||
+    differs(at(record, "repo"), main) ||
+    differs(at(created, "repo"), main) ||
+    differs(at(created, "path"), path) ||
+    differs(at(created, "issue"), issue)
+  );
+};
+
+// Only a creation strictly before the handoff can identify its branch.
+// A later or same-second entry may be a replacement, even at the same SHA.
+const branchCreation = (root: string, branch: string, recorded: number) =>
   Effect.gen(function* () {
-    const paths = yield* Paths;
-    const handoffs = yield* FileSystem.FileSystem.use((fs) =>
-      fs.readFileString(paths.join(paths.bstackState ?? paths.state, "handoffs.jsonl")),
-    ).pipe(Effect.orElseSucceed(() => ""));
-    let line: Json = null;
-    for (const value of yield* jsonLines(handoffs)) {
-      if (isJsonObject(value) && value.path === root) {
-        line = value;
-      }
-    }
-    return line;
+    const log = yield* gitOut(
+      ["-C", root, "reflog", "show", "--date=unix", "--format=%H %gd %gs", `refs/heads/${branch}`, "--"],
+      { quiet: true },
+    );
+    const first = /^([0-9a-f]+) [^ ]*@\{([0-9]+)\} branch: Created from /.exec(log.out.split("\n").at(-1) ?? "");
+    return first && Number(first[2]) < recorded ? first[1] : undefined;
   });
 
-// Why a stacked desk cannot land yet, or nothing. A desk cut
+// A stable proof for the card, or the reason to stop. A desk cut
 // from another desk's branch holds that parent's commit until the parent
 // lands. Dispatch's stackedOn pins the parent task and its head in the job's
 // task record; a handoff-spawn --base cut with no such record has its handoff
@@ -539,89 +570,169 @@ export const handoffFor = (root: string) =>
 // line is the cut. The parent is landed once that commit merges into the trunk
 // cleanly without changing its tree, or the parent task closed as "Landed on
 // <trunk> as <commit>" with that commit on the trunk. Anything it cannot prove is refused.
-export const stacked = (root: string, trunk: string, branch: string) =>
+export const stacked = (root: string, trunk: string, branch: string, tip?: string, expected?: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const line = yield* handoffFor(root);
-    const issueOf = or(field(line, "issue"), "");
-    const issue = issueOf === undefined ? "" : captured(jqRaw(issueOf));
-    if (issue === "" || issue.startsWith("trail:")) {
-      return "";
+    const history = yield* handoffs;
+    const current = history.findLastIndex((line) => line.path === root);
+    const issue = history[current]?.issue;
+    const main = yield* mainCheckout(root);
+    if (!main) {
+      return `cannot find the main checkout for ${root}`;
     }
-    const main = (yield* mainCheckout(root)) ?? "";
-    let read = yield* bdIssue(main, issue);
+    // A standalone checkout can land without a handoff. A linked desk cannot.
+    if (!expected && ((current < 0 && root === main) || (typeof issue === "string" && issue.startsWith("trail:")))) {
+      return { proof: "" };
+    }
+    if (typeof issue !== "string" || !/^\w[\w.-]*$/.test(issue) || (expected && issue !== expected)) {
+      return `cannot verify the handoff for ${expected ?? root}`;
+    }
+    // Adoption and --existing-branch start sessions, not branches. Cleanup
+    // can leave the branch for the same job to reopen at a different path.
+    const lines = history
+      .slice(0, current + 1)
+      .filter(
+        (entry) =>
+          entry.issue === issue && (entry.path === root || (entry.branch === branch && !differs(entry.repo, main))),
+      );
+    let line;
+    do {
+      line = lines.pop();
+      if (!line || differs(line.branch, branch) || differs(line.repo, main)) {
+        return `cannot verify the original handoff for ${issue}`;
+      }
+    } while (
+      line.adoptReason !== undefined ||
+      (line.base === undefined && line.parent === undefined && line.cut === undefined && lines.length > 0)
+    );
+    const recorded = fromIso(or(field(line, "at"), "")) ?? 0;
+    const read = yield* bdIssue(main, issue);
+    // A default spawn now records a commit, not a legacy named base.
+    if (read.rc === 1 && (expected || !line.base || oid(line.base))) {
+      return `cannot verify ${issue}'s stack: check its missing issue record before landing`;
+    }
     if (read.rc >= 2) {
       return `bd could not read ${issue} to check what it is stacked on (its error is above); rerun once bd answers`;
+    }
+    const metadata = read.job?.metadata;
+    const record = at(metadata, "bercail_task");
+    const created = at(at(record, "creation"), "result");
+    const conflict = `${issue}'s task record conflicts with its handoff or checkout; check the stack before landing`;
+    const target = at(record, "target");
+    if (conflicts(metadata, issue, main, branch, root)) {
+      return conflict;
+    }
+    const stack = at(record, "stack");
+    const parents = at(stack, "parents");
+    const pin = Array.isArray(parents) && parents.length === 1 ? items(parents)[0] : undefined;
+    const base = line.base ?? at(created, "base") ?? "";
+    const local = line.parent ?? at(created, "parent");
+    let cutAt = line.cut ?? at(created, "cut");
+    if (
+      ["base", "parent", "cut"].some(
+        (k) =>
+          line[k] !== undefined &&
+          (typeof line[k] !== "string" || !line[k] || (at(created, k) !== undefined && line[k] !== at(created, k))),
+      ) ||
+      typeof base !== "string" ||
+      (cutAt !== undefined && (!oid(cutAt) || !base)) ||
+      (local !== undefined && (!cutAt || typeof local !== "string" || !local))
+    ) {
+      return conflict;
+    }
+    // Older reuse attempts wrote the tracking pin as the cut. They never
+    // moved the checkout. Recover its first cut from the partial handoffs.
+    while (local && lines.at(-1)?.ok === false) {
+      const prior = lines.pop();
+      if (!prior || prior.path !== line.path || prior.agent_started !== false) {
+        break;
+      }
+      if (differs(prior.branch, branch) || differs(prior.repo, main) || differs(prior.parent, local)) {
+        return conflict;
+      }
+      if (prior.cut !== undefined && prior.cut !== cutAt && prior.cut !== at(pin, "head")) {
+        if (!oid(prior.cut) || cutAt !== at(pin, "head")) {
+          return conflict;
+        }
+        cutAt = prior.cut;
+      }
     }
     let task = "";
     let parent = "";
     let head = "";
     let old = "";
-    if (read.rc === 0) {
-      // jq -r '[.metadata.bercail_task.stack.parents[]? | select(.task)][0] // {} | .task // "", .head // ""'
-      const stack = field(field(field(read.job, "metadata"), "bercail_task"), "stack");
-      const parents = field(stack, "parents");
-      let f: Array<string> = [];
-      if (stack !== undefined && parents !== undefined && items(parents).every((p) => p === null || isJsonObject(p))) {
-        const first = or(
-          items(parents).find((p) => or(field(p, "task"), false) !== false),
-          {},
-        );
-        f = mapfile(`${jqRaw(or(field(first, "task"), ""))}\n${jqRaw(or(field(first, "head"), ""))}`);
+    const checkout = { issue, root, branch, trunk, tip, target };
+    const origin = { base, local, cutAt, pin: at(pin, "head"), branch: at(pin, "branch"), path: at(pin, "path") };
+    const proved = (by: string) => ({
+      proof: createHash("sha256").update(JSON.stringify({ checkout, origin, task, parent, head, by })).digest("hex"),
+    });
+    if (stack !== undefined) {
+      if (
+        !isJsonObject(pin) ||
+        typeof pin.task !== "string" ||
+        !/^task:\w[\w.-]*$/.test(pin.task) ||
+        pin.task === `task:${issue}` ||
+        !oid(pin.head) ||
+        pin.trail !== undefined ||
+        (pin.branch !== undefined && (typeof pin.branch !== "string" || !pin.branch || pin.branch === branch)) ||
+        (pin.path !== undefined && (typeof pin.path !== "string" || !pin.path || pin.path === root))
+      ) {
+        return `${issue} has an invalid stack; check its one parent task and cut`;
       }
-      task = (f[0] ?? "").replace(/^task:/, "");
+      // The argument can be HEAD. Use the branch it resolved to at the cut.
+      const resolved = local ?? base.replace(/^refs\/heads\//, "");
+      if (resolved && differs(pin.branch, resolved)) {
+        return conflict;
+      }
+      // Dispatch pins before spawn. The same branch may advance before the
+      // cut, but it must still hold the pin. Prove the whole cut below.
+      head = cutAt ?? pin.head;
+      // Setup could stop before writing any partial line. An old retry then
+      // recorded just the pin, even if Git recorded a later cut at creation.
+      if (line.ok === true && head === pin.head) {
+        // Without corroboration only the parent's landing record can prove it.
+        head = (yield* branchCreation(root, branch, recorded)) ?? "";
+      }
+      if (
+        head &&
+        head !== pin.head &&
+        (!local ||
+          local !== pin.branch ||
+          !(yield* gitOk(["-C", root, "--no-replace-objects", "merge-base", "--is-ancestor", pin.head, head], {
+            quiet: true,
+          })))
+      ) {
+        return conflict;
+      }
+      task = pin.task.slice(5);
       parent = task;
-      head = f[1] ?? "";
-    }
-    if (task === "") {
-      // A dispatch record without a stack is dispatch's answer (a Not stacked cut).
-      if (read.rc === 0) {
-        const record = field(field(read.job, "metadata"), "bercail_task");
-        if (record !== undefined && or(record, false) !== false) {
-          return "";
-        }
+    } else {
+      // Dispatch drops a missed pin (Not stacked). Check any actual local cut
+      // independently: absence of the pin alone cannot clear a recorded parent.
+      if (!base) {
+        return proved("unstacked");
       }
-      const base = captured(jqRaw(or(field(line, "base"), "")));
-      if (base === "") {
-        return "";
-      }
-      if (isJsonObject(line) && Object.hasOwn(line, "cut")) {
-        parent = captured(jqRaw(or(line.parent, "")));
-        head = captured(jqRaw(line.cut ?? null));
-        if (parent === "" || parent === trunk) {
-          return "";
+      if (cutAt !== undefined) {
+        if (!local || local === trunk) {
+          return proved("unstacked");
         }
+        parent = local;
+        head = cutAt;
       } else {
         parent = base.replace(/^refs\/heads\//, "");
         old = base.startsWith("refs/heads/")
           ? " (an old handoff line)"
           : `, and its handoff line is too old to say whether ${base} was a branch`;
-        if (
-          parent === trunk ||
-          base.startsWith("refs/tags/") ||
-          base.startsWith("refs/remotes/") ||
-          /^[0-9a-f]{40}$/.test(base)
-        ) {
-          return "";
+        if (parent === trunk || base.startsWith("refs/tags/") || base.startsWith("refs/remotes/") || oid(base)) {
+          return proved("unstacked");
         }
-        // The cut is the branch's creation entry, written before its handoff line: one in a
-        // later second or the same (a branch made again since), or none (expired, or a line
-        // with no time), says nothing of the handoff's cut.
-        const at = fromIso(or(field(line, "at"), "")) ?? 0;
-        const log = yield* gitOut(
-          ["-C", root, "reflog", "show", "--date=unix", "--format=%H %gd %gs", `refs/heads/${branch}`, "--"],
-          { quiet: true },
-        );
-        const last = log.out.split("\n").at(-1) ?? "";
-        const created = /^([0-9a-f]+) [^ ]*@\{([0-9]+)\} branch: Created from /.exec(last);
-        if (created && Number(created[2]) < at) {
-          head = created[1] ?? "";
-        } else {
+        head = (yield* branchCreation(root, branch, recorded)) ?? "";
+        if (!head) {
           return `${issue} was cut from ${parent}, as its handoff records, and neither a task record, the handoff line nor a creation entry of ${branch} from before that line says at what commit, so ${parent} cannot be shown landed`;
         }
       }
     }
-    const [ref] = yield* trunkRefs(root);
+    const ref = tip ?? (yield* trunkRefs(root))[0];
     if (ref === undefined) {
       return `${issue} is stacked on ${parent}, and there is no ${trunk} here to show it landed`;
     }
@@ -630,7 +741,7 @@ export const stacked = (root: string, trunk: string, branch: string) =>
       if (scratch !== undefined) {
         const objects = (yield* gitOut(["-C", root, "rev-parse", "--path-format=absolute", "--git-path", "objects"]))
           .out;
-        const merged = yield* gitOut(["-C", root, "merge-tree", "--write-tree", ref, head], {
+        const merged = yield* gitOut(["-C", root, "--no-replace-objects", "merge-tree", "--write-tree", ref, head], {
           quiet: true,
           env: {
             GIT_OBJECT_DIRECTORY: scratch,
@@ -639,26 +750,49 @@ export const stacked = (root: string, trunk: string, branch: string) =>
         });
         yield* fs.remove(scratch, { recursive: true }).pipe(Effect.ignore);
         const tree = merged.ok ? merged.out : "";
-        if (tree !== "" && tree === (yield* gitOut(["-C", root, "rev-parse", `${ref}^{tree}`])).out) {
-          return "";
+        if (
+          tree !== "" &&
+          tree === (yield* gitOut(["-C", root, "--no-replace-objects", "rev-parse", `${ref}^{tree}`])).out
+        ) {
+          return proved("merge");
         }
       }
     }
     if (task !== "") {
-      read = yield* bdIssue(main, task);
-      if (read.rc >= 2) {
+      const parentRead = yield* bdIssue(main, task);
+      if (parentRead.rc >= 2) {
         return `bd could not read ${task}, the task ${issue} is stacked on (its error is above); rerun once bd answers`;
       }
-      const job = read.rc === 0 ? read.job : undefined;
-      const landed = job !== undefined && job.status === "closed" ? captured(jqRaw(or(job.close_reason, ""))) : "";
-      const m = /^Landed on ([^ ]+) as ([0-9a-f]{7,40})([^0-9a-f]|$)/s.exec(landed);
-      if (
-        m &&
-        m[1] === trunk &&
-        (yield* gitOk(["-C", root, "merge-base", "--is-ancestor", m[2] ?? "", ref], { quiet: true }))
-      ) {
-        return "";
+      const job = parentRead.job;
+      if (!job || typeof job.status !== "string") {
+        return `${issue} is stacked on ${parent}, which cannot be shown landed: check the missing parent record`;
       }
+      if (conflicts(job.metadata, task, main, origin.branch, origin.path)) {
+        return `${task}'s task record conflicts with the parent cut for ${issue}; check the stack before landing`;
+      }
+      if (job.status === "closed") {
+        const landed = typeof job.close_reason === "string" ? job.close_reason : "";
+        const m = /^Landed on (\S+) as ([0-9a-f]{7,64})(?:\s|$)/.exec(landed);
+        if (m?.[1] === trunk && m[2]) {
+          const gitArgs = ["-C", root, "--no-replace-objects"];
+          const commit = yield* gitOut([...gitArgs, "rev-parse", `--disambiguate=${m[2]}`], {
+            quiet: true,
+          });
+          if (
+            oid(commit.out) &&
+            (yield* gitOut([...gitArgs, "cat-file", "-t", commit.out])).out === "commit" &&
+            (yield* gitOk([...gitArgs, "merge-base", "--is-ancestor", commit.out, ref], {
+              quiet: true,
+            }))
+          ) {
+            return proved(commit.out);
+          }
+        }
+        return `${issue} is stacked on ${parent}, which cannot be shown landed on ${trunk}. If it was permanently dropped, confirm that with Shep and authorize rebuilding only independent work in a new job from ${trunk}; keep this desk intact`;
+      }
+    }
+    if (!head) {
+      return `${issue} is stacked on ${parent}, but the original cut cannot be verified; check the branch creation entry and the parent's landing record`;
     }
     const cut = chars(head, 12);
     if (old !== "") {
@@ -985,10 +1119,7 @@ export const landRun = (dir: string, reviewer: string, given: string, newBranch:
     let ci = given;
     const root = yield* descRoot(dir);
     // Undo needs the exact name: symbolic-ref --short can say heads/login when a tag is also named login.
-    const branch =
-      newBranch === ""
-        ? yield* gitOut(["-C", root, "symbolic-ref", "--quiet", "--short", "HEAD"], { quiet: true })
-        : yield* gitOut(["-C", root, "branch", "--show-current"], { quiet: true });
+    const branch = yield* gitOut(["-C", root, "branch", "--show-current"], { quiet: true });
     if (!branch.ok || branch.out === "") {
       return yield* stop(`${root} is on no branch: land a desk's branch, so its CI runs before the trunk`);
     }
@@ -1046,18 +1177,8 @@ export const landRun = (dir: string, reviewer: string, given: string, newBranch:
     // Read again after the print, whose check only warns of it, so a move seen
     // there or since is refused here.
     const style = styleOf(yield* policyAt(root));
-    if (style === "commit") {
-      if (newBranch !== "") {
-        return yield* stop('land --new-branch is not for integrate = "direct"; nothing was committed');
-      }
-      const why = yield* stacked(root, trunk, branch.out);
-      if (why !== "") {
-        return yield* stop(`refusing to commit: ${why}; no commit was made`);
-      }
-      const moved = yield* baseMoved(root);
-      if (moved !== undefined) {
-        return yield* stop(`refusing to commit: ${moved}; send that to the desk; no commit was made`);
-      }
+    if (style === "commit" && newBranch !== "") {
+      return yield* stop('land --new-branch is not for integrate = "direct"; nothing was committed');
     }
     // Before the commit: an interrupted backend probe (130) commits nothing.
     const backend = yield* gitBackend(root);
@@ -1072,6 +1193,17 @@ export const landRun = (dir: string, reviewer: string, given: string, newBranch:
     const full = yield* landFull(root, backend);
     if (full.rc === 2) {
       return yield* stop(`${full.why}; nothing was committed`);
+    }
+    // Full CI lands directly even when the desk edits its policy to say PR.
+    if (style === "commit" || full.rc === 0) {
+      const why = yield* stacked(root, trunk, branch.out);
+      if (typeof why === "string") {
+        return yield* stop(`refusing to commit: ${why}; no commit was made`);
+      }
+      const moved = yield* baseMoved(root);
+      if (moved !== undefined) {
+        return yield* stop(`refusing to commit: ${moved}; send that to the desk; no commit was made`);
+      }
     }
     // The desk's branch goes with the wait, so it never reads HEAD again.
     const wait = full.rc === 0 ? ["--full", target] : ["--branch", target];

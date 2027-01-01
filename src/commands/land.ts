@@ -3,7 +3,7 @@
 // puts up one land card (land ask), whose pick starts its worker (land run).
 import { Console, Effect } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { branchOk, landRun } from "../land.ts";
+import { branchOk, landRun, must, stacked } from "../land.ts";
 import { landAsk, landChain, RELEASE_TAG } from "../landCard.ts";
 import { landStack } from "../landStack.ts";
 import { landWait } from "../landWait.ts";
@@ -61,6 +61,31 @@ const token = Argument.String("token").pipe(Argument.filter(isCardToken, () => "
 const run = Command.make("run", { token }, ({ token }) => asShep(landChain(token))).pipe(Command.unlisted);
 
 const isCommitId = (value: string) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(value);
+// Read-only: the panel checks a card even outside a Shep session.
+const proof = Command.make(
+  "proof",
+  {
+    dir,
+    issue: Argument.String("issue"),
+    trunk: Argument.String("trunk"),
+    base: Argument.String("base").pipe(Argument.filter(isCommitId, () => "the full commit id")),
+  },
+  ({ dir, issue, trunk, base }) =>
+    Effect.gen(function* () {
+      if ((yield* must(["-C", dir, "--no-replace-objects", "cat-file", "-t", base])) !== "commit") {
+        return yield* fail(`cannot verify ${trunk} at ${base}`);
+      }
+      const branch = yield* must(["-C", dir, "branch", "--show-current"]);
+      if (!branch) {
+        return yield* fail(`no branch in ${dir}`);
+      }
+      const result = yield* stacked(dir, trunk, branch, base, issue);
+      if (typeof result === "string") {
+        return yield* fail(result);
+      }
+      yield* Console.log(result.proof);
+    }),
+).pipe(Command.unlisted);
 const isReviewer = (name: string) => name !== "" && !name.includes("\n");
 const options = {
   dir,
@@ -134,5 +159,5 @@ overlap with trunk. A later Not yet on the worktree or job still takes
 it back. Else it is refused before any commit, and a commit a hook changed
 is undone, its merge kept.`,
   ),
-  Command.withSubcommands([ask, stack, run]),
+  Command.withSubcommands([ask, stack, run, proof]),
 );

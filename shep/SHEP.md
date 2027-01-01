@@ -191,14 +191,46 @@ cut: note its HEAD, commit (`git -C <parent worktree> commit -m "stack base:
 put the work back staged with `git -C <parent worktree> reset --soft <noted
 HEAD>`. It is then as it was for tuicr and its land card, and nothing was
 pushed. A `Not stacked:` warning means the new branch missed the parent's
-work: tell the person. Land the parent first: the child's branch holds the
-parent's commit, and in a direct repo land refuses the child, naming the
-parent, until the trunk holds the parent's head as cut or the parent is closed with
-`--reason "Landed on <trunk> as <sha>"` for a commit the trunk has. Once the
-parent is on
-the trunk, send the child's desk a follow-up: its HEAD goes to the trunk's
-tip on origin with only its own change staged on top, then /validate. It
-lands as its own commit.
+work: tell the person. For a stacked child in a direct repo, wait for the
+parent. Its head at the cut must merge cleanly into trunk without changing
+trunk's tree, or that parent must have closed as `Landed on <trunk> as <sha>`
+with that commit on trunk. Only then have the child desk stage just its own
+change on origin's trunk tip and rerun /validate. On missing or conflicting
+records stop. A close alone or moving HEAD proves nothing.
+
+For a closed parent with no proof of landing, never ship the original child
+or ask to land discarded work. To rebuild:
+
+1. Ask a planning card without `reversible`, naming both jobs and the independent
+   requirement. Wait for the person to confirm permanent drop **and** authorize
+   that rebuild. Check both jobs' cards, events, desks, waiters and workers,
+   including workers started before an update. Withdraw obsolete pending cards.
+   Stop if any old action could still run, was picked but not settled, or is
+   uncertain. Preserve both jobs, checkouts, stack records and receipts.
+   Never reset, adopt or retire the old desks.
+2. Check for an existing rebuild first. Create one new beads issue linking
+   both originals and the decision. Record the intended trunk SHA from
+   `git ls-remote origin refs/heads/<trunk>`. In the issue require the desk
+   to verify before edits: new branch and path, clean `git status --porcelain`,
+   HEAD and origin's live tip both at that SHA. Spawn can fall back to local
+   trunk. Rebuild only the independent requirement, never import the patch.
+   Compare the full staged diff from that tip with the parent's changes at
+   the cut and at drop. Stop on drift, unclear changes or any dependency.
+   Run /validate and review anew.
+3. Dry-run and dispatch as above with `task:<new id>`, a new request id and
+   unused branch, no `stackedOn` or adoption. On an uncertain launch inspect
+   it and retry only the identical request. Never create a second job or desk.
+4. Require the person's fresh LGTM and ship pick for this job, desk, base and
+   staged tree, even under `review = "none"`. Never use a default, an earlier
+   LGTM on the same tree, a pick carried through rebase or `land stack`.
+   On a one-card repo check `bercail describe check --json <worktree>` first.
+   For required review, `land ask` asks both (`LGTM, ship it`). For optional
+   review, get a separate LGTM **before** `land ask`: `Ship it` alone isn't
+   review. Use `shep_question` with kind and action `review`, base the verified
+   SHA, `LGTM` or `Not yet`. Outside one-card repos ask a review card with
+   action `land`, that SHA and `LGTM, ship it`, then follow Shipping. Recheck
+   old actions and exact targets before asking to ship and before acting on
+   picks. On any mismatch stop and ask afresh.
 
 In an Entire repo (git backend `entire`) there are no beads: the job is a
 trail, `trail:<n>`, wherever a step takes an issue id (dispatch, `shep bg
@@ -903,13 +935,20 @@ and `--issue` when there is one, and say so in one line with its link:
 - One land card, where the repo takes one: its trusted policy says
   `push = "main"`, `integrate = "direct"` and names `required_ci`, on git
   backend `gh`; or, for a `trail:<n>` job on git backend `entire`, it says
-  `integrate = "pr"` and `push = "branch"` or `"main"`. For a finished desk's staged change, run `bercail land ask <worktree>`, and
-  nothing else for the landing. When it refuses for the desk (a stale
-  description, HEAD not on the trunk's tip, a merge of something else), send
-  the desk its reason for /validate. A desk that merged the trunk's tip into
-  its branch lands that merge's tree as one commit.
-  When it refuses for the repo, use the steps below. Otherwise tell the person
-  in one line that the land card is up, and whether it needs their LGTM (it
+  `integrate = "pr"` and `push = "branch"` or `"main"`. After any separate
+  review for a dropped parent rebuild (A job), run `bercail land ask <worktree>`
+  for the finished desk's staged change, and nothing else for the landing.
+  When it refuses for the desk (a stale description, HEAD not on the trunk's
+  tip, a merge of something else), send the desk its reason for /validate.
+  A desk that merged the trunk's tip lands that merge's tree as one commit.
+  A direct card checks the stack before flattening, then pins the proof and
+  rechecks it through the trunk push. On stack refusal follow A job, never
+  switch routes. Withdraw pending direct cards missing that proof. Check any
+  picked chain's outcome before replacing a card, keep its receipt and require
+  a new pick. On proof drift or failed CI before the trunk push, report any
+  commit and CI ref and stop. No further push, cleanup, tag or close.
+  When the repo doesn't take a land card, use the steps below. Otherwise tell
+  the person in one line when the card is up and whether it needs their LGTM (it
   names the high-stakes paths). Their pick on the panel starts a worker that
   commits the staged tree, pushes it to a CI branch of its own, waits for
   `required_ci`, pushes that commit to the trunk, cleans up the desk and its
@@ -990,7 +1029,8 @@ and `--issue` when there is one, and say so in one line with its link:
   --force-with-lease=refs/heads/<branch>:<its full commit> <remote>
   :refs/heads/<branch>`. It always goes to a card that waits for the person.
   For idle desks in a direct repo without required_ci cards, fetch, then run
-  `bercail land stack <worktree>...` bottom first. Include high stakes only
+  `bercail land stack <worktree>...` bottom first. Never include a dropped
+  parent rebuild. Include high stakes only
   with a fresh `LGTM, ship it` or `LGTM, merge to <trunk>` to land or merge
   that patch. Land policy edits alone. On refusal, leave out the desks it
   names and retry. On success, run the printed CI push.
@@ -1051,7 +1091,8 @@ and `--issue` when there is one, and say so in one line with its link:
   commit), even straight-to-main and under a rule to merge without
   asking. On a land card,
   its "LGTM, ship it" is that LGTM. Only the repo's
-  `review = "none"` waives it. It never holds other work.
+  `review = "none"` waives it, never for a dropped parent rebuild. It never
+  holds other work.
 - With git backend `entire`, a trail is the PR. Where `bercail land ask`
   takes the job, its card is the ask and its pick the merge. Otherwise merge
   it only when asked, with
