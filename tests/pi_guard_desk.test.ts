@@ -359,6 +359,43 @@ function fresh() {
   rmSync(deskPrompts(), { recursive: true, force: true });
 }
 
+test("a desk's command with two asks shows and stores no prompt, and its refusal is logged", async () => {
+  fresh();
+  vi.stubEnv("HC_TERMINAL_ID", "t1");
+  vi.stubEnv("BERCAIL_ROLE", "");
+  const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+  const exec = vi.fn(async (_cmd: string, args: string[]) => ({
+    code: 0,
+    stdout: JSON.stringify({ repo: args.at(-1), policy: { push: "ask", agent_may_release: false } }),
+    stderr: "",
+  }));
+  const stored: boolean[] = [];
+  const confirm = vi.fn(async () => {
+    stored.push(existsSync(join(deskPrompts(), "t1.json")));
+    return true;
+  });
+  guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+  const run = (command: string, hasUI = true) =>
+    handlers.tool_call(
+      { toolName: "bash", toolCallId: "p1", input: { command } },
+      { hasUI, cwd: "/work", ui: { confirm }, sessionManager: { getSessionId: () => "s1" } },
+    );
+  const two = "git push origin main; bercail cleanup /w";
+  expect(await run(two)).toStrictEqual({
+    block: true,
+    reason: expect.stringMatching(/^This command has 2 parts .*\(1\) Allow this push .*\(2\) Retire this worktree\?/),
+  });
+  expect(await run(two, false)).toMatchObject({ block: true });
+  expect(confirm).not.toHaveBeenCalled();
+  expect(existsSync(join(deskPrompts(), "t1.json"))).toBe(false);
+  expect(readFileSync(join(process.env.XDG_STATE_HOME!, "bercail/guard-warnings.jsonl"), "utf8")).toContain(
+    "This command has 2 parts",
+  );
+  // Alone, each part gets its own prompt.
+  for (const part of two.split("; ")) expect(await run(part), part).toBeUndefined();
+  expect(stored).toStrictEqual([true, true]);
+});
+
 test("an answer to the prompt waiting closes the confirm, and its receipt is written first", async () => {
   fresh();
   const prompt = asking();

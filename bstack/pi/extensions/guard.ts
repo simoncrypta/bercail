@@ -934,10 +934,19 @@ type Redirect = { fd: string; op: string; target: string | undefined; text: stri
 
 // Shell words, redirects, operators, substitutions, and lines of unquoted heredocs.
 type Token =
-  | { kind: "op"; op: string }
-  | { kind: "word"; value: string; quoted: boolean; literal: boolean; inexact: boolean; plain: boolean }
+  | { kind: "op"; op: string; end: number }
+  | {
+      kind: "word";
+      value: string;
+      quoted: boolean;
+      literal: boolean;
+      inexact: boolean;
+      plain: boolean;
+      start: number;
+      end: number;
+    }
   | ({ kind: "redirect" } & Redirect)
-  | { kind: "sub"; value: string; output?: boolean; process?: boolean }
+  | { kind: "sub"; value: string; end: number; output?: boolean; process?: boolean }
   | { kind: "doc"; value: string }
   | { kind: "unclosed" };
 
@@ -1034,7 +1043,7 @@ function tokenize(command: string, tag = "", split = false, tempBodies: string[]
         piece("mixed");
         if (sub.temp) word += tempDir(sub.body);
         else {
-          tokens.push({ kind: "sub", value: sub.body, output: sub.output });
+          tokens.push({ kind: "sub", value: sub.body, end: sub.end, output: sub.output });
           word += subWord;
           inexact = true;
         }
@@ -1105,7 +1114,7 @@ function tokenize(command: string, tag = "", split = false, tempBodies: string[]
             else other = true;
             if (sub.temp) word += tempDir(sub.body);
             else {
-              tokens.push({ kind: "sub", value: sub.body, output: sub.output });
+              tokens.push({ kind: "sub", value: sub.body, end: sub.end, output: sub.output });
               if (!split) word += subWord;
               inexact = true;
             }
@@ -1154,7 +1163,7 @@ function tokenize(command: string, tag = "", split = false, tempBodies: string[]
     while (i < command.length && !" \t\n;|&()<>".includes(command[i])) {
       const sub = subAt(i);
       if (sub) {
-        tokens.push({ kind: "sub", value: sub.body, output: sub.output });
+        tokens.push({ kind: "sub", value: sub.body, end: sub.end, output: sub.output });
         known = false;
         i = sub.end;
         continue;
@@ -1192,15 +1201,17 @@ function tokenize(command: string, tag = "", split = false, tempBodies: string[]
     }
     // Scan the whole heredoc body: a substitution can span lines.
     if (c === "\n" && heredocs.length) {
-      tokens.push({ kind: "op", op: "\n" });
+      tokens.push({ kind: "op", op: "\n", end: i + 1 });
       i++;
       for (const { doc, tokens: bodyTokens } of heredocs.splice(0)) {
+        const start = i;
         const body = heredocBody(command, i, doc);
         i = body.end;
         if (doc.quoted) continue;
         for (const line of body.lines) bodyTokens.push({ kind: "doc", value: line });
         const found = subsIn(body.lines.join("\n"));
-        for (const sub of found.subs) bodyTokens.push({ kind: "sub", value: sub.body, output: sub.output });
+        for (const sub of found.subs)
+          bodyTokens.push({ kind: "sub", value: sub.body, end: start + sub.end, output: sub.output });
         if (found.unclosed) bodyTokens.push({ kind: "unclosed" });
       }
       continue;
@@ -1213,19 +1224,20 @@ function tokenize(command: string, tag = "", split = false, tempBodies: string[]
         i = blanksEnd(command, i);
         tokens.push({ kind: "redirect", fd, op, ...readTarget() });
         fd = "";
-      } else tokens.push({ kind: "op", op });
+      } else tokens.push({ kind: "op", op, end });
       continue;
     }
     // A <( ) or >( ); unless split, readWord keeps any other sub in its word.
     const sub = split || "<>".includes(c) ? subAt(i) : undefined;
     if (sub) {
-      tokens.push({ kind: "sub", value: sub.body, output: sub.output, process: c === "<" || c === ">" });
+      tokens.push({ kind: "sub", value: sub.body, end: sub.end, output: sub.output, process: c === "<" || c === ">" });
       i = glued = skipContinuations(command, sub.end);
       continue;
     }
+    const start = i;
     const { word, quoted, literal, inexact, plain } = readWord();
     if (!literal && redirectFd.test(word) && "<>".includes(command[i] ?? "\0") && !processAt(command, i)) fd = word;
-    else if (word || quoted) tokens.push({ kind: "word", value: word, quoted, literal, inexact, plain });
+    else if (word || quoted) tokens.push({ kind: "word", value: word, quoted, literal, inexact, plain, start, end: i });
   }
   return tokens.flat();
 }
@@ -1241,6 +1253,10 @@ function tokenize(command: string, tag = "", split = false, tempBodies: string[]
 // So is a function definition's head, so its body's commands are read as written;
 // pastFunction marks every segment from the first head on.
 type Segment = {
+  // Offset after the separator: the two readings can disagree on how many segments precede it.
+  end: number;
+  start: number;
+  subEnds: number[];
   words: string[];
   marked: string[];
   quoted: boolean[];
@@ -1274,6 +1290,8 @@ function functionHead(words: string[], verbatim: boolean[]): number {
 
 function segmentsOf(command: string, tag = "", split = false, tempBodies?: string[]): Segment[] {
   const out: Segment[] = [];
+  let start: number | undefined;
+  let subEnds: number[] = [];
   let words: string[] = [];
   let quoted: boolean[] = [];
   // Each word had quotes or a backslash: \( and "case" are text, not syntax.
@@ -1294,7 +1312,7 @@ function segmentsOf(command: string, tag = "", split = false, tempBodies?: strin
   // Only reserved words and ( so far: the next word starts the command.
   const atStart = () => words.every((word, k) => !verbatim[k] && (shellPrefixes.has(word) || word === "("));
   let pastFunction = false;
-  const flush = (op: string) => {
+  const flush = (op: string, end = command.length) => {
     const head = functionHead(words, verbatim);
     pastFunction ||= head > 0;
     words = words.slice(head);
@@ -1303,6 +1321,9 @@ function segmentsOf(command: string, tag = "", split = false, tempBodies?: strin
     if (words.length || subs.length || docs.length || redirects.length || unclosed) {
       const plain = words.map((word) => word.replaceAll(literalDollar, "$"));
       out.push({
+        end,
+        start: start ?? end,
+        subEnds,
         words: plain,
         marked: words,
         quoted,
@@ -1321,6 +1342,8 @@ function segmentsOf(command: string, tag = "", split = false, tempBodies?: strin
     }
     inexact = false;
     allPlain = true;
+    start = undefined;
+    subEnds = [];
     words = [];
     quoted = [];
     verbatim = [];
@@ -1352,11 +1375,12 @@ function segmentsOf(command: string, tag = "", split = false, tempBodies?: strin
     }
     // case SELECTOR in, newlines allowed, the selector any word or substitution. A header
     // the guard cannot read leaves the rest unchecked rather than read as plain words.
-    if (header === "in" && bare === "in") {
+    if (header === "in" && token.kind === "word" && bare === "in") {
+      start ??= token.start;
       words.push("in");
       quoted.push(false);
       verbatim.push(false);
-      flush(")");
+      flush(")", token.end);
       header = "";
       cases++;
       pattern = true;
@@ -1370,18 +1394,20 @@ function segmentsOf(command: string, tag = "", split = false, tempBodies?: strin
     if (bare === "esac" && !words.length && cases) cases--;
     if (bare === "case" && atStart()) header = "selector";
     if (token.kind === "op" && cases && armEnds.has(token.op)) {
-      flush(token.op);
+      flush(token.op, token.end);
       pattern = true;
-    } else if (token.kind === "op") flush(token.op);
+    } else if (token.kind === "op") flush(token.op, token.end);
     else if (token.kind === "redirect") redirects.push(token);
     else if (token.kind === "unclosed") unclosed = true;
     else if (token.kind === "sub") {
       subs.push(token.value);
+      subEnds.push(token.end);
       captured.push(!token.output);
       // A process substitution passes a path that is missing from words.
       if (token.process) allPlain = false;
     } else if (token.kind === "doc") docs.push(token.value);
     else {
+      start ??= token.start;
       words.push(token.value);
       quoted.push(token.quoted);
       verbatim.push(token.literal);
@@ -1955,26 +1981,64 @@ function pushFacts(args: string[]): PushFacts {
   };
 }
 
-function shellScripts(words: string[]): string[] {
+// Count the literal text before a script or flag. A split changes the word count,
+// and a runner can quote the words again, but neither changes that text.
+const wordLength = (word: string) => word.replaceAll(subWord, "").replaceAll(" ", "").length;
+const wordOffset = (words: string[], index: number) =>
+  words.slice(0, index).reduce((n, word) => n + wordLength(word), 0);
+
+function shellScripts(
+  words: string[],
+  noteData?: (offset: number) => void,
+): { script: string; offset: number; policyOnly?: boolean }[] {
   const cmd = words[0];
   // util-linux script runs -c's command in $SHELL on a new terminal; its one operand is the
   // log file, so -c may come after it.
   if (cmd === "script")
     for (let i = 1; i < words.length && words[i] !== "--"; i++) {
       const word = words[i];
-      if (word.startsWith("--command=")) return [word.slice(10)];
-      if (word === "--command" || shortCluster(word)?.includes("c")) return words.slice(i + 1, i + 2);
+      if (word.startsWith("--command=")) return [{ script: word.slice(10), offset: wordOffset(words, i) + 10 }];
+      if (word === "--command" || shortCluster(word)?.includes("c"))
+        return words.slice(i + 1, i + 2).map((script) => ({ script, offset: wordOffset(words, i + 1) }));
     }
   // eval joins its words with spaces and runs that, after an optional --.
-  if (cmd === "eval") return [words.slice(words[1] === "--" ? 2 : 1).join(" ")].filter(Boolean);
+  if (cmd === "eval") {
+    const start = words[1] === "--" ? 2 : 1;
+    const script = words.slice(start).join(" ");
+    return script ? [{ script, offset: wordOffset(words, start) }] : [];
+  }
   if (cmd !== "bash" && cmd !== "sh" && cmd !== "dash") return [];
   // Which word is -c's script turns on options bash and dash read apart (-o's value, bash's
   // -noprofile, +c), so once an option holds a c, each word that is no option is checked.
   const args = words.slice(1);
-  const command = args.some((word) => word === "--command" || (/^[-+][^-]/.test(word) && word.includes("c")));
+  const command = (word: string) => word === "--command" || (/^[-+][^-]/.test(word) && word.includes("c"));
+  if (!args.some(command)) return [];
+  // Keep checking every candidate. When we can place the -c operand, option values
+  // before it and positional data after it are not additional scripts to approve.
+  let operand = 0;
+  let hasCommand = false;
+  while (operand < args.length && /^[-+]/.test(args[operand])) {
+    const option = args[operand++];
+    if (option === "--" || option === "-") break;
+    hasCommand ||= command(option);
+    if (/^([-+][^-]*[oO]|--rcfile|--init-file)$/.test(option)) operand++;
+  }
   const end = args.findIndex((word) => word === "--" || word === "-");
   const after = end < 0 ? [] : args.slice(end + 1);
-  return command ? [...new Set([...args.filter((word) => !/^[-+]/.test(word)), ...after])] : [];
+  const candidates = new Set([...args.filter((word) => !/^[-+]/.test(word)), ...after]);
+  const offsets = new Map<string, number>();
+  let offset = wordLength(cmd);
+  args.forEach((word, i) => {
+    // Check identical text once, but remember every position where it was only data.
+    if (hasCommand && i !== operand && word) noteData?.(offset);
+    if (i === operand || !offsets.has(word)) offsets.set(word, offset);
+    offset += wordLength(word);
+  });
+  return [...candidates].map((script) => ({
+    script,
+    offset: offsets.get(script)!,
+    policyOnly: hasCommand && script !== args[operand],
+  }));
 }
 
 // raw from the program words starts with, empty words included, when commandWords dropped
@@ -2000,7 +2064,8 @@ function plainWords(words: string[]): string[] {
 }
 
 // Strip repo selectors for command recognition, but never lend them cwd's trust.
-function forgeCall(words: string[], cwd: string | undefined): { words: string[]; dir: string | undefined } {
+function forgeCall(words: string[], cwd: string | undefined) {
+  const indices: number[] = [];
   const selectors = ["-R", "--repo", "--hostname", "--host", "-C", "--cwd", "--directory"];
   const out: string[] = [];
   let dir = cwd;
@@ -2011,9 +2076,12 @@ function forgeCall(words: string[], cwd: string | undefined): { words: string[];
       if (!word.includes("=")) i++;
     } else if (/^-R.+/.test(word)) {
       dir = undefined;
-    } else out.push(word);
+    } else {
+      indices.push(i);
+      out.push(word);
+    }
   }
-  return { words: out, dir };
+  return { words: out, dir, indices };
 }
 
 function isForgeMerge(words: string[]): boolean {
@@ -2278,7 +2346,7 @@ const pluginKind = new Map(
   ),
 );
 
-type PluginCall = { key: string; flags: Map<string, string> };
+type PluginCall = { key: string; flags: Map<string, { value: string; index: number }> };
 
 // entire brain …, entire graph …, or the plugin binary itself (entire-brain …):
 // the subcommand's dotted path and the flags it was given.
@@ -2296,7 +2364,7 @@ function pluginCall(words: string[]): PluginCall | undefined {
     }
   }
   if (key === undefined || args === undefined) return undefined;
-  const flags = new Map<string, string>();
+  const flags: PluginCall["flags"] = new Map();
   let leaf = false;
   for (let i = 0; i < args.length && args[i] !== "--"; i++) {
     const word = args[i];
@@ -2306,8 +2374,11 @@ function pluginCall(words: string[]): PluginCall | undefined {
       if (group && flags.size > 0) return { key: `${key}.?`, flags };
       if (group) key += `.${word}`;
       else leaf = true;
-    } else if (eq > 0) flags.set(word.slice(0, eq), word.slice(eq + 1));
-    else flags.set(word, pluginValueFlags.has(word) ? (args[++i] ?? "") : "");
+    } else {
+      const index = words.length - args.length + i;
+      if (eq > 0) flags.set(word.slice(0, eq), { index, value: word.slice(eq + 1) });
+      else flags.set(word, { index, value: pluginValueFlags.has(word) ? (args[++i] ?? "") : "" });
+    }
   }
   return { key, flags };
 }
@@ -2315,22 +2386,15 @@ function pluginCall(words: string[]): PluginCall | undefined {
 function pluginCallKind({ key, flags }: PluginCall): EntireKind {
   const flag = (name: string) => flags.has(name);
   if (["--agent-command", "--graph-binary", "--profile-json", "--entire-binary"].some(flag)) return "setup";
-  if (key === "brain.remember") return flag("--global") ? "setup" : flags.get("--path") ? "remember" : "spend";
+  if (key === "brain.remember") return flag("--global") ? "setup" : flags.get("--path")?.value ? "remember" : "spend";
   if (key === "brain.memories.retract" && flag("--global")) return "setup";
   if (key === "brain.repo-identity" && flag("--keep")) return "setup";
   if (key === "brain.recall" && flag("--expand")) return "spend";
-  if (key.startsWith("brain.refresh") && flag("--agent") && flags.get("--agent") !== "none") return "spend";
+  if (key.startsWith("brain.refresh") && flag("--agent") && flags.get("--agent")?.value !== "none") return "spend";
   if (key === "graph.index" && flag("--report")) return "ask";
   // --uninstall-daemon alone: another flag could take it as its value, and setup would run.
-  if (key === "brain.setup" && flags.size === 1 && flags.get("--uninstall-daemon") === "") return "localSetup";
+  if (key === "brain.setup" && flags.size === 1 && flags.get("--uninstall-daemon")?.value === "") return "localSetup";
   return pluginKind.get(key) ?? "ask";
-}
-
-// The commands graph verify runs: decided like bash -c.
-function pluginScripts(words: string[]): string[] {
-  const call = pluginCall(words);
-  if (call?.key !== "graph.verify") return [];
-  return [call.flags.get("--test"), call.flags.get("--setup")].filter((script) => script !== undefined);
 }
 
 // hidden: a substitution's output, which is not in words, is among its arguments. written:
@@ -2861,7 +2925,7 @@ function startsBdOrWriter(raw: string[], depth: number): boolean {
   if (words[0] === "bd" || writeTargets(words).length) return true;
   const inner = runWords(words);
   if (inner && startsBdOrWriter(inner.words, depth + 1)) return true;
-  return shellScripts(words).some((script) =>
+  return shellScripts(words).some(({ script }) =>
     segmentsOf(script).some((s) => startsBdOrWriter(unparen(s.words, s.quoted), depth + 1)),
   );
 }
@@ -3107,7 +3171,7 @@ function runsPicker(words: string[]): boolean {
 function argvRunsPicker(argv: unknown): boolean {
   if (!Array.isArray(argv) || !argv.every((word) => typeof word === "string")) return true;
   if (runsPicker(argv)) return true;
-  return shellScripts(commandWords(argv)).some((script) =>
+  return shellScripts(commandWords(argv)).some(({ script }) =>
     segmentsOf(script).some((segment) => argvRunsPicker(segment.words)),
   );
 }
@@ -4236,7 +4300,7 @@ function wordsReadSecret(words: string[], segment: Segment, split: boolean): boo
   const scripts = shellScripts(words.map((word, i) => (i === 0 ? basename(word) : word)));
   const started = runWords(words)?.words;
   const outputs = segment.subs.filter((_, k) => !segment.captured[k]);
-  const bodies = [...scripts, started && argvText(started), ...outputs];
+  const bodies = [...scripts.map(({ script }) => script), started && argvText(started), ...outputs];
   return (
     readsSecret(words) ||
     bodies.some(
@@ -4996,6 +5060,49 @@ export function decideBash(
   split?: boolean,
   empties?: boolean,
 ): GuardDecision {
+  // Wait for every reading and nested script before refusing. Shep checks bundles at the card step.
+  const asked = new Map<string, string>();
+  const whole = readBash(
+    command,
+    input,
+    depth,
+    asked,
+    { position: (i) => i, path: "", data: new Set() },
+    split,
+    empties,
+  );
+  if (whole.action !== "ask" || input.role === "shep") return whole;
+  const questions = [...asked.values()].filter(Boolean);
+  if (questions.length < 2) return whole;
+  const list = questions.map((question, i) => `(${i + 1}) ${question}`).join(" ");
+  return block(
+    `This command has ${questions.length} parts that each need the person's OK. Nothing ran. Run each part in a call of its own. They ask: ${list}`,
+  );
+}
+
+// The joined reading inserts subWord. The split reading can cut a script short, or eval
+// can rejoin its pieces with spaces. Count neither insertion when matching script sites.
+function scriptPositions(script: string, prefix: number) {
+  const positions = new Uint32Array(script.length + 1);
+  let skip = 0;
+  for (let i = 0; i < script.length; i++) {
+    positions[i] = prefix;
+    if (script.startsWith(subWord, i)) skip = i + subWord.length;
+    if (i >= skip && script[i] !== " ") prefix++;
+  }
+  positions[script.length] = prefix;
+  return (i: number) => positions[i];
+}
+
+function readBash(
+  command: string,
+  input: GuardInput,
+  depth: number,
+  asked: Map<string, string>,
+  source: { position: (i: number) => number; path: string; data: Set<string> },
+  split?: boolean,
+  empties?: boolean,
+): GuardDecision {
   if (depth > 4) return block("This command is nested too deep to check. Split it into a simpler command.");
   const tempBodies: string[] = [];
   const segments = segmentsOf(command, `${depth}`, split, tempBodies);
@@ -5003,12 +5110,22 @@ export function decideBash(
     return block("The guard cannot tell where this heredoc ends. Use a plain single-quoted delimiter like 'EOF'.");
   // A $( ) is a word of unknown value, which may also print nothing, a space, or a flag:
   // read it as a word and as split, the stricter wins (git -C $(pwd) push, git $(true) push).
-  if (split === undefined && segments.some((segment) => segment.subs.length))
-    return worse(decideBash(command, input, depth, false), decideBash(command, input, depth, true));
+  if (split === undefined && segments.some((segment) => segment.subs.length)) {
+    // An unquoted substitution can disappear. Share questions, not the classification
+    // of positional data: the script operand may be a different word after a split.
+    const separated = { ...source, path: `${source.path}/split` };
+    return worse(
+      readBash(command, input, depth, asked, source, false),
+      readBash(command, input, depth, asked, separated, true),
+    );
+  }
   // An empty word is an option's value (git -C "" push) or one the program skips (gh "" pr
   // merge): read it as given and as left out, the stricter wins.
   if (empties === undefined && segments.some((segment) => segment.words.includes("")))
-    return worse(decideBash(command, input, depth, split, true), decideBash(command, input, depth, split, false));
+    return worse(
+      readBash(command, input, depth, asked, source, split, true),
+      readBash(command, input, depth, asked, source, split, false),
+    );
   const program = (words: string[], dropped?: Dropped) =>
     commandWords(empties ? words : withoutEmpties(words), dropped);
   const guardKill = (name: string) => input.role !== "shep" && (name === "pkill" || name === "killall");
@@ -5030,6 +5147,38 @@ export function decideBash(
     decision = input.role === "shep" ? ask(configEditAsk) : block(configEditRefused);
   if (segments.some((s) => answersDesk(program(unparen(s.words, s.quoted)))))
     decision = worse(decision, decideDeskAnswer(command, input, depth));
+  // Sets a part's ask aside, so the next part's cannot replace it: one Allow answers one question.
+  const asks: GuardDecision[] = [];
+  const endPart = (place?: string) => {
+    if (decision.action !== "ask") return;
+    if (place !== undefined && !asked.has(place)) asked.set(place, decision.reason);
+    asks.push(decision);
+    decision = allow;
+  };
+  const nested = (script: string, here: GuardInput, place: string, prefix = 0, site = place, policyOnly = false) => {
+    const inner = new Map<string, string>();
+    const run = readBash(script, here, depth + 1, inner, {
+      position: scriptPositions(script, prefix),
+      path: `${source.path}/${site}`,
+      data: source.data,
+    });
+    // A data word can make the guard ask without identifying an executable site.
+    // Preserve that decision through runners, separately from any ask on the wrapper itself.
+    const data = run.action === "ask" && (policyOnly || !inner.size);
+    if (data) endPart(place);
+    decision = worse(decision, run);
+    if (data) endPart();
+    else if (run.action === "ask") {
+      // The wrapper shares its command's question. Keep every nested site, even when a
+      // shorter reading finds a question that the longer one missed.
+      asked.set(place, "");
+      for (const [key, question] of inner) {
+        const child = `${site}/${key}`;
+        // Carry the empty wrapper entry too, so another reading can't count it again.
+        if (!question || !asked.has(child)) asked.set(child, question);
+      }
+    }
+  };
   // Each dir the shell may be in; git and forges use it only when there is one.
   let cwds = input.cwds ?? [input.cwd];
   let capped = input.cwdsCapped ?? false;
@@ -5084,7 +5233,10 @@ export function decideBash(
   let closed = false;
   // A function was defined: from there a call may move the shell, so each dir stays possible.
   let defined = false;
+  let part = "";
   for (const [index, segment] of segments.entries()) {
+    endPart(part);
+    part = String(depth ? source.position(segment.start) : segment.end);
     // Apply a ) before the next segment, even when it stood alone after a ;.
     // No inner variables or cwd can be borrowed outside it.
     if (closed) {
@@ -5148,10 +5300,9 @@ export function decideBash(
     segment.subs.forEach((sub, k) => {
       const captured = segment.captured[k] || here.captured;
       // hiddenArgs: a $( ) runs with what this command exported so far, which here does not hold.
-      decision = worse(
-        decision,
-        decideBash(sub, { ...here, captured, graphiteAliases: undefined, hiddenArgs: true }, depth + 1),
-      );
+      const site = `sub${source.position(segment.subEnds[k])}`;
+      nested(sub, { ...here, captured, graphiteAliases: undefined, hiddenArgs: true }, site);
+      endPart(site);
     });
     if (segment.subs.length) here.graphiteAliases = graphiteAliases = undefined;
     const raw = bare.map((word) => expandTemps(word, vars).replaceAll(literalDollar, "$"));
@@ -5243,26 +5394,33 @@ export function decideBash(
     // A git push whose words the guard may misread asks (bercail-9bfs), here or in what a runner
     // or sh -c starts from these words, which show it neither.
     const unread = subbed || segment.inexact || here.unreadPush === true;
-    const checkScripts = (argv: string[]) => {
-      for (const script of shellScripts(argv))
-        decision = worse(
-          decision,
-          decideBash(
-            script,
-            { ...here, cwds: scriptDirs, hiddenArgs: true, unreadPush: unread || undefined },
-            depth + 1,
-          ),
+    const checkScripts = (argv: string[], site = part) => {
+      // Read the literal argv first. Dropping an empty -c operand for a policy check
+      // must not turn $0 into a script, even when a runner quotes the argv again.
+      const operand = (offset: number) => `${source.path}/${site}/${offset}`;
+      const scripts = shellScripts(argv, (offset) => {
+        if (empties) source.data.add(operand(offset));
+      });
+      for (const { script, offset, policyOnly } of scripts) {
+        nested(
+          script,
+          { ...here, cwds: scriptDirs, hiddenArgs: true, unreadPush: unread || undefined },
+          part,
+          offset,
+          site,
+          policyOnly || source.data.has(operand(offset)),
         );
+      }
     };
     // env -S can supply the whole command. Check that reading too, without replacing the original one.
     if (dropped.splitArgv) {
       const splitWords = ["env", ...dropped.splitArgv];
-      if (startsBdOrWriter(splitWords, depth))
-        decision = worse(decision, decideBash(argvText(splitWords), { ...runHere, cwds: at }, depth + 1));
+      if (startsBdOrWriter(splitWords, depth)) nested(argvText(splitWords), { ...runHere, cwds: at }, part);
       const argv = program(splitWords);
       if (argv[0]) argv[0] = basename(argv[0]);
       if (guardKill(argv[0])) return block(broadKill);
-      checkScripts(argv);
+      // The same script is also checked inside argvText(splitWords), whose one command starts at 0.
+      checkScripts(argv, `${part}/0`);
       const git = parseGit(argv, gitEnv || gitConfigEnv || here.machine !== undefined ? undefined : runDir);
       if (git?.sub === "push") decision = worse(decision, decideGit(git, runHere, unread));
     }
@@ -5336,7 +5494,7 @@ export function decideBash(
         ...(inner.dir === undefined ? {} : { cwd: dir, cwds: [dir] }),
         ...(inner.on === undefined ? {} : { machine: runHere.machine ? `${runHere.machine}/${inner.on}` : inner.on }),
       };
-      decision = worse(decision, decideBash(argvText(inner.words), at, depth + 1));
+      nested(argvText(inner.words), at, part);
     }
     // >file alone runs no command but writes.
     if (words.length === 0) {
@@ -5460,12 +5618,22 @@ export function decideBash(
         if (kind)
           decision = worse(decision, decideEntire(kind, forge.words, forge.dir, here, readings[i], literal, written));
       });
-      // It runs them in --repo, which forgeCall left out of forge.dir.
-      for (const script of pluginScripts(forge.words))
-        decision = worse(
-          decision,
-          decideBash(script, { ...here, cwd: forge.dir, cwds: undefined, hiddenArgs: true }, depth + 1),
-        );
+      // graph verify runs these in --repo, which forgeCall left out of forge.dir. A selector
+      // can swallow a repeated flag in one reading, leaving a different script to ask about.
+      if (call?.key === "graph.verify") {
+        for (const flag of ["--test", "--setup"]) {
+          const script = call.flags.get(flag);
+          if (script === undefined) continue;
+          const start = wordOffset(words, forge.indices[script.index]);
+          nested(
+            script.value,
+            { ...here, cwd: forge.dir, cwds: undefined, hiddenArgs: true },
+            part,
+            0,
+            `${part}/flag${start}`,
+          );
+        }
+      }
       const path = entirePath(forge.words);
       if (path.includes("checkout") || path.includes("resume") || forge.words.includes("--checkout"))
         branchMoved = true;
@@ -5582,7 +5750,8 @@ export function decideBash(
     }
     if (decision.action === "block") return decision;
   }
-  return decision;
+  endPart(part);
+  return [...asks, decision].reduce(worse, allow);
 }
 
 // Every path a Pi file tool may open for the one it was given, that one first. Pi 1.11 takes

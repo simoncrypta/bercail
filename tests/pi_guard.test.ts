@@ -856,7 +856,9 @@ test("genuine CLI help for Graphite loses alias knowledge after commands that co
   ]) {
     // Keep git's cwd known so the assertion isolates lost alias knowledge, not a policy lookup.
     blocked(`${prefix}; cd /work; gt submit --help`, headless);
-    asked(`${prefix}; cd /work; gt submit --help`, tui);
+    // The bash -c asks too, so the two are refused together.
+    if (prefix.startsWith("bash -c")) blocked(`${prefix}; cd /work; gt submit --help`, tui, /has 2 parts/);
+    else asked(`${prefix}; cd /work; gt submit --help`, tui);
   }
   blocked('gt submit "$(cp /tmp/aliases /h/.config/graphite/aliases)" --help', headless);
   blocked("bash -c 'cp /tmp/aliases /h/.config/graphite/aliases; gt submit --help'", headless);
@@ -1353,6 +1355,220 @@ test("an approvable push keeps the refusals, and the policy that lets it through
     `node ~/.local/share/bercail/shep/pi/question-cli.ts push-approval /work origin ${approvedSpec}`,
   ])
     blocked(command, shep, /the guard's to check and spend/);
+});
+
+const pushAsks = (what: string) => `Allow this push to origin: ${what}? No keeps it local for the person.`;
+
+test.each([
+  ["git push origin one && git push origin two", [pushAsks("one"), pushAsks("two")]],
+  ["git push origin one; bercail cleanup /w", [pushAsks("one"), "Retire this worktree?"]],
+  // The same question twice is still two actions.
+  ["bercail cleanup /a; bercail cleanup /b", ["Retire this worktree?", "Retire this worktree?"]],
+  ["git push origin one && echo ok && git tag v1.0.0", [pushAsks("one"), "Allow this tag or release?"]],
+  ["git push origin one | sudo tee /etc/x", [pushAsks("one"), "This runs as root"]],
+  ["bash -c 'git push origin one; bercail cleanup /w'", [pushAsks("one"), "Retire this worktree?"]],
+  [`env -S 'sh -c "bd migrate"'; git tag v1`, ["Allow bd to migrate", "Allow this tag or release?"]],
+  ["bercail cleanup $(git push origin one)", [pushAsks("one"), "Retire this worktree?"]],
+  ["echo $(git push origin one) $(bercail cleanup /w)", [pushAsks("one"), "Retire this worktree?"]],
+  [
+    "entire graph verify --setup 'git push origin one' --test 'bercail cleanup /w'",
+    ["Retire this worktree?", pushAsks("one")],
+  ],
+  // The --repo value can swallow the second --test. Neither possible question may hide the other.
+  [
+    "entire graph verify --test 'bercail cleanup /w' --repo $(pwd) --test 'bd migrate'",
+    ["Allow bd to migrate", "Retire this worktree?"],
+  ],
+  ["entire graph verify --test 'sudo x '$(true)'; bd migrate'", ["This runs as root", "Allow bd to migrate"]],
+  // Only one reading sees a case header. The two asks still end at different separators.
+  ["$(true) case x in; (bercail cleanup /w); $(true) bd migrate", ["Retire this worktree?", "Allow bd to migrate"]],
+  // Each of the guard's two readings of a $( ) or an empty word asks about one of the parts.
+  ["git -C $(pwd) push origin one; $(true) sudo x", ["The guard cannot read every argument", "This runs as root"]],
+  ['git -C "" push origin one; "" sudo x', [pushAsks("one"), "This runs as root"]],
+])("a desk's command with two parts that ask is refused, naming both: %s", (command, questions) => {
+  const { action, reason = "" } = decision(command, tui);
+  assertEqual(action, "block");
+  assertMatch(reason, /^This command has 2 parts that each need the person's OK/);
+  expect(reason.split(/ \(\d\) /).slice(1)).toStrictEqual(questions.map((q) => expect.stringContaining(q)));
+});
+
+test.each(["bash -c", "entire graph verify --test"])(
+  "%s keeps distinct asks on both sides of a script cut, even from the shorter reading",
+  (wrapper) => {
+    for (const [script, count] of [
+      [`"bd 'migrate"$(true)"'; bercail cleanup /w"`, 2],
+      [`"sudo x; bd 'migrate"$(true)"'; bercail cleanup /a; bercail cleanup /b"`, 4],
+    ] as const) {
+      const { action, reason = "" } = decision(`${wrapper} ${script}`, tui);
+      assertEqual(action, "block");
+      expect(reason).toContain(`has ${count} parts`);
+      expect(reason).toContain("Allow bd to migrate");
+      expect(reason.match(/Retire this worktree/g)).toHaveLength(count / 2);
+      if (count === 4) expect(reason).toContain("This runs as root");
+    }
+  },
+);
+
+test("joining words or skipping -- in eval does not move later asks", () => {
+  const cleanup = decision("bercail cleanup /w", tui);
+  assertEqual(cleanup.action, "ask");
+  for (const before of ["'echo '$(true)'", "'echo a'$(true)'b'$(true)'", "'echo' '' '", "--$(true) 'echo ok"]) {
+    assertDeepEqual(decision(`eval ${before}; bercail cleanup /w'`, tui), cleanup, before);
+    blocked(
+      `eval ${before}; bercail cleanup /a; bercail cleanup /b'`,
+      tui,
+      /has 2 parts .*Retire this worktree.*Retire this worktree/,
+    );
+  }
+});
+
+test("reading the tail of a split script again does not repeat its questions", () => {
+  const cleanup = decision("bercail cleanup /w", tui);
+  for (const script of [
+    `"echo x "$(true)"; bercail cleanup /w"`,
+    `"echo $(true); bercail cleanup /w"`,
+    `'echo '$(true)'; echo $(bercail cleanup /w)'`,
+    `"echo $(true); echo "'$(bercail cleanup /w)'`,
+  ])
+    for (const runner of ["", "npx ", "pnpm exec "])
+      assertDeepEqual(decision(`${runner}bash -c ${script}`, tui), cleanup, runner + script);
+  assertDeepEqual(
+    decision(`npx entire graph verify --repo "$(pwd)" --test 'npm test' --setup 'bercail cleanup /w'`, tui),
+    cleanup,
+  );
+  blocked(`bash -c "sudo x; echo "$(true)"; bd migrate"`, tui, /has 2 parts .*This runs as root.*Allow bd to migrate/);
+});
+
+test.each(["--rcfile", "--init-file"])("a shell's %s value is checked but is not a second script", (flag) => {
+  const shell = `bash ${flag} 'bercail cleanup /w' -c`;
+  assertDeepEqual(decision(`${shell} 'sudo x'`, tui), { ...decision("sudo x", tui), may: ["delete", "setup"] });
+  blocked(`bash ${flag} 'git push --force origin x' -c 'sudo x'`, tui, /Force-push/);
+  // The same text can be the filename, the script or its $0. Only the script counts.
+  const root = { ...decision("sudo x", tui), may: ["delete", "setup"] };
+  assertDeepEqual(decision(`${shell} '' 'bercail cleanup /w'; sudo x`, tui), root);
+  blocked(`${shell} 'bercail cleanup /w'; sudo x`, tui, /has 2 parts .*Retire this worktree.*This runs as root/);
+});
+
+test("a shell's positional data is checked for refusals but isn't another script to run", () => {
+  const cleanup = decision("bercail cleanup /w", tui);
+  assertEqual(cleanup.action, "ask");
+  for (const shell of ["bash -c", "sh -ec", "dash -c --", "bash -o pipefail -c"]) {
+    const print = `${shell} 'printf "%s\\n" "$1"' _ 'bercail cleanup /w'`;
+    const root = decision("sudo x", tui);
+    assertDeepEqual(decision(print, tui), cleanup, shell);
+    for (const runner of ["", "npx "]) {
+      for (const data of [print, `${shell} '' 'bercail cleanup /w'`, `${shell} ' ' 'bercail cleanup /w'`])
+        assertDeepEqual(
+          decision(`${runner}${data}; sudo x`, tui),
+          { ...root, may: ["delete", "setup"] },
+          runner + data,
+        );
+      blocked(`${runner}${shell} '' 'git push --force origin x'`, tui, /Force-push/);
+      // An unquoted substitution can disappear entirely. The next word is then the script.
+      blocked(
+        `${runner}${shell} $(true) 'bercail cleanup /w' ''; sudo x`,
+        tui,
+        /has 2 parts .*This runs as root.*Retire this worktree/,
+      );
+    }
+    blocked(
+      `${shell} '' 'bercail cleanup /w'; ${shell} 'bercail cleanup /w'; sudo x`,
+      tui,
+      /has 2 parts .*Retire this worktree.*This runs as root/,
+    );
+    blocked(`sudo ${print}; bd migrate`, tui, /has 2 parts .*This runs as root.*Allow bd to migrate/);
+    blocked(`${shell} 'bercail cleanup /w'; sudo x`, tui, /has 2 parts .*Retire this worktree.*This runs as root/);
+    const command = `${shell} 'printf "%s\\n" "$1"; bercail cleanup /w' _`;
+    assertDeepEqual(decision(`${command} 'bercail cleanup /a'`, tui), cleanup, shell);
+    blocked(`${command} 'git push --force origin x'`, tui, /Force-push/);
+    blocked(
+      `${shell} 'bercail cleanup /w; bercail cleanup /a'`,
+      tui,
+      /has 2 parts .*Retire this worktree.*Retire this worktree/,
+    );
+  }
+});
+
+test("a refusal includes the questions outside a nested pair too", () => {
+  for (const command of [
+    "bash -c 'bercail cleanup /w; bd migrate'; sudo x",
+    "bash -c 'bercail cleanup /w; bd migrate '$(true)'; sudo x'",
+  ])
+    blocked(command, tui, /has 3 parts .*Retire this worktree.*Allow bd to migrate.*This runs as root/);
+});
+
+test("a case header in one reading does not count the same cleanup twice", () => {
+  const cleanup = decision("bercail cleanup /w", tui);
+  assertEqual(cleanup.action, "ask");
+  assertDeepEqual(decision("$(true) case x in; (echo); bercail cleanup /w", tui), cleanup);
+  assertDeepEqual(decision("$(true) case x in; (echo); echo $(bercail cleanup /w)", tui), cleanup);
+  assertDeepEqual(decision("case x in x) bercail cleanup /w;; esac", tui), cleanup);
+});
+
+test("two readings of one graph flag still ask once when its script changes shape", () => {
+  const root = decision("entire graph verify --test 'sudo x suffix'", tui);
+  assertEqual(root.action, "ask");
+  for (const command of [
+    "entire graph verify --test 'sudo x '$(true)'suffix'",
+    "entire graph verify --setup='sudo x '$(true)'suffix'",
+  ])
+    assertDeepEqual(decision(command, tui), root, command);
+});
+
+test("one asking part beside others that run asks its own question, and a loop or a wrapper is one part", () => {
+  const push = { action: "ask", reason: pushAsks("one"), may: ["publish"] };
+  for (const command of [
+    "git push origin one",
+    "git status && git push origin one && echo done",
+    "echo $(date); git push origin one",
+    "for i in 1 2; do git push origin one; done",
+    "if git push origin one; then echo ok; fi",
+    "bash -c 'git push origin one'",
+  ])
+    assertDeepEqual(decision(command, tui), push, command);
+  // One push the guard reads twice, and one command that asks as root and as production.
+  assertMatch(decision("git push origin $(echo one)", tui).reason ?? "", /^The guard cannot read every argument/);
+  assertMatch(decision("sudo wrangler deploy", tui).reason ?? "", /^This changes production/);
+  // The guard's two readings of the $( ) find different scripts, and only one part asks.
+  assertMatch(
+    decision(`sudo entire graph verify --repo "$(pwd)" --test 'npm test'`, tui).reason ?? "",
+    /^This runs as root/,
+  );
+  assertDeepEqual(
+    decision(`entire graph verify --repo "$(pwd)" --test 'npm test' --setup 'git push origin one'`, tui),
+    push,
+  );
+  for (const command of [
+    "sudo git push origin one",
+    "sudo entire graph verify --test 'git push origin one'",
+    "sudo entire graph verify --setup 'git push origin one' --test 'npm test'",
+  ])
+    assertDeepEqual(decision(command, tui), { ...push, may: ["setup", "publish"] }, command);
+  // Warnings of the parts around it stay.
+  expect(decision("git commit -m x && git push origin one && git commit -m y", tui)).toStrictEqual({
+    ...push,
+    warnings: decision("git commit -m x", tui).warnings,
+  });
+});
+
+test("a refused part still refuses a command with two asks, with its own reason; Shep's bundle is unchanged", () => {
+  const two = "git push origin one; bercail cleanup /w";
+  const why = decision("git push --force origin one", tui).reason;
+  for (const command of [
+    `git push --force origin one; ${two}`,
+    `${two}; git push --force origin one`,
+    `git push origin one; git push --force origin one; bercail cleanup /w`,
+  ])
+    assertDeepEqual(decision(command, tui), { action: "block", reason: why }, command);
+  // No one to ask: the first refusal, as for one part.
+  assertDeepEqual(decision(two, headless), decision("git push origin one", headless));
+  // A policy is still looked up before any refusal of two asks.
+  assertEqual(decision(two, { ...tui, policies: {} }).action, "need-policy");
+  // Shep's asks become cards, where guardOperation refuses a bundle.
+  assertDeepEqual(decision(two, shep), {
+    ...decision("bercail cleanup /w", shep),
+    may: ["publish", "delete"],
+  });
 });
 
 test("the extension spends the person's answer on the push it would ask about, then trusts the policy file its card pinned, and hands it off without one", async () => {
@@ -4531,7 +4747,8 @@ test("entire --repo does not lend cwd trust, and a trail checkout moves the bran
     at("headless", policies.loosest),
     /headless run/,
   );
-  asked("entire trail checkout 3 && git push", at("desk", policies.branch));
+  // The checkout may move to main, so the push asks as well as the entire command: refused together.
+  blocked("entire trail checkout 3 && git push", at("desk", policies.branch), /has 2 parts .*this push/);
   asked("entire trail create --title x --no-auto-merge --checkout && git push", at("desk", policies.branch));
 });
 
@@ -4647,7 +4864,12 @@ for (const command of [
   "entire brain patterns verify --help",
 ]) {
   test(`a Brain call on the person's tokens asks with a UI, and is refused headless: ${command}`, () => {
-    for (const role of ["desk", "shep", "judge"] as const) asked(command, at(role, policies.loosest));
+    // With a second spend in a $( ), only Shep's ask stays one: its card refuses the bundle.
+    const two = command.includes("$(");
+    for (const role of ["desk", "judge"] as const)
+      if (two) blocked(command, at(role, policies.loosest), /has 2 parts .*tokens.*tokens/);
+      else asked(command, at(role, policies.loosest));
+    asked(command, at("shep", policies.loosest));
     for (const role of ["headless", "autopilot"] as const) blocked(command, at(role, policies.loosest), /tokens/);
   });
 }
@@ -6178,7 +6400,6 @@ test.each([
   'for x in $commands; do cf "$x" --help; done',
   'for x in workers d1; do cf "$other" --help; done',
   'for q in "deploy worker" --temporary-account; do cf cli search "$q"; done',
-  'for q in "deploy worker"; do cf cli search "$q"; cf deploy; done',
   'cf docs search "deploy worker" --temporary-account',
   "cf accounts delete",
   "cf tunnels delete t",
@@ -6218,6 +6439,12 @@ test.each([
   "echo cloudflare | cf deploy",
 ])("cf writes, secrets, uncertain loops and scoped runners ask: %s", (command) => {
   asked(command, tui);
+  blocked(command, headless, /headless run does not change production/);
+});
+
+test("a loop of a cf search it cannot vouch for and a cf deploy has two asks", () => {
+  const command = 'for q in "deploy worker"; do cf cli search "$q"; cf deploy; done';
+  blocked(command, tui, /has 2 parts/);
   blocked(command, headless, /headless run does not change production/);
 });
 

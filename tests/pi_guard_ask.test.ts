@@ -2409,12 +2409,15 @@ test("Shep's session never waits on a guard confirm: every ask is handed off or 
     });
   }
   expect(shep.confirm).not.toHaveBeenCalled();
-  // A desk keeps today's dialog for each of them, but for a trail merge, which only Shep runs.
+  // A desk gets one dialog for each of them, but for a trail merge, which only Shep runs, and
+  // several pushes in one command, which are several asks.
   const desk = session("");
   for (const command of askFixtures()) {
     const before = desk.confirm.mock.calls.length;
     await desk.bash(command);
-    expect(desk.confirm.mock.calls.length - before, command).toBe(/trail merge|job merge/.test(command) ? 0 : 1);
+    expect(desk.confirm.mock.calls.length - before, command).toBe(
+      /trail merge|job merge|(&&|;) git/.test(command) ? 0 : 1,
+    );
   }
 });
 
