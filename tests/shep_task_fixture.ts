@@ -257,6 +257,8 @@ export class World {
           issue.metadata = { ...issue.metadata, ...JSON.parse(readFileSync(file, "utf8")) };
         } else if (args[i] === "--status") {
           issue.status = args[++i];
+        } else if (args[i] === "--defer=") {
+          delete issue.defer_until;
         } else if (args[i] !== "--json") {
           return exit(2, `bd update: unknown ${args[i]}`);
         }

@@ -549,8 +549,7 @@ finding, record it at once and say so, or it takes a place in the night list:
 - It waits on another issue in its repo: `bd dep add <id> <blocker>`.
 
 The date, or closing the blocker, brings it back. Otherwise run `bd undefer
-<id>` once the person raises it again or the wait ends, and always before you
-dispatch a deferred issue.
+<id>` once the person raises it again or the wait ends.
 
 The mistakes routine's `mistake:<group>` finding is a group of your mistakes
 ledger that grew with no open issue, or that came back after its fix (the

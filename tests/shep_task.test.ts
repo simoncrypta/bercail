@@ -95,6 +95,21 @@ it.effect("a follow-up saved as pending before dispatch took a kind is retried w
   }),
 );
 
+it.effect("starting a deferred issue clears its date in the reservation", () =>
+  Effect.gen(function* () {
+    w.terminals.clear();
+    w.handoffs();
+    w.spawn = w.spawnOk("t21", `${w.repo}.fresh`);
+    w.put({ ...w.issue(), status: "deferred", defer_until: "2099-01-08T00:00:00Z" });
+    expect(yield* w.dispatch(w.job("r1", { branch: "fresh" }))).toMatchObject({ status: "started" });
+    expect(w.issue().status).toBe("in_progress");
+    expect(w.issue()).not.toHaveProperty("defer_until");
+    const reservation = w.calls.find((c) => c.startsWith("bd update"));
+    expect(reservation).toContain("--status in_progress");
+    expect(reservation).toContain("--defer=");
+  }),
+);
+
 it.effect("a first desk needs no kind", () =>
   Effect.gen(function* () {
     const t9 = w.terminals.get("t9")!;

@@ -88,7 +88,7 @@ export const save = (repo: string, value: Job, task: Task, reopen = true) =>
       value.id,
       "--metadata",
       `@${file}`,
-      ...(reopen ? ["--status", "in_progress"] : []),
+      ...(reopen ? ["--status", "in_progress", "--defer="] : []),
       "--json",
     );
   }).pipe(Effect.scoped);
