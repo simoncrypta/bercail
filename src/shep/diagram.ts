@@ -51,6 +51,17 @@ function filterLine(raw: string) {
   return { text: text ? `${indent}${text}\n` : "", dropped };
 }
 
+const controls = /[^\t\n\r\u0020-\u007e\u0080-\u00ff]/g;
+
+export function filterDiagram(source: string) {
+  const bytes = Buffer.from(source).toString("latin1").replaceAll(controls, "");
+  const kept = bytes
+    .split(/\r\n?|\n/)
+    .map((line) => filterLine(line).text)
+    .join("");
+  return Buffer.from(kept, "latin1").toString().replace(/\n$/, "");
+}
+
 // Use the inherited descriptors directly. Node streams wait for a reader
 // even on a nonblocking pipe, where a full buffer must report EAGAIN.
 const write = (fd: number, text: string) =>
@@ -103,10 +114,7 @@ export const shepDiagram = Effect.gen(function* () {
     Stream.runForEach((chunk) => {
       // Latin-1 maps bytes one-to-one. Strip C0/DEL before splitting on LF,
       // then remove UTF-8 C1 pairs only once the whole line is available.
-      const lines = Buffer.from(chunk)
-        .toString("latin1")
-        .replaceAll(/[^\t\n\r\u0020-\u007e\u0080-\u00ff]/g, "")
-        .split("\n");
+      const lines = Buffer.from(chunk).toString("latin1").replaceAll(controls, "").split("\n");
       for (const line of lines.slice(0, -1)) {
         emit(pending + line);
         pending = "";

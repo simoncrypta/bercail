@@ -1817,7 +1817,7 @@ const job = Command.make("job", { desk: address }, ({ desk }) =>
     }),
     Effect.flatMap((snapshot) => Console.log(JSON.stringify(snapshot))),
   ),
-).pipe(Command.withDescription("Read a local desk's job, latest report and staged changes as JSON"));
+).pipe(Command.withDescription("Read a local desk's job, latest report, Mermaid charts and staged changes as JSON"));
 
 export const deskCommand = Command.make("desk", {}, () =>
   usage(

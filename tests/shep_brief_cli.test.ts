@@ -344,6 +344,70 @@ it("desk job reads the named desk's request, report and staged counts in a share
   expect(out).not.toMatch(/META-SECRET|screen line|Allow git push|bercail handoff/);
 });
 
+const fence = (source: string) => `\`\`\`mermaid\n${source}\n\`\`\``;
+
+it("desk job splits fenced charts in place and filters controls and links without changing the request", (ctx) => {
+  const { issue, checked } = briefFixture(ctx);
+  const source = "stateDiagram-v2\nA --> B: café";
+  const filtered = fence(`${source}; cl\u001bick A "url"\nli\u0085nk A "url"`);
+  // A longer closing fence must not swallow the prose or the next chart.
+  const before = "~~~text\nA literal delimiter:\n```\n~~~\nBefore\n";
+  const description = `${before}${filtered}\`\nBetween\n${fence(source)}\nAfter`;
+  writeJson(issue, { id: "app-1", title: "Login", description });
+  const result = JSON.parse(checked(job));
+  expect(result.request).toBe(description);
+  const chart = { source, width: expect.any(Number), art: expect.any(Array) };
+  expect(result.requestBlocks).toEqual([before, chart, "\nBetween\n", chart, "\nAfter"]);
+  expect(result.requestBlocks[1].art).toContainEqual({ role: "edgeLabel", text: expect.stringContaining("café") });
+  expect(result).not.toHaveProperty("reportBlocks");
+});
+
+it("desk job lists transitions under overlapping labels, including a missing duplicate and its alias", (ctx) => {
+  const { comments, checked } = briefFixture(ctx);
+  const sample = `stateDiagram-v2
+    direction TB
+    Reviewing --> Reviewing: save progress
+    Reviewing --> Gate: OpenAI safety stop
+    Gate --> Stop: not eligible
+    Gate --> Handoff: win one try
+    Handoff --> Stop: launch uncertain
+    Handoff --> Continue: matching notes
+    Handoff --> FullReview: unusable notes
+    Continue --> Check: report or stop
+    FullReview --> Check: report or stop
+    Check --> Verdict: complete and same
+    Check --> Stop: incomplete or drift`;
+  const repeated = 'stateDiagram-v2\nstate "Start Here" as A\nA --> B: repeated\nA --> C: repeated';
+  const longName = `${"VeryLong".repeat(15)} --> End`;
+  const text = `${fence(sample)}\nThen\n${fence(repeated)}\n${fence(`stateDiagram-v2\n${longName}`)}`;
+  writeJson(comments, [{ author: "desk t9", text }]);
+  expect(JSON.parse(checked(job))).toMatchObject({
+    report: text,
+    reportBlocks: [
+      { art: expect.any(Array), transitions: sample.split("\n    ").slice(2) },
+      "\nThen\n",
+      { art: expect.any(Array), transitions: repeated.split("\n").slice(1) },
+      "\n",
+      { art: expect.any(Array), transitions: [longName] },
+    ],
+  });
+});
+
+it("desk job keeps unsupported, partially parsed or oversized charts as filtered source", (ctx) => {
+  const { issue, comments, checked } = briefFixture(ctx);
+  writeJson(issue, { id: "app-1", title: "Login", description: "Use ```mermaid\nA --> B\n```" });
+  const sources = [
+    "gantt\ntitle Plan",
+    "stateDiagram-v2\nA --> B\ninvalid statement",
+    `graph TD\nA[${"x".repeat(4096)}]`,
+  ];
+  writeJson(comments, [{ author: "desk t9", text: sources.map((s) => fence(`${s}\nclick A "url"`)).join("\n") }]);
+  const result = JSON.parse(checked(job));
+  expect(result).not.toHaveProperty("requestBlocks");
+  const [unsupported, partial, oversized] = sources.map((source) => ({ source }));
+  expect(result.reportBlocks).toEqual([unsupported, "\n", partial, "\n", oversized]);
+});
+
 it("desk job withholds the snapshot if the desk changes while reading comments", (ctx) => {
   const { stub, checked, terminal, records, env } = briefFixture(ctx);
   env.RECORDS = records;

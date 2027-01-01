@@ -1053,17 +1053,71 @@ export default class BercailDesk extends View {
     }
     const rows = [];
     const heights = (this.heights ??= []);
-    const line = (s, color = t.foreground, size = 15) => {
+    // GPUI pages by child. A whole diagram as one child can trap PageDown.
+    const row = (el, spaced = true) => {
       const i = rows.length;
-      const el = div().id(`job-${i}`).flex_none().text_size(size).text_color(color).child(s);
-      if (size !== 15) el.font_semibold();
-      rows.push(el.on_size_change(({ height }) => (heights[i] = height / (settings().zoom || 1) + 12)));
+      if (i && spaced) el.pt(12);
+      rows.push(
+        el
+          .id(`job-${i}`)
+          .flex_none()
+          .on_size_change(({ height }) => (heights[i] = height / (settings().zoom || 1))),
+      );
     };
-    const section = (name, text) => {
+    const line = (s, color = t.foreground, size = 15) => {
+      const el = div().text_size(size).text_color(color).child(s);
+      if (size !== 15) el.font_semibold();
+      row(el);
+    };
+    const colors = { border: t.muted, edge: t.accent, edgeLabel: t.accent };
+    // JetBrains Mono advances 0.6 em. Leave room for the scrollbar.
+    const available = this.scroll.viewport_size().width - 16;
+    const mono = (el, size = 13) =>
+      el.font_family("JetBrains Mono").text_size(size).line_height(1.25).text_color(t.foreground);
+    const chart = ({ source, width, art, transitions }) => {
+      const size = Math.min(13, Math.floor(available / (width * 0.6)));
+      const fits = art?.length && size >= 11;
+      if (fits) {
+        art.forEach(({ text, role }, i) => {
+          row(
+            mono(div(), size)
+              .whitespace_nowrap()
+              .text_color(colors[role] ?? t.foreground)
+              .child(text || " "),
+            !i,
+          );
+        });
+      }
+      const lines = fits ? transitions : source.split("\n");
+      if (!lines?.length) return;
+      let first = true;
+      for (const s of lines) {
+        for (const part of s.match(/.{1,120}/gu) ?? [" "]) {
+          row(div().child(mono(div()).bg(t.chrome).px(6).child(part)), first);
+          first = false;
+        }
+      }
+    };
+    const section = (name, text, blocks) => {
       line(name, t.accent, 13);
-      const excerpt = !v.details && text.length > 280 ? `${text.slice(0, 280)}…` : text;
-      // GPUI pages by child. A paragraph taller than the pane traps PageDown.
-      for (const part of excerpt.match(/.{1,300}(?:\s|$)|.{1,300}/gu) ?? []) if (part.trim()) line(part.trim());
+      let left = v.details ? Infinity : 280;
+      // Older machines send only the original text. Don't cut through a fence.
+      if (!blocks && !v.details) {
+        const fence = text.search(/^[ \t]*`{3,}[ \t]*mermaid\s*$/im);
+        if (fence >= 0) left = Math.min(left, fence);
+      }
+      for (const part of blocks ?? [text]) {
+        if (typeof part !== "string") {
+          left -= part.source.length + 15;
+          if (left < 0) return line("Mermaid chart · d for Details", t.muted);
+          chart(part);
+          continue;
+        }
+        const excerpt = part.length > left ? `${part.slice(0, left)}…` : part;
+        for (const chunk of excerpt.match(/.{1,300}(?:\s|$)|.{1,300}/gu) ?? []) if (chunk.trim()) line(chunk.trim());
+        left -= part.length;
+        if (left < 0) return;
+      }
     };
     const j = v.data;
     if (!j) line(j === null ? "This desk’s job is unavailable. Press r to retry." : "Reading the job…");
@@ -1071,8 +1125,8 @@ export default class BercailDesk extends View {
       line(j.title, t.foreground, 21);
       const state = { working: "Working", blocked: "Blocked", error: "Blocked", idle: "Idle", done: "Done" }[j.state];
       line(`${state ?? "Status unknown"}   ·   Check Decisions`, t.muted);
-      section("Asked", j.request || "No request recorded");
-      section("Desk report", j.report || "None yet");
+      section("Asked", j.request || "No request recorded", j.requestBlocks);
+      section("Desk report", j.report || "None yet", j.reportBlocks);
       const s = j.staged;
       const count = (n, unit) => `${n} ${unit}${n === 1 ? "" : "s"}`;
       const extra = s?.leftOut ? ` + ${s.leftOut} excluded` : "";
@@ -1080,7 +1134,13 @@ export default class BercailDesk extends View {
       if (s?.highStakes?.length) section("High stakes", s.highStakes.join(", "));
       if (v.details) section("Source", j.url || j.issue);
     }
-    const body = v_flex().id("job-text").flex_1().min_h(0).gap(12).overflow_y_scrollbar().track_scroll(this.scroll);
+    const body = v_flex()
+      .id("job-text")
+      .flex_1()
+      .min_h(0)
+      .overflow_y_scrollbar()
+      .track_scroll(this.scroll)
+      .on_size_change((_size, cx) => cx.notify());
     const keys = `q  Shell     d  ${v.details ? "Summary" : "Details"}     r  Refresh`;
     return v_flex()
       .id("job-view")

@@ -11,6 +11,7 @@ import { mainCheckoutPaths, physical } from "../repo.ts";
 import { jobDetails } from "../shep/brief.ts";
 import { RequireComplete } from "../shep/context.ts";
 import { handoffs } from "../shep/sources.ts";
+import { jobBlocks } from "./charts.ts";
 
 const agents = (...args: Array<string>) => terminals(".", "--label", "bercail.role=agent", ...args);
 const main = (path: string) => Effect.map(mainCheckoutPaths(path, true), (read) => read.main);
@@ -104,9 +105,11 @@ export const deskJob = (desk: string) =>
             review: change.review,
           }
         : null;
+    const requestBlocks = jobBlocks(details.request);
+    const reportBlocks = jobBlocks(details.report);
     const now = yield* binding(desk);
     if (!isDeepStrictEqual(key, now.key)) {
       return yield* fail(`${desk}'s job changed during the read; refresh it`);
     }
-    return { desk, space, repo, worktree, issue, state: now.state, ...details, staged };
+    return { desk, space, repo, worktree, issue, state: now.state, ...details, staged, requestBlocks, reportBlocks };
   });

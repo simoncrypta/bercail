@@ -296,7 +296,20 @@ it("job view waits for a visible visit, drops stale reads and gives back the sam
     const title = await new Promise<string>((resolve) => reads.push(resolve));
     if (!title) return { code: 1, stdout: "", stderr: '{"error":"raw failure"}' };
     const binding = { desk: "t7", space: "s1", repo: "/repo", worktree: "/work", issue: "app-1" };
-    return ok(JSON.stringify({ ...binding, title, state: "working", staged: null }));
+    const source = "stateDiagram-v2\n  A --> B: start";
+    const chart = { source, width: 12, art: [{ text: "╭─ A ─╮", role: "border" }], transitions: ["A --> B: start"] };
+    const request = "x".repeat(270) + "\n```mermaid\n" + source + "\n```";
+    const reportBlocks = [
+      "Before\n",
+      chart,
+      "\nBetween\n",
+      { ...chart, width: 100 },
+      "\n",
+      { source: "gantt\n  dateFormat YYYY" },
+      "\nAfter",
+    ];
+    const report = reportBlocks.map((b) => (typeof b === "string" ? b : "```mermaid\n" + b.source + "\n```")).join("");
+    return ok(JSON.stringify({ ...binding, title, state: "working", request, report, reportBlocks, staged: null }));
   };
   const focus = vi.fn();
   const cx = {
@@ -350,11 +363,17 @@ it("job view waits for a visible visit, drops stale reads and gives back the sam
   reads[1]("Speed up startup");
   const root = await frame();
   expect(text(root).join(" ")).toContain("Speed up startup");
+  expect(text(root).join(" ")).not.toContain("```"); // even from an older program
   expect(focus).not.toHaveBeenCalled();
   root.on.on_click({}, cx);
   expect(focus).toHaveBeenCalled();
   root.on.on_key_down({ key: "d", keystroke: "d" }, cx);
-  expect(text(await frame()).join(" ")).toContain("app-1");
+  const details = await frame();
+  expect(text(details).join(" ")).toContain("app-1");
+  const block = text(details).join("\n").split("Before\n")[1].split("\nAfter")[0];
+  expect(block).toBe("╭─ A ─╮\nA --> B: start\nBetween\nstateDiagram-v2\n  A --> B: start\ngantt\n  dateFormat YYYY");
+  const mono = stub.all(details).filter((e) => e.styles.font_family);
+  expect(mono.map((row) => text(row).join(""))).toContain("  A --> B: start");
   root.on.on_key_down({ key: "q", keystroke: "q" }, cx);
   await frame();
   expect(active()).toBe("main");

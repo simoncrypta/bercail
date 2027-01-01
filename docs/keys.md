@@ -77,6 +77,8 @@ In the bercail layout (`~/.config/herdr-app/keys.json`, section `layout:bercail`
 
 When you visit a desk with a job, its Shell tab shows a read-only summary. A split Shell or one running a command stays as it is. Click the summary or move right from Pi. Press `d` for details, `r` to refresh, and use the wheel or `PgUp`/`PgDn` to scroll. Check **Decisions** for approvals.
 
+The request and report draw fenced Mermaid charts. Press `d` to see a chart that wouldn’t fit in the summary. If labels overlap, read the transitions below the chart. If the chart is too wide, you’ll see its source instead. Widen the pane to try the drawing again.
+
 Press `q` in the summary or `Ctrl+Shift+S` to use the same shell. The summary stays closed for that job until you press `Ctrl+Shift+I` on Shell or restart Herdr.
 
 From Home or Shep, `Ctrl+Space` and the desk shortcuts open the space view first. For example, `Alt+Down` opens the space after the last one you were in. In a terminal, `Esc` and `/` go to the program. `Esc` interrupts Pi's turn without leaving the desk or Shep.
