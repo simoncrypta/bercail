@@ -27,6 +27,7 @@ import { deskChanged, follow, run } from "../src/notify/follow.ts";
 import { deskInfo, spaceInfo, type DeskInfo, type SpaceInfo } from "../src/notify/lookups.ts";
 import { Proc, ProcError } from "../src/platform/capabilities.ts";
 import { platformLayer } from "../src/platform/layer.ts";
+import { isolateCli } from "./shell.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 const posixOnly = it.skipIf(process.platform === "win32");
@@ -1717,7 +1718,10 @@ describe("bercail notify", () => {
   get) [ -s "${killed}" ] && [ -z "${unkillable ? "1" : ""}" ] && exit 3; printf '{"state":"live"}\\n' ;;
 esac`;
       standIn(hc);
-      return spawnSync("bash", ["-c", 'source "$1/lib/shep.sh"; notify_restart_follower', "_", ROOT], {
+      // An older CLI can't handle the restart. Exercise the bootstrap even with Node installed.
+      writeFileSync(join(dir, "bin/node"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const script = 'for lib in common detect shep; do source "$1/lib/$lib.sh"; done; notify_restart_follower';
+      return spawnSync("bash", ["-c", script, "_", ROOT], {
         env: { ...process.env, PATH: `${join(dir, "bin")}:/usr/bin:/bin` },
         encoding: "utf8",
       });
@@ -1730,6 +1734,82 @@ esac`;
     expect(stuck.status).toBe(0);
     expect(stuck.stderr).toBe("could not restart the notify follower; run: hc kill bercail-notify\n");
   });
+
+  // Drive the update caller with stand-ins for deployment and the routine restart.
+  // Log both the compiled steps and hc calls to catch a second attempt in Bash.
+  const get = "get bercail-notify --json\n";
+  const restart = `${get}kill bercail-notify\n${get}`;
+  const success = "restarted the notify follower (hc terminal bercail-notify)\n";
+  const warning = "could not restart the notify follower; run: hc kill bercail-notify\n";
+  for (const [scenario, calls, stdout, stderr] of [
+    ["not live", get, "", ""],
+    ["invalid JSON", get, "", ""],
+    ["failed get with live output", get, "", ""],
+    ["gone despite kill error", restart, success, ""],
+    ["live despite kill success", restart, "", warning],
+    ["compiled process fails after restart", restart, success, ""],
+  ] as const) {
+    it.skipIf(process.platform !== "linux")(`Linux update follower: ${scenario}`, (ctx) => {
+      mkdirSync(join(dir, "tmp"));
+      const shell = isolateCli(ctx);
+      shell.needCompiled(ctx);
+      const { home, env, stub, log } = shell;
+      env.BERCAIL_LIB = home;
+      env.INSTALL_SRC = ROOT;
+      env.HC_BIN = join(shell.dir, "bin/follower-hc");
+      env.SCENARIO = scenario;
+      writeFileSync(
+        join(home, "common.sh"),
+        `source "$ROOT/lib/common.sh"
+source "$ROOT/lib/detect.sh"
+source "$ROOT/lib/shep.sh"
+BERCAIL_LIBS=()
+deploy_bash_runtime() { :; }
+deploy_configs() { :; }
+deploy_omarchy_integration() { :; }
+install_shell_integration() { :; }
+show_summary() { :; }`,
+      );
+      writeFileSync(join(home, "routine.sh"), 'routine_restart_loop() { echo routine >>"$LOG"; }');
+      env.NODE = process.execPath;
+      stub(
+        "node",
+        `if [ "$3" = restart-follower ]; then
+  echo "$4" >>"$LOG"
+  if [ "$4" = run ] && [ "$SCENARIO" = 'compiled process fails after restart' ]; then
+    "$NODE" "$@"
+    exit 19
+  fi
+fi
+exec "$NODE" "$@"`,
+      );
+      stub(
+        "follower-hc",
+        `echo "$*" >>"$LOG"
+# jq must be able to reject bad input even if a helper keeps hc's streams open.
+[ /proc/self/fd/2 -ef /dev/null ] || echo 'stderr not discarded' >>"$LOG"
+[ "$1" != get ] || [ -p /proc/self/fd/1 ] || echo 'no pipe to jq' >>"$LOG"
+echo diagnostic >&2
+if [ "$1" = kill ]; then
+  echo ignored
+  touch "$HOME/killed"
+  [ "$SCENARIO" = 'live despite kill success' ] || exit 3
+  exit 0
+fi
+case "$SCENARIO" in
+  'not live') echo '{"state":"exited"}'; exit 0 ;;
+  'invalid JSON') echo '{'; exit 0 ;;
+  'failed get with live output') echo '{"state":"live"}'; exit 3 ;;
+  'live despite kill success') ;;
+  *) [ ! -f "$HOME/killed" ] || exit 3 ;;
+esac
+echo '{"state":"live"}'`,
+      );
+      const result = spawnSync("bash", [join(ROOT, "bin/bercail"), "update"], { env, encoding: "utf8" });
+      expect(result).toMatchObject({ status: 0, stdout, stderr });
+      expect(readFileSync(log, "utf8")).toBe(`probe\nrun\n${calls}routine\n`);
+    });
+  }
 
   posixOnly("bercail notify run puts a finished desk in Shep's inbox", () => {
     const bin = join(dir, "bin");

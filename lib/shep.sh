@@ -47,6 +47,14 @@ _notify_follower_live() {
 }
 
 notify_restart_follower() {
+  local probe
+  # An older CLI needs the Bash fallback. Never retry once the kill may have run.
+  if [[ "$OSTYPE" == linux* && "$(detect_os)" == linux ]] &&
+    probe="$(run_compiled install restart-follower probe </dev/null 2>/dev/null)" &&
+    [[ "$probe" == install-restart-follower-v1 ]]; then
+    HC_BIN="${HC_BIN:-hc}" run_compiled install restart-follower run </dev/null || true
+    return 0
+  fi
   _notify_follower_live || return 0
   "${HC_BIN:-hc}" kill bercail-notify >/dev/null 2>&1 </dev/null || true
   if _notify_follower_live; then
@@ -218,7 +226,7 @@ deploy_shep() {
   [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
   args+=(-- "$src" "$share" "${pi[@]}")
   # The deploying library owns the list, even when the CLI predates it.
-  if [[ "$OSTYPE" == linux* ]] && declare -F detect_os >/dev/null && [[ "$(detect_os)" == linux ]] &&
+  if [[ "$OSTYPE" == linux* && "$(detect_os)" == linux ]] &&
     ! shopt -q nocasematch && probe="$(run_compiled install shep probe "${args[@]}" </dev/null 2>/dev/null)" &&
     [[ "$probe" == install-shep-v1 ]]; then
     run_compiled install shep copy "${args[@]}" </dev/null

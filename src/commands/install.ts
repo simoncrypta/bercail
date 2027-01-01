@@ -217,6 +217,37 @@ const shep = Command.make(
     ),
 ).pipe(Command.withDescription("Prune Shep's Pi extensions and install its rules, brief and extensions"));
 
+const restartFollower = Command.make(
+  "restart-follower",
+  { step: Argument.Literals("step", ["probe", "run"]) },
+  ({ step }) =>
+    Effect.gen(function* () {
+      if (step === "probe") {
+        return yield* Console.log("install-restart-follower-v1");
+      }
+      const proc = yield* Proc;
+      const hc = (yield* (yield* Env).vars).HC_BIN || "hc";
+      // Let jq reject malformed input without waiting for a helper that inherited
+      // hc's stdout. A real pipe also keeps both exit statuses in the decision.
+      const lookup = `exec -- "$@" | jq -e '.state == "live"'`;
+      const args = ["-o", "pipefail", "-c", lookup, "lookup", hc, "get", "bercail-notify", "--json"];
+      const live = proc.run("bash", args, { silent: true }).pipe(
+        Effect.map(({ exitCode }) => exitCode === 0),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!(yield* live)) {
+        return;
+      }
+      // A --rm terminal can disappear before kill returns, so check again even on failure.
+      yield* proc.run(hc, ["kill", "bercail-notify"], { silent: true }).pipe(Effect.ignore);
+      if (yield* live) {
+        yield* Console.error("could not restart the notify follower; run: hc kill bercail-notify");
+      } else {
+        yield* Console.log("restarted the notify follower (hc terminal bercail-notify)");
+      }
+    }),
+).pipe(Command.withDescription("End the live notify follower so it restarts on the updated bercail"));
+
 const copy = Command.make(
   "skill-copy",
   {
@@ -481,6 +512,7 @@ export const install = Command.make(
     herdr,
     herdrMods,
     shep,
+    restartFollower,
     selected,
     copy,
     retire,

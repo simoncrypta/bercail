@@ -525,7 +525,7 @@ function deploy(stale = false) {
     "pipefail",
     "-c",
     `export INSTALL_SRC="$ROOT"
-    for l in common config bstack shep; do source "$ROOT/lib/$l.sh"; done
+    for l in common detect config bstack shep; do source "$ROOT/lib/$l.sh"; done
     deploy_shep`,
   ]);
   expect(result.status, result.output).toBe(0);
