@@ -89,6 +89,8 @@ export const prepareRun = (state: string, theme: string) =>
       "--no-extensions",
       ...extensions,
       "-e",
+      `${data}/pi/extensions/pi-unicode-charts/src/index.ts`,
+      "-e",
       `${data}/pi-extensions/bercail-desk.ts`,
       ...["inbox", "follower", "compaction", "question-commands", "fold"].flatMap((name) => [
         "-e",

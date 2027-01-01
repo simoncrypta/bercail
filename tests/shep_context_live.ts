@@ -99,6 +99,7 @@ async function body(dir: string): Promise<void> {
     "pi/fold.ts",
   ])
     copyFileSync(join(ROOT, "shep", rel), join(share, rel));
+  symlinkSync(join(ROOT, "bstack/pi/extensions"), join(home, ".local/share/bercail/pi/extensions"));
   // `bercail shep run` loads the desk extension from the install (lib/shep.sh).
   mkdirSync(join(home, ".local/share/bercail/pi-extensions"), { recursive: true });
   copyFileSync(

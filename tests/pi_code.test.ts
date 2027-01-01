@@ -147,6 +147,25 @@ Pi that may still run bercail code older than what is installed:
 `);
 });
 
+it("update follows a chart .js import to its .ts source, prefers a real .js, and reports a missing .js", (ctx) => {
+  const { share, code, processAt, report } = piCode(ctx);
+  code("pi/extensions/pi-unicode-charts/src/index.ts", 1500, 'import { chart } from "./chart.js";');
+  code("pi/extensions/pi-unicode-charts/src/chart.ts", 3000);
+  processAt(101, 1, 2000, "", "pi", "-e", `${share}/pi/extensions/pi-unicode-charts/src/index.ts`);
+  processAt(102, 1, 4000, "", "pi", "-e", `${share}/pi/extensions/pi-unicode-charts/src/index.ts`);
+  code("pi/extensions/real/index.ts", 1500, 'import { x } from "./chart.js";');
+  code("pi/extensions/real/chart.js", 1500);
+  code("pi/extensions/real/chart.ts", 3000);
+  processAt(103, 1, 2000, "", "pi", "-e", `${share}/pi/extensions/real/index.ts`);
+  code("pi/extensions/gone/index.ts", 1500, 'import { x } from "./gone.js";');
+  processAt(104, 1, 2000, "", "pi", "-e", `${share}/pi/extensions/gone/index.ts`);
+  expect(report()).toBe(`
+Pi that may still run bercail code older than what is installed:
+  - pid 101: quit it and start it again · changed: chart.ts
+  - pid 104: quit it and start it again · changed: gone.js
+`);
+});
+
 it("update leaves an idle desk on older code running and names the restart, which is Shep's to run", async (ctx) => {
   const { guard, hc, code, processAt, report, start } = piCode(ctx);
   code("pi/extensions/guard.ts", 3000);

@@ -5,7 +5,7 @@ each under its own license, and borrows ideas from a few more projects.
 
 ## Code bercail ships
 
-The copies of pi-emphasis, the statechart skill and focus-to-hover keep
+The copies of pi-emphasis, pi-unicode-charts, the statechart skill and focus-to-hover keep
 upstream's `LICENSE` beside them, with an `UPSTREAM.md` that records the commit
 they were taken at and how to compare them with upstream. The copies of Herdr's
 mods keep Herdr's Apache license beside them as `LICENSE-APACHE` and name the
@@ -16,6 +16,7 @@ of these upstreams moves.
 | Copy | Upstream | Author | License | What is copied |
 |------|----------|--------|---------|----------------|
 | `bstack/pi/extensions/pi-emphasis/` | [pi-emphasis](https://github.com/johnlindquist/pi-emphasis) | John Lindquist | MIT | `index.ts`, byte for byte: the [reply pills](bstack.md#reply-pills) in bstack's roles and Shep |
+| `bstack/pi/extensions/pi-unicode-charts/` | [pi-unicode-charts](../bstack/pi/extensions/pi-unicode-charts/UPSTREAM.md) | Howaboua | MIT | `src/index.ts` unchanged and `src/chart.ts` with four range checks: [numeric charts in Shep's chat](shep.md#diagrams-in-chat) |
 | `skills/statechart/` | pstack's [statechart skill](https://github.com/cursor/plugins/tree/main/pstack/skills/statechart) | Lauren Tan | MIT | `scripts/` and `references/` byte for byte, beside bercail's own `SKILL.md` and four scripts ([statecharts](bstack.md#statecharts)) |
 | `bercail/mods/bercail-pane/follow.js` | [herdr-focus-to-hover](https://github.com/jankeesvw/herdr-focus-to-hover) | Jankees van Woezik | MIT | `follow.js`, byte for byte: [focus follows the mouse](config.md#focus-follows-the-mouse) |
 | `bercail/mods/bercail-pane/main.js` | the Herdr app's `sheet-pane` mod 0.1.21 | Herdr | Apache 2.0 | the mod, with `follow` added |

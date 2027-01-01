@@ -149,6 +149,23 @@
     "notes": "Pills and icons in Pi replies, vendored from johnlindquist/pi-emphasis (MIT) byte for byte; every bstack role loads it (src/bstackProfile.ts:EMPHASIS). Upstream has no releases or tags: a newer commit is copied in whole, after reading its diff (bstack/pi/extensions/pi-emphasis/UPSTREAM.md)."
   },
   {
+    "name": "pi-unicode-charts",
+    "source": "git:IgorWarzocha/howaboua-agent-stuff",
+    "paths": [
+      "packages/pi-unicode-charts/LICENSE",
+      "packages/pi-unicode-charts/src/chart.ts",
+      "packages/pi-unicode-charts/src/index.ts",
+      "pi/extensions/unicode-charts/LICENSE",
+      "pi/extensions/unicode-charts/src/chart.ts",
+      "pi/extensions/unicode-charts/src/index.ts"
+    ],
+    "min": null,
+    "why": null,
+    "known": "f8d64bb900f00d3924931cb63f2f6ae2e0cc3ba1",
+    "pinned_in": ["bstack/pi/extensions/pi-unicode-charts/UPSTREAM.md"],
+    "notes": "Numeric charts in Shep's chat only (src/shep/launch.ts). At repin, check whether the local range guards in chart.ts are still needed (bstack/pi/extensions/pi-unicode-charts/UPSTREAM.md)."
+  },
+  {
     "name": "@mdream/js",
     "source": "npm:@mdream/js",
     "min": null,

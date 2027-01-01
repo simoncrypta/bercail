@@ -36,6 +36,16 @@ const jsonFile = (path: string) =>
   });
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
+// Pi resolves ./chart.js to chart.ts when the package ships only TypeScript.
+const importPath = (path: string) =>
+  Effect.gen(function* () {
+    if (!path.endsWith(".js") || (yield* infoOf(path))?.type === "File") {
+      return path;
+    }
+    const ts = `${path.slice(0, -3)}.ts`;
+    return (yield* infoOf(ts))?.type === "File" ? ts : path;
+  });
+
 // Pi is the pi command, or node running it; the bash wrappers that start Pi
 // (bercail-desk-agent, scratch run) carry the same argv and are not Pi.
 const isPi = ([program = "", script = ""]: ReadonlyArray<string>) =>
@@ -57,7 +67,7 @@ const changedSince = (files: ReadonlyArray<string>, started: number) =>
       }
       if (info?.type === "File") {
         for (const dependency of localImports(file, yield* textOf(file))) {
-          loaded.add(dependency);
+          loaded.add(yield* importPath(dependency));
         }
       }
     }

@@ -89,6 +89,7 @@ async function body(run: string): Promise<void> {
   writeFileSync(join(binp, "hc"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const share = join(home, ".local/share/bercail/shep");
   copyFileSync(join(ROOT, "shep/SHEP.md"), join(share, "SHEP.md"));
+  symlinkSync(join(ROOT, "bstack/pi/extensions"), join(home, ".local/share/bercail/pi/extensions"));
   // `bercail shep run` loads the desk extension from the install (lib/shep.sh).
   mkdirSync(join(home, ".local/share/bercail/pi-extensions"), { recursive: true });
   copyFileSync(
@@ -117,6 +118,8 @@ async function body(run: string): Promise<void> {
       join(ROOT, "tests/shep_pi_provider.ts"),
       "-e",
       join(ROOT, "bstack/pi/extensions/guard.ts"),
+      "-e",
+      join(ROOT, "bstack/pi/extensions/pi-emphasis/index.ts"),
     ]),
   );
   // A desk checkout with a handoff record, and a result whose summary must not reach Shep.
@@ -231,6 +234,13 @@ async function body(run: string): Promise<void> {
     await waitFor("Shep's report on it", () => replies(sessions).some((r) => r.includes("Shep report: t9:finished:")))
   )
     pass("a finished desk reaches the running Pi Shep, which reports on it unasked");
+  if (
+    await waitFor("the chart and pill", () => {
+      const screen = shep.screenSince(0);
+      return screen.includes("┼██") && screen.includes("\uf00c\u00a0Done");
+    })
+  )
+    pass("Shep draws bars and a pi-emphasis pill in the same reply");
   // Once Shep settles, its reply ends with the ledger's block: in the session, on screen, not in a message.
   if (await waitFor("the Decisions entry", () => waitingEntries().length > 0)) {
     const text = waitingEntries()[0]!.data?.text;
@@ -264,6 +274,7 @@ async function body(run: string): Promise<void> {
   }
   // The requests after the entry never carry it to the model.
   const requests = readFileSync(join(run, "requests.jsonl"), "utf8").trim().split("\n");
+  if (!requests[0]?.includes("<unicode_charts>")) fail("the model got no chart instructions");
   if (requests.length < 2) fail(`model requests: ${requests.length}`);
   else if (requests.some((r) => r.includes(JSON.stringify(block).slice(1, -1))))
     fail("the Decisions entry reached a model request");

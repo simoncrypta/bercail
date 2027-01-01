@@ -28,7 +28,9 @@
     "web-holder.ts",
     "extensions/siblings.ts",
     "extensions/actor.ts",
-    "extensions/review.ts"
+    "extensions/review.ts",
+    "extensions/pi-unicode-charts/src/index.ts",
+    "extensions/pi-unicode-charts/src/chart.ts"
   ],
   "emphasis": "extensions/pi-emphasis/index.ts",
   "web": [
@@ -45,7 +47,7 @@
     "extensions/mdream/dist/_chunks/tailwind.mjs",
     "extensions/mdream/dist/_chunks/url.mjs"
   ],
-  "extras": ["extensions/pi-emphasis/LICENSE", "op-shim/op"],
+  "extras": ["extensions/pi-emphasis/LICENSE", "extensions/pi-unicode-charts/LICENSE", "op-shim/op"],
   "license": "extensions/mdream/LICENSE.md",
   "commands": ["lead.json", "review.json", "web-reader.json"],
   "models": "models",

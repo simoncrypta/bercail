@@ -35,10 +35,12 @@ export default function (pi: ExtensionAPI) {
       const tail = textOf(context.messages.at(-1));
       const last = tail.startsWith("Current question snapshot (") ? textOf(context.messages.at(-2)) : tail;
       const ids = [...last.matchAll(/\[event ([^\]]+)\]/g)].map((m) => m[1]);
+      const report = `Shep report: ${ids.length ? ids.join(", ") : "no events"}`;
+      const chart = "```chart\ntype: bar\ndata:\nMon 1\nTue 2\n```";
       queueMicrotask(() => {
         const message: AssistantMessage = {
           role: "assistant",
-          content: [{ type: "text", text: `Shep report: ${ids.length ? ids.join(", ") : "no events"}` }],
+          content: [{ type: "text", text: `${report} [[Done]]\n\n${chart}` }],
           api: model.api,
           provider: model.provider,
           model: model.id,

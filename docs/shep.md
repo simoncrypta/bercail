@@ -189,6 +189,8 @@ A gap of more than 30 minutes between your messages starts a new conversation. A
 
 ## Diagrams in chat
 
+Only Shep's chat loads [pi-unicode-charts](https://github.com/IgorWarzocha/howaboua-agent-stuff/tree/f8d64bb900f00d3924931cb63f2f6ae2e0cc3ba1/packages/pi-unicode-charts), which draws fenced `chart` blocks as bar charts, line charts, sparklines, scatter plots or heatmaps.
+
 Pi draws a `mermaid` block as box art (`markdown.mermaid`, on by default). Shep uses about 15 nodes at most, short labels and at most one labeled edge out of a branching state, then gives the transitions as text. A diagram too wide for the pane, or over 128 nodes, shows as source.
 
 Pi turns `click` and `link` targets into live links, `javascript:` included, so a diagram Shep did not write goes through `bercail shep diagram` first. It drops those statements, erring toward dropping, and says on stderr how many. The renderer deletes control characters and splits words on Unicode spaces, so `cl\x01ick` or a no-break space before `click` still links; the helper deletes the same characters, splits statements on `;` outside quotes, and skips leading spaces and non-ASCII bytes, so those are caught. A state named `link` goes too.

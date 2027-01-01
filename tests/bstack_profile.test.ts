@@ -199,6 +199,9 @@ it("deploy installs the bridge and renders the Pi profile and the roles bercail 
   roleIs(profile, "bstack-autopilot", astra);
   roleIs(profile, "bstack-builder-deepseek", "opencode-go/deepseek-v4.1-flash:high");
   const launchers = json(join(profile, "roles.json"));
+  for (const argv of [json(join(profile, "lead.json")), ...Object.values(launchers)]) {
+    expect(argv).not.toContain(join(profile, "extensions/pi-unicode-charts/src/index.ts"));
+  }
   hasArgs(launchers["bstack-builder-deepseek"], "-e", join(profile, "extensions/fallback.ts"));
   expect(launchers).not.toHaveProperty("bstack-builder-gpt");
   expect(launchers).not.toHaveProperty("bstack-builder-fable");
