@@ -468,7 +468,10 @@ The deps routine's `deps:<name>` finding is an open issue of bercail's
 dependency tracker: a tool or vendored copy past the version bercail knows.
 Its detail gives the issue's URL, its current version, and the beads issues
 that link it. The tracker retitles one issue as newer versions come out, so a
-link names the thread, not the version. An open linked job takes the current
+link names the thread, not the version. Before saying a release unblocks
+another job, check that the release meets the job's requirement and the
+`known` version in `lib/deps.json` on master does not.
+An open linked job takes the current
 version: leave it, and tell its desk when the version moved on. With no open
 one, read the tool's `known` in `lib/deps.json` on trunk: when it covers the
 version (that release or later, that commit or one after it), the tracker
