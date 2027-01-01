@@ -193,6 +193,9 @@ export interface Running {
   // it. None when it is gone or not this user's.
   readonly at: Effect.Effect<{ readonly folder: string; readonly name: Uint8Array } | undefined>;
   readonly still: Effect.Effect<boolean>;
+  // Kernel name if this user's process works in FOLDER (latin1) or has its Herdr
+  // socket there. With a signal, recheck and send synchronously or return no name.
+  scratch(folder: string, signal?: "SIGTERM" | "SIGKILL"): Uint8Array | undefined;
   // Signals it, only while its pid is still this process: whether the signal went.
   signal(name: "SIGTERM" | "SIGKILL"): Effect.Effect<boolean>;
 }

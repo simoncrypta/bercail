@@ -229,7 +229,12 @@ export const writer =
 
 // Node decodes argv as UTF-8. For other names pass one complete path on
 // stdin. exec preserves rm's exit code where xargs would substitute 123.
-export const removeEntry = (bytes: Buffer, check: Effect.Effect<void, LookFailed>, write: ReturnType<typeof writer>) =>
+export const removeEntry = <R = never>(
+  bytes: Buffer,
+  check: Effect.Effect<void, LookFailed>,
+  write: ReturnType<typeof writer>,
+  beforeRemove: Effect.Effect<void, LookFailed, R> = check,
+) =>
   Effect.gen(function* () {
     const proc = yield* Proc;
     const raw = !isUtf8(bytes);
@@ -248,7 +253,7 @@ export const removeEntry = (bytes: Buffer, check: Effect.Effect<void, LookFailed
       const rm = raw
         ? proc.run("bash", ["-c", read, "_", "rm", ...args], options)
         : proc.run("rm", [...args, bytes.toString()], options);
-      return check.pipe(
+      return beforeRemove.pipe(
         Effect.andThen(
           rm.pipe(
             Effect.tapError(({ command }) =>
@@ -278,6 +283,69 @@ export const leaseHeld = (lease: string) =>
     Effect.catch((error) => Effect.succeed(error._tag === "FlockFailed" && error.busy)),
   );
 
+// Don't stop the sweep itself, its caller or their ancestors. A match there
+// keeps the lease instead. A fresh list before rm also catches late arrivals.
+const programsIn = (folder: string) =>
+  Effect.gen(function* () {
+    const all = yield* (yield* Processes).running;
+    const parents = new Map(all.map(({ pid, parent }) => [pid, parent]));
+    const ours = new Set<number>();
+    for (let pid: number | undefined = process.pid; pid && !ours.has(pid); pid = parents.get(pid)) {
+      ours.add(pid);
+    }
+    return yield* looked(() =>
+      all.filter((one) => {
+        if (!one.scratch(folder)) {
+          return false;
+        }
+        if (ours.has(one.pid)) {
+          throw new Error(`process ${one.pid} is running this cleanup`);
+        }
+        return true;
+      }),
+    );
+  }).pipe(Effect.catchDefect((error) => Effect.fail(new LookFailed({ message: String(error) }))));
+
+// Only the first list may receive a signal. A process can change folders in
+// its TERM handler. Name it only after it exits, never from its arguments.
+const stopPrograms = (folder: string, check: () => void) =>
+  Effect.gen(function* () {
+    let targets = yield* programsIn(folder);
+    for (const [signal, seconds] of [
+      ["SIGTERM", 5n],
+      ["SIGKILL", 2n],
+    ] as const) {
+      const pending = new Map<(typeof targets)[number], Uint8Array>();
+      for (const one of targets) {
+        const name = yield* looked(() => {
+          check();
+          return one.scratch(folder, signal);
+        });
+        if (name) {
+          pending.set(one, name);
+        }
+      }
+      const end = (yield* Clock.monotonicTimeNanos) + seconds * 1_000_000_000n;
+      while (pending.size) {
+        for (const [one, bytes] of pending) {
+          if (!(yield* one.still)) {
+            const name = Buffer.from(bytes)
+              .toString()
+              .trimEnd()
+              .replaceAll(/[^\p{L}\p{N}._+:@-]/gu, "?");
+            yield* Console.error(`ended process ${one.pid} (${name})`);
+            pending.delete(one);
+          }
+        }
+        if (!pending.size || (yield* Clock.monotonicTimeNanos) >= end) {
+          break;
+        }
+        yield* Effect.sleep("100 millis");
+      }
+      targets = [...pending.keys()];
+    }
+  });
+
 // A run already holds this descriptor exclusively. A sweep takes the
 // same lock here, including for a dry run, before looking at holders again.
 export const checkLease = (root: string, caller: number, pid: string, fd: number, mode: "run" | "sweep" | "dry") =>
@@ -287,7 +355,7 @@ export const checkLease = (root: string, caller: number, pid: string, fd: number
     const base = root.replace(/\/+$/, "") || "/";
     const original = yield* looked(() => lstatSync(base, { bigint: true }));
     const locked = yield* looked(() => fstatSync(fd, { bigint: true }));
-    const current = looked(() => {
+    const checkLeaseFile = () => {
       const now = lstatSync(base, { bigint: true });
       const file = lstatSync(lease, { bigint: true });
       // A wrapper can exit during the holder check or a previous write.
@@ -304,7 +372,8 @@ export const checkLease = (root: string, caller: number, pid: string, fd: number
       ) {
         throw new Error(`not a private, locked lease: ${lease}`);
       }
-    });
+    };
+    const current = looked(checkLeaseFile);
     yield* current;
     // The first attempt can lose to another holder. A run already owns the lock.
     yield* lockLease(fd, lease, mode === "run" ? "inherit" : "ignore");
@@ -322,14 +391,32 @@ export const checkLease = (root: string, caller: number, pid: string, fd: number
     // A missing folder leaves just its lease. Never follow a link or take a
     // replacement that appeared during the holder check or chmod.
     if (before !== undefined) {
-      const checkFolder = looked(() => {
+      const physical = () => realpathSync.native(dir, "latin1");
+      const path = yield* looked(physical);
+      const checkFolder = () => {
+        checkLeaseFile();
         const now = folder();
-        if (!now?.isDirectory() || now.dev !== before.dev || now.ino !== before.ino) {
+        if (
+          !now?.isDirectory() ||
+          now.uid !== uid ||
+          now.dev !== before.dev ||
+          now.ino !== before.ino ||
+          physical() !== path
+        ) {
           throw new Error(`the scratch folder changed: ${dir}`);
         }
+      };
+      const check = looked(checkFolder);
+      yield* check;
+      yield* stopPrograms(path, checkFolder);
+      const clear = Effect.gen(function* () {
+        const [left] = yield* programsIn(path);
+        if (left) {
+          return yield* new LookFailed({ message: `process ${left.pid} still runs in ${dir}` });
+        }
+        yield* check;
       });
-      const check = current.pipe(Effect.andThen(checkFolder));
-      const removed = yield* removeEntry(Buffer.from(dir), check, (write) => Effect.scoped(write(fd)));
+      const removed = yield* removeEntry(Buffer.from(dir), check, (write) => Effect.scoped(write(fd)), clear);
       if (!removed) {
         return false;
       }

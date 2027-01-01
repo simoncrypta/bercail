@@ -279,13 +279,16 @@ If the card includes a push, it can follow a replay only for a policy-only push 
         "run",
         "Run a command in scratch space",
         `run -- CMD: try to give CMD its own TMPDIR and return its exit code.
-If the folder can't be locked, builders and judges stop. Other roles warn and keep the current TMPDIR.`,
+If the folder can't be locked, builders and judges stop. Other roles warn and keep the current TMPDIR.
+On Linux, removing the folder stops programs as in scratch sweep.`,
       ),
       shell("dir", "Create or reuse PID's folder and print its path: /var/tmp/bercail-<uid>/PID"),
       shell(
         "sweep",
         "Remove unused folders and old temporary files",
         `sweep [--dry-run] [--days N]: remove scratch folders of runs that ended.
+On Linux, stop your programs with a working directory or HC_TERMINAL_SOCKET
+inside each such folder (TERM, then KILL after 5 seconds if still there).
 Also remove your /tmp entries that nobody holds, reads or changes for N days
 (default 2, range 1 to 3650). Use --dry-run to preview both. Recorded desks
 sweep at startup and exit.`,

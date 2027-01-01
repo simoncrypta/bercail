@@ -83,10 +83,15 @@ const heldBy = (proc: string) => {
   ].filter((id) => id !== undefined);
 };
 
+const ended = /^(ENOENT|ESRCH)$/;
+
 // /proc/<pid>/stat's fields for a process that has not ended. EPERM: a /proc mounted
 // hidepid=1 refuses another user's.
-const statOf = (proc: string, pid: number) => {
-  const stat = look(() => readFileSync(`${proc}/${pid}/stat`, "latin1"), /^(ENOENT|ESRCH|EACCES|EPERM)$/);
+const statOf = (proc: string, pid: number, strict = false) => {
+  const stat = look(
+    () => readFileSync(`${proc}/${pid}/stat`, "latin1"),
+    strict ? ended : /^(ENOENT|ESRCH|EACCES|EPERM)$/,
+  );
   if (stat === undefined) {
     return undefined;
   }
@@ -100,6 +105,41 @@ const statOf = (proc: string, pid: number) => {
     throw new Error(`cannot read process ${pid}'s stat`);
   }
   return { start, parent: Number(f[1]), session: Number(f[3]) };
+};
+
+// Herdr may have unlinked its socket already. Require a whole entry and a
+// path below the lease with no link (even a dangling one) or .. on the way.
+const socketIn = (environ: string, folder: string, root: string) => {
+  const prefix = `HC_TERMINAL_SOCKET=${folder}/`;
+  return environ
+    .split("\0")
+    .slice(0, -1)
+    .some((entry) => {
+      if (!entry.startsWith(prefix)) {
+        return false;
+      }
+      // The same spelling can name another folder in a container.
+      let path = `${root}${folder}`;
+      const id = fileId(path);
+      if (!id) {
+        throw new Error("cannot identify the scratch folder of a Herdr socket");
+      }
+      if (id !== fileId(folder)) {
+        return false;
+      }
+      for (const part of entry.slice(prefix.length).split("/")) {
+        path += `/${part}`;
+        if (
+          !part ||
+          part === "." ||
+          part === ".." ||
+          lstatSync(Buffer.from(path, "latin1"), { throwIfNoEntry: false })?.isSymbolicLink()
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
 };
 
 const runningIn = (proc: string): ReadonlyArray<Running> =>
@@ -125,6 +165,40 @@ const runningIn = (proc: string): ReadonlyArray<Running> =>
           }),
         ),
         still: Effect.sync(isStill),
+        scratch: (folder, signal) => {
+          if (signal && proc !== "/proc") {
+            throw new Error("cannot signal a scratch process from a test listing");
+          }
+          const dir = `${proc}/${pid}`;
+          return look(() => {
+            const mine = () => statSync(dir).uid === process.geteuid?.();
+            if (!mine()) {
+              if (signal) {
+                throw new Error(`process ${pid} changed owner`);
+              }
+              return undefined;
+            }
+            // Skip non-dumpable processes only on discovery. Losing access to a
+            // previous match is not evidence that it left the lease.
+            const cwd = look(() => readlinkSync(`${dir}/cwd`, "latin1"), signal ? ended : undefined);
+            const inside = cwd === folder || cwd?.startsWith(`${folder}/`);
+            const env = inside ? "" : look(() => readFileSync(`${dir}/environ`, "latin1"), signal ? ended : undefined);
+            const matches = inside || (env && socketIn(env, folder, proc === "/proc" ? `${dir}/root` : ""));
+            if (!matches && !signal) {
+              return undefined;
+            }
+            const name = readFileSync(`${dir}/comm`);
+            const own = mine();
+            const now = statOf(proc, pid, true);
+            if (!now) {
+              return undefined;
+            }
+            if (!own || now.start !== stat.start || (!matches && (cwd === undefined || env === undefined))) {
+              throw new Error(`process ${pid} changed during scratch cleanup`);
+            }
+            return matches && (!signal || process.kill(pid, signal)) ? name : undefined;
+          }, ended);
+        },
         // No pidfd in Node. Keep the final start check and kill synchronous.
         signal: (name) =>
           Effect.sync(() => {
