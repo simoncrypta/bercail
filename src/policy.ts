@@ -359,7 +359,7 @@ export const policyCheckout = (dir: string, mode?: "show" | "preview" | "untrust
         return unknownMain;
       }
     }
-    return { root, main };
+    return { root, main, worktrees: checkout.worktrees };
   });
 
 // An unchanged older desk uses the current grant's bytes, never a grant for the old file.
@@ -462,7 +462,15 @@ export const policyJson = (dir: string, mode?: "show") =>
     const configRecords = localFile && "bytes" in localFile ? tomlRecords(decode(localFile.bytes)) : undefined;
     const local = yield* policyLocal(main, config, configRecords);
     warnings.push(...local.warnings);
-    const entire = (yield* entireCapture(root)) || (yield* globalEntireCapture);
+    // A push from any worktree can publish the others' shadow branches.
+    let entire = (yield* entireCapture(root)) || (yield* globalEntireCapture);
+    for (const path of checkout.worktrees) {
+      if (entire) {
+        break;
+      }
+      // Assume capture if Node could not decode another worktree's name.
+      entire = path.includes("\uFFFD") || (path !== root && (yield* entireCapture(path)));
+    }
     const secretFile =
       configRecords === undefined ? undefined : yield* deskSecretFile(configRecords, (yield* Paths).home, main);
     const secret =

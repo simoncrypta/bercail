@@ -33,7 +33,7 @@ async function fixture(ctx: TestContext) {
     git config --global init.defaultBranch main
     CONFIG="$XDG_CONFIG_HOME/bercail/config.toml"
     TRUST="$XDG_STATE_HOME/bercail/policy-trust.json"
-    unset BERCAIL_CONFIG
+    unset BERCAIL_CONFIG ENTIRE_CONFIG_DIR
 
     policy() { "$ROOT/bin/bercail" policy "$@"; }
     field() { policy show --json "$1" | jq -r "$2"; }
@@ -816,7 +816,7 @@ it("errors say what is wrong", async (ctx) => {
 });
 
 it("the guard decides from bercail policy show --json", async (ctx) => {
-  const { direct, check } = await fixture(ctx);
+  const { direct, check, run } = await fixture(ctx);
   await direct('declare REPO WT SCRATCH node; node="$NODE"');
   await direct(`commit_policy
     scratch_repo
@@ -841,6 +841,13 @@ it("the guard decides from bercail policy show --json", async (ctx) => {
   await check('[[ "$(decide "$WT" "git commit -m x" shep-bg)" == block ]]');
   await check('[[ "$(decide "$WT" "git push origin main")" == ask ]]');
   await check('[[ "$(decide "$WT" "git push origin main" headless)" == block ]]');
+  await direct(String.raw`mkdir "$REPO/.entire"
+    printf '{"enabled":true}\n' >"$REPO/.entire/settings.local.json"`);
+  expect(await run('field "$WT" .entire && decide "$WT" "git push --all origin"')).toEqual({
+    status: 0,
+    output: "true\nblock",
+  });
+  await direct(String.raw`printf '{"enabled":false}\n' >"$REPO/.entire/settings.local.json"`);
   await direct('policy trust "$WT" >/dev/null');
   await check('[[ "$(decide "$WT" "git commit -m x")" == allow+warning ]]');
   await check('[[ "$(decide "$WT" "git push origin main")" == allow ]]');
@@ -852,9 +859,15 @@ it("the guard decides from bercail policy show --json", async (ctx) => {
   await direct(String.raw`mkdir -p "$WT/.entire" && printf '{"enabled": true}\n' >"$WT/.entire/settings.json"`);
   await check('[[ "$(field "$WT" .entire)" == true ]]');
   await check('[[ "$(decide "$WT" "git push --all origin")" == block ]]');
+  await check('[[ "$(decide "$REPO" "git push --all origin")" == block ]]');
   await direct(String.raw`rm -rf "$WT/.entire"
     printf 'rules = "changed"\n' >>"$WT/.bercail/policy.toml"`);
   await check('[[ "$(decide "$WT" "git push origin main")" == ask ]]');
+  await direct(String.raw`other="$BATS_TEST_TMPDIR/other"$'\n'"desk"
+    git -C "$REPO" worktree add -q --detach "$other"
+    mkdir "$other/.entire"
+    printf '{}\n' >"$other/.entire/settings.json"`);
+  await check('[[ "$(decide "$WT" "git push --all origin")" == block ]]');
   await direct(`git -C "$WT" checkout -q -- .bercail/policy.toml
     : >"$CONFIG"`);
   await check('[[ "$(decide "$SCRATCH" "git commit -m x" headless)" == allow+warning ]]');

@@ -331,9 +331,12 @@ On top of the repo's policy, for every role:
 - **Other entire commands:** a desk asks, and a headless run is blocked.
 - **`git push --all`** (or `--branches`, or a glob refspec) is blocked in an
   Entire repo. It would also push Entire's shadow branches, which hold
-  unredacted snapshots. The guard treats every repo as captured when Entire's user
-  settings turn on `global_enable` or any entry in `repos`, or when it cannot
-  read them. It reads `~/.config/entire/settings.json` and the `settings.json`
+  unredacted snapshots. Worktrees share branches, so the guard blocks these
+  pushes from every worktree if even one has Entire on, including through
+  `settings.local.json` or an uncommitted `settings.json`.
+  The guard treats every repo as captured when Entire's user settings turn
+  on `global_enable` or any entry in `repos`, or when it cannot read them.
+  It reads `~/.config/entire/settings.json` and the `settings.json`
   in `ENTIRE_CONFIG_DIR`. It does not try to match Entire's repo, folder or org
   rules.
 

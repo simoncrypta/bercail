@@ -46,10 +46,13 @@ export const mainCheckoutPaths = (root: string, nul: boolean) =>
     const args = ["-C", root, "worktree", "list", "--porcelain"];
     const listed = yield* git(nul ? [...args, "-z"] : args, { quiet: true });
     if (nul && (listed.exitCode !== 0 || !listed.stdout.includes("\0"))) {
-      return { listed: "", main: undefined };
+      return { listed: "", main: undefined, worktrees: [] };
     }
-    const field = listed.stdout.split(nul ? "\0" : "\n").find((l) => l.startsWith("worktree "));
-    const name = field?.slice("worktree ".length) ?? "";
+    const worktrees = listed.stdout
+      .split(nul ? "\0" : "\n")
+      .filter((field) => field.startsWith("worktree "))
+      .map((field) => field.slice("worktree ".length));
+    const name = worktrees[0] ?? "";
     const path = name.split("\n", 1)[0] ?? "";
     const fs = yield* FileSystem.FileSystem;
     const folder =
@@ -59,7 +62,8 @@ export const mainCheckoutPaths = (root: string, nul: boolean) =>
         Effect.orElseSucceed(() => false),
       ));
     const main = folder ? yield* fs.realPath(path).pipe(Effect.orElseSucceed(() => undefined)) : undefined;
-    return { listed: name, main };
+    // Only the NUL-delimited list is safe to use as paths to other worktrees.
+    return { listed: name, main, worktrees: nul ? worktrees : [] };
   });
 
 // git_backend_main: the first worktree git lists, made physical, or none when
