@@ -99,7 +99,11 @@ test("the check and panel brief explain why a cleanly rebased merge card is stil
 
   const check = ok("check", undefined, ["Q1@1"]);
   expect(check).toMatchObject({ status: "fresh", note: "fresh (rebased: patch unchanged)", authority: false });
-  expect(ok("panel").cards[0]).toMatchObject({ brief: `Merge the topic.\n${check.note}`, deadline: null });
+  expect(ok("panel").cards[0]).toMatchObject({
+    target: { action: "merge" },
+    brief: `Merge the topic.\n${check.note}`,
+    deadline: null,
+  });
   const waiting = call("waiting");
   expect(waiting.status).toBe(0);
   expect(waiting.stdout).not.toContain("defaults to");
@@ -569,7 +573,9 @@ function defaultedCommit() {
 test("a defaulted commit card, after its own commit of the staged tree, accepts the person's OK", () => {
   defaultedCommit();
   git("commit", "-qm", "the default's commit");
-  expect(ok("panel").cards).toMatchObject([{ token: "Q1@1", status: "fresh", defaulted: { choice: "Commit it" } }]);
+  expect(ok("panel").cards).toMatchObject([
+    { token: "Q1@1", target: { action: "commit" }, status: "fresh", defaulted: { choice: "Commit it" } },
+  ]);
   expect(ok("answer", { requestId: "ok", token: "Q1@1", source: "panel picker", outcome: "ok" })).toMatchObject({
     accepted: true,
     question: { settled: { outcome: "ok", head: git("rev-parse", "HEAD") } },

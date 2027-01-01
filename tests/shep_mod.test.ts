@@ -993,6 +993,165 @@ it("Home n follows displayed defaults then oldest waits, keeping the selected re
   expect(answers()).toEqual([]);
 });
 
+const browsing = async (cards: any[]) => {
+  setup({ layout: structuredClone(shipped), terminals: [shep], exec: panelExec({ cards }) });
+  v = nav();
+  const home = copy("home");
+  await tick();
+  herdr.panelFocused = true;
+  draw(home);
+  return home;
+};
+
+it("Home wraps through displayed revisions with bare keys and never answers, even on a default", async () => {
+  const past = new Date(start - 60000).toISOString();
+  const home = await browsing([
+    card("Q1@1", { kind: "planning", deadline: past, defaulted: { choice: "LGTM", at: past } }),
+    card("Q2@3", { kind: "planning", deadline: new Date(start + 60000).toISOString() }),
+  ]);
+  const move = (key: string) => {
+    stroke(v, key);
+    under(v.render(cx))[0].on.on_key_up?.({ key, keystroke: key }, cx);
+    draw(home);
+    return clicks().find((id) => id?.startsWith("home-discuss-"));
+  };
+  expect(move("up")).toBe("home-discuss-Q1@1");
+  expect(text(el("home-Q1@1")).join(" ")).toMatch(/Shep picked.*defaulted to LGTM/);
+  for (const key of ["1", "right", "o", "r", "x", "a", "shift-j", "ctrl-up"])
+    expect(move(key)).toBe("home-discuss-Q1@1");
+  expect(move("down")).toBe("home-discuss-Q2@3");
+  expect(move("k")).toBe("home-discuss-Q1@1");
+  expect(move("j")).toBe("home-discuss-Q2@3");
+  for (const key of ["2", "left", "x", "enter"]) move(key);
+  v.sync();
+  await tick();
+  expect(columns()).toContain("shep");
+  expect(answers()).toEqual([]);
+});
+
+it("Home shows plan and write choices at rest, and the consequences, warnings and keys on highlight", async () => {
+  const brief = "One\nTwo\nThree\nLast line";
+  const deadline = new Date(start + 60000).toISOString();
+  const plan = {
+    kind: "planning",
+    deadline,
+    brief,
+    options: ["Monthly", "Annual"],
+    effects: ["Pay $3 each month", "Pay $25 now"],
+    recommendation: { choice: "Monthly", why: "Easy to cancel" },
+    warnings: ["desk gone"],
+  };
+  const push = { approves: "Tag", remote: "origin", url: "example.org/r", refs: ["refs/tags/v1"], commit: "abcd" };
+  const home = await browsing([
+    card("Q1@1", plan),
+    card("Q2@1", { kind: "action", options: ["Tag"], recommendation: null, push, brief }),
+    card("Q3@1", { ...plan, status: "stale", reasons: ["head changed"] }),
+    card("Q4@1", { brief }),
+  ]);
+  const read = (n: number) => text(el(`home-Q${n}@1`)).join(" ");
+  expect(read(1)).toMatch(/Monthly.*Annual/);
+  expect(read(1)).not.toContain("Pay $3");
+  expect(read(2)).toContain(brief);
+  expect(read(2)).toContain("Tag");
+  expect(read(4)).toContain(brief);
+  stroke(v, "n");
+  draw(home);
+  const highlighted = read(1);
+  for (const line of [brief, ...plan.effects, "★ Monthly: Easy to cancel", "Monthly after", "Warning: desk gone."])
+    expect(highlighted).toContain(line);
+  expect(highlighted).toMatch(/n.*↓.*j.*next.*↑.*k.*previous/);
+  expect(highlighted).toMatch(/Enter open.*d Discuss/);
+  expect(highlighted).not.toMatch(/select|Enter answer/);
+  expect(
+    under(el("home-Q1@1"))
+      .filter((e) => e.on.on_click)
+      .map((e) => e.id),
+  ).toEqual(["home-Q1@1", "home-discuss-Q1@1"]);
+  stroke(v, "n");
+  draw(home);
+  expect(read(2)).toContain('Picking "Tag" lets Shep push commit abcd to origin (example.org/r): refs/tags/v1, once.');
+  stroke(v, "n");
+  draw(home);
+  expect(read(3)).toContain("stale: new commits");
+});
+
+it("Home directs approvals and defaults to Decisions without turning worker advice into a pick", async () => {
+  const past = new Date(start - 60000).toISOString();
+  const worker = { options: ["Allow", "Deny"], recommendation: null, advice: { choice: "Deny", why: "Wrong repo" } };
+  const action = (action: string, choice = "Commit it") => ({
+    kind: "action",
+    target: { action },
+    options: [choice, "Not yet"],
+    recommendation: null,
+  });
+  const home = await browsing([
+    card("Q1@1", { ...worker, kind: "guard", guard: { defaults: false } }),
+    card("Q2@1", { ...worker, kind: "land" }),
+    card("Q3@1"),
+    card("Q4@1", action("commit", "LGTM, commit it")),
+    card("Q5@1", action("land", "Ship it")),
+    card("Q6@1", action("commit")),
+    card("Q7@1", { ...action("merge", "Merge"), deadline: past, defaulted: { choice: "Merge", at: past } }),
+  ]);
+  for (let i = 1; i <= 7; i++) {
+    const read = () => text(el(`home-Q${i}@1`)).join(" ");
+    const approval = i !== 6; // The plain commit asks for no LGTM.
+    expect(read().includes("Answer in Decisions: Enter")).toBe(approval);
+    stroke(v, "n");
+    draw(home);
+    expect(read()).toContain("d Discuss");
+    expect(read().includes("Answer in Decisions: Enter")).toBe(approval);
+    if (i <= 2) {
+      expect(read()).toContain("Shep suggests Deny: Wrong repo");
+      expect(read()).not.toContain("★");
+    }
+  }
+});
+
+it("Home Discuss by key and click opens only the displayed revision and reports a failed launch", async () => {
+  const home = await browsing([card("Q1@2")]);
+  stroke(v, "d");
+  stroke(v, "n");
+  draw(home);
+  const discuss = el("home-discuss-Q1@2");
+  expect(discuss?.on.on_click).toBeTypeOf("function");
+  herdr.exec = panelExec({ cards: [card("Q1@3")] });
+  await loadDecisions(); // The new revision hasn't been drawn yet.
+  const reply = Promise.withResolvers<void>();
+  herdr.exec = async (cmd, args) => {
+    if (cmd === "hc" && args[0] === "run") await reply.promise;
+    return panelExec({ cards: [] })(cmd, args);
+  };
+  stroke(v, "d");
+  await tick();
+  under(v.render(cx))[0].on.on_key_down({ key: "d", keystroke: "d", is_held: true }, cx);
+  discuss.on.on_click(null, cx); // The launch is still pending.
+  await tick();
+  reply.resolve();
+  await tick();
+  expect(runs().filter((args) => args.includes("shep-discuss-q1-2"))).toHaveLength(1);
+  expect(calls("openOverlay")).toHaveLength(1);
+  const stop = vi.fn();
+  discuss.on.on_click(null, { ...cx, stop_propagation: stop });
+  await tick();
+  expect(stop).toHaveBeenCalledOnce();
+  expect(calls("bercail-shep.decision:Q1@2")).toEqual([]);
+  expect(calls("openOverlay").map(([, d]) => d.layout.children[0].content.props.token)).toEqual(["Q1@2", "Q1@2"]);
+  draw(home);
+  stroke(v, "n");
+  draw(home);
+  herdr.exec = () => ({ code: 1, stdout: "", stderr: "cannot start branch" });
+  stroke(v, "d");
+  await tick();
+  expect(text(home.render(cx))).toContain("Discuss did not open: cannot start branch");
+  herdr.exec = panelExec({ cards: [card("Q1@3")] });
+  stroke(v, "d");
+  await tick();
+  expect(calls("openOverlay").at(-1)?.[1].layout.children[0].content.props.token).toBe("Q1@3");
+  expect(text(home.render(cx))).not.toContain("Discuss did not open: cannot start branch");
+  expect(answers()).toEqual([]);
+});
+
 it("a zoomed narrow Home scrolls one column of cards, not its controls", () => {
   windowWidth = 800;
   herdr.settings = { zoom: 1.5 };
@@ -4321,6 +4480,19 @@ it.each([false, true])(
     expect(texts()).toContainEqual(expect.stringMatching(/Not recorded: .*the staged change/));
   },
 );
+
+it("a review stale at press names the target even when fresh on release", async () => {
+  const review = card("Q1@1");
+  const d = await choosing([card(review.token, { status: "stale", reasons: ["stagedTree changed"] })]);
+  down(d, "enter");
+  herdr.exec = panelExec({ cards: [review] });
+  await loadDecisions();
+  up(d, "enter");
+  await tick();
+  draw(d);
+  expect(answers()).toEqual([]);
+  expect(texts()).toContainEqual(expect.stringMatching(/Not recorded: .*the staged change/));
+});
 
 it("Close racing an answer elsewhere shows neither Answering nor a withdrawal error on the next card", async () => {
   const d = await shown([card("Q1@1")]);

@@ -644,7 +644,7 @@ async function panel(store: QuestionStore, state: string) {
       deadline: q.answer || (!note && door(q, () => mergesIn(check)).door === "two-way") ? (q.deadline ?? null) : null,
       defaulted: q.answer ? { choice: q.answer.choice, at: q.answer.at } : null,
       reversed: q.settled ? { choice: q.settled.choice, at: q.settled.at } : null,
-      target: { repo, topic, worktree, space, url: url ?? null, issue: issue ?? null },
+      target: { repo, topic, worktree, space, url: url ?? null, issue: issue ?? null, action: q.target.action },
       status: check.status,
       reasons: check.reasons,
       warnings: check.warnings,

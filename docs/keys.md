@@ -4,9 +4,11 @@ Keyboard and mouse both work: `Ctrl+Shift` keys like the rest of the Herdr app, 
 
 The window opens on **Home**. Press `/` to find a desk by name, job ID or title, or to find another space by name. Use `Up` and `Down` to choose a result, then `Enter` to open it. `Esc` closes search and leaves you on Home.
 
-**Needs you** shows one card per decision, soonest default first, then the oldest waits. Press `n` to move through them in order. Press `Enter` or click a card to open it in Shep’s Decisions panel without answering. **Work in progress** groups the other live desks by project. Click a desk to visit its lead. If Home says decisions are unavailable, it keeps the last list until the next successful read.
+**Needs you** shows one card per decision, soonest default first, then the oldest waits. Press `n`, `↓` or `j` to highlight the next card, `↑` or `k` for the previous one. The list wraps at both ends. Press `d` or click **Discuss** to talk it over. Press `Enter` or click the card itself to open it in Shep’s Decisions panel. None of these keys answers the question. If Home says decisions are unavailable, it keeps the last list until the next successful read.
 
 In [Decisions](shep.md#answering), a plan or action with no deadline starts with nothing selected, even if Shep recommends a choice. Use `1`–`9` or `←` `→` to pick, then `Enter` to answer.
+
+**Work in progress** groups the other live desks by project. Click a desk to visit its lead.
 
 Click **Settings** for bercail’s read-only page. Herdr’s settings appear beside it when there’s room. Click **Open Herdr Settings** or press `Ctrl+,` to open Herdr’s settings separately.
 
@@ -14,7 +16,7 @@ Click **Without a desk** in the top bar to open Shep’s board filtered to those
 
 Click **Routines** to open the panel beside Shep. The bottom line shows whether Shep is running. Press `c` or click the compose line to type in Shep’s terminal. Opening it sends nothing.
 
-Home’s `/`, `c`, `n` and `Enter` shortcuts pause while search, Settings, Herdr’s command palette or any other Herdr dialog or window is open. In a terminal those keys go to the program.
+Home’s card, search and compose shortcuts pause while search, Settings, Herdr’s command palette or any other Herdr dialog or window is open. In a terminal those keys go to the program.
 
 Press `Ctrl+Shift+H` on Home to open the **Shep view**: Shep's terminal (Pi) on the left and the navigator on the right.
 

@@ -22,8 +22,11 @@ has seen stay local to each machine (D4, D5).
 decision, show it here, not again below. For several decisions on one job,
 show one card per decision tagged with the job (D3). Sort by soonest default,
 then oldest first among those without a default. Show time left or Waiting.
-`n` follows the displayed order, including a change of sort (Q2309, Q2313,
-Q2329, Q2363).
+`n`, ↓ and `j` follow the displayed order, even after a change of sort.
+↑ and `k` go back. Wrap at either end (Q2309, Q2313, Q2329, Q2363).
+Highlight a card to read its effects, warnings and keys. `d` opens Discuss.
+Until Home takes a card’s answers, Enter opens it in Decisions. Guard,
+LGTM, land and merge cards say **Answer in Decisions** (Q2685).
 
 **Work in progress** groups live desks’ job cards by project. Show a desk’s
 other agents on its Home card too. No progress line or step count on cards

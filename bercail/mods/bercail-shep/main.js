@@ -18,7 +18,8 @@
 // - "empty": the placeholder in `shep-stack` while Shep isn't running.
 // - "decisions": the Decisions panel left of Shep's terminal (`shep-decisions`, hidden
 //   until the header's Decisions toggle shows it): Shep's pending questions as cards,
-//   each with Shep's brief and a picker, Shep's recommendation chosen to start with.
+//   each with Shep's brief and a picker. Weighty cards start empty, the rest on Shep's
+//   recommendation if there is one.
 //   A two-way door counts down to its deadline; one that defaulted stays until the person
 //   OKs it, or reverses it and Shep withdraws it. Close takes any card off but a landing one.
 //   Ask again on a stale card tells Shep to refresh it and revise it; it answers nothing,
@@ -355,6 +356,8 @@ export function overBlock(e, last, left = -Infinity) {
 const D = { view: null, error: null, loading: null, again: false, waiters: [], note: null, done: null };
 // One action per revision across panel copies, through the read that checks its result.
 const records = new Map();
+// Nav and the card can both ask for Discuss before its terminal shows up.
+const openingDiscussions = new Set();
 // A shared read can retire several cards with refused picks or failed inbox deliveries.
 const failures = new Map();
 // Store errors can quote internal revision keys, including another card's.
@@ -372,6 +375,7 @@ function late(card, current) {
       ? "this revision was superseded"
       : "this card is no longer open";
   } else if (w.state) reason = w.state;
+  else if (card.status !== "fresh") reason = `when pressed, ${cardWords(card).state}`;
   else if (card.deadline && !current.deadline) reason = "the deadline was removed; pick a choice";
   else reason = weighty(current) && !weighty(card) ? "the review now needs an explicit choice" : w.timer;
   failures.set(card.token, refusal(card, `Not recorded: ${reason}.`));
@@ -821,6 +825,14 @@ function cardKeys(card, at, busy) {
   ];
 }
 
+// A commit can also approve the staged tree (reviewOf in shep/pi/questions.ts).
+const decisionsOnly = (c) =>
+  ["guard", "review", "land"].includes(c.kind) ||
+  ["land", "merge"].includes(c.target.action) ||
+  (c.kind === "action" && c.target.action === "commit" && c.options.some((o) => /^LGTM(?:,|$)/.test(o)));
+
+const choiceLabel = (c, option) => `${option}${option === c.recommendation?.choice ? " ★" : ""}`;
+
 // A plan or action with no deadline can be hard to undo, even a commit.
 const weighty = (card) =>
   Boolean(card.push || card.guard) ||
@@ -872,9 +884,9 @@ export function discussDialog(address, token, opening, f) {
 }
 
 // Starts the question's branch (or finds the one running) and opens it in a dialog.
-async function openDiscuss(card) {
+async function openDiscuss(token) {
   await readBackend();
-  let address = discussTerminal(card.token)?.address;
+  let address = discussTerminal(token)?.address;
   if (!address) {
     const r = await exec("hc", [
       "run",
@@ -884,24 +896,24 @@ async function openDiscuss(card) {
       "--no-notify",
       "--rm",
       "--name",
-      `shep-discuss-${card.token.replace("@", "-").toLowerCase()}`,
+      `shep-discuss-${token.replace("@", "-").toLowerCase()}`,
       ...(S.backend ? ["--on", S.backend] : ["--cwd", home()]),
       "--label",
       `bercail.role=${DISCUSS_ROLE}`,
       "--label",
-      `bercail.question=${card.token}`,
+      `bercail.question=${token}`,
       "--",
       ...(await launcher(S.backend)),
       "shep",
       "discuss",
-      card.token,
+      token,
     ]);
     if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `hc run exited ${r.code}`);
     const raw = JSON.parse(r.stdout).address;
     address = raw.includes("/") ? raw : qualify(raw, S.backend);
   }
   const opening = `o${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-  openOverlay(discussDialog(address, card.token, opening, focused()));
+  openOverlay(discussDialog(address, token, opening, focused()));
 }
 
 // Shared by every copy, as D is: the last routines list, its error, the load in flight,
@@ -1510,17 +1522,24 @@ export default class BercailShep extends View {
         return div()
           .track_focus(this.h)
           .on_key_down((e, cx) => {
-            if (!["/", "c", "n", "enter"].includes(e.keystroke)) return;
+            const key = e.keystroke;
+            const forward = ["n", "down", "j"].includes(key);
+            const back = ["up", "k"].includes(key);
+            if (!forward && !back && !["/", "c", "d", "enter"].includes(key)) return;
             if (!this.h.is_focused() || !this.homeKeys()) return;
             cx.stop_propagation();
-            if (e.keystroke === "n") {
-              const { order, selected } = board;
+            const { order, selected } = board;
+            if (forward || back) {
               if (!order.length) return;
-              board.selected = order[(order.indexOf(selected) + 1) % order.length];
+              const at = order.indexOf(selected);
+              const next = back ? Math.max(0, at) - 1 : at + 1;
+              board.selected = order[(next + order.length) % order.length];
               decisionsChanged();
-            } else if (e.keystroke === "enter") {
-              if (board.selected) this.command(`decision:${board.selected}`);
-            } else this.command(e.keystroke === "/" ? "search" : "show");
+            } else if (key === "enter") {
+              if (selected) this.command(`decision:${selected}`);
+            } else if (key === "d") {
+              if (selected && !e.is_held) this.discuss(selected, cx);
+            } else this.command(key === "/" ? "search" : "show");
           });
       }
       case "settings":
@@ -1594,18 +1613,10 @@ export default class BercailShep extends View {
         .border_color(selected ? t.ansi6 : t.border)
         .bg(t.raised)
         .hover((s) => s.border_color(t.ansi6).underline())
-        .when(Boolean(tag), (el) =>
-          el.child(
-            h_flex()
-              .gap(8)
-              .text_size(12)
-              .text_color(t.ansi6)
-              .child(div().flex_1().min_w(0).truncate().child(tag))
-              .when(selected, (row) => row.child("Enter")),
-          ),
-        )
+        .when(Boolean(tag), (el) => el.child(div().text_size(12).text_color(t.ansi6).child(tag)))
         .child(div().font_semibold().child(title))
-        .child(div().text_size(12).text_color(t.muted).child(key));
+        .when(Boolean(key), (el) => el.child(div().text_size(12).text_color(t.muted).child(key)));
+    const line = (text, color = t.muted) => div().text_size(13).text_color(color).child(text);
     const heading = (title, color = t.foreground, size = 18) =>
       div().w_full().flex_none().text_size(size).font_semibold().text_color(color).child(title);
     const { needs, work, count, checking, without } = homeCards(this.jobs);
@@ -1665,16 +1676,48 @@ export default class BercailShep extends View {
       const timer = c.defaulted ? "Shep picked" : due === Infinity ? "Waiting" : left > 0 ? timeLeft(left) : "Due";
       const tag = [KINDS[c.kind], c.target.issue, timer].filter(Boolean).join(" · ");
       const detail = [c.title ? c.prompt : "", team?.join(" · ")].filter(Boolean).join("\n");
-      body.push(
-        card(
-          `home-${c.token}`,
-          c.title || c.prompt,
-          detail || "Open decision",
-          `bercail-shep.decision:${c.token}`,
-          tag,
-          selected,
-        ),
+      const item = card(
+        `home-${c.token}`,
+        c.title || c.prompt,
+        detail,
+        `bercail-shep.decision:${c.token}`,
+        tag,
+        selected,
       );
+      const only = decisionsOnly(c);
+      if (selected) {
+        const w = cardWords(c);
+        item.child(line("n ↓ j next · ↑ k previous", t.ansi6)).child(
+          h_flex()
+            .items_center()
+            .flex_wrap()
+            .gap(4)
+            .text_size(13)
+            .when(only, (row) => row.child(div().child("Answer in Decisions:")))
+            .child(div().font_semibold().child("Enter"))
+            .when(!only, (row) => row.child(div().child("open")))
+            .child(
+              link(`home-discuss-${c.token}`, "d Discuss", (_e, cx) => {
+                cx.stop_propagation();
+                this.discuss(c.token, cx);
+              }),
+            ),
+        );
+        if (w.timer) item.child(line(w.timer, t.foreground));
+        if (w.state) item.child(line(w.state, t.ansi3).tooltip(w.why));
+        for (const warning of w.warnings) item.child(line(warning, t.ansi3));
+        if (w.push) item.child(line(w.push, t.foreground));
+        if (c.recommendation) item.child(line(`★ ${c.recommendation.choice}: ${c.recommendation.why}`));
+        if (c.advice) item.child(line(`Shep suggests ${c.advice.choice}: ${c.advice.why}`));
+      } else if (only) item.child(line("Answer in Decisions: Enter", t.ansi6));
+      if (c.brief && (selected || !c.deadline || weighty(c))) item.child(line(c.brief));
+      if (selected || c.kind === "planning" || c.kind === "action") {
+        for (const [i, option] of c.options.entries()) {
+          const label = line(choiceLabel(c, option), t.foreground).font_semibold();
+          item.child(selected && c.effects ? v_flex().gap(2).child(label).child(line(c.effects[i])) : label);
+        }
+      }
+      body.push(item);
     }
     if (!board.selected) this.selectedAt = null;
     const total = checking ? "Project unknown · Find desks with /" : (count ?? "Live desks unavailable");
@@ -1763,6 +1806,7 @@ export default class BercailShep extends View {
               ),
             ),
         )
+        .when(Boolean(D.note), (el) => el.child(line(diagnostic(D.note), t.ansi3).px(12).py(6)))
         .child(
           (narrow ? v_flex() : h_flex().flex_wrap().items_start().content_start())
             .id("home-body")
@@ -2631,7 +2675,7 @@ export default class BercailShep extends View {
     if (k === "right" && n) return pick(((this.choiceOf(c) ?? -1) + 1) % n);
     if (k === "left" && n) return pick(((this.choiceOf(c) ?? 0) - 1 + n) % n);
     if (/^[1-9]$/.test(k) && Number(k) <= n) return pick(Number(k) - 1);
-    if (k === "d") return does(() => this.discuss(c, cx));
+    if (k === "d") return does(() => this.discuss(c.token, cx));
     const f = { enter: this.accept, o: this.confirm, r: this.reverse, x: this.closeCard, a: this.reask }[k];
     return f ? { record: f, card: c } : null;
   }
@@ -2737,7 +2781,7 @@ export default class BercailShep extends View {
             cx.notify();
           }),
         )
-        .child(`${j + 1} ${o}${o === rec?.choice ? " ★" : ""}`)
+        .child(`${j + 1} ${choiceLabel(c, o)}`)
         .when(Boolean(c.effects), (el) => el.child(div().text_size(12).child(c.effects[j])));
     // A guard card's left edge. The card's one border color shows the selection, so the edge
     // is a stripe over it.
@@ -2836,7 +2880,7 @@ export default class BercailShep extends View {
           )
           .child(
             button(`decision-discuss-${c.token}`, c.discussed ? "Continue discussion" : "Discuss", true, (_e, cx) =>
-              this.discuss(c, cx),
+              this.discuss(c.token, cx),
             ),
           )
           .when(reaskable(c), (el) =>
@@ -2990,15 +3034,19 @@ export default class BercailShep extends View {
   }
 
   // The person's click or d: the question's branch, in a dialog over the window.
-  discuss(c, cx) {
-    cx.spawn(async (cx) => {
+  discuss(token, cx) {
+    if (openingDiscussions.has(token)) return;
+    openingDiscussions.add(token);
+    cx.spawn(async () => {
       try {
-        await openDiscuss(c);
+        await openDiscuss(token);
         D.note = null;
       } catch (e) {
         D.note = `Discuss did not open: ${String(e?.message ?? e)}`;
+      } finally {
+        openingDiscussions.delete(token);
       }
-      cx.notify();
+      decisionsChanged(); // Home holds the card, nav holds the keyboard.
     });
   }
 
