@@ -302,7 +302,7 @@ test("ordinary bd calls and documented migration reads need no approval", () => 
     "env -S 'BD_OTHER=1' bd migrate --dry-run",
     "env -S 'BD_OTHER=1' hc exec -- bd migrate --dry-run",
     "env -S 'BD_OTHER=1' bash -c 'bd migrate --inspect'",
-    "env -S 'git commit --dry-run -m bd'",
+    "env -S 'echo bd migrate'",
     "bd migrate legacy-sqlite --source-db old.db --output -",
     "bd comment bc-1 'bd migrate'",
     "bd show bc-1; echo BD_ALLOW_MIGRATE=1; bd list",
@@ -1358,6 +1358,114 @@ test("an approvable push keeps the refusals, and the policy that lets it through
 });
 
 const pushAsks = (what: string) => `Allow this push to origin: ${what}? No keeps it local for the person.`;
+
+test("shell stdin and env keep bd in a commit message as data but still check the commit", () => {
+  for (const command of ["git commit --dry-run -m bd", "env -S 'git commit --dry-run -m bd'"]) {
+    allowed(command, tui);
+    allowed(command, headless);
+    blocked(command, judge, /read-only/);
+  }
+});
+
+test.each([
+  "bash <<< 'git push --force'",
+  "bash -s <<< 'git push --force'",
+  "bash -o pipefail -s -- arg <<< 'git push --force'",
+  "bash <<'E'\ngit push --force\nE",
+  "sh <<E\ngit push --force\nE",
+  "dash -s arg <<'E'\ngit push --force\nE",
+  "bash 3<<-'E' <&3\n\tgit push --force\n\tE",
+  "env -S 'bash -s' <<< 'git push --force'",
+  "bash <input <<< 'git push --force'",
+  "bash <<< 'git push --force' 3<input",
+  "echo 'git push --force' | bash",
+  "printf '%s\\n' 'git push --force' | sh",
+  "printf 'git push --force' | dash",
+  "printf '%s' 'git push ' '--force' | bash",
+  "cat <<E\n$(git push --force)\nE",
+  "bash <<E <input\n$(git push --force)\nE",
+  "bash <<< 'bd migrate; sudo x; git push --force'",
+  "env -S 'git push --force'",
+  "env -iS 'git push --force'",
+  "env --split-string='git push --force'",
+  "env -a NAME git push --force",
+  "env -ia NAME git push --force",
+  "env -iC /other git push --force",
+  // Keep refusals from the original argv even when the split reading differs.
+  "env -S '\\_' git push --force",
+  "env -S '\\c' git push --force",
+  "env -S '${UNSET}' git push --force",
+  "env -S '' FOO='a b' git push --force",
+  'env -a "" git push --force',
+])("shell stdin and env keep the force-push refusal: %s", (command) => {
+  blocked(command, tui, /^Force-push/);
+});
+
+test.each([
+  "bash script.sh <<< 'git push --force'",
+  "env -S 'echo' bash <<< 'git push --force'",
+  "bash -c 'cat' <<< 'git push --force'",
+  "cat <<'E'\n$(git push --force)\nE",
+  "echo 'git push --force' | cat",
+  "bash <<< 'git push --force' <input",
+  "bash 3<<< 'git push --force'",
+  "echo 'git push --force' | sh <input",
+  "echo 'git push --force' >output | bash",
+  "bash <<'E'\nbd migrate --dry-run\nE",
+  `env -S 'echo "git push --force"'`,
+  `env -S 'sh -c "bd migrate --dry-run"'`,
+])("shell stdin and env leave data and dry runs alone: %s", (command) => {
+  allowed(command, tui);
+});
+
+test.each([
+  [`env -S 'env -S "pkill foo"'`, /kill <pid>.*hc kill/],
+  ["env -S 'hc send t3 hi'", /only into your own terminals.*t3 is not/],
+  ["env -S 'HC_SESSION=other' hc send t2 hi", /which terminal.*HC_SESSION/],
+] as const)("shell stdin and env preserve terminal and process restrictions: %s", (command, why) => {
+  blocked(command, { ...tui, terminals: { t2: "own", t3: "other" } }, why);
+});
+
+test.each([
+  `env -S 'sh -c "echo $(git push)"'`,
+  `env -S 'env -S "git push"'`,
+  "env -S 'git push origin' one",
+  "env -S 'FOO=1' git push origin one",
+])("shell stdin and env ask once even when both readings see a wrapped push: %s", (command) => {
+  expect(decideBash(command, tui)).toStrictEqual({
+    action: "ask",
+    reason: "The guard cannot read every argument to this push. One could name main or add --force. Allow it?",
+    may: ["publish"],
+  });
+});
+
+test("shell stdin and env keep every effect of a single ask inside the stdin script", () => {
+  const push = { action: "ask", reason: pushAsks("one") };
+  expect(decideBash("bash <<< 'git push origin one'", tui)).toStrictEqual({ ...push, may: ["publish"] });
+  expect(decideBash("bash <<< 'sudo git push origin one'", tui)).toStrictEqual({
+    ...push,
+    may: ["setup", "publish"],
+  });
+});
+
+test.each(["bash <<E\n$(bd migrate)\nE", `env -S 'sh -c "echo $(bd migrate)"'`])(
+  "shell stdin and env ask once for a migration inside a substitution: %s",
+  (command) => {
+    expect(decideBash(command, tui)).toStrictEqual({
+      action: "ask",
+      reason: expect.stringMatching(/^Allow bd to migrate/),
+    });
+  },
+);
+
+test.each([
+  "bash <<< 'bercail cleanup /a; bercail cleanup /b'",
+  "env -S 'FOO=1' sh -c 'bercail cleanup /a; bercail cleanup /b'",
+  `env -S 'sh -c "bercail cleanup /a; bercail cleanup /b"'`,
+])("shell stdin and env count distinct actions even with the same question: %s", (command) => {
+  blocked(command, tui, /has 2 parts .*Retire this worktree.*Retire this worktree/);
+  blocked(`${command}; sudo x`, tui, /has 3 parts .*Retire this worktree.*Retire this worktree.*This runs as root/);
+});
 
 test.each([
   ["git push origin one && git push origin two", [pushAsks("one"), pushAsks("two")]],

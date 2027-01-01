@@ -930,7 +930,7 @@ const literal = (text: string) => text.replaceAll("$", literalDollar);
 // A redirect: 2>&1 is fd 2, op >&, target 1. The target is in marked form, and
 // undefined when there is none or the guard cannot read it as one word (>$(x)); text
 // keeps its literal parts all the same ("$PW" of >"$PW$(date)").
-type Redirect = { fd: string; op: string; target: string | undefined; text: string };
+type Redirect = { fd: string; op: string; target: string | undefined; text: string; body?: string };
 
 // Shell words, redirects, operators, substitutions, and lines of unquoted heredocs.
 type Token =
@@ -990,7 +990,7 @@ function tokenize(command: string, tag = "", split = false, tempBodies: string[]
     return `${tempPrefix}${tag}.${id}`;
   };
   // Read bodies after the newline, but keep their tokens with the command that owns them.
-  const heredocs: { doc: Heredoc; tokens: Token[] }[] = [];
+  const heredocs: { doc: Heredoc; input: Redirect; tokens: Token[] }[] = [];
   let i = 0;
   // The fd glued before the redirect at i.
   let fd = "";
@@ -1193,8 +1193,9 @@ function tokenize(command: string, tag = "", split = false, tempBodies: string[]
     const heredoc = heredocAt(command, i);
     if (heredoc) {
       const body: Token[] = [];
-      tokens.push(body);
-      heredocs.push({ doc: heredoc, tokens: body });
+      const input: Token = { kind: "redirect", fd, op: "<<", target: undefined, text: "" };
+      tokens.push(input, body);
+      heredocs.push({ doc: heredoc, input, tokens: body });
       fd = "";
       i = heredoc.end;
       continue;
@@ -1203,13 +1204,15 @@ function tokenize(command: string, tag = "", split = false, tempBodies: string[]
     if (c === "\n" && heredocs.length) {
       tokens.push({ kind: "op", op: "\n", end: i + 1 });
       i++;
-      for (const { doc, tokens: bodyTokens } of heredocs.splice(0)) {
+      for (const { doc, input, tokens: bodyTokens } of heredocs.splice(0)) {
         const start = i;
         const body = heredocBody(command, i, doc);
         i = body.end;
+        const text = body.lines.join("\n");
+        if (doc.quoted || !/[$`]/.test(text)) input.body = doc.strip ? text.replace(/^\t+/gm, "") : text;
         if (doc.quoted) continue;
         for (const line of body.lines) bodyTokens.push({ kind: "doc", value: line });
-        const found = subsIn(body.lines.join("\n"));
+        const found = subsIn(text);
         for (const sub of found.subs)
           bodyTokens.push({ kind: "sub", value: sub.body, end: start + sub.end, output: sub.output });
         if (found.unclosed) bodyTokens.push({ kind: "unclosed" });
@@ -1267,6 +1270,7 @@ type Segment = {
   before: string;
   after: string;
   redirects: Redirect[];
+  streams: Redirect[]; // Includes heredocs, which are never paths or writes.
   unclosed: boolean | "heredoc";
   inexact: boolean;
   plain: boolean;
@@ -1318,7 +1322,8 @@ function segmentsOf(command: string, tag = "", split = false, tempBodies?: strin
     words = words.slice(head);
     quoted = quoted.slice(head);
     verbatim = verbatim.slice(head);
-    if (words.length || subs.length || docs.length || redirects.length || unclosed) {
+    const paths = redirects.filter(({ op }) => op !== "<<");
+    if (words.length || subs.length || docs.length || paths.length || unclosed) {
       const plain = words.map((word) => word.replaceAll(literalDollar, "$"));
       out.push({
         end,
@@ -1333,7 +1338,8 @@ function segmentsOf(command: string, tag = "", split = false, tempBodies?: strin
         docs,
         before,
         after: op,
-        redirects,
+        streams: redirects,
+        redirects: paths,
         unclosed,
         inexact,
         plain: allPlain,
@@ -1423,7 +1429,7 @@ function segmentsOf(command: string, tag = "", split = false, tempBodies?: strin
 const assign = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /** What commandWords read past: wrappers, the last folder one moves to, and settings for bd or hc. */
-type Dropped = { names: string[]; dir?: string; splitArgv?: string[]; bdMigrate?: boolean; hcEnv?: true };
+type Dropped = { names: string[]; dir?: string; splitArgv?: string[][]; bdMigrate?: boolean; hcEnv?: true };
 
 const bdMigrateVar = /^BD_ALLOW_(?:REMOTE_)?MIGRATE(?:\+?=|$)/;
 const setsHcCore = (word: string) => /^HC_(SESSION|SOCKET)\+?=/.test(word);
@@ -1441,6 +1447,34 @@ function chdirValue(words: string[], i: number): string {
   return words[i].includes("=") ? words[i].slice(words[i].indexOf("=") + 1) : (words[i + 1] ?? "");
 }
 
+// env -S splits arguments, not shell commands. Keep even an empty quoted word,
+// and leave $ and backticks for a shell in the child argv, never the desk's env.
+function splitEnv(value: string): string[] {
+  const words: string[] = [];
+  let word: string | undefined;
+  let quote = "";
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (!quote && word === undefined && ch === "#") break;
+    if (!quote && (/\s/.test(ch) || value.startsWith("\\_", i))) {
+      if (ch === "\\") i++;
+      if (word !== undefined) words.push(word);
+      word = undefined;
+      continue;
+    }
+    if (!quote && value.startsWith("\\c", i)) break;
+    word ??= "";
+    if (ch === quote) quote = "";
+    else if (!quote && (ch === "'" || ch === '"')) quote = ch;
+    else if (ch === "\\" && i + 1 < value.length && (quote !== "'" || /['\\]/.test(value[i + 1]))) {
+      const next = value[++i];
+      word += next === "_" ? " " : (ansiEscapes[next] ?? next);
+    } else word += ch;
+  }
+  if (word !== undefined) words.push(word);
+  return words;
+}
+
 function skipEnv(words: string[], i: number, dropped?: Dropped): number {
   i++;
   while (i < words.length) {
@@ -1456,11 +1490,15 @@ function skipEnv(words: string[], i: number, dropped?: Dropped): number {
     if (dropped && option.startsWith("-C")) dropped.dir = option.slice(2) || words[i + 1] || "";
     if (dropped && /^--chdir(?:=|$)/.test(option)) dropped.dir = chdirValue(words, i);
     const split = /^(?:-S(.+)?|--split-string(?:=(.*))?)$/s.exec(option);
-    if (dropped && split) {
-      // env inserts these words before the remaining arguments. Keep both readings.
+    if (dropped && !dropped.splitArgv && split) {
+      // Keep the old shell reading too when the two differ. In both, env inserts
+      // the split arguments before the tail, which can supply the command itself.
       let next = i + 1;
       const value = split[1] ?? split[2] ?? words[next++] ?? "";
-      dropped.splitArgv ??= [...(segmentsOf(value)[0]?.words ?? []), ...words.slice(next)];
+      const old = segmentsOf(value)[0]?.words ?? [];
+      const argv = splitEnv(value);
+      const same = old.length === argv.length && old.every((word, k) => word === argv[k]);
+      dropped.splitArgv = (same ? [argv] : [old, argv]).map((args) => ["env", ...args, ...words.slice(next)]);
     }
     i++;
     if (["-a", "--argv0", "-u", "--unset", "-C", "--chdir", "-S", "--split-string", "--env0-from"].includes(option))
@@ -1491,6 +1529,7 @@ function skipSudo(words: string[], i: number, dropped?: Dropped): number {
 }
 
 const shellPrefixes = new Set(["if", "then", "else", "elif", "while", "until", "do", "{", "!", "time"]);
+const shellOptionWithValue = /^([-+][^-]*[oO]|--rcfile|--init-file)$/;
 const wrappers: Record<string, string[]> = {
   exec: ["-a"],
   doas: ["-a", "-C", "-u"],
@@ -1616,7 +1655,7 @@ function commandWords(words: string[], dropped?: Dropped): string[] {
     if (["bash", "sh"].includes(name)) {
       at++;
       while (/^[-+]/.test(words[at] ?? "") && !/^[-+][^-]*c/.test(words[at]))
-        at += /^([-+][^-]*[oO]|--rcfile|--init-file)$/.test(words[at]) ? 2 : 1;
+        at += shellOptionWithValue.test(words[at]) ? 2 : 1;
       if (!/^[\w./~${}-]+$/.test(words[at] ?? "")) break;
     }
     const run = basename(words[at] ?? "") === "bercail" ? bercailRuns(words.slice(at + 1)) : undefined;
@@ -1987,6 +2026,39 @@ const wordLength = (word: string) => word.replaceAll(subWord, "").replaceAll(" "
 const wordOffset = (words: string[], index: number) =>
   words.slice(0, index).reduce((n, word) => n + wordLength(word), 0);
 
+// Without -s the first operand names a file. With -c, stdin is data either way.
+function readsStdin(words: string[]): boolean {
+  if (!["bash", "sh", "dash"].includes(basename(words[0] ?? ""))) return false;
+  let stdin = false;
+  let i = 1;
+  while (i < words.length && /^[-+]/.test(words[i])) {
+    const option = words[i++];
+    if (option === "--" || option === "-") break;
+    if (["--help", "--version", "--command"].includes(option)) return false;
+    if (/^[-+][^-]/.test(option)) {
+      if (option.includes("c") || /^-[^-]*n/.test(option)) return false;
+      if (option.includes("s")) stdin = option.startsWith("-");
+    }
+    if (shellOptionWithValue.test(option)) i++;
+  }
+  return stdin || i === words.length;
+}
+
+// Only a direct, literal producer whose stdout still goes into this pipe.
+function pipeScript(producer: Segment | undefined): string | undefined {
+  if (!producer?.plain || producer.subs.length || producer.unclosed || producer.after !== "|") return;
+  if (!redirectedFd(producer.streams, "1", "pipe", () => undefined)) return;
+  const [cmd, ...args] = producer.words;
+  if (args[0]?.startsWith("-")) return;
+  if (cmd === "echo" && !args.some((word) => word.includes("\\"))) return args.join(" ");
+  if (cmd !== "printf") return;
+  const [format, ...values] = args;
+  if (format === "%s") return values.join("");
+  const text = format?.replaceAll("\\n", "\n");
+  if (text === "%s\n") return values.join("\n");
+  if (text && !/[%\\]/.test(text)) return text;
+}
+
 function shellScripts(
   words: string[],
   noteData?: (offset: number) => void,
@@ -2021,7 +2093,7 @@ function shellScripts(
     const option = args[operand++];
     if (option === "--" || option === "-") break;
     hasCommand ||= command(option);
-    if (/^([-+][^-]*[oO]|--rcfile|--init-file)$/.test(option)) operand++;
+    if (shellOptionWithValue.test(option)) operand++;
   }
   const end = args.findIndex((word) => word === "--" || word === "-");
   const after = end < 0 ? [] : args.slice(end + 1);
@@ -2911,23 +2983,6 @@ function decideToolUpdate(words: string[], input: GuardInput): GuardDecision {
   if (!input.hasUI) return block(toolUpdateHeadless);
   if (input.role === "shep-bg") return block(backgroundOnly);
   return ask(toolUpdateAsk, "setup");
-}
-
-// Recheck env -S when it starts bd or a file writer, not when an argument mentions one.
-function startsBdOrWriter(raw: string[], depth: number): boolean {
-  // At the limit let decideBash refuse the unread child.
-  if (depth > 4) return true;
-  const dropped: Dropped = { names: [] };
-  const words = commandWords(raw, dropped);
-  if (dropped.splitArgv && startsBdOrWriter(["env", ...dropped.splitArgv], depth + 1)) return true;
-  if (!words.length) return false;
-  words[0] = basename(words[0]);
-  if (words[0] === "bd" || writeTargets(words).length) return true;
-  const inner = runWords(words);
-  if (inner && startsBdOrWriter(inner.words, depth + 1)) return true;
-  return shellScripts(words).some(({ script }) =>
-    segmentsOf(script).some((s) => startsBdOrWriter(unparen(s.words, s.quoted), depth + 1)),
-  );
 }
 
 // bd 1.4's global, migrate and dolt pull flags that take a value, even --dry-run or --help.
@@ -4202,7 +4257,7 @@ function showsSecret(words: string[], redirects: Redirect[], input: GuardInput):
   const args = opArgs(words);
   if (!args || !(args[0] === "read" || args[0] === "inject") || input.captured || !input.deskSecret) return false;
   const at = args.findIndex((word) => /^(-o|--out-file)(=|$)/.test(word));
-  if (at < 0) return stdoutOf(redirects) !== "/dev/null";
+  if (at < 0) return redirectedFd(redirects, "1", undefined, ({ target }) => target) !== "/dev/null";
   let out = args[at].includes("=") ? args[at].slice(args[at].indexOf("=") + 1) : (args[at + 1] ?? "");
   if (out.startsWith("~/") && input.home) out = join(input.home, out.slice(2));
   const path = placeIn(input.cwd, out);
@@ -4212,19 +4267,22 @@ function showsSecret(words: string[], redirects: Redirect[], input: GuardInput):
   return [root, "/dev", "/proc"].some((dir) => path === dir || path.startsWith(`${dir}/`));
 }
 
-// Where fd 1 points once the redirects are done, in order; undefined when the guard
-// cannot tell. >/dev/null 1>&2 sends it back to the terminal. An fd is its number: 01 is 1.
-function stdoutOf(redirects: Redirect[]): string | undefined {
+// Follow one stream through the ordered redirects. A file's name matters for stdout,
+// but only literal input matters for a shell script. An fd is its number: 01 is 1.
+function redirectedFd(
+  redirects: Redirect[],
+  stream: string,
+  initial: string | undefined,
+  open: (redirect: Redirect) => string | undefined,
+): string | undefined {
   const number = (fd: string) => (/^\d+$/.test(fd) ? String(Number(fd)) : fd);
-  const fds = new Map<string, string | undefined>([
-    ["1", "tty"],
-    ["2", "tty"],
-  ]);
-  for (const { fd, op, target } of redirects) {
+  const fds = new Map([[stream, initial]]);
+  for (const redirect of redirects) {
+    const { fd, op, target } = redirect;
     const from = number(fd || (op.startsWith("<") ? "0" : "1"));
     if (op === "&>" || op === "&>>") {
-      fds.set("1", target);
-      fds.set("2", target);
+      fds.set("1", open(redirect));
+      fds.set("2", open(redirect));
     } else if (op === ">&" || op === "<&") {
       if (target === undefined) return undefined;
       // N>&M copies M; N>&M- moves it, closing M; >&- closes N; >&file and 1>&file send both.
@@ -4234,12 +4292,12 @@ function stdoutOf(redirects: Redirect[]): string | undefined {
         if (dup[2]) fds.delete(number(dup[1]));
       } else if (target === "-") fds.delete(from);
       else if (op === ">&" && from === "1") {
-        fds.set("1", target);
-        fds.set("2", target);
+        fds.set("1", open(redirect));
+        fds.set("2", open(redirect));
       } else return undefined;
-    } else fds.set(from, target);
+    } else fds.set(from, open(redirect));
   }
-  return fds.get("1");
+  return fds.get(stream);
 }
 
 // The segment prints the environment, or the token's variable by name: a bare env,
@@ -5099,7 +5157,7 @@ function readBash(
   input: GuardInput,
   depth: number,
   asked: Map<string, string>,
-  source: { position: (i: number) => number; path: string; data: Set<string> },
+  source: { position: (i: number) => number; path: string; data: Set<string>; stdin?: string },
   split?: boolean,
   empties?: boolean,
 ): GuardDecision {
@@ -5155,12 +5213,20 @@ function readBash(
     asks.push(decision);
     decision = allow;
   };
-  const nested = (script: string, here: GuardInput, place: string, prefix = 0, site = place, policyOnly = false) => {
+  const nested = (
+    script: string,
+    { stdin, ...here }: GuardInput & { stdin?: string },
+    place: string,
+    prefix = 0,
+    site = place,
+    policyOnly = false,
+  ) => {
     const inner = new Map<string, string>();
     const run = readBash(script, here, depth + 1, inner, {
       position: scriptPositions(script, prefix),
       path: `${source.path}/${site}`,
       data: source.data,
+      stdin,
     });
     // A data word can make the guard ask without identifying an executable site.
     // Preserve that decision through runners, separately from any ask on the wrapper itself.
@@ -5412,18 +5478,28 @@ function readBash(
         );
       }
     };
-    // env -S can supply the whole command. Check that reading too, without replacing the original one.
-    if (dropped.splitArgv) {
-      const splitWords = ["env", ...dropped.splitArgv];
-      if (startsBdOrWriter(splitWords, depth)) nested(argvText(splitWords), { ...runHere, cwds: at }, part);
-      const argv = program(splitWords);
-      if (argv[0]) argv[0] = basename(argv[0]);
-      if (guardKill(argv[0])) return block(broadKill);
-      // The same script is also checked inside argvText(splitWords), whose one command starts at 0.
-      checkScripts(argv, `${part}/0`);
-      const git = parseGit(argv, gitEnv || gitConfigEnv || here.machine !== undefined ? undefined : runDir);
-      if (git?.sub === "push") decision = worse(decision, decideGit(git, runHere, unread));
+    // Only the actual argv tells us whether stdin is a script. An empty file
+    // operand or an env -S program can disappear in the other policy readings.
+    let stdin: string | undefined;
+    if (empties !== false && !dropped.names.includes("xargs") && (dropped.splitArgv || readsStdin(words))) {
+      const pipe = segment.before === "|" ? pipeScript(segments[index - 1]) : source.stdin;
+      stdin = redirectedFd(segment.streams, "0", pipe, ({ op, target, body }) => {
+        if (op === "<<<" && target && !target.includes("$") && !target.includes(tempPrefix))
+          return target.replaceAll(literalDollar, "$");
+        return body;
+      });
     }
+    if (dropped.splitArgv) {
+      const child = {
+        ...runHere,
+        cwds: at,
+        hiddenArgs: true,
+        subbed: subbed || undefined,
+        unreadPush: unread || undefined,
+      };
+      for (const argv of dropped.splitArgv)
+        nested(argvText(argv), { ...child, stdin: argv === dropped.splitArgv.at(-1) ? stdin : undefined }, part);
+    } else if (stdin) nested(stdin, { ...here, cwds: scriptDirs, hiddenArgs: true }, part);
     if (["export", "declare", "typeset", "local", "source", ".", "eval"].includes(words[0])) envSet = true;
     if (words[0] === "set" && words.some((word) => /^-[a-z]*a/.test(word) || word === "allexport"))
       envSet = allExport = true;
@@ -5546,7 +5622,8 @@ function readBash(
         }),
       );
     else if (moves === "popd") place(defined ? [...cwds, undefined] : [undefined]);
-    checkScripts(words);
+    // The split argv's one command starts at 0. Its tail can hold this same script.
+    checkScripts(words, dropped.splitArgv ? `${part}/0` : part);
     // What eval or source sets stays set, and the guard cannot see what that is.
     if (words[0] === "eval" || words[0] === "source" || words[0] === ".") {
       gitEnv = branchMoved = true;
