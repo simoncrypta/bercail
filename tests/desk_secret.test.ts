@@ -143,6 +143,13 @@ it("the op shim gives the token to op's environment and nothing else", async (ct
   expect(await predicate('[[ "$status" -eq 0 && -z "$output" && ! -s "$BATS_TEST_TMPDIR/op.token" ]]')).toBe(true);
 });
 
+it("the op shim keeps the token out of an inherited shell trace", async (ctx) => {
+  const { direct, predicate } = await fixture(ctx);
+  await direct('capture --separate-stderr env SHELLOPTS=xtrace BERCAIL_OP_SERVICE_ACCOUNT="$SECRET" "$SHIM" whoami');
+  expect(await predicate('[[ $status == 0 && $(<"$BATS_TEST_TMPDIR/op.token") == "$TOKEN" ]]')).toBe(true);
+  expect(await predicate('[[ "$stderr" != *"$TOKEN"* ]]')).toBe(true);
+});
+
 it("a refused desk read names the service account and target without replaying op's error", async (ctx) => {
   const { direct, predicate } = await fixture(ctx);
   await direct(String.raw`sys_op <<'EOF'
@@ -206,12 +213,13 @@ it("a refusal names a vault and item with punctuation, and never a sharing link"
   expect(await predicate('[[ $status == 1 && "$stderr" == *403* && "$stderr" != *hidden* ]]')).toBe(true);
 });
 
-it("stopping the shim during a read stops op before it writes the value", async (ctx) => {
+it("TERM during a read stops op and ends the shim by TERM even if op exits 5", async (ctx) => {
   const { direct, predicate } = await fixture(ctx);
   // op blocks on a FIFO nobody writes, so only the signal can end it.
   await direct(String.raw`mkfifo "$BATS_TEST_TMPDIR/ready" "$BATS_TEST_TMPDIR/hold"
     sys_op <<'EOF'
 #!/usr/bin/env bash
+trap 'exit 5' TERM
 exec 9<>"$BATS_TEST_TMPDIR/hold"
 echo $$ >"$BATS_TEST_TMPDIR/ready"
 read -r -t 60 <&9
@@ -260,8 +268,10 @@ it("a direct read passes stdin and stdout through byte for byte", async (ctx) =>
     printf 'note\n\n' >"$BATS_TEST_TMPDIR/note"`);
   expect(await predicate('cmp "$BATS_TEST_TMPDIR/in" "$BATS_TEST_TMPDIR/out"')).toBe(true);
   expect(await predicate('cmp "$BATS_TEST_TMPDIR/note" "$BATS_TEST_TMPDIR/err"')).toBe(true);
-  await direct("printf '#!/bin/sh\\necho value\\n' | sys_op\ncapture shim read op://Example/File/f <&-");
-  expect(await predicate('[[ $status == 0 && "$output" == value ]]')).toBe(true);
+  await direct(String.raw`printf '#!/bin/sh\necho value\n' | sys_op
+    status=0
+    shim read op://Example/File/f <&- >"$BATS_TEST_TMPDIR/out" || status=$?`);
+  expect(await predicate('[[ $status == 0 && $(<"$BATS_TEST_TMPDIR/out") == value ]]')).toBe(true);
 });
 
 it("the shim distinguishes a document refusal from an unrelated error mentioning 403", async (ctx) => {

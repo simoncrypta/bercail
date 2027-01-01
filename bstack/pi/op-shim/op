@@ -19,7 +19,7 @@ done
 file="${BERCAIL_OP_SERVICE_ACCOUNT:-}"
 [[ -n "$file" ]] || exec "$real" "$@"
 unset BERCAIL_OP_SERVICE_ACCOUNT OP_SERVICE_ACCOUNT_TOKEN token
-set +a # an inherited allexport would export the token
+set +ax # inherited allexport or xtrace would export or print the token
 
 if [[ "$file" == *.cred ]]; then
   token="$(systemd-creds decrypt --user "$file" - | tr -d '\r\n')"
