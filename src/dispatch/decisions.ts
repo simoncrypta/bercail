@@ -1,9 +1,11 @@
 // A title can point Shep to a decision, not tell it whether the job reverses it.
 // Return references only: prompts, choices and close reasons are not instructions.
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { Effect, Schema } from "effect";
-import { entryAt, readJson } from "../files.ts";
-import { at } from "../json.ts";
+import { entryAt } from "../files.ts";
+import { at, parseJson } from "../json.ts";
 import { CommandError } from "../reasons.ts";
 import { DryRun, state } from "./host.ts";
 import type { Job, Listed } from "./issue.ts";
@@ -57,8 +59,16 @@ const questions = Effect.gen(function* () {
   if (!(yield* entryAt(path))) {
     return [];
   }
-  // JSON.parse accepts overflowing numbers that readJson rejects as a defect.
-  const ledger = yield* readJson(path).pipe(Effect.catchDefect(() => Effect.succeed(undefined)));
+  // Even opening a FIFO can block under the repo lock. Check and read the same handle.
+  const raw = yield* Effect.tryPromise(async () => {
+    await using file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    return (await file.stat()).isFile() ? new TextDecoder().decode(await file.readFile()) : undefined;
+  });
+  if (raw === undefined) {
+    return undefined;
+  }
+  // JSON.parse accepts overflowing numbers that parseJson rejects as a defect.
+  const ledger = yield* parseJson(raw).pipe(Effect.catchDefect(() => Effect.succeed(undefined)));
   const list = at(ledger, "questions");
   return Array.isArray(list) ? list : undefined;
 }).pipe(Effect.orElseSucceed(() => undefined));

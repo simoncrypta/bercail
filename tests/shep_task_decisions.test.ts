@@ -1,5 +1,6 @@
 // A first dispatch checks the subject of the job, not the work message.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { closeSync, constants, existsSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
@@ -86,6 +87,28 @@ it.effect("a dropped job warns alongside low memory even without a ledger, a lan
     expect(out.warning).not.toMatch(/app-[345]|keep passwords/);
   }),
 );
+
+it("a FIFO ledger warns and releases the dispatch lock without waiting for a writer", async () => {
+  const path = join(w.state, "shep/questions.json");
+  mkdirSync(join(w.state, "shep"), { recursive: true });
+  execFileSync("mkfifo", [path]);
+  // Give a stuck reader EOF, even if it reaches the FIFO after the first deadline.
+  let rescued = false;
+  const rescue = setInterval(() => {
+    rescued = true;
+    closeSync(openSync(path, constants.O_RDWR | constants.O_NONBLOCK));
+  }, 2000);
+  try {
+    const out = await Effect.runPromise(w.dispatch(w.request("r1", { branch: "fix" })));
+    expect(rescued, "dispatch waited for a FIFO writer").toBe(false);
+    expect(out.status).toBe("started");
+    expect(w.spawns).toHaveLength(1);
+    expect(existsSync(join(w.repo, ".git/bercail-task.lock"))).toBe(false);
+    expect(out.warning).toBe("Dispatch could not read the question ledger. Check it before proceeding.");
+  } finally {
+    clearInterval(rescue);
+  }
+});
 
 it.effect("an unreadable ledger warns without refusing a new desk", () =>
   Effect.gen(function* () {
