@@ -527,34 +527,51 @@
                   }
                 },
                 {
-                  "id": "main",
-                  "type": "block",
-                  "background": "border",
-                  "content": {
-                    "tab": "active",
-                    "pane": {
-                      "header": {
-                        "content": {
-                          "mod": "bercail-pane"
-                        },
-                        "program_background": true,
-                        "height": 32
-                      },
-                      "background": "background",
-                      "border": {
-                        "width": 1,
-                        "color": "background"
-                      },
-                      "focus": {
-                        "width": 1,
-                        "color": "accent"
-                      },
-                      "focus_lone": false,
-                      "veil": 0.15,
-                      "gap": 1,
-                      "lone": true
+                  "id": "job-stack",
+                  "type": "stack",
+                  "children": [
+                    {
+                      "id": "main",
+                      "type": "block",
+                      "background": "border",
+                      "content": {
+                        "tab": "active",
+                        "pane": {
+                          "header": {
+                            "content": {
+                              "mod": "bercail-pane"
+                            },
+                            "program_background": true,
+                            "height": 32
+                          },
+                          "background": "background",
+                          "border": {
+                            "width": 1,
+                            "color": "background"
+                          },
+                          "focus": {
+                            "width": 1,
+                            "color": "accent"
+                          },
+                          "focus_lone": false,
+                          "veil": 0.15,
+                          "gap": 1,
+                          "lone": true
+                        }
+                      }
+                    },
+                    {
+                      "id": "job",
+                      "type": "block",
+                      "content": {
+                        "mod": "bercail-desk",
+                        "props": {
+                          "role": "job"
+                        }
+                      }
                     }
-                  },
+                  ],
+                  "active": "main",
                   "size": {
                     "weight": 1
                   }

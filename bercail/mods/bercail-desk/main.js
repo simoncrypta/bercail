@@ -47,9 +47,11 @@ import {
   props,
   readTextFile,
   run,
+  settings,
   spaces,
   terminals,
   theme,
+  window as appWindow,
 } from "herdr";
 
 const CONFIG = "/.config/bercail/config.toml";
@@ -387,10 +389,92 @@ function shellOf(space) {
   return panes().find((p) => p.tab === first.id && p.terminal)?.terminal ?? null;
 }
 
+// Header selects the stack; its job child owns the keys. A new visit (even back
+// to the same desk) invalidates the last one, but never frees its reader slot.
+const dismissed = new Set();
+let visit, jobFocus, reading;
+
+function jobTarget(space) {
+  const tab = space?.tabs[0];
+  if (tab?.name !== "Shell") return;
+  const ps = panes().filter((p) => p.tab === tab.id);
+  const [p] = ps;
+  if (ps.length !== 1 || p.program?.key !== "shell") return;
+  const live = terminals().filter((t) => t.state === "live");
+  const shell = live.find((t) => t.address === p.terminal);
+  if (!shell?.pid || shell.foreground?.pid !== shell.pid) return;
+  const leads = live.filter((t) => t.labels?.["bercail.role"] === "agent" && deskSpace(t) === space.id);
+  const [lead] = leads;
+  const issue = lead?.labels["bercail.issue"];
+  if (leads.length !== 1 || !issue || lead.labels["bercail.shep"] === "bg" || lead.parent !== shell.address) return;
+  const { address, cwd, status } = lead;
+  const on = space.machine ?? null;
+  if (!cwd || cwd !== space.folder || p.cwd !== cwd || machineOf(address) !== on) return;
+  const id = JSON.stringify([on, space.id, issue]);
+  const key = JSON.stringify([id, address, cwd, tab.id, p.pane, shell.pid, status]);
+  return { key, id, on, cwd, issue, desk: strip(address, on), space: strip(space.id, on), pane: p.pane, tab: tab.id };
+}
+
+function current(v) {
+  if (!v || visit !== v || !appWindow()?.visible) return false;
+  const f = focused(),
+    tree = layout();
+  return (
+    f?.tab === v.tab &&
+    !f.shown &&
+    !findNode(tree, "work")?.hidden &&
+    findNode(tree, "job-stack")?.active === "job" &&
+    jobTarget(spaces().find((s) => s.id === f.space))?.key === v.key
+  );
+}
+
+function reveal(v) {
+  dismissed.add(v.id);
+  visit = null;
+  run("layout.select", { stack: "job-stack", child: "main" });
+  run("pane.focus", { pane: v.pane });
+}
+
+async function readJob(v, cx) {
+  let data = null;
+  try {
+    if (!current(v)) return;
+    // Use the read itself as the probe. The shared version lookup can outlive
+    // a visit, and its PATH retry and transport grace don't share our deadline.
+    const until = Date.now() + 5000;
+    const git = await v.header.gitOf(v.cwd, v.on, 5000);
+    if (git?.top !== v.cwd) return;
+    const read = (prefix) => {
+      const timeout = until - Date.now();
+      if (timeout < 1000 || !current(v)) return;
+      const machine = v.on ? ["--on", v.on] : [];
+      const args = ["exec", ...machine, "--timeout", String(Math.floor(timeout / 1000)), "--", ...prefix];
+      return exec("hc", [...args, "bercail", "desk", "job", v.desk], { timeout });
+    };
+    let r = await read([]);
+    if (r && hcError(r)?.kind === "spawn_failed") r = await read(ON_PATH);
+    if (r?.code !== 0 || !current(v)) return;
+    const j = JSON.parse(r.stdout);
+    if (j.desk !== v.desk || j.space !== v.space || j.issue !== v.issue) return;
+    if (j.worktree === v.cwd && git.repo === `${j.repo}/.git` && j.title) data = j;
+  } catch {
+    // Transport and tracker errors can contain raw hc JSON. Show one retryable state.
+  } finally {
+    reading = false;
+    if (current(v)) v.data = data;
+    if (current(visit)) cx.notify();
+  }
+}
+
 export default class BercailDesk extends View {
   init(_props, cx) {
     this.role = props()?.role ?? "header";
     if (checking()) return;
+    if (this.role === "job") {
+      jobFocus = cx.focus_handle();
+      this.scroll = ScrollHandle.new();
+      return;
+    }
     this.cfg = readConfig("");
     this.prev = {}; // desk address -> last status
     this.pendingReview = {}; // space id -> folder, opened when the space is shown
@@ -492,8 +576,14 @@ export default class BercailDesk extends View {
         if (tab) run("tab.close", { id: tab.id });
         break;
       }
-      case "shell":
+      case "shell": {
+        const target = jobTarget(space);
         run("tab.select", { index: 1 });
+        if (target && findNode(layout(), "job-stack")) reveal(target);
+        break;
+      }
+      case "job":
+        this.selectJob(space, true);
         break;
       case "go-left":
       case "go-right":
@@ -544,6 +634,11 @@ export default class BercailDesk extends View {
   // Up/down on the desk do nothing (they'd reach the agent as arrow keys otherwise).
   go(direction, desk) {
     const f = focused();
+    if (current(visit)) {
+      if (direction === "right") jobFocus?.focus();
+      if (direction === "left" && desk) run("pane.focus", { terminal: desk.address });
+      return;
+    }
     const onDesk = desk && !f?.pane && f?.terminal === desk.address;
     if (onDesk) {
       if (direction !== "right") return;
@@ -558,7 +653,7 @@ export default class BercailDesk extends View {
   }
 
   // The checkout folder `cwd` on machine `on` is in, or null; git asked again after 10s.
-  async gitOf(cwd, on) {
+  async gitOf(cwd, on, timeout = 30000) {
     const now = Date.now();
     const key = JSON.stringify([on, cwd]);
     if (!(now - (this.git[key]?.at ?? 0) < 10000)) {
@@ -567,6 +662,7 @@ export default class BercailDesk extends View {
         const r = await exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], {
           cwd,
           on,
+          timeout,
         });
         const [top, repo] = r.stdout.trim().split("\n");
         if (r.code === 0 && top && repo) git = { repo, top, linked: repo !== `${top}/.git` };
@@ -916,8 +1012,118 @@ export default class BercailDesk extends View {
       );
   }
 
+  selectJob(space, open = false) {
+    const tree = layout(),
+      stack = findNode(tree, "job-stack");
+    if (!stack || checking()) return;
+    const f = focused();
+    if (!appWindow()?.visible || findNode(tree, "work")?.hidden) {
+      visit = null;
+      return;
+    }
+    const v = jobTarget(space);
+    const eligible = v && v.tab === f?.tab && !f.shown;
+    if (open && !eligible) return notify({ title: "bercail", body: "No job is available on this tab.", level: "info" });
+    if (open) dismissed.delete(v.id);
+    // Never cover a prompt in use when a command ends or a binding arrives late.
+    const prompt = this.jobTab === f?.tab || (visit === undefined && f?.pane);
+    const staying = prompt && !visit && stack.active === "main";
+    this.jobTab = f?.tab;
+    if (!eligible || dismissed.has(v.id) || (staying && !open)) visit = null;
+    else if (visit?.key !== v.key) visit = { ...v, header: this };
+    const child = visit ? "job" : "main";
+    if (stack.active !== child) run("layout.select", { stack: stack.id, child });
+  }
+
+  jobView(cx, t) {
+    const v = visit;
+    if (!current(v)) return div();
+    if (this.shown !== v) {
+      this.shown = v;
+      this.scroll.scroll_to_item(0);
+      // GPUI permits focus only after layout. Don't take it back from Pi.
+      if (focused()?.pane === v.pane)
+        cx.timer.after(0, () => {
+          if (current(v) && focused()?.pane === v.pane) jobFocus.focus();
+        });
+    }
+    if (v.data === undefined && !reading) {
+      reading = true;
+      cx.spawn((cx) => readJob(v, cx));
+    }
+    const rows = [];
+    const heights = (this.heights ??= []);
+    const line = (s, color = t.foreground, size = 15) => {
+      const i = rows.length;
+      const el = div().id(`job-${i}`).flex_none().text_size(size).text_color(color).child(s);
+      if (size !== 15) el.font_semibold();
+      rows.push(el.on_size_change(({ height }) => (heights[i] = height / (settings().zoom || 1) + 12)));
+    };
+    const section = (name, text) => {
+      line(name, t.accent, 13);
+      const excerpt = !v.details && text.length > 280 ? `${text.slice(0, 280)}…` : text;
+      // GPUI pages by child. A paragraph taller than the pane traps PageDown.
+      for (const part of excerpt.match(/.{1,300}(?:\s|$)|.{1,300}/gu) ?? []) if (part.trim()) line(part.trim());
+    };
+    const j = v.data;
+    if (!j) line(j === null ? "This desk’s job is unavailable. Press r to retry." : "Reading the job…");
+    else {
+      line(j.title, t.foreground, 21);
+      const state = { working: "Working", blocked: "Blocked", error: "Blocked", idle: "Idle", done: "Done" }[j.state];
+      line(`${state ?? "Status unknown"}   ·   Check Decisions`, t.muted);
+      section("Asked", j.request || "No request recorded");
+      section("Desk report", j.report || "None yet");
+      const s = j.staged;
+      const count = (n, unit) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+      const extra = s?.leftOut ? ` + ${s.leftOut} excluded` : "";
+      section("Staged", s ? `${count(s.files, "file")} · ${count(s.lines, "line")}${extra}` : "Count unavailable");
+      if (s?.highStakes?.length) section("High stakes", s.highStakes.join(", "));
+      if (v.details) section("Source", j.url || j.issue);
+    }
+    const body = v_flex().id("job-text").flex_1().min_h(0).gap(12).overflow_y_scrollbar().track_scroll(this.scroll);
+    const keys = `q  Shell     d  ${v.details ? "Summary" : "Details"}     r  Refresh`;
+    return v_flex()
+      .id("job-view")
+      .size_full()
+      .bg(t.background)
+      .border_1()
+      .border_color(jobFocus.is_focused() ? t.accent : t.border)
+      .rounded(10)
+      .p(18)
+      .gap(12)
+      .track_focus(jobFocus)
+      .on_click(() => {
+        if (current(v)) jobFocus.focus();
+      })
+      .on_key_down((e, cx) => {
+        cx.stop_propagation();
+        if (!jobFocus.is_focused() || !current(v) || e.is_held) return;
+        const k = e.keystroke;
+        if (k === "q") return reveal(v);
+        if (k === "r") visit = { ...v, data: undefined };
+        if (k === "d") {
+          v.details = !v.details;
+          this.scroll.scroll_to_item(0);
+        }
+        if (k === "pageup" || k === "pagedown") {
+          // Reveal the far row of the next page, keeping a little overlap.
+          let y = this.scroll.offset().y + this.scroll.viewport_size().height * (k === "pageup" ? -0.85 : 1.85);
+          let i = 0;
+          while (i < rows.length - 1 && y > heights[i]) y -= heights[i++];
+          this.scroll.scroll_to_item(i);
+        }
+        cx.notify();
+      })
+      .child(body.children(rows))
+      .child(div().text_size(13).text_color(t.muted).child(keys));
+  }
+
   render(cx) {
-    if (this.role === "keys") return div();
+    if (this.role === "keys") {
+      visit = null;
+      return div();
+    }
+    if (this.role === "job") return this.jobView(cx, theme());
     const t = theme();
     if (this.role === "empty") {
       return v_flex()
@@ -955,6 +1161,7 @@ export default class BercailDesk extends View {
     const switching = this.renderedSpace !== undefined && this.renderedSpace !== space?.id;
     if (space) this.renderedSpace = space.id;
     const { desk, team } = this.sync(space, switching);
+    this.selectJob(space);
     if (this.retry && switching) cx.notify();
     // An idle window doesn't render: wake this copy when a change it sent is due again.
     else if (this.retry && !this.retryTimer) {

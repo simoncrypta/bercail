@@ -271,6 +271,104 @@ const clickAgent = (address: string) => {
   button.on.on_click({}, { notify: vi.fn() });
 };
 
+it("job view waits for a visible visit, drops stale reads and gives back the same Shell", async () => {
+  const lead = { ...D("t7", "s1"), parent: "t1", cwd: "/work", status: "working" };
+  Object.assign(lead.labels, { "bercail.issue": "app-1" });
+  const shell = { address: "t1", state: "live", pid: 42, foreground: { pid: 42 } };
+  setupHeader([lead, shell]);
+  Object.assign(herdr.spaces[0], { folder: "/work", machine: null, tabs: [{ id: "tab1", name: "Shell" }] });
+  herdr.panes = [{ tab: "tab1", pane: "p1", terminal: "t1", cwd: "/work", program: { key: "shell" } }];
+  herdr.focused = { space: "s1", tab: "tab1", pane: null, terminal: "t7" };
+  herdr.window = { visible: true, active: true };
+  find(herdr.layout, "work").hidden = false;
+  find(herdr.layout, "home").hidden = true;
+  const reads: ((title: string) => void)[] = [];
+  const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+  const timeouts: number[] = [];
+  let launches = 0;
+  herdr.exec = async (cmd, args, opts) => {
+    timeouts.push(opts?.timeout ?? Infinity);
+    if (cmd === "git" && args[0] === "rev-parse") return ok("/work\n/repo/.git\n");
+    if (cmd !== "hc" || args[0] !== "exec") throw new Error(`Unexpected command: ${cmd}`);
+    if (++launches === 1) herdr.window.visible = false; // hide during the first bare launch
+    if (!args.includes("/usr/bin/env")) return { code: 1, stdout: "", stderr: '{"error":{"kind":"spawn_failed"}}' };
+    if (args.slice(-4).join(" ") !== "bercail desk job t7") throw new Error(args.join(" "));
+    const title = await new Promise<string>((resolve) => reads.push(resolve));
+    if (!title) return { code: 1, stdout: "", stderr: '{"error":"raw failure"}' };
+    const binding = { desk: "t7", space: "s1", repo: "/repo", worktree: "/work", issue: "app-1" };
+    return ok(JSON.stringify({ ...binding, title, state: "working", staged: null }));
+  };
+  const focus = vi.fn();
+  const cx = {
+    focus_handle: () => ({ focus, is_focused: () => focus.mock.calls.length > 0 }),
+    spawn: (f: any) => f(cx),
+    notify: vi.fn(),
+    stop_propagation: vi.fn(),
+  };
+  herdr.props = { role: "job" };
+  const view = new Desk();
+  view.init({}, cx);
+  const active = () => find(herdr.layout, "job-stack")?.active;
+  const frame = async () => {
+    header();
+    if (active() !== "job") return;
+    view.render(cx);
+    await new Promise((r) => setImmediate(r));
+    return byId(view.render(cx), "job-view");
+  };
+
+  herdr.panes.push({ ...herdr.panes[0], pane: "p2", terminal: "t2" });
+  await frame();
+  expect(active()).toBe("main");
+  herdr.panes.pop();
+  shell.foreground.pid++;
+  await d.command("job");
+  await frame();
+  expect(active()).toBe("main");
+  shell.foreground.pid--;
+  await frame();
+  expect(reads).toHaveLength(0);
+  herdr.focused.tab = "review";
+  await frame();
+  herdr.focused.tab = "tab1";
+  await frame();
+  expect(active()).toBe("job");
+  expect(launches).toBe(1); // no hidden retry
+  await frame();
+  herdr.window.visible = true;
+  await frame();
+  expect(Math.max(...timeouts)).toBeLessThanOrEqual(5000);
+  herdr.window.visible = false;
+  await frame();
+  herdr.window.visible = true;
+  await frame();
+  expect(reads).toHaveLength(1);
+  reads[0]("Stale title");
+  expect(text(await frame()).join(" ")).not.toContain("Stale title");
+  await frame();
+  expect(reads).toHaveLength(2);
+  reads[1]("Speed up startup");
+  const root = await frame();
+  expect(text(root).join(" ")).toContain("Speed up startup");
+  expect(focus).not.toHaveBeenCalled();
+  root.on.on_click({}, cx);
+  expect(focus).toHaveBeenCalled();
+  root.on.on_key_down({ key: "d", keystroke: "d" }, cx);
+  expect(text(await frame()).join(" ")).toContain("app-1");
+  root.on.on_key_down({ key: "q", keystroke: "q" }, cx);
+  await frame();
+  expect(active()).toBe("main");
+  expect(calls("pane.focus")).toEqual([["pane.focus", { pane: "p1" }]]);
+  expect(reads).toHaveLength(2);
+  await d.command("job");
+  await frame();
+  expect(reads).toHaveLength(3);
+  reads[2]("");
+  const error = text(await frame()).join(" ");
+  expect(error).toMatch(/unavailable|could not|couldn’t|cannot/i);
+  expect(error).not.toMatch(/raw failure|Speed up startup/);
+});
+
 it("the strip shows this lead and its live bstack children, keeping done, blocked and idle distinct", () => {
   setupHeader([
     { ...D("t7", "s1"), status: "working" },
@@ -710,9 +808,10 @@ it("the sheet keeps the desk beside the active tab and the panel under one tab b
     "sheet-right-margin",
   ]);
   const sheet = find(work, "sheet");
-  expect(sheet.children.map((c: any) => c.id)).toEqual(["desk", "main", "panel"]);
+  expect(sheet.children.map((c: any) => c.id)).toEqual(["desk", "job-stack", "panel"]);
   expect(find(sheet.children[0], "agent-stack").active).toBe("empty");
-  expect(sheet.children[1].content).toMatchObject({
+  expect(find(sheet.children[1], "job").content).toEqual({ mod: "bercail-desk", props: { role: "job" } });
+  expect(find(sheet.children[1], "main").content).toMatchObject({
     tab: "active",
     pane: { lone: true, header: { program_background: true, content: { mod: "bercail-pane" } } },
   });

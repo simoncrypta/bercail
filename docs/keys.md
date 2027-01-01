@@ -66,6 +66,7 @@ In the bercail layout (`~/.config/herdr-app/keys.json`, section `layout:bercail`
 | `Ctrl+Shift+A` | Focus the space's agent, or start it: a desk, or on a main checkout an explore session |
 | `Ctrl+Shift+R` | Review |
 | `Ctrl+Shift+S` | Shell tab |
+| `Ctrl+Shift+I` | Bring the job view back on the Shell tab |
 | `Ctrl+Shift+F` / `G` | Show or hide files / changes |
 | `Ctrl+Alt+Left` / `Right` | Move between panes; left from the leftmost pane reaches the desk |
 | `Alt+Up` / `Down` | Previous/next space: repos and other spaces, skipping worktree spaces nested under their repo's main checkout |
@@ -73,6 +74,10 @@ In the bercail layout (`~/.config/herdr-app/keys.json`, section `layout:bercail`
 | `Alt+Shift+Up` / `Down` | Previous/next agent, desks included, in space order |
 | `Ctrl+Shift+J` | Next space whose work waits on your review, in the review queue's order ([Review in the Herdr app](shep.md#review-in-the-herdr-app)) |
 | `Ctrl+Shift+Q` | Close this space |
+
+When you visit a desk with a job, its Shell tab shows a read-only summary. A split Shell or one running a command stays as it is. Click the summary or move right from Pi. Press `d` for details, `r` to refresh, and use the wheel or `PgUp`/`PgDn` to scroll. Check **Decisions** for approvals.
+
+Press `q` in the summary or `Ctrl+Shift+S` to use the same shell. The summary stays closed for that job until you press `Ctrl+Shift+I` on Shell or restart Herdr.
 
 From Home or Shep, `Ctrl+Space` and the desk shortcuts open the space view first. For example, `Alt+Down` opens the space after the last one you were in. In a terminal, `Esc` and `/` go to the program. `Esc` interrupts Pi's turn without leaving the desk or Shep.
 
