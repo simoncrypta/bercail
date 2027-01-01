@@ -5,7 +5,7 @@ tuicr notes (**Review:**) amend the earlier answers. His 27 December picks
 settle D1, D4 and D14–D17. See the [plan](herdr-layout.md) for the resulting
 screens and [slice order](herdr-layout.md#delivery-boundaries).
 
-[D1–D6 and D14–D17 are decided](#decided-points). [D7–D13](#still-open)
+[D1–D7 and D14–D17 are decided](#decided-points). [D8–D13](#still-open)
 wait for their slices.
 Read an original with `bercail shep question get` and its token. The review
 notes and the meters decision in chat have no answer token.
@@ -273,6 +273,14 @@ suggests”. Give Allow and Deny equal weight and preselect nothing. B2 must
 carry advice separately because the worker records forbid a recommendation.
 It changes neither the timer nor who can answer (Q2317, Q2319).
 
+**D7. Which history and chat details can I recover?** `Q2679@1` “Show what's
+kept.” Build a job’s history from what bercail keeps today: the question
+ledger, the job’s reports and comments, and the guard, land and desk notices
+until their 30-day cleanup. Keep no new permanent log. Where older events are
+gone, say so in one line and never fill the gap. Old answers stay read-only,
+Ask the desk can’t record a pick, and a thread returns only when its premise
+changes, with one line saying what changed.
+
 **D14. What opens with a card?** `Q2527@1` Open the desk with the card in
 a side panel. It narrows the terminal until hidden. Include the brief,
 choices, history, chat and Ask the desk. A card without a desk opens as a
@@ -299,7 +307,6 @@ Ask at the start of the named slice (Q2361, Q2373).
 
 | Point | Ask when | What still needs Simon’s answer? |
 |---|---|---|
-| D7 | B3 | Which chat controls, references and records survive? How do we show gaps, redact details and tell when a report changes the premise? |
 | D8 | B15 | When does the next night start? How do overlapping outcomes, ongoing waits and Morning row actions work? |
 | D9 | B16 | Which routine details and receipts survive? Where do links, drafts and retries lead? |
 | D10 | B9 | How does Shep identify agents it may read and avoid competing claims? |

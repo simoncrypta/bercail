@@ -292,6 +292,6 @@ duplicate work, reuse an approval or lose ownership.
 
 ## Open questions
 
-Ask [D7–D13](herdr-layout-decisions.md#still-open) when their respective
+Ask [D8–D13](herdr-layout-decisions.md#still-open) when their respective
 slices start (Q2361). Keep what `bercail shep question` already does and
 ask only where the layout changes it (Q2373).

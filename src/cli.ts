@@ -205,6 +205,11 @@ The worker still starts. Use its name or address with bercail desk model.`,
         "brief ISSUE [--repo DIR] [--budget CHARS]\nShow the desk, staged change or report check and latest report for a beads ID or trail:N.",
       ),
       shell(
+        "history",
+        "Read one job's history",
+        "history ISSUE [--repo DIR] [--json | --all]\nShow its cards, reports, notices and landings across its desks.",
+      ),
+      shell(
         "hold",
         "Set or clear blockers",
         `hold ISSUE --repo DIR (--reason TEXT BLOCKER... | --clear)

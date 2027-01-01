@@ -31,6 +31,7 @@ import {
   stateDir,
 } from "../shep/context.ts";
 import { discuss } from "../shep/discuss.ts";
+import { history } from "../shep/history.ts";
 import { issueId, validBlocker } from "../shep/hold.ts";
 import { prepareRun } from "../shep/launch.ts";
 import { queue, queueText } from "../shep/queue.ts";
@@ -327,6 +328,8 @@ const context = (verb: string, args: ReadonlyArray<string>) =>
         return yield* startBackground(args);
       case "brief":
         return yield* brief(args);
+      case "history":
+        return yield* history(args);
       case "hold":
         return yield* hold(args);
       case "discuss":

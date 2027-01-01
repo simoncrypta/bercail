@@ -64,10 +64,10 @@ const options = (args: ReadonlyArray<string>) =>
     return { id, repo, budget: Number(budget) };
   });
 
-const checkout = (path: string) =>
+export const checkout = (path: string) =>
   Effect.flatMap(mainOf(path), (main) => (main ? Effect.succeed(main) : problem(`${path} is not a git checkout`)));
 
-const locate = (id: string, requested: string) =>
+export const locate = (id: string, requested: string) =>
   Effect.gen(function* () {
     const rows = yield* records;
     const all = yield* desks().pipe(Effect.catch(() => problem("hc did not list the desks")));
@@ -139,7 +139,7 @@ const inherited = (main: string, id: string) =>
     return row.is_blocked ? "dependency (see bd blocked)" : "";
   });
 
-const readJob = ({ id, main, found, desk }: Located) =>
+export const readJob = ({ id, main, found, desk }: Pick<Located, "id" | "main" | "found" | "desk">) =>
   Effect.gen(function* () {
     if (isTrail(id)) {
       const more = `bercail job show ${id} --repo ${main}`;
@@ -282,7 +282,7 @@ const CommentView = Schema.Struct({
   text: nullable(Schema.String),
   created_at: nullable(Schema.String),
 });
-const readComments = Schema.decodeUnknownEffect(Schema.Array(CommentView));
+export const readComments = Schema.decodeUnknownEffect(Schema.Array(CommentView));
 const comment = (row: typeof CommentView.Type, index: number) => ({
   index,
   text: row.text ?? "",
