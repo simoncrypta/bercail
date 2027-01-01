@@ -3,7 +3,7 @@ import type { Schema } from "effect";
 import { jqText } from "../desk/resume.ts";
 import { isJsonObject } from "../json.ts";
 import type { Desk, Issue, Records, Repo } from "./context.ts";
-import { cut, deskNotice, deskRepo, deskStatus, flat, short, who } from "./context.ts";
+import { cut, deskErrorAdvice, deskNotice, deskRepo, deskStatus, flat, short, who } from "./context.ts";
 
 const openText = (repo: Repo) => {
   if (typeof repo.open === "number") {
@@ -169,6 +169,7 @@ export const boardText = (
     lines.push(`Desks on closed or unknown issues: ${stray.join(", ")}`);
   }
   const ordinary: Array<string> = [];
+  const errors: Array<string> = [];
   const review: Array<string> = [];
   const background: Array<string> = [];
   for (const desk of desks) {
@@ -180,6 +181,8 @@ export const boardText = (
         background.push(desk.name ?? desk.address);
       } else if (desk.review_session) {
         review.push(desk.address);
+      } else if (desk.state === "error") {
+        errors.push(desk.address);
       } else {
         ordinary.push(desk.address);
       }
@@ -195,6 +198,7 @@ export const boardText = (
   }
   const advice = [
     ordinary.length && `${ordinary.join(", ")}: bercail desk restart <id> once idle`,
+    errors.length && `${errors.join(", ")}: ${deskErrorAdvice}`,
     review.length && `review ${review.join(", ")}: let it finish, /quit Pi there and reopen the stack`,
     background.length &&
       `background ${background.join(", ")}: let it report, then start a new one with bercail shep bg`,

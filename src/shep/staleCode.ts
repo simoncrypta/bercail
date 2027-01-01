@@ -164,7 +164,8 @@ const restart = ({ pid, ppid, terminal }: StalePi, detail: unknown) => {
   if (label("role") === "agent") {
     const job = issue === undefined ? "" : ` (${issue}: ${label("issue_title") ?? ""})`;
     const state = field(at(detail, "status"), "state") ?? "in an unknown state";
-    return `desk ${terminal}${job} is ${state}; ${staleDeskAdvice(terminal, label("review.session"), "report")}`;
+    const desk = { address: terminal, state, review_session: label("review.session") };
+    return `desk ${terminal}${job} is ${state}; ${staleDeskAdvice(desk, "report")}`;
   }
   return `${label("role") ?? "terminal"} ${name} (${terminal}): let it finish, then start it again`;
 };

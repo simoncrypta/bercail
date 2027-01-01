@@ -601,7 +601,7 @@ it("shep board shows an unassigned orphan, not a previous process's folder or a 
   expect(board).not.toMatch(/desk t[67]/);
 });
 
-it("update, board and brief distinguish stale review desks from ordinary desks and orphaned sessions", (ctx) => {
+it("update, board and brief distinguish stale desks in error, review desks, ordinary desks and orphaned sessions", (ctx) => {
   const { repo, repos, issues, desk, hc, home, state, env, checked, ok } = shepContext(ctx);
   const app = repo("app");
   writeFileSync(repos, `${app}\n`);
@@ -693,6 +693,18 @@ it("update, board and brief distinguish stale review desks from ordinary desks a
     expect(view).not.toContain("bercail desk restart t9");
   }
   expect(existsSync(`${app}.login`)).toBe(false);
+
+  writeJson(record, { address: "t9", pid: 4242, cwd: app });
+  const live = join(hc, "t9.json");
+  writeJson(live, { ...json(live), status: { state: "error" } });
+  const stopped = ok("board");
+  expect.soft(stopped).toContain("desk t9 error, may run stale code");
+  for (const view of [stopped, ok("brief", "app-1"), ok("stale-code", "--report")]) {
+    expect.soft(view).toContain("check the error. Never retry a safety stop");
+    expect.soft(view).toContain("For auth, Shep needs your explicit pick");
+    expect.soft(view).toContain("one decision follow-up to the same session");
+    expect.soft(view).not.toMatch(/desk restart (?:t9|<id>)/);
+  }
 });
 
 it("a process whose command line cannot be read in time holds up neither the board nor its desks", (ctx) => {

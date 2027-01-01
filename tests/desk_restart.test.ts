@@ -575,12 +575,16 @@ linuxOnly("a Pi that opens another file for a session already written fails the 
   }),
 );
 
-linuxOnly("a working, blocked or unknown desk is refused, and nothing is ended or typed", () =>
+linuxOnly("a non-idle desk is refused without ending Pi or typing, and an error gets no restart advice", () =>
   Effect.gen(function* () {
     for (const state of ["working", "blocked", "unknown"]) {
       desk(state);
       expect(yield* restart("t9")).toEqual(failed(`${NAME} is not restarted: it is ${state}; ${LATER}`));
     }
+    desk("error");
+    expect(yield* restart("t9")).toEqual(
+      failed(`${NAME} is not restarted: it stopped with an error; inspect it with hc read t9`),
+    );
     // No status at all reads as unknown too.
     desk("idle", (t) => delete t.status);
     expect(yield* restart("t9")).toEqual(failed(`${NAME} is not restarted: it is unknown; ${LATER}`));

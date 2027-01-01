@@ -96,12 +96,21 @@ export const deskStatus = (d: Desk) => {
   const note = d.missing_folder ? ", orphaned session" : d.stale_code ? ", may run stale code" : "";
   return `${who(d)} ${d.state}${note}`;
 };
-// A review desk starts with --session-dir, which desk restart refuses.
-export const staleDeskAdvice = (address: string, reviewSession: string | undefined, view: "report" | "notice") => {
-  if (reviewSession) {
+// hc's error state alone doesn't identify the provider stop.
+export const deskErrorAdvice =
+  "check the error. Never retry a safety stop. For auth, Shep needs your explicit pick to send one decision follow-up to the same session";
+export const staleDeskAdvice = (
+  desk: Pick<Desk, "address" | "review_session" | "state">,
+  view: "report" | "notice",
+) => {
+  // A review desk starts with --session-dir, which desk restart refuses.
+  if (desk.review_session) {
     return "let it finish, /quit Pi there and reopen the stack";
   }
-  const command = `bercail desk restart ${address}`;
+  if (desk.state === "error") {
+    return deskErrorAdvice;
+  }
+  const command = `bercail desk restart ${desk.address}`;
   return view === "report" ? `${command} restarts it once it is idle` : `restart it: ${command} once it is idle`;
 };
 export const deskNotice = (d: Desk, home: string) => {
@@ -113,7 +122,7 @@ export const deskNotice = (d: Desk, home: string) => {
   }
   const advice = d.bg
     ? "restart it: let it report, then start a new one with bercail shep bg"
-    : staleDeskAdvice(d.address, d.review_session, "notice");
+    : staleDeskAdvice(d, "notice");
   return `${who(d)} may run bercail code older than what is installed; ${advice}`;
 };
 export const state = Effect.map(Paths, (p) => p.bstackState ?? p.state);

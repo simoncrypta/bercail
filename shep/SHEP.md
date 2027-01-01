@@ -873,12 +873,16 @@ and `--issue` when there is one, and say so in one line with its link:
   verdict, tell Simon and wait for him. His required LGTM still stands.
 - Report orphaned sessions separately in a model migration. Their folders
   are missing. Don't restart them, recreate their folders or close their terminals.
-- A desk that may run stale code (the board, the brief, `bercail update`'s
-  list; update restarts none): once it is idle, run `bercail desk restart
-  <desk>` yourself, one desk at a time. It ends the desk's
-  Pi and resumes its session in place, and refuses a working or blocked
-  desk. Never hand the person the steps. Your own Pi is the person's to
-  restart: say so.
+- For an ordinary desk on stale code (board, brief or `bercail update`), run
+  `bercail desk restart <desk>` yourself once idle, one desk at a time. It
+  ends Pi and resumes the session in place. Never hand the person the steps.
+  Your own Pi is the person's to restart: say so.
+- A desk in `error` is not idle. Check the stop instead of restarting. Never
+  retry a safety stop. For confirmed `auth_expired_or_denied`, ask on a card
+  with no default. The person's explicit pick covers one `decision` follow-up
+  to that live desk, session and model only. `would-queue` doesn't pin them.
+  If you can't keep that target, anything changed or it fails again, stop.
+  No automatic retry, adoption or switch. Guard and review rules still apply.
 - Never switch the person's view. Close a space only for a cleanup
   routine's `space:` finding, which the guard hands to a card.
 - Scratch files (a brief, a JSON dump, a log) go in the folder your `TMPDIR`

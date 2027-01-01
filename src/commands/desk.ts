@@ -705,6 +705,9 @@ const refusal = (state: string, terminal: unknown, pid: string) =>
       if (at(terminal, "keep") !== true) {
         return "hc does not keep it, so ending its Pi would end the desk";
       }
+      if (s === "error") {
+        return `it stopped with an error; inspect it with hc read ${address}`;
+      }
       if (s !== "idle" && s !== "done") {
         return `it is ${jqText(s)}; ${later}`;
       }
@@ -1136,6 +1139,7 @@ const restart = Command.make("restart", { desk: deskArg }, ({ desk }) =>
   Command.withShortDescription("Restart an idle desk's Pi on its session, in its terminal"),
   Command.withDescription(
     `Restart Pi in the same terminal on the same session. The desk must be idle.
+If it stopped with an error, inspect it with hc read DESK instead.
 Wait up to 6s for another restart or restore to release the lock.
 Restart and restore keep your model and thinking level, not a temporary stand-in.`,
   ),
