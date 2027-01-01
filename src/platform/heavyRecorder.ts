@@ -5,7 +5,12 @@ import { ownArgv } from "./routineLaunch.ts";
 
 type Job = Effect.Success<ReturnType<typeof classify>>;
 export type Observation =
-  | { readonly root?: string; readonly argv: ReadonlyArray<string> }
+  | {
+      readonly root?: string;
+      readonly argv: ReadonlyArray<string>;
+      readonly state: string;
+      readonly agentSkills?: string;
+    }
   | { readonly state: string; readonly flock?: string; readonly record: object };
 
 // Interrupting a promise leaves a pending native open holding Node alive.

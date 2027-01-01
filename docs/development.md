@@ -89,7 +89,9 @@ A job started inside another, such as the tests `tests/trace.sh` runs, shares it
 
 The log is private (0600). A writer that finds at least 1 MiB rotates it, keeping one backup (`.1`). Without `flock`, it skips the write instead.
 
-Only checkout lint and explicit test files with positive [weights](../tests/weights.tsv) totaling at most 20 seconds count as short. A direct `vp test` must name exact files and use the same Node executable as the runner. Unknown or ambiguous runs count as ordinary. Lint and unknown runs have no numeric estimate.
+**Short jobs.** Checkout lint counts as short. Other jobs need an estimate of at most 20 seconds. `tests/run.sh`, `tests/trace.sh` and direct `vp test` runs can use the sum of the named files' positive [weights](../tests/weights.tsv). A direct run must use the runner's Node executable and name exact Vitest files, give a `-t` pattern or both. A pattern alone doesn't imply a quick run: Vitest may load every test file.
+
+For named traces, direct tests with `-t` or missing weights, and `statechart-bstack` checks of a `.tla` spec, the runner looks for the same command in the current timing log. It records a fingerprint, not the arguments. A match includes the working folder and, for a model, the config and view but not the output folder. The last successful run time replaces the file estimate, so a trace that ran long won't keep getting priority on a low weight. A failed run makes the next attempt ordinary. A queue timeout ran nothing and doesn't count. After rotation or on the first run, only file weights are available. Unknown or ambiguous selections stay ordinary.
 
 [The model](#statecharts) of the queue is in `tests/statechart/heavy-queue/`.
 

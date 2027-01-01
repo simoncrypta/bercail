@@ -82,7 +82,7 @@ It replaces the whole list. `config set` checks the array's form, not whether th
 
 ## Heavy work
 
-With `[tests] slots = 1`, jobs run in order. Above one, the last slot waits for checkout lint or an explicit set of known test files totaling at most 20 seconds by weight. Unknown commands use the ordinary queue. At four slots, new runners admit up to three ordinary jobs at once. If the reserved job runs past 30 seconds, it keeps its slot, but the next short job may take a free ordinary slot ahead of the same ordinary waiter only once. Older checkouts can use any slot and their tickets cannot be passed.
+With `[tests] slots = 1`, jobs run in order. Above one, the last slot waits for checkout lint or a test run, trace or model check [estimated at 20 seconds or less](development.md#heavy-work). Unknown commands use the ordinary queue. At four slots, new runners admit up to three ordinary jobs at once. If the reserved job runs past 30 seconds, it keeps its slot, but the next short job may take a free ordinary slot ahead of the same ordinary waiter only once. Older checkouts can use any slot and their tickets cannot be passed.
 
 Pause new jobs and drain the queue before changing the count. Each job reads it once for both admission and its [CPU share](development.md#heavy-work).
 

@@ -31,12 +31,16 @@ const resources: Array<[string, string]> = [
 // A regular file's bytes, at most 4 MiB of them: never waits on a FIFO's
 // writer (O_NONBLOCK) or takes a giant file whole. Anything else is undefined.
 const LIMIT = 4 * 1024 * 1024;
-export const readBoundedFile = (path: string) =>
+export const readBoundedFile = (path: string, access?: "private") =>
   Effect.promise(async () => {
     let file: FileHandle | undefined;
     try {
-      file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+      const flags = constants.O_RDONLY | constants.O_NONBLOCK | (access === "private" ? constants.O_NOFOLLOW : 0);
+      file = await open(path, flags);
       const info = await file.stat();
+      if (access === "private" && (info.nlink !== 1 || (info.mode & 0o077) !== 0)) {
+        return undefined;
+      }
       if (!info.isFile() || info.size > LIMIT) {
         return undefined;
       }

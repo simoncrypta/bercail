@@ -724,6 +724,46 @@ const lane = String.raw`
   printf 'touch "$MEET/started.$RUN"\nwhile [[ ! -e "$MEET/release" ]]; do sleep 0.1; done\n' >"$tree/tests/lint.sh"
   short=("$tree/bin/bercail" heavy --name tests/run.sh -- bash "$tree/tests/lint.sh")`;
 
+it("learns a direct vp filter across jobs without recording its words or paths", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  ${lane}
+  cd "$tree"
+  mkdir -p node_modules/vitest
+  echo 'process.exit(0)' >node_modules/vitest/vitest.mjs
+  check() { "$tree/bin/bercail" heavy -- "${process.execPath}" "$tree/node_modules/vitest/vitest.mjs" run -t private-filter; }
+  log="$XDG_STATE_HOME/bercail/heavy.jsonl"
+  check
+  jq -c '.run_ms = 1234' "$log" >"$MEET/sample"
+  cat "$MEET/sample" >"$log"
+  check
+  jq -se 'length == 2 and .[0].class == "ordinary" and (.[0].fingerprint | type == "string") and
+    .[0].fingerprint == .[1].fingerprint and .[1].class == "short" and .[1].estimate_ms == 1234' "$log" || fail "no learned estimate"
+  ! grep -E 'private-filter|vitest|/' "$log" || fail "job details in the timing log"`);
+});
+
+it("learns the installed statechart check even with a fresh output folder", async (ctx) => {
+  const bash = await fixture(ctx);
+  await bash(String.raw`
+  slots 2
+  cd "$tree"
+  export PATH="$tree/bin:$PATH" TLA_TS="$tree/cli.js"
+  unset TLA2TOOLS JAVA STATECHART_QUEUED
+  scripts="$HOME/.agents/skills/statechart/scripts"
+  mkdir -p "$scripts"
+  cp "$ROOT/skills/statechart/scripts/statechart-bstack" "$scripts/"
+  printf '#!/bin/sh\nexit 0\n' >"$scripts/statechart"
+  chmod +x "$scripts/statechart"
+  touch M.tla cli.js
+  log="$XDG_STATE_HOME/bercail/heavy.jsonl"
+  "$scripts/statechart-bstack" M.tla --out one
+  jq -c '.run_ms = 456' "$log" >"$MEET/sample"
+  cat "$MEET/sample" >"$log"
+  "$scripts/statechart-bstack" M.tla --out two
+  jq -se 'length == 2 and .[0].class == "ordinary" and .[1].route == "reserve" and .[1].estimate_ms == 456' \
+    "$log" || fail "installed check did not use its first run: $(cat "$log")"`);
+});
+
 it("three ordinary holders leave a fourth share for lint, not another long job", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
