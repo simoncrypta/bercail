@@ -624,6 +624,28 @@ deploy_bash_runtime() {
   bash_runtime_install "$src"
 }
 
+# check_client_clone fetched the upstream tag without creating a local one.
+# Even an older installed CLI leaves it in FETCH_HEAD for the clone's CLI to
+# display. Never use it to authorize a deploy.
+client_update_tag() {
+  local src dir upstream oid kind tag from
+  src="$(install_src_dir)"
+  [[ -e "$src/.git" && "${BERCAIL_REF:-}" != HEAD ]] || return 0
+  dir="$(git -C "$src" rev-parse --absolute-git-dir)" || return 0
+  [[ -f "$dir/FETCH_HEAD" ]] || return 0
+  read -r oid kind tag from <"$dir/FETCH_HEAD" || return 0
+  [[ "$kind" == tag && "$tag" == \'?*\' ]] || return 0
+  upstream="$(git -C "$src" ls-remote --get-url "$BERCAIL_UPSTREAM")" || return 0
+  # Git drops user info, trailing slashes, then .git in FETCH_HEAD.
+  if [[ "$upstream" =~ ^([^/]+://)?[^/@]+@(.+)$ ]]; then
+    upstream="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+  fi
+  while [[ "$upstream" == */ ]]; do upstream="${upstream%/}"; done
+  [[ "$from" == "of ${upstream%.git}" ]] || return 0
+  [[ "$(git -C "$src" rev-parse --verify --quiet --end-of-options "$oid^{commit}")" == "$(tree_build_id "$src")" ]] || return 0
+  printf '%s' "${tag:1:-1}"
+}
+
 # Say what this install or update deploys from. A clone off master (or off a
 # release tag) is a dev build: warn, since its version number still reads as the release.
 describe_install_source() {
@@ -635,7 +657,7 @@ describe_install_source() {
   fi
   branch="$(git -C "$src" symbolic-ref --quiet --short HEAD 2>/dev/null || printf 'detached')"
   sha="$(git -C "$src" rev-parse --short HEAD 2>/dev/null)"
-  tag="$(git -C "$src" describe --tags --exact-match HEAD 2>/dev/null || true)"
+  tag="${1:-$(git -C "$src" describe --tags --exact-match HEAD 2>/dev/null || true)}"
   info "source: $src ($branch @ $sha${tag:+, $tag})"
   if [[ -z "$tag" && "$branch" != master && "$branch" != main ]]; then
     warn "installing from branch '$branch', not master or a release tag: this is a dev build of v${BERCAIL_VERSION} (git -C $src switch master to go back)"
@@ -979,12 +1001,12 @@ set_herdr_backend() {
 # The client install: the bercail CLI, so update and doctor run here, and the
 # Herdr app's layout, mods and keys. None of the shell, worktrunk, skills, Pi,
 # Shep, tuicr or Omarchy parts: they run on the backend. $1: the backend to set,
-# or empty to keep the one config.toml names.
+# or empty to keep the one config.toml names. $2: the release tag on update.
 deploy_client() {
   local backend="${1:-}" lib_first
   # shellcheck source=lib/toml.sh
   source "$(dirname "${BASH_SOURCE[0]}")/toml.sh"
-  describe_install_source
+  describe_install_source "${2:-}"
   if [[ -n "$backend" ]]; then
     set_herdr_backend "$backend" || return 1
   else

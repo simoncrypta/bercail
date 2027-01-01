@@ -169,7 +169,7 @@ cmd_sandbox() {
 cmd_update() {
   deploy_bash_runtime || exit 1
   if is_client_install; then
-    deploy_client
+    deploy_client "" "$(client_update_tag)"
     show_client_summary updated
     return
   fi

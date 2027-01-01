@@ -207,6 +207,8 @@ expect_client_only() {
   eval "$checkout" || fail "the printed command failed: $checkout"
   out="$("$HOME/.local/bin/bercail" update 2>&1)" || fail "update: $out"
   redeployed || fail "did not redeploy: $out"
+  [[ "$out" != *"dev build"* ]] || fail "called the release a dev build: $out"
+  [[ "$out" == *"source: $CLONE (detached @ "*", v99.0.0)"* ]] || fail "no release in the source: $out"
 }
 
 @test "update on a client checks the clone against upstream's tag, not a local one" {
@@ -222,6 +224,12 @@ expect_client_only() {
 @test "update on a client, asked on a terminal, checks out the latest release in a clean clone and deploys it" {
   clone_install
   upstream_release v99.0.0
+  # Git omits the SSH username and trailing .git/ from FETCH_HEAD.
+  git config --global --unset url."$UP".insteadOf
+  git config --global url."git@fixture:$UP/".insteadOf https://github.com/simoncrypta/bercail
+  printf '#!/bin/sh\nexec git-upload-pack "$UP"\n' >"$B/ssh"
+  chmod +x "$B/ssh"
+  export UP GIT_SSH="$B/ssh" GIT_SSH_VARIANT=ssh
   update_typing y
   [[ "$status" -eq 0 ]] || fail "update: $out"
   grep -qF "$CLONE is at v$VERSION, not bercail v99.0.0. Check out v99.0.0 there (detached HEAD) and update? [y/N]" <<<"$out" \
@@ -230,6 +238,7 @@ expect_client_only() {
     || fail "clone not on v99.0.0: $(git -C "$CLONE" log --oneline -1)"
   ! git -C "$CLONE" symbolic-ref -q HEAD >/dev/null || fail "moved a branch: $(git -C "$CLONE" symbolic-ref HEAD)"
   redeployed || fail "did not redeploy: $out"
+  [[ "$out" != *"dev build"* ]] || fail "called the release a dev build: $out"
 }
 
 @test "update on a client, answered no on a terminal, leaves a stale clone where it is and deploys nothing" {
@@ -332,8 +341,11 @@ expect_client_only() {
 @test "BERCAIL_REF pins a client's clone to a release other than the latest" {
   clone_install
   upstream_release v99.0.0
+  git -C "$CLONE" tag -d "v$VERSION"
+  git -C "$CLONE" tag local-only
   out="$(BERCAIL_REF="v$VERSION" "$HOME/.local/bin/bercail" update 2>&1)" || fail "update: $out"
   redeployed || fail "did not redeploy: $out"
+  [[ "$out" == *"source: $CLONE (detached @ "*", v$VERSION)"* ]] || fail "not the pinned release: $out"
 }
 
 @test "BERCAIL_REF=HEAD deploys a client's clone as it sits, as a dev build" {
