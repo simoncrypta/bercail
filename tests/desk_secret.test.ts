@@ -1,5 +1,7 @@
 // Policy, doctor and the desk's op shim use a dummy token. Keep captures and
 // comparisons in Bash: even a failed assertion must not print the token.
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, type TestContext, vi } from "vite-plus/test";
@@ -76,7 +78,7 @@ EOF
     shim() { BERCAIL_OP_SERVICE_ACCOUNT="$SECRET" "$SHIM" "$@"; }
     capture() { ${BATS_RUN}; }
   }`);
-  return { direct, predicate, localOut };
+  return { dir, env, direct, predicate, localOut };
 }
 
 it("policy show --json names the desk secret of a repo, and of its linked worktrees", async (ctx) => {
@@ -172,7 +174,10 @@ it("a refused item get still identifies the configured account if its name is un
   const { direct, predicate } = await fixture(ctx);
   await direct(String.raw`sys_op <<'EOF'
 #!/usr/bin/env bash
-if [[ "$1" == item ]]; then
+if [[ "$1" == user ]]; then
+  printf '{"name":"Incomplete"}\n'
+  exit 6
+elif [[ "$1" == item ]]; then
   printf '403 Forbidden: private details\n' >&2
 else
   printf '[ERROR] 403 on GET /private/details\n' >&2
@@ -190,6 +195,27 @@ EOF
   expect(await predicate('[[ $status == 9 && "$stderr" == *repo-agents.op*Gateway* && "$stderr" != *private* ]]')).toBe(
     true,
   );
+});
+
+it("a lookup reads through an inherited timeout and rejects a NUL-truncated name", async (ctx) => {
+  const { direct, predicate } = await fixture(ctx);
+  await direct(String.raw`mkfifo "$BATS_TEST_TMPDIR/hold"
+    sys_op <<'EOF'
+#!/usr/bin/env bash
+if [[ $1 == read ]]; then echo '403 Forbidden' >&2; exit 17; fi
+if [[ $TMOUT == 1 ]]; then
+  # Keep the pipe open past the shell's one-second read timeout.
+  exec 9<>"$BATS_TEST_TMPDIR/hold"
+  read -r -t 2 <&9
+  printf '{"name":"Slow desk"}\n'
+else
+  printf '{"name":"Partial"}\0invalid'
+fi
+EOF
+    TMOUT=1 capture --separate-stderr shim read op://Example/Gateway/key`);
+  expect(await predicate('[[ $status == 17 && "$stderr" == *"Slow desk"* ]]')).toBe(true);
+  await direct("TMOUT=0 capture --separate-stderr shim read op://Example/Gateway/key");
+  expect(await predicate('[[ $status == 17 && "$stderr" == *repo-agents.op* ]]')).toBe(true);
 });
 
 it("a refusal names a vault and item with punctuation, and never a sharing link", async (ctx) => {
@@ -223,13 +249,17 @@ EOF
   expect(await predicate('! kill -0 "$op_pid" 2>/dev/null')).toBe(true);
 });
 
-it("stopping the shim while it looks up the refused account's name ends it", async (ctx) => {
-  const { direct, predicate } = await fixture(ctx);
-  // The lookup blocks on a FIFO, so a shim that ignored the signal would print the refusal and exit 1.
-  await direct(String.raw`mkfifo "$BATS_TEST_TMPDIR/ready" "$BATS_TEST_TMPDIR/hold"
+it.for(["SIGHUP", "SIGINT", "SIGTERM"] as const)(
+  "%s to the shim alone ends the account lookup before the shim dies by that signal",
+  async (signal, ctx) => {
+    const { dir, env, direct, predicate } = await fixture(ctx);
+    await direct(String.raw`mkfifo "$BATS_TEST_TMPDIR/ready" "$BATS_TEST_TMPDIR/hold"
     sys_op <<'EOF'
 #!/usr/bin/env bash
 if [[ "$1" == user ]]; then
+  # With stdout closed the signal can interrupt wait, not just the pipe read.
+  [[ $TEST_SIGNAL != SIGTERM ]] || exec 1>&-
+  trap 'touch "$BATS_TEST_TMPDIR/stopped"; exit 5' TERM
   exec 9<>"$BATS_TEST_TMPDIR/hold"
   echo $$ >"$BATS_TEST_TMPDIR/ready"
   read -r -t 10 <&9
@@ -237,16 +267,24 @@ if [[ "$1" == user ]]; then
 fi
 echo '403 Forbidden' >&2
 exit 1
-EOF
-    BERCAIL_OP_SERVICE_ACCOUNT="$SECRET" "$SHIM" read op://Example/Gateway/key 2>"$BATS_TEST_TMPDIR/err" &
-    shim_pid=$!
-    read -r -t 20 op_pid <>"$BATS_TEST_TMPDIR/ready"
-    kill -TERM "$shim_pid"
-    status=0
-    wait "$shim_pid" || status=$?
-    kill "$op_pid" 2>/dev/null || true`);
-  expect(await predicate('[[ $status == 143 && ! -s "$BATS_TEST_TMPDIR/err" ]]')).toBe(true);
-});
+EOF`);
+    // Bash starts background jobs with INT ignored. Spawn directly to observe the actual signal.
+    const shim = spawn(join(dir, "op-shim/op"), ["read", "op://Example/Gateway/key"], {
+      env: { ...env, TEST_SIGNAL: signal, BERCAIL_OP_SERVICE_ACCOUNT: join(dir, "secrets/repo-agents.op") },
+    });
+    let stderrBytes = 0;
+    shim.stderr.on("data", (chunk: Buffer) => (stderrBytes += chunk.length));
+    const exited = once(shim, "exit");
+    const closed = once(shim, "close");
+    await direct('read -r -t 20 op_pid <>"$BATS_TEST_TMPDIR/ready"');
+    shim.kill(signal);
+    expect(await exited).toEqual([null, signal]);
+    expect(await predicate('! kill -0 "$op_pid" 2>/dev/null')).toBe(true);
+    expect(await predicate('[[ -e "$BATS_TEST_TMPDIR/stopped" ]]')).toBe(true);
+    await closed;
+    expect(stderrBytes).toBe(0);
+  },
+);
 
 it("a direct read passes stdin and stdout through byte for byte", async (ctx) => {
   const { direct, predicate } = await fixture(ctx);

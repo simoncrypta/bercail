@@ -116,9 +116,27 @@ if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404)) && direct_read; then
   # End by the same signal, so that a caller's loop stops too.
   [[ -z "$stopped" ]] || kill -s "$stopped" $$
   [[ -n "$refused" ]] || exit "$status"
-  unset err seen # exported by the caller, they would reach jq
-  name="$(OP_SERVICE_ACCOUNT_TOKEN="$token" "$real" user get --me --format json </dev/null 2>/dev/null |
-    jq -r '.name | strings' 2>/dev/null)" || name=''
+  unset err seen account # exported by the caller, they would reach jq
+  # Own the lookup directly too. A pipeline would leave op running on a signal.
+  pid=''
+  trap 'stop "${stopped:-HUP}"' HUP
+  trap 'stop "${stopped:-INT}"' INT
+  trap 'stop "${stopped:-TERM}"' TERM
+  exec 5< <(OP_SERVICE_ACCOUNT_TOKEN="$token" exec "$real" user get --me --format json </dev/null 2>/dev/null)
+  pid=$!
+  [[ -z "$stopped" ]] || stop "$stopped"
+  # Read to EOF regardless of TMOUT. A literal NUL cuts JSON short: discard it.
+  TMOUT=0 IFS= read -r -d '' account <&5 && account=''
+  exec 5<&-
+  wait "$pid" || account=''
+  # A trapped signal can return from wait before op has exited.
+  if [[ -n "$stopped" ]]; then
+    trap '' HUP INT TERM
+    wait "$pid" 2>/dev/null || true
+  fi
+  trap - HUP INT TERM
+  [[ -z "$stopped" ]] || kill -s "$stopped" $$
+  name="$(jq -r '.name | strings' <<<"$account" 2>/dev/null)" || name=''
   safe_label "$name" || name="${file##*/}"
   target=''
   ! safe_label "$item" || target=" item '$item'"
