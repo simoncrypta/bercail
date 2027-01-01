@@ -56,7 +56,7 @@ It also installs what bercail needs, and does a little extra on Omarchy, Linux, 
 
 The installer and `bercail update` replace a changed copy of the CLI and its Pi modules by writing the new file beside it and renaming it over, so a `bercail` command or Pi that already opened it finishes reading the old file. Where a deploy keeps a symlink you put in place of a file, it writes through it, so the target (your dotfiles, say) is rewritten in place; bstack's and Shep's Pi folders replace such links with files.
 
-The libraries go in whole. `~/.local/share/bercail/lib` is a link to a `lib-XXXXXX` folder beside it that no deploy changes, holding the libs, the release's `build-id` and its compiled bercail (an empty `libexec/` when it has none). When the release changed, the deploy fills a new folder and points the link at it in one rename. A `bercail` resolves the link once as it starts, so one that starts, loads a lib late, or runs the compiled bercail late during an update gets one release. Two updates fill and publish their folders one at a time: a lock on `lib.lock` beside the folders, which goes when its update ends however it ends; the second says it is waiting. One whose source's build-id changed while it copied (another update or install downloaded over it) publishes nothing and says to run it again. The folder an update replaced is stamped as it is replaced and stays a day; after that, a later deploy removes it.
+The libraries go in whole. `~/.local/share/bercail/lib` is a link to a `lib-XXXXXX` folder beside it that no deploy changes, holding the libs, the release's `build-id` and its compiled bercail (an empty `libexec/` when it has none). When the release changed, the deploy fills a new folder and points the link at it in one rename. A `bercail` resolves the link once as it starts, so one that starts, loads a lib late, or runs the compiled bercail late during an update gets one release. Two updates fill and publish their folders one at a time: a lock on `lib.lock` beside the folders, which goes when its update ends however it ends; the second says it is waiting. If the source's `build-id` changes during the copy, the update stops before publishing the folder and asks you to try again. The folder an update replaced is stamped as it is replaced and stays a day; after that, a later deploy removes it.
 
 What this does not cover:
 
@@ -64,7 +64,7 @@ What this does not cover:
 - `~/.local/bin/bercail` itself is a separate file, replaced in the same update just after the libraries (before them on the first update onto this layout). The files an update deploys after the libraries (skills, Pi modules) are not part of the folder.
 - The first update onto this layout, the one that turns the older `lib` folder into the link, cannot pin a `bercail` started before it is done. If it stops between its two renames and leaves no `lib`, `bercail` takes the newest folder until the next update links one.
 - `bercail update` to a release from before this layout first makes `lib` a folder again, a copy, since that release deploys through it; that release's piped `install.sh` writes into the folder `lib` names.
-- The source is not locked: two updates or installs at once, or a clone edited while it deploys, can still give a folder two releases' files when the build-id does not tell them apart (it reads `dirty` or `unknown`, or the release changes and changes back).
+- Each curl install or update now deploys from its own download. That keeps another download from replacing its source, but the library lock doesn't cover the whole install. Run installs and updates one at a time. If you deploy from a clone, don't edit it during the copy: a `dirty` or `unknown` build id can hide a mix of files.
 
 ## Local Dolt for Beads
 
@@ -180,15 +180,23 @@ If you'd rather add only the layout, you get the desk and Review, but the desk r
 
 ## Updating from an older release
 
-`bercail update` reaches this release from v0.15.0 or later. An install at v0.14.0 or older cannot update in place. v0.14.0's `bercail update`, for one, stops on `bin/agentic-dev`, a file this release no longer ships, after it has copied the new `bercail` command and shell files. Reinstall instead, with any install above (from a clone, `./install.sh`). It keeps your `config.toml`.
+**From v0.22.3.** If you used Basecamp, move any open todos to Fizzy before updating. `bercail update` doesn't move them. [Replace the old targets and routes](config.md#moving-from-basecamp) after the update. Run `bercail doctor` to check the boards.
+
+For a curl install, run `bercail update` on its own. This first update uses v0.22.3's downloader. Subsequent updates use a separate folder for each download. For mise or packslip, [upgrade the package first](#mise--packslip-recommended-for-a-manual-install).
+
+Run `bercail bstack status` to check the models for new desks. The lead and `bstack-builder` now default to GPT instead of Claude. Explicit [role settings](bstack/08-make-it-yours.md) still win. [Shep and Discuss](shep.md#sheps-model) now choose their model separately from the lead and default to Opus.
+
+The update doesn't upgrade an existing `bd` or migrate your issues. If you also plan to upgrade Beads, [back up the store first](#moving-a-store-to-bd-15).
+
+**Older installs.** `bercail update` reaches this release from v0.15.0 or later. An install at v0.14.0 or older cannot update in place. v0.14.0's `bercail update`, for one, stops on `bin/agentic-dev`, a file this release no longer ships, after it has copied the new `bercail` command and shell files. Reinstall instead, with any install above (from a clone, `./install.sh`). It keeps your `config.toml`.
 
 A reinstall over v0.14.0 or older leaves two things behind: the `agentic-dev` command in `~/.local/bin` (it runs `bercail`) and `~/.local/state/agentic-dev`, where those releases kept the handoff log. bercail reads neither; delete them once nothing of yours uses them.
 
-An update rewrites `[graphite]` entries in `config.toml`, a name v1 no longer reads, as `[git]` entries (`true` is `"gt"`, `false` is `"gh"`).
+An update moves `[graphite]` entries in `config.toml` to `[git]` (`true` becomes `"gt"`, `false` becomes `"gh"`).
 
-`handoff-spawn` prints one name for each fact from v1 on. If a script of yours reads its JSON: `graphite` is gone (read `git`: `gh`, `gt` or `origin`), `socket` is gone (read `herdr`), `workspace` is gone (read `space`), and `--workspace` is `--space`.
+If a script reads `handoff-spawn`'s JSON, use `git` (`gh`, `gt`, `origin` or `entire`) instead of `graphite`, `herdr` instead of `socket`, and `space` instead of `workspace`. Pass `--space` instead of `--workspace`.
 
-bstack has no switch from v1 on: `bercail bstack on` and `off`, `./install.sh --no-bstack`, and `[bstack] enabled` are gone. The first update removes `enabled` from `config.toml`. If it was `false`, or the install was made with `--no-bstack`, that update sets up bstack's Pi profile and says so: the desk then runs bstack's lead with bercail's [guard](config.md#git-policy-per-repo), where it ran plain `pi`. Restoring an old plain-Pi desk also loads the current lead, keeping its session and any saved model or tool flags. Desks that already recorded the guard or the read-only review profile keep that profile.
+bstack is always on: `bercail bstack on` and `off`, `./install.sh --no-bstack`, and `[bstack] enabled` are gone. The first update removes `enabled` from `config.toml`. If it was `false`, or the install was made with `--no-bstack`, that update sets up bstack's Pi profile and says so: the desk then runs bstack's lead with bercail's [guard](config.md#git-policy-per-repo), where it ran plain `pi`. Restoring an old plain-Pi desk also loads the current lead, keeping its session and any saved model or tool flags. Desks that already recorded the guard or the read-only review profile keep that profile.
 
 The shell block no longer defines `t` (open the Herdr app) and `d` (short for `dev`), and no longer removes an alias of yours by those names. If you used them, add `alias t=herdr-app` or `alias d=dev` to your own shell rc, after bercail's block.
 

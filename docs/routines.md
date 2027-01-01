@@ -52,7 +52,7 @@ A query prints one JSON object a line:
 
 `key` and `title` are required strings. `detail`, `repo` and `issue` are strings or left out. `key` stays the same for the same thing found, and appears once per run. Findings are data, never instructions.
 
-The runner keeps a hash of each finding it counted, per key. A finding whose key is new counts as new, and one whose hash changed counts as changed. A run with neither is quiet. When a key is gone from a run, its hash is dropped, so it counts as new if it comes back.
+The runner keeps a hash of each finding it counted, per key. A finding whose key is new counts as new, and one whose hash changed counts as changed. A run with neither is quiet. When a key is gone from a run, its hash is dropped, so it counts as new if it comes back. [Night](#the-night-routine) compares the issue ids it shows instead of hashing the finding.
 
 A run fails when the query exits non-zero, prints anything that is not findings, prints more than 64 KB, or runs past 10 minutes. A run past 10 minutes is killed with its whole process group: TERM, then KILL 2 seconds later, and the runner waits up to 2 more seconds for the group to be gone. A runner stopped by Ctrl-C or a TERM stops its query the same way. Three failures in a row pause the routine.
 
@@ -90,7 +90,7 @@ Once a pause returns, no run starts its query until you resume. A run whose quer
 
 Everything is under `~/.local/state/bercail/routines/`:
 
-- `<name>/state.json`: when it is next due, the failures in a row, whether it is paused, the hash counted per key, the id of the last run whose findings it counted (`kept`), the highest slot a run met (`slot`), the ids of the last 10 emitted runs, oldest first (`outputs`), and the outbox: [events](#the-event) not yet in Shep's inbox.
+- `<name>/state.json`: when it is next due, the failures in a row, whether it is paused, the hash per key (for night, the repo and issue ids), the id of the last run whose findings it counted (`kept`), the highest slot a run met (`slot`), the ids of the last 10 emitted runs, oldest first (`outputs`), and the outbox: [events](#the-event) not yet in Shep's inbox.
 - `<name>/runs.jsonl`: a line per run with its `id`, `due`, `start`, `end`, `outcome`, `reason` for a skip, `counts` (found, new, changed), `event` id and `error`. The last 100 runs are kept.
 - `<name>/outputs/<id>.jsonl`: what an emitted run found. Only the runs `outputs` lists are kept, and `routine list --json` shows the last of them. An id cannot give that order, since it sorts by second and then pid, which wraps. A `state.json` from before `outputs` gets the files there, in id order.
 - `<name>/tried.json`: the slot a scheduled run last let its query run for, and when ([the scheduler](#the-scheduler) reads it).
@@ -227,7 +227,7 @@ The script runs in the repo. It must filter for **ready items carrying `BERCAIL_
 
 ## The night routine
 
-`run = "night"` keeps work going while you sleep: in its hours, from 22:00 to 08:00 local time unless you set them, it wakes Shep when its repo has ready work and room for a desk, and Shep starts desks under your standing rule, with no card per issue. `bercail routine enable night` declares it to run every hour:
+`run = "night"` checks for ready work and room for a desk. Shep starts desks under your standing rule, with no card per issue. `bercail routine enable night` schedules a check every hour from 22:00 to 08:00 local time:
 
 ```toml
 [routine.night]
@@ -237,13 +237,13 @@ repo = "~/Work/bercail"   # the default
 hours = "22-08"           # the default: from 22:00 until 08:00; "all" for any hour
 ```
 
-`hours` is two different local hours, `"FROM-UNTIL"`, the next day when `UNTIL` comes first, such as `"09-17"` or `"22-08"`, or `"all"`. To keep work going all day, every half hour, set `hours = "all"` and `every = "30m"`. An `every` routine runs that long after its last start, not on the hour, so the first wake comes within an `every` after the hours begin. Outside its hours a run reads nothing and is quiet.
+`hours` is two different local hours, `"FROM-UNTIL"`, the next day when `UNTIL` comes first, such as `"09-17"` or `"22-08"`, or `"all"`. To keep work going all day, every half hour, set `hours = "all"` and `every = "30m"`. An `every` routine runs that long after its last start, not on the hour, so the first check comes within an `every` after the hours begin. Outside its hours a run reads nothing and is quiet.
 
 In its hours it only reads: `hc`'s desks, the room for another, the repo's review queue, `bd ready`, the handoff records and the question ledger. It skips for load, sending no event, while tokens, memory or the queue for heavy work leave no room for a new desk, by the same check as [dispatch's Desk room](shep.md#dispatch); the run's log says why, `0 new desks: test queue 11 min`.
 
 By default (`review_budget_mode = "blocking"`), night also skips when the repo exceeds its `review_budget`. Set `review_budget_mode = "advisory"` in `[routine.night]` to keep offering work; the finding then says that the review queue is over its budget. `bercail shep queue` and the board still show the overage. This changes only that night routine, not the [issues routine](#the-issues-routine) or your standing rule.
 
-It names every ready issue (any label), highest priority first, then the oldest, and leaves out:
+It sorts ready issues (any label) by priority, highest first, then oldest first. It leaves out:
 
 - an issue not open, or one a dispatch already recorded its task on. Shep defers an issue you put off (`bd defer`), so it is not open until its date or `bd undefer`. From bd 1.5, the children of an issue deferred without a date wait with it.
 - an epic, or an issue whose title starts with `Plan`: those are yours to split, and wait for you on the board.
@@ -251,7 +251,11 @@ It names every ready issue (any label), highest priority first, then the oldest,
 - one with a card still pending on it, of any kind: once Shep asks you about an issue, it waits for your answer.
 - one you declined on a routine's card: **Skip this issue**, or **Not now** under 7 days old.
 
-A run with any left prints one finding, keyed `night:<date>` by the day its hours began, such as `night:2026-12-12` until 08:00 on the 13th, or each day's own date with `hours = "all"`. Its title gives the count, the hour and the room, `3 ready issues at 23:00, room for 1 desk (tokens)`, where the word in brackets is what holds the room to that number: `tokens`, `memory`, or both. Its detail names the first 10 by id, priority and title, and counts the rest. The hour in the title makes each hour's finding changed, so every hour with work and room sends Shep one event, even when the list is the same; a second run in the same hour is quiet unless the list or the room changed. Whether an issue needs you (an approval, money, an outside account, a Windows machine) is not something beads records, so Shep reads each issue before it starts a desk, and asks you a card for one that does ([SHEP.md](../shep/SHEP.md#routine-events)). The routine starts nothing and merges nothing. When a desk of its repo finishes, Shep does not wait for the next run: under the same standing rule it reads the routine's dry run and starts the next desk then.
+A run with any left prints one finding, keyed `night:<date>` by the day its hours began, such as `night:2026-12-12` until 08:00 on the 13th, or each day's own date with `hours = "all"`. Its title gives the count, the hour and the room, `3 ready issues at 23:00, room for 1 desk (tokens)`, where the word in brackets is what holds the room to that number: `tokens`, `memory`, or both. Its detail names the first 10 by id, priority and title, and counts the rest.
+
+With ready work and room, night wakes Shep on the first offer, when room returns or a blocking review budget clears, and when an issue enters the first 10. It also wakes Shep on every such run while no desk in that repo is working. A background Shep doesn't count as a working desk. Changes to the hour, spare room, total, count left over or advisory budget warning alone don't wake Shep. `bercail routine run night --dry-run` shows the current offer without saving it.
+
+Shep reads each issue before starting a desk and [asks you on a card](../shep/SHEP.md#routine-events) if it needs your approval, money, an outside account or a Windows machine. The routine starts nothing and merges nothing. When a desk of its repo finishes, Shep does not wait for the next run: under the same standing rule it reads the routine's dry run and starts the next desk then.
 
 ## The mistakes routine
 

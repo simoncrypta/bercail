@@ -13,7 +13,7 @@ in the Decisions panel, with Shep's recommendation and why when it has one.
 This screenshot predates the Desks sidebar.
 
 bercail is built for its author's setup: Omarchy, Pi on Claude and ChatGPT
-plans, Basecamp for todos. It expects the Herdr app and a Claude plan, and runs on
+plans, Fizzy for todos. It needs the Herdr app and runs on
 Ubuntu, Debian and macOS too. [What it assumes](https://github.com/simoncrypta/bercail/blob/master/docs/stack.md)
 says what else is optional. To start, install bercail as below.
 

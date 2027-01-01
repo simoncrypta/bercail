@@ -10,16 +10,17 @@ and what you would replace.
 |---------|---------|--------------|------------|
 | A desktop | [Omarchy](https://omarchy.org) (Arch, Hyprland) | A post-update hook that updates a clone install of bercail, `SUPER+ALT+RETURN` for the Herdr app ([platforms](development.md#platforms)) | Ubuntu, Debian and macOS install and run it |
 | [The Herdr app](https://herdr.dev) and herdr-core | the same | Every space, desk and view | Required |
-| A Claude plan | Claude Max | By default Shep, every desk, the builder and autopilot ([setup](bstack/01-setup.md)) | Assumed. Claude Pro signs in the same way. A role can be pinned to another Pi model ([Make it yours](bstack/08-make-it-yours.md)); with no sign-in at all, agents use Pi's default model |
-| A ChatGPT plan | ChatGPT Pro | The judge, and `bercail review-pr`'s reviewer | Optional: the judge runs on Claude instead, Fable first |
-| [Basecamp](https://basecamp.com) or [Fizzy](https://fizzy.do) | a to-do list or a board per project | Shep's [todos for you](shep.md#todos-for-the-person) | Optional. They are `bercail todo`'s backends, so without one Shep has no list to put your todos on |
+| A Claude plan | Claude Max | Shep and Discuss use Opus by default ([setup](bstack/01-setup.md)) | [Choose another Pi model](bstack/08-make-it-yours.md) for Shep |
+| A ChatGPT plan | ChatGPT Pro | By default the desk lead, `bstack-builder`, autopilot and the `bercail review-pr` reviewer. GPT leads use Sol for independent review | Without a GPT login or pin, the lead and builder use Pi's default model. The reviewer tries Claude Fable, then Opus |
+| [Fizzy](https://fizzy.do) | a board per project | Shep's [todos for you](shep.md#todos-for-the-person) | Optional. Without a board Shep has nowhere to put your todos |
 | [1Password](https://1password.com) | `op` with a service account per repo | [Desk secrets](config.md#a-desk-secret-per-repo) | Optional, set per repo |
 | [Entire](https://entire.com) | on some repos | Session capture, trails, Brain ([Entire](entire.md)) | Optional, turned on per repo |
 | GitHub, through `gh` | the same | PRs, CI runs for the land card, `bercail review-pr` | A repo can use Graphite (`gt`), Origin or Entire instead ([git backend](handoff.md#git-backend)) |
 
 **Fork it.** Some of it will not fit you: another todo app, another desktop,
-another review tool. Fork the repo and change it. The CLI is bash, one file per
-area under `lib/`, and [development](development.md) shows how to run the tests.
+another review tool. Fork the repo and change it. The Bash launcher routes
+commands to the [compiled TypeScript CLI](development.md#the-compiled-bercail)
+or to Bash functions in `lib/`. [Development](development.md) covers the tests.
 The policy file, `config.toml` and the bstack roles are made to be changed
 without a fork ([config](config.md), [Make it yours](bstack/08-make-it-yours.md)).
 

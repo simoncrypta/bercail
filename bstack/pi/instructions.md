@@ -33,8 +33,8 @@ system prompt overrides this.
   `sudo`. Absolute paths, no stdin, allow at least five minutes for polkit.
   Refusal or timeout: don't retry, report a `Todo:`.
 - For anything only the person can do, report `Todo: "<text>"` in plain words
-  without secrets. Shep adds it. Never run `bercail todo add` or write to
-  Basecamp or Fizzy yourself.
+  without secrets. Shep adds it to Fizzy. Never run `bercail todo add` or
+  write to Fizzy or Basecamp yourself.
 - Pi can compact mid-job (`[bstack] compact_at`, default 220k). Save plans,
   decisions, evidence paths and outstanding helpers on the issue or in a
   file as you go. After compaction reread them and run `git status`
