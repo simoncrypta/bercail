@@ -847,6 +847,53 @@ it("Home opens Shep’s board without counting a desk in Needs you or matching a
   expect(herdr.execs.every((e) => e[1] === "exec")).toBe(true);
 });
 
+it("Home counts a missing folder only against the job Shep matched to that orphaned session", async () => {
+  const job = { repo: "/app/.git", project: "/app", issue: "trail:7", title: "Login" };
+  const fork = { ...job, repo: "/fork/.git", project: "/fork", title: "Fork" };
+  const folder = "/app.gone";
+  const orphan = { terminal: "t1", space: "s1", issue: job.issue, folder, project: job.project as string | null };
+  const space = { ...SPACES[0], folder };
+  setup({
+    layout: structuredClone(shipped),
+    machines: [{ name: null, layout: "ready" }],
+    spaces: [space],
+    terminals: [DESK("t1", "s1", job.issue)],
+    shared: {},
+    exec: (cmd, args, opts) => {
+      if (cmd === "git")
+        return { code: 128, stdout: "", stderr: `fatal: cannot change to '${opts.cwd}': No such file or directory` };
+      if (said([cmd, ...args]) === "shep board --json") {
+        return { ...okExec(), stdout: JSON.stringify({ jobs: [job, fork], orphans: [orphan] }) };
+      }
+      return okExec();
+    },
+  });
+  const home = copy("home");
+  const spaces = new Spaces();
+  spaces.init({}, cx);
+  herdr.timers.forEach((timer: any) => timer(cx));
+  await tick();
+  spaces.render();
+  expect(herdr.execs.some(([cmd]) => cmd === "git")).toBe(true);
+  draw(home);
+  expect(texts()).toContain("Without a desk · 1");
+  el("home-board").on.on_click(null, cx);
+  draw(home);
+  expect(texts()).toContain("trail:7: Fork");
+  expect(texts()).not.toContain("trail:7: Login");
+  orphan.project = null;
+  later += 30000;
+  herdr.timers.forEach((timer: any) => timer(cx));
+  await tick();
+  draw(home);
+  expect(texts()).toContain("trail:7: Login");
+  expect(texts()).toContain("trail:7: Fork");
+  space.folder = "/app.new";
+  spaces.render();
+  draw(home);
+  expect(texts()).toContain("Jobs unavailable · Checking again soon");
+});
+
 it("Home shows unknown on a failed board read or missing desk identity, then refreshes the open board", async () => {
   const job = { repo: "/app/.git", project: "/app", issue: "app-1", title: "Follow up" };
   let result = { ...okExec(), stdout: JSON.stringify({ jobs: [job] }) };

@@ -577,14 +577,22 @@ async function readJobs() {
   await readBackend();
   const r = await bercail(["shep", "board", "--json"], { timeout: 20000, on: S.backend });
   if (r.code !== 0) return null;
-  const { jobs } = JSON.parse(r.stdout);
-  if (!Array.isArray(jobs)) return null;
+  const { jobs, orphans = [] } = JSON.parse(r.stdout);
+  if (!Array.isArray(jobs) || !Array.isArray(orphans)) return null;
+  const present = (s) => typeof s === "string" && s;
+  const key = (job) => jobKey(JSON.stringify([S.backend, job.repo]), job.issue);
   const byId = new Map();
   for (const job of jobs) {
-    if (![job.repo, job.issue, job.project].every((s) => typeof s === "string" && s)) return null;
-    byId.set(jobKey(JSON.stringify([S.backend, job.repo]), job.issue), job);
+    if (![job.repo, job.issue, job.project].every(present)) return null;
+    byId.set(key(job), job);
   }
-  return byId;
+  const missing = new Map();
+  for (const { terminal, space, issue, folder, project } of orphans) {
+    if (![terminal, space, issue, folder].every(present) || (project !== null && !present(project))) return null;
+    const job = jobs.find((j) => j.project === project && j.issue === issue);
+    missing.set(qualify(terminal, S.backend), { id: qualify(space, S.backend), issue, folder, key: job && key(job) });
+  }
+  return { byId, missing };
 }
 
 function homeCards(jobs) {
@@ -597,7 +605,7 @@ function homeCards(jobs) {
   needs.sort((a, b) => a.due - b.due || Date.parse(a.card.createdAt) - Date.parse(b.card.createdAt));
   const groups = shared("bercail.desks");
   const ready = machines().some((m) => m.name === S.backend && m.layout === "ready");
-  let without = groups && ready && jobs ? new Map(jobs) : null;
+  let without = groups && ready && jobs ? new Map(jobs.byId) : null;
   const work = [];
   let count = 0;
   let checking = false;
@@ -605,8 +613,18 @@ function homeCards(jobs) {
     const live = [];
     for (const desk of desks) {
       // A desk in Needs you still counts. Don't guess while Git is identifying its project.
-      if (!repo && machineOf(desk.terminal) === S.backend) without = null;
-      else without?.delete(jobKey(repo, desk.issue));
+      if (!repo && machineOf(desk.terminal) === S.backend) {
+        // Only Shep can match a missing checkout. The space may have moved since that read.
+        const orphan = jobs?.missing.get(desk.terminal);
+        if (
+          !orphan ||
+          orphan.id !== desk.id ||
+          orphan.issue !== desk.issue ||
+          !spaces().some((s) => s.id === desk.id && s.folder === orphan.folder)
+        )
+          without = null;
+        else if (orphan.key) without?.delete(orphan.key);
+      } else without?.delete(jobKey(repo, desk.issue));
       const matches = needs.filter(
         ({ card, repo: key }) =>
           card.target.issue === desk.issue && (repo ? repo === key : machineOf(desk.terminal) === S.backend),

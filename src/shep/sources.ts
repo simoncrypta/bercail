@@ -49,13 +49,13 @@ export const handoffs = Effect.gen(function* () {
   return rows;
 });
 
-// A checkout can occur hundreds of times. Resolve each surviving path once.
 const orphaned = (path: string) =>
   Effect.gen(function* () {
     const gitdir = /^gitdir: (.+)/.exec(yield* optional(`${path}/.git`))?.[1];
     return gitdir !== undefined && !(yield* sourceExists(resolve(path, gitdir)));
   });
 
+// A checkout can occur hundreds of times. Resolve each surviving path once.
 const checkouts = (input: ReadonlyArray<{ path: string; repo?: string }>) =>
   Effect.gen(function* () {
     const paths = yield* Effect.forEach(
@@ -161,7 +161,7 @@ export const desks = (seconds = 2) =>
           if (desk.bg || (!d.reported && atShell(d))) {
             return desk;
           }
-          // Restart uses this Pi's session folder. Keep hc's cwd for repo and issue matching.
+          // Restart uses this Pi's session folder, even if the terminal has moved.
           let folder = cwd;
           if (typeof d.pid === "number" && /^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/.test(address)) {
             const session = yield* jsonOf(yield* optional(`${yield* state}/desk-sessions/${address}.json`));
@@ -173,8 +173,12 @@ export const desks = (seconds = 2) =>
               }
             }
           }
-          if (folder && !(yield* directory(folder))) {
-            desk.missing_folder = folder;
+          if (folder) {
+            // Home can only discount a desk when the folder is known to be gone.
+            const found = (yield* RequireComplete) ? yield* entryAt(folder) : yield* directory(folder);
+            if (!found) {
+              desk.missing_folder = folder;
+            }
           }
           return desk;
         }),

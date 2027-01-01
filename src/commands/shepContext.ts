@@ -166,7 +166,24 @@ const boardSources = Effect.gen(function* () {
 // Home needs the board's job identities, not its todos, decisions or review queue.
 const boardJobs = Effect.gen(function* () {
   const { live, all, rec } = yield* boardSources.pipe(Effect.provideService(RequireComplete, true));
-  const desksByJob = new Set(live.filter((d) => d.issue !== null).map((d) => `${deskRepo(d, rec)}\u001f${d.issue}`));
+  const desksByJob = new Set<string>();
+  const orphans = [];
+  for (const d of live) {
+    if (!d.issue) {
+      continue;
+    }
+    const project = deskRepo(d, rec);
+    desksByJob.add(`${project}\u001f${d.issue}`);
+    if (d.space && d.missing_folder) {
+      orphans.push({
+        terminal: d.address,
+        space: d.space,
+        issue: d.issue,
+        folder: d.missing_folder,
+        project: project || null,
+      });
+    }
+  }
   const groups = yield* Effect.forEach(
     all,
     ({ path, issues, backend, beads, entire }) =>
@@ -190,7 +207,7 @@ const boardJobs = Effect.gen(function* () {
       }),
     { concurrency: 8 },
   );
-  yield* Console.log(compact({ jobs: groups.flat() }));
+  yield* Console.log(compact({ jobs: groups.flat(), ...(orphans.length ? { orphans } : null) }));
 }).pipe(failAs("bercail shep"));
 
 const boardSnapshot = (seconds: number) =>

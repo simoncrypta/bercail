@@ -119,6 +119,39 @@ it("shep board --json lists exactly the text board's jobs, not the backlog or re
   for (const { issue } of jobs) expect(text).toContain(`\n- ${issue}:`);
 });
 
+it("shep board --json names orphaned job desks even without a matching handoff", (ctx) => {
+  const { repo, issues, record, desk, hc, state, ok } = shepContext(ctx);
+  const app = repo("app");
+  const fork = repo("fork");
+  issues(app, ["app-1", "Login", "open"]);
+  issues(fork, ["app-1", "Fork", "in_progress"]);
+  record({ repo: app, path: `${app}.gone`, issue: "app-1", desk: "t6", space: "s1" });
+  // Both terminals now report the fork, but neither session ran there.
+  const sessions = join(state, "../desk-sessions");
+  mkdirSync(sessions);
+  for (const [address, space, cwd, pid] of [
+    ["t6", "s1", `${app}.gone`, 4242],
+    ["t7", "s2", `${app}.other`, 4243],
+  ] as const) {
+    desk(address, fork, "idle", { "bercail.issue": "app-1", "bercail.space": space });
+    const file = join(hc, `${address}.json`);
+    writeJson(file, { ...json(file), pid });
+    writeJson(join(sessions, `${address}.json`), { address, pid, cwd });
+  }
+  desk("t8", `${app}.unassigned`, "idle");
+  expect(JSON.parse(ok("board", "--json"))).toEqual({
+    jobs: [
+      { repo: join(app, ".git"), project: app, issue: "app-1", title: "Login" },
+      { repo: join(fork, ".git"), project: fork, issue: "app-1", title: "Fork" },
+    ],
+    orphans: [
+      { terminal: "t6", space: "s1", issue: "app-1", folder: `${app}.gone`, project: app },
+      { terminal: "t7", space: "s2", issue: "app-1", folder: `${app}.other`, project: null },
+    ],
+  });
+  expect(ok("board")).toContain("Fork [in_progress] · no desk");
+});
+
 it.for(["beads", "hc", "git", "discovery", "worktree"])(
   "shep board --json refuses a partial list when %s fails",
   (source, ctx) => {

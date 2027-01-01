@@ -12,7 +12,9 @@ In [Decisions](shep.md#answering), a plan or action with no deadline starts with
 
 Click **Settings** for bercail’s read-only page. Herdr’s settings appear beside it when there’s room. Click **Open Herdr Settings** or press `Ctrl+,` to open Herdr’s settings separately.
 
-Click **Without a desk** in the top bar to open Shep’s board filtered to those jobs. **Back to Home** returns to the cards. The count says **unknown** if Home can’t read the jobs or match them to live desks. Home checks the board every 30 seconds while it shows. This view never types in Shep’s terminal.
+Click **Without a desk** in the top bar to open Shep’s board filtered to those jobs. **Back to Home** returns to the cards. Home checks the board every 30 seconds while it shows. This view never types in Shep’s terminal.
+
+If a live desk’s folder was deleted, the desk still counts for the job Shep can match it to. Run `bercail shep board` on Shep’s machine to see the orphaned session and its missing folder. If the count says **unknown**, run `bercail shep board --json` to check for a failed read. If that succeeds, Home may still be waiting for a desk’s project or machine.
 
 Click **Routines** to open the panel beside Shep. The bottom line shows whether Shep is running. Press `c` or click the compose line to type in Shep’s terminal. Opening it sends nothing.
 

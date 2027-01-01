@@ -81,14 +81,15 @@ export const cut = (text: string, n: number) => {
     : text;
 };
 export const who = (d: Desk) => (d.bg ? `background Shep ${d.name ?? d.address}` : `desk ${d.address}`);
-// A missing checkout can't identify its repo. Only use a matching handoff for display.
+// An orphan's terminal may have moved to another repo with the same issue ID.
 export const deskRepo = (d: Desk, records: Records) => {
-  if (!d.repo && d.missing_folder && d.issue && d.space) {
+  if (d.missing_folder && d.issue && d.space) {
     for (const row of records.values()) {
       if (row.issue === d.issue && row.desk === d.address && row.space === d.space && row.path === d.missing_folder) {
         return row.repo;
       }
     }
+    return "";
   }
   return d.repo;
 };
