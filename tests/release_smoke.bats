@@ -47,6 +47,38 @@ SH
   done
 }
 
+@test "the release workflow creates from the tag's notes and leaves them alone on rerun" {
+  cd "$BATS_TEST_TMPDIR"
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH" TAG=v1.2.3
+  mkdir -p dist docs/releases
+  touch dist/bercail.tar.gz
+  cat >bin/gh <<'SH'
+#!/bin/sh
+if [ "$2" = view ]; then test -f published; exit; fi
+printf '%s\n' "$*" >>writes
+SH
+  chmod +x bin/gh
+  # Run the publication step, not the build or signing jobs.
+  awk '/^  release:$/ { job=1 } job && /^        run: \|$/ { body=1; next }
+       body && /^      - / { exit } body { print }' "$ROOT/.github/workflows/release.yml" >publish.sh
+
+  run bash publish.sh
+  [[ "$status" -ne 0 && ! -e writes ]] || fail "released without notes: $output"
+  printf '\n' >"docs/releases/$TAG.md"
+  run bash publish.sh
+  [[ "$status" -ne 0 && ! -e writes ]] || fail "released with blank notes: $output"
+
+  printf 'Update instructions\n' >"docs/releases/$TAG.md"
+  bash publish.sh
+  [[ "$(<writes)" == "release create $TAG dist/bercail.tar.gz --verify-tag --notes-file docs/releases/$TAG.md" ]] \
+    || fail "wrong release arguments: $(<writes)"
+
+  touch published
+  : >writes
+  bash publish.sh
+  [[ "$(<writes)" == "release upload $TAG dist/bercail.tar.gz --clobber" ]] || fail "rerun: $(<writes)"
+}
+
 @test "the smoke matrix runs only archives packslip.toml lists, and Intel Macs the portable one" {
   local workflow="$ROOT/.github/workflows/release.yml" archive archives
   archives="$(sed -n 's/^ *- { runner: .*, archive: \([^ ]*\) }$/\1/p' "$workflow")"

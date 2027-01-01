@@ -206,10 +206,15 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          notes="docs/releases/$TAG.md"
+          if ! grep -q '[^[:space:]]' "$notes"; then
+            echo "Add release notes in $notes before tagging" >&2
+            exit 1
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* --verify-tag --generate-notes
+            gh release create "$TAG" dist/* --verify-tag --notes-file "$notes"
           fi
 
       - uses: jdx/packslip@9c99dc0dc4b5607684826dfbb1ffbb1cb27f2041 # v1.12.1
