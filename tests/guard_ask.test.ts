@@ -551,6 +551,52 @@ it("on the person's Allow the worker deletes a landed CI ref under its lease, an
   );
 });
 
+it("on the person's Allow the worker deletes one leftover branch, and runs nothing once the trunk lost its commit or cannot be read", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  git -C "$REPO" push -q origin main
+  git -C "$ORIGIN" symbolic-ref HEAD refs/heads/main
+  sha="$(git -C "$REPO" rev-parse main)"
+  ref=refs/heads/stray
+  git -C "$REPO" push -q origin "$sha:$ref"
+  command="git -C $REPO push --force-with-lease=$ref:$sha origin :$ref"
+  id="$(ticket "$command")"
+  worker "$id"
+  token="$(card "$id")"
+  notice "notify-send Bercail Decisions: allow delete of $ORIGIN $ref? It waits for you."
+  ledger "$id" | jq -e --arg o "$ORIGIN" --arg ref "$ref" --arg sha "$sha" '.expires == null
+    and (.brief | contains("to \($o) that deletes \($ref) (at \($sha))") and contains("It waits for you because"))' >/dev/null \
+    || fail "card: $(ledger "$id")"
+  pick "$token" Allow >/dev/null
+  jq -e '.outcome == "ran" and .exit == 0' <<<"$(event "$id")" >/dev/null || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ -z "$(git -C "$ORIGIN" for-each-ref "$ref")" ]] || fail "not deleted: $(cat "$ASKS/$id.log")"
+  [[ "$(git -C "$ORIGIN" rev-parse main)" == "$sha" ]] || fail "the trunk moved"
+
+  # As the worker claims the Allow, after its polls: the trunk loses the commit, then its remote is gone.
+  base="$(git -C "$REPO" commit-tree -m base "main^{tree}")"
+  git -C "$REPO" push -q origin "$sha:$ref"
+  printf '#!/bin/sh\n[ "$3" = guard-claim ] && eval "$AT_CLAIM"\nexec "%s" "$@"\n' "$ROOT/bin/bercail" \
+    >"$BATS_TEST_TMPDIR/bin/bercail-claim"
+  chmod +x "$BATS_TEST_TMPDIR/bin/bercail-claim"
+  at_claim() {
+    id="$(ticket "$command")"
+    AT_CLAIM="$1" BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-claim" worker "$id"
+    pick "$(card "$id")" Allow >/dev/null
+    event "$id" >/dev/null
+  }
+  at_claim "git -C $REPO push -q --force origin $base:refs/heads/main"
+  jq -e '.outcome == "changed" and (.why | test("is not on refs/heads/main"))' "$INBOX/guard-$id.json" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+  git -C "$REPO" push -q --force origin "$sha:refs/heads/main"
+  at_claim "mv $ORIGIN/HEAD $ORIGIN/HEAD.gone"
+  mv "$ORIGIN/HEAD.gone" "$ORIGIN/HEAD"
+  jq -e '.outcome == "failed" and (.why | test("could not check the remote"))' "$INBOX/guard-$id.json" >/dev/null \
+    || fail "event: $(cat "$INBOX/guard-$id.json")"
+  [[ "$(git -C "$ORIGIN" rev-parse "$ref")" == "$sha" ]] || fail "the branch went"`,
+  );
+});
+
 it("bercail land sweep deletes the landed CI refs of a local origin and names what it keeps; --dry-run deletes none", async (ctx) => {
   await askCase(
     ctx,

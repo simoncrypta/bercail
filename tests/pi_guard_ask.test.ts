@@ -2434,15 +2434,13 @@ test("a CI-ref delete beside its trunk push is refused before any read; sent alo
   const trunkPush = `git -C ${repo} push origin ${sha}:main`;
   expect(await shep.bash(landDelete(ref, sha), { siblings: [trunkPush] })).toStrictEqual({
     block: true,
-    reason: expect.stringMatching(
-      /^A delete of landed CI refs goes alone in its message: .* once the trunk push has returned\.$/,
-    ),
+    reason: expect.stringMatching(/^A leased delete goes alone in its message: .* once the trunk push has returned\.$/),
   });
   expect(existsSync(asks())).toBe(false);
   // A git variable in Shep's environment, another reason it is not alone, changes neither way.
   vi.stubEnv("GIT_CONFIG", "/dev/null");
-  expect((await shep.bash(landDelete(ref, sha), { siblings: ["pwd"] }))?.reason).toMatch(/^A delete of landed CI/);
-  expect((await shep.bash(landDelete(ref, sha)))?.reason).not.toMatch(/^A delete of landed CI/);
+  expect((await shep.bash(landDelete(ref, sha), { siblings: ["pwd"] }))?.reason).toMatch(/^A leased delete goes alone/);
+  expect((await shep.bash(landDelete(ref, sha)))?.reason).not.toMatch(/^A leased delete goes alone/);
   vi.stubEnv("GIT_CONFIG", undefined);
   // Pi runs the push; the delete, sent next on its own, reads the trunk that push moved.
   git("push", "-q", "origin", `${sha}:main`);
@@ -3515,20 +3513,137 @@ test.each([
     },
     /is at ref: refs\/heads\/kept on/,
   ],
-  [
-    "a ref that is not land's",
-    ({ sha }: { sha: string }) => {
-      git("push", "-q", "origin", `${sha}:refs/heads/feature`);
-      return landDelete("refs/heads/feature", sha);
-    },
-    /^Force-push is blocked\./,
-  ],
 ])("a listed land ref delete of %s is refused, with no card", async (_name, change, why) => {
   const { shep, sha, ref } = landRepo();
   const command = change({ sha, ref });
   expect(await shep.bash(command)).toMatchObject({ block: true, reason: expect.stringMatching(why) });
   expect(shep.ran.command).toBe(command);
   expect(cards(shep)).toBe(0);
+});
+
+// A leftover branch (bercail-7xzt): origin's main holds its commit, two commits back.
+const leftover = (name = "stray") => {
+  const { sha } = landed();
+  const ref = `refs/heads/${name}`;
+  git("push", "-q", "origin", `${sha}:${ref}`);
+  git("commit", "-q", "--allow-empty", "-m", "next");
+  git("push", "-q", "origin", "main");
+  return { sha, ref };
+};
+
+test("a delete of a leftover branch pins it at its commit on the trunk, runs leased, and deletes only it", async () => {
+  const { sha, ref } = leftover("release/build-1.0");
+  const facts = await pin(landDelete(ref, sha));
+  expect(facts).toStrictEqual({
+    kind: "push",
+    dir: repo,
+    gitDir: join(repo, ".git"),
+    url: origin,
+    refspecs: [],
+    deletes: [{ ref, old: sha }],
+  });
+  expect(opWhat(facts)).toBe(`delete of ${origin} ${ref}`);
+  const before = onOrigin("refs/heads").split("\n").length;
+  const { argv } = runOf(facts);
+  execFileSync(argv[0], argv.slice(1), { stdio: "pipe" });
+  expect(onOrigin(ref)).toBe("");
+  expect(onOrigin("refs/heads").split("\n")).toHaveLength(before - 1);
+  expect(onOrigin("refs/heads/main")).toBe(git("rev-parse", "main"));
+});
+
+test("a leftover branch that moved after the last check is left as it is", async () => {
+  const { sha, ref } = leftover();
+  const { argv } = runOf(await pin(landDelete(ref, sha)));
+  git("push", "-q", "origin", `main:${ref}`);
+  expect(() => execFileSync(argv[0], argv.slice(1), { stdio: "pipe" })).toThrow(/stale info/);
+  expect(onOrigin(ref)).toBe(git("rev-parse", "main"));
+});
+
+type Leftover = ReturnType<typeof leftover>;
+const inOrigin = (...args: string[]) => execFileSync("git", ["-C", origin, ...args], { stdio: "pipe" });
+test.each([
+  [
+    "a commit the trunk lacks",
+    ({ sha }: Leftover) => git("push", "-q", "--force", "origin", `${sha}~1:refs/heads/main`),
+    /its commit is not on refs\/heads\/main of \S+, so deleting the ref could lose it$/,
+  ],
+  ["a branch that moved", ({ ref }: Leftover) => git("push", "-q", "origin", `main:${ref}`), /is at [0-9a-f]{40} on/],
+  ["a branch already gone", ({ ref }: Leftover) => git("push", "-q", "origin", `:${ref}`), /is at nothing on/],
+  [
+    "the remote's default branch",
+    ({ ref }: Leftover) => inOrigin("symbolic-ref", "HEAD", ref),
+    /it is the default branch of/,
+  ],
+  [
+    "a symbolic ref to the trunk",
+    ({ ref }: Leftover) => inOrigin("symbolic-ref", ref, "refs/heads/main"),
+    /is at ref: refs\/heads\/main on/,
+  ],
+  [
+    "a remote whose HEAD names a tag instead of a branch",
+    ({ sha }: Leftover) => {
+      inOrigin("tag", "snapshot", sha);
+      inOrigin("symbolic-ref", "HEAD", "refs/tags/snapshot");
+    },
+    /cannot read the default branch of/,
+  ],
+  [
+    "a remote whose default branch cannot be read",
+    () => inOrigin("symbolic-ref", "HEAD", "refs/heads/unborn"),
+    /cannot read the default branch of/,
+  ],
+])("Shep's delete of a leftover branch with %s is refused, with no card", async (_name, change, why) => {
+  const { shep } = landRepo();
+  const was = leftover();
+  change(was);
+  await expect(pin(landDelete(was.ref, was.sha))).rejects.toThrow(why);
+  expect((await shep.bash(landDelete(was.ref, was.sha)))?.reason).toMatch(/could not go to a Decisions card/);
+  expect(cards(shep)).toBe(0);
+});
+
+test("an alias of the trunk does not pin as a leftover branch, even where git is set to a protocol that hides it", async () => {
+  const { ref } = leftover();
+  inOrigin("symbolic-ref", ref, "refs/heads/main");
+  git("config", "protocol.version", "0");
+  await expect(pin(landDelete(ref, git("rev-parse", "main")))).rejects.toThrow(/is at ref: refs\/heads\/main on/);
+});
+
+test("a leftover branch cannot be checked when the server falls back to a protocol that hides aliases", async () => {
+  const { sha, ref } = landed();
+  const alias = "refs/heads/stray";
+  inOrigin("symbolic-ref", alias, "refs/heads/main");
+  // The checkout asks for v2, but the server never receives the request.
+  const legacy: Read = (command, args, cwd, env) => {
+    const at = args.indexOf("ls-remote");
+    if (at !== -1) args.splice(at + 1, 0, "--upload-pack=env -u GIT_PROTOCOL git-upload-pack");
+    return readOut(command, args, cwd, env);
+  };
+  await expect(pinOperation(op(landDelete(ref, sha)), legacy)).resolves.toMatchObject({ deletes: [{ ref, old: sha }] });
+  await expect(pinOperation(op(landDelete(alias, sha)), legacy)).rejects.toThrow(Unchecked);
+});
+
+test("a leftover branch whose change the trunk made again as another commit does not pin: its own commit must be there", async () => {
+  const { sha } = superseded("a\n", "a\n");
+  git("push", "-q", "origin", `${sha}:refs/heads/stray`);
+  await expect(pin(landDelete("refs/heads/stray", sha))).rejects.toThrow(
+    /its commit is not on refs\/heads\/main of \S+, so deleting the ref could lose it$/,
+  );
+});
+
+test("a leftover branch's delete goes to a card that waits, even where shep_may_run lists every operation", async () => {
+  const { shep } = landRepo(["cleanup", "land ref delete", "trail link", "trail merge"]);
+  const { sha, ref } = leftover();
+  const command = landDelete(ref, sha);
+  expect((await shep.bash(command))?.reason).toMatch(
+    /^Handed off, not run: .*delete of .*refs\/heads\/stray .* shep_may_run names no such operation\.$/,
+  );
+  expect(shep.ran.command).toBe(command);
+  expect(cards(shep)).toBe(1);
+  expect(onOrigin(ref)).toBe(sha);
+  expect(await guardDefault(await pin(command))).toStrictEqual({
+    defaults: false,
+    why: "only you can allow the delete of a branch that is not land's own",
+  });
 });
 
 // bercail-dt2d, trail:166: Shep sent a listed cleanup beside entire trail update, and it

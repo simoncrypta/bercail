@@ -184,7 +184,7 @@ const force = "Force-push is blocked. Push without --force, or ask the person.";
 const autopilotForce =
   "Force-push is blocked: autopilot does not publish a rewritten branch, the person does. Stop and report the branch, the PR head you fetched before the restack, the new head, and the checks you ran (the autopilot skill's section 4).";
 const leaseShape =
-  "Force-push is blocked. Shep's force pushes go to a guard card in two shapes only, with full hashes and no other flag: a desk's restack, git -C <worktree> push --force-with-lease=refs/heads/<branch>:<old head> <remote> <new head>:refs/heads/<branch>; and a delete of landed CI refs, git -C <checkout> push --force-with-lease=refs/heads/bercail-land/<ref>:<its commit>... <remote> :refs/heads/bercail-land/<ref>..., one lease per ref, in the same order.";
+  "Force-push is blocked. Shep's force pushes go to a guard card in three shapes only, with full hashes and no other flag: a desk's restack, git -C <worktree> push --force-with-lease=refs/heads/<branch>:<old head> <remote> <new head>:refs/heads/<branch>; a delete of landed CI refs, git -C <checkout> push --force-with-lease=refs/heads/bercail-land/<ref>:<its commit>... <remote> :refs/heads/bercail-land/<ref>..., one lease per ref, in the same order; and a delete of one leftover branch whose commit the remote's trunk holds, git -C <checkout> push --force-with-lease=refs/heads/<branch>:<its commit> <remote> :refs/heads/<branch>.";
 const forceFor = (input: GuardInput) =>
   block(input.role === "autopilot" ? autopilotForce : input.role === "shep" ? leaseShape : force);
 const plusRef = "A refspec starting with + is a force-push. Push the branch without +.";
@@ -199,7 +199,7 @@ const landSweepAsk =
   "Sweep the land CI refs of this checkout's origin? It deletes each one whose commit, or the same change, the trunk there has, and leaves the rest.";
 const landSweepShape = "a land ref sweep is handed off only as bercail land sweep <checkout>";
 const landDeleteBeside =
-  "A delete of landed CI refs goes alone in its message: Pi checks every call of a message before it runs any, so the guard would read the trunk before a push beside it lands. Send it again, alone, once the trunk push has returned.";
+  "A leased delete goes alone in its message: Pi checks every call of a message before it runs any, so the guard would read the trunk before a push beside it lands. Send it again, alone, once the trunk push has returned.";
 const mirror = "git push --mirror is blocked.";
 const deleteMain = "Deleting main or master is blocked.";
 const noVerify = "Skipping git hooks with --no-verify is blocked. Run the command so the hooks run.";
@@ -1874,7 +1874,8 @@ function restackOf(args: string[]): Restack | undefined {
 
 // A delete of landed CI refs (bercail-zhus): exactly --force-with-lease=<ref>:<commit>
 // for each ref, then <remote> and :<ref> for each, in the same order, every ref under
-// refs/heads/bercail-land/, where only land's CI pushes go. pinLandDeletes checks each.
+// refs/heads/bercail-land/, where only land's CI pushes go; or of one leftover branch, never
+// main or master, the same way (bercail-7xzt). pinLandDeletes checks each.
 const landRef = /^refs\/heads\/bercail-land\/[\w./-]+$/;
 type LandDeletes = { remote: string; deletes: { ref: string; old: string }[] };
 
@@ -1883,9 +1884,10 @@ function landDeletesOf(args: string[]): LandDeletes | undefined {
   let i = 0;
   for (; args[i]?.startsWith("--force-with-lease="); i++) {
     const lease = leaseFlag.exec(args[i]);
-    if (!lease || !landRef.test(lease[1])) return undefined;
+    if (!lease || isMainRef(lease[1])) return undefined;
     deletes.push({ ref: lease[1], old: lease[2] });
   }
+  if (deletes.length > 1 && !deletes.every((d) => landRef.test(d.ref))) return undefined;
   const [remote = "", ...specs] = args.slice(i);
   if (!deletes.length || !remoteName.test(remote) || specs.length !== deletes.length) return undefined;
   if (specs.some((spec, n) => spec !== `:${deletes[n].ref}`)) return undefined;
@@ -3761,8 +3763,8 @@ function pushPolicy(args: string[], dir: string | undefined, input: GuardInput, 
   const restack = input.role === "shep" && input.sole ? restackOf(args) : undefined;
   if (restack)
     return isMainRef(restack.lease.ref) ? block(leaseToMain) : askOr(input, leaseAsk(restack), force, "publish");
-  // A delete of landed CI refs asks the same way, and goes to a card that pins each
-  // (pinLandDeletes); only as the one call of its message (bercail-lgrx).
+  // A delete of landed CI refs, or of one leftover branch, asks the same way, and goes to a
+  // card that pins each (pinLandDeletes); only as the one call of its message (bercail-lgrx).
   const landed = input.role === "shep" && input.sole ? landDeletesOf(args) : undefined;
   if (landed) return input.beside ? block(landDeleteBeside) : askOr(input, landDeleteAsk(landed), force, "publish");
   const facts = pushFacts(args);
@@ -6165,7 +6167,7 @@ export type GuardOp =
   // job: a trail job's bercail job merge, which closes the trail once no change is open.
   | { kind: "trail merge"; dir: string; trail: string | null; job?: string }
   // lease: a restack's --force-with-lease, on its one refspec's branch. deletes: landed CI
-  // refs it deletes, each leased at its commit, and no refspecs.
+  // refs, or the one leftover branch, it deletes, each leased at its commit, and no refspecs.
   | {
       kind: "push";
       dir: string;
@@ -6405,13 +6407,13 @@ export function guardOperation(command: string, cwd: string | undefined, home: s
     if (restack && (segments.length !== 1 || i !== 3 || !isAbsolute(words[2])))
       return "a restack's push names its worktree as git -C <absolute path>, with no cd";
     if (restack) return { kind: "push", dir, remote: restack.remote, refspecs: [restack.spec], lease: restack.lease };
-    // So does a delete of landed CI refs.
+    // So does a delete of landed CI refs, or of one leftover branch.
     const landed = sub === "push" ? landDeletesOf(words.slice(i + 1)) : undefined;
     if (landed && (segments.length !== 1 || i !== 3 || !isAbsolute(words[2])))
-      return "a delete of landed CI refs names its checkout as git -C <absolute path>, with no cd";
+      return "a leased delete names its checkout as git -C <absolute path>, with no cd";
     if (landed) return { kind: "push", dir, remote: landed.remote, refspecs: [], deletes: landed.deletes };
     if (sub !== "push" || !remote || !refspecs.length || [remote, ...refspecs].some((w) => w.startsWith("-")))
-      return "a push is handed off only as git [-C DIR] push REMOTE REFSPEC..., with no flags, a restack as git -C <worktree> push --force-with-lease=refs/heads/<branch>:<old head> REMOTE <new head>:refs/heads/<branch>, or a delete of landed CI refs as git -C <checkout> push --force-with-lease=refs/heads/bercail-land/<ref>:<its commit>... REMOTE :refs/heads/bercail-land/<ref>...";
+      return "a push is handed off only as git [-C DIR] push REMOTE REFSPEC..., with no flags, a restack as git -C <worktree> push --force-with-lease=refs/heads/<branch>:<old head> REMOTE <new head>:refs/heads/<branch>, a delete of landed CI refs as git -C <checkout> push --force-with-lease=refs/heads/bercail-land/<ref>:<its commit>... REMOTE :refs/heads/bercail-land/<ref>..., or a delete of one leftover branch in that same shape";
     if (!remoteName.test(remote)) return "it pushes to a URL, not a remote's name";
     return { kind: "push", dir, remote, refspecs };
   }
@@ -7287,7 +7289,8 @@ async function pinLease(read: Read, dir: string, url: string, asked: string, pin
 
 // A landed CI ref goes only while nothing is lost with it: on the remote it is still at
 // the commit its lease names, and that commit is on the remote's default branch, read now
-// and found in this checkout, or the trunk made its change again (replayedOn). The trunk's
+// and found in this checkout, or the trunk made its change again (replayedOn). A leftover
+// branch goes only when that branch holds its commit itself: no land replayed it. The trunk's
 // commit is not pinned, so the trunk moving on does not stale the card; each pinning, the
 // worker's last one too, reads it again. The history is the commits' own, as it is for a
 // trail merge.
@@ -7302,22 +7305,30 @@ async function pinLandDeletes(read: Read, dir: string, url: string, deletes: { r
 }
 
 // What the remote lists now for these ref patterns, and why deleting one of those refs could
-// lose something: undefined when its default branch holds the commit or made its change again.
+// lose something: undefined when its default branch holds the commit or, for a land ref, made
+// its change again.
 async function landTrunk(read: Read, dir: string, url: string, ...refs: string[]) {
   const git = historyGit(read, dir);
-  const listed = await git("ls-remote", "--symref", "--end-of-options", url, "HEAD", ...refs).catch(
+  // Older protocols hide branch aliases. Even an empty server option makes Git refuse
+  // a fallback to one of them, so a leftover branch's delete cannot follow a hidden alias.
+  const landOnly = refs.every((ref) => ref.startsWith("refs/heads/bercail-land/"));
+  const list = landOnly ? ["ls-remote"] : ["-c", "protocol.version=2", "ls-remote", "--server-option="];
+  const listed = await git(...list, "--symref", "--end-of-options", url, "HEAD", ...refs).catch(
     unchecked("the remote"),
   );
   const there = listed.split("\n");
   const trunk = there.find((line) => line.startsWith("ref: ") && line.endsWith("\tHEAD"))?.slice(5, -5);
   const tip = there.find((line) => /^[0-9a-f]+\tHEAD$/.test(line))?.split("\t")[0];
-  if (!trunk || !tip) fail(`the guard cannot read the default branch of ${urlText(url)}`);
+  if (!trunk || !tip || (!landOnly && !trunk.startsWith("refs/heads/")))
+    fail(`the guard cannot read the default branch of ${urlText(url)}`);
   if (!(await git("cat-file", "-t", tip).catch(() => "")).startsWith("commit"))
     fail(`${trunk} is at ${tip} on ${urlText(url)}, which ${dir} does not have; fetch it first`);
   const loss = async ({ ref, old }: { ref: string; old: string }) => {
     if (ref === trunk) return `it is the default branch of ${urlText(url)}`;
-    if ((await isAncestor(git, old, tip)) || (await replayedOn(git, old, tip))) return undefined;
-    return `its commit is not on ${trunk} of ${urlText(url)}, and no commit there makes the same change, so deleting the ref could lose it`;
+    if (await isAncestor(git, old, tip)) return undefined;
+    const land = landRef.test(ref);
+    if (land && (await replayedOn(git, old, tip))) return undefined;
+    return `its commit is not on ${trunk} of ${urlText(url)}${land ? ", and no commit there makes the same change" : ""}, so deleting the ref could lose it`;
   };
   return { there, loss };
 }
@@ -8051,6 +8062,8 @@ async function landDeleteDefault(
   read: Read,
 ): Promise<GuardDefault> {
   const { dir, url, deletes } = facts;
+  if (deletes.some(({ ref }) => !ref.startsWith("refs/heads/bercail-land/")))
+    return waits("only you can allow the delete of a branch that is not land's own");
   if (deletes.some(({ ref, old }) => !new RegExp(`^refs/heads/bercail-land/.+/${old}$`).test(ref)))
     return waits("a ref it deletes is not land's own bercail-land/<branch>/<its commit>");
   try {
@@ -8271,8 +8284,10 @@ function cardWhy(facts: GuardFacts): string | undefined {
 // of them, a trail job's merge, or a trail link.
 function mayRunName(facts: GuardFacts): string | undefined {
   if (facts.kind === "cleanup") return facts.kind;
-  // The one ref a ready land event prints: a delete of several is not atomic, and goes to a card.
-  if (facts.kind === "push" && facts.deletes?.length === 1) return "land ref delete";
+  // The one ref a ready land event prints: a delete of several is not atomic, and goes to a
+  // card, as does a leftover branch's.
+  if (facts.kind === "push" && facts.deletes?.length === 1 && landRef.test(facts.deletes[0].ref))
+    return "land ref delete";
   if (facts.kind === "command" && "sweep" in facts) return "land ref delete";
   // A trail job's merge (bercail job merge), which checks the job and closes it: not a bare entire trail merge.
   if (facts.kind === "trail merge" && facts.job) return facts.kind;

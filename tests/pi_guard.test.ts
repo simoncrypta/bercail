@@ -2902,7 +2902,6 @@ test("Shep's lease push of one hash to its leased branch asks, whatever the poli
     `git -C /work push ${flag} origin ${head}:refs/heads/feature ${head}:refs/heads/x`,
     `git -C /work push ${flag} --tags origin ${head}:refs/heads/feature`,
     `git -C /work push ${flag} --all origin`,
-    `git -C /work push ${flag} origin :refs/heads/feature`,
     `git -C /work push ${flag} origin +${head}:refs/heads/feature`,
     `git -C /work push ${flag} --mirror origin`,
     `git -C /work push origin ${flag} ${head}:refs/heads/feature`,
@@ -2917,7 +2916,7 @@ test("Shep's lease push of one hash to its leased branch asks, whatever the poli
     blocked(
       command,
       shep,
-      /^Force-push is blocked\. Shep's force pushes go to a guard card in two shapes only.*a desk's restack, git -C <worktree> push --force-with-lease.*a delete of landed CI refs/,
+      /^Force-push is blocked\. Shep's force pushes go to a guard card in three shapes only.*a desk's restack, git -C <worktree> push --force-with-lease.*a delete of landed CI refs.*a delete of one leftover branch/,
     );
   blocked(`git -C /work push ${flag} --no-verify origin ${head}:refs/heads/feature`, shep, /no-verify/);
   for (const trunk of ["main", "master"])
@@ -2946,7 +2945,7 @@ test("Shep's leased delete of landed CI refs asks, whatever the policy; any othe
   }
   blocked(`${one} 2>&1 | tail -5`, shep, /blocked.*pipe/);
   blocked(`${one} 2>&1`, shep, /blocked.*redirect/);
-  blocked(`${one} --force | tail -5`, shep, /two shapes only/);
+  blocked(`${one} --force | tail -5`, shep, /three shapes only/);
   // Background Shep, desks and autopilot keep the block, as does Shep with no one to ask.
   for (const input of [{ ...shep, role: "shep-bg" }, tui, auto, { ...shep, hasUI: false }])
     blocked(one, input, /Force-push/);
@@ -2962,8 +2961,7 @@ test("Shep's leased delete of landed CI refs asks, whatever the policy; any othe
     `cd /work && ${one}`,
     `git status && ${one}`,
     `timeout 60 ${one}`,
-    // Not under bercail-land/, or main itself.
-    `git -C /work push --force-with-lease=refs/heads/feature:${a} origin :refs/heads/feature`,
+    // main itself.
     `git -C /work push --force-with-lease=refs/heads/main:${a} origin :refs/heads/main`,
     // Refs out of order, one lease short, a ref twice, a push beside the delete, a short ref or hash.
     `git -C /work push --force-with-lease=${x}:${a} --force-with-lease=${y}:${b} origin :${y} :${x}`,
@@ -2974,6 +2972,49 @@ test("Shep's leased delete of landed CI refs asks, whatever the policy; any othe
     `git -C /work push --force-with-lease=${x}:${a.slice(0, 12)} origin :${x}`,
     `git -C /work push --force-with-lease=${x}:${a} --force origin :${x}`,
     `git -C /work push origin --force-with-lease=${x}:${a} :${x}`,
+  ])
+    blocked(command, shep, /Force-push is blocked|Deleting main/);
+});
+
+// Shep deletes one leftover branch the same way (bercail-7xzt): one lease with the full
+// commit, never the trunk, and nothing beside it. Its pinning checks the trunk holds the commit.
+test("Shep's leased delete of one leftover branch asks, whatever the policy; any other shape is blocked", () => {
+  const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  const [x, y] = ["refs/heads/feature/x", "refs/heads/y"];
+  const land = "refs/heads/bercail-land/x/1";
+  const one = `git -C /work push --force-with-lease=${x}:${a} origin :${x}`;
+  const main = { "/work": { ...defaultPolicy, push: "main" as const, repo: "/work" } };
+  for (const policies of [none, main])
+    assertDeepEqual(decideBash(one, { ...shep, policies }), {
+      action: "ask",
+      reason: `Allow this delete on origin of ${x} at ${a}? Each fails if its ref there is no longer that commit. No keeps them for the person.`,
+      may: ["publish"],
+    });
+  for (const input of [{ ...shep, role: "shep-bg" }, tui, auto, { ...shep, hasUI: false }])
+    blocked(one, input, /Force-push/);
+  blocked(one, { ...shep, alone: false, beside: true }, /goes alone in its message/);
+  for (const command of [
+    `cd /work && ${one}`,
+    `timeout 60 ${one}`,
+    // The trunk, and a tag.
+    `git -C /work push --force-with-lease=refs/heads/main:${a} origin :refs/heads/main`,
+    `git -C /work push --force-with-lease=refs/heads/master:${a} origin :refs/heads/master`,
+    `git -C /work push --force-with-lease=refs/tags/v1:${a} origin :refs/tags/v1`,
+    // Two branches, or one beside a landed CI ref, in either order.
+    `git -C /work push --force-with-lease=${x}:${a} --force-with-lease=${y}:${b} origin :${x} :${y}`,
+    `git -C /work push --force-with-lease=${x}:${a} --force-with-lease=${land}:${b} origin :${x} :${land}`,
+    `git -C /work push --force-with-lease=${land}:${b} --force-with-lease=${x}:${a} origin :${land} :${x}`,
+    // A lease with no commit, a short one, another branch's, or none for the ref; a short ref.
+    `git -C /work push --force-with-lease origin :${x}`,
+    `git -C /work push --force-with-lease=${x} origin :${x}`,
+    `git -C /work push --force-with-lease=${x}:${a.slice(0, 12)} origin :${x}`,
+    `git -C /work push --force-with-lease=${y}:${a} origin :${x}`,
+    `git -C /work push --force-with-lease=feature/x:${a} origin :feature/x`,
+    // Another flag, --delete, a URL, or a push beside it.
+    `git -C /work push --force-with-lease=${x}:${a} --force origin :${x}`,
+    `git -C /work push --force-with-lease=${x}:${a} origin --delete ${x}`,
+    `git -C /work push --force-with-lease=${x}:${a} git@github.com:acme/app.git :${x}`,
+    `git -C /work push --force-with-lease=${x}:${a} origin :${x} ${b}:${y}`,
   ])
     blocked(command, shep, /Force-push is blocked|Deleting main/);
 });

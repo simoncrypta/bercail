@@ -975,6 +975,10 @@ and `--issue` when there is one, and say so in one line with its link:
   For refs left by failed or replaced lands, run `bercail land sweep --dry-run
   <checkout>`, then `bercail land sweep <checkout>`, under the same entry. It
   names each ref it keeps: never delete one of those another way.
+  For one other leftover remote branch whose commit the trunk holds, fetch,
+  then run, alone in its message, `git -C <checkout> push
+  --force-with-lease=refs/heads/<branch>:<its full commit> <remote>
+  :refs/heads/<branch>`. It always goes to a card that waits for the person.
   For idle desks in a direct repo without required_ci cards, fetch, then run
   `bercail land stack <worktree>...` bottom first. Include high stakes only
   with a fresh `LGTM, ship it` or `LGTM, merge to <trunk>` to land or merge
