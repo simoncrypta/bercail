@@ -170,8 +170,9 @@ for (const [who, background] of [
   it(`a Ctrl-C while the app makes the Stack tab ${background ? `does not reach a background ${who}` : `ends ${who}`}`, async (ctx) => {
     const { start, bash, asks, show, answer, did, read, dir, shown } = setup(ctx);
     answer(`sleep 1; echo '{"tab":"tb9"}'`);
-    const job = `{ ${who === "ui" ? show : asks}; } >"${dir}/said" 2>&1`;
-    const caller = start(bash(background ? `${job} & trap : INT; wait || wait` : job));
+    const job = bash(`{ ${who === "ui" ? show : asks}; } >"${dir}/said" 2>&1`);
+    // In a background subshell wait -f can spin after its child exits. Run a fresh Bash like bin/bercail.
+    const caller = start(background ? ["bash", "-c", 'trap : INT; "$@" & wait || wait', "caller", ...job] : job);
     for (let i = 0; i < 400 && !did().length; i++) await sleep(25);
     const ended = once(caller, "exit");
     process.kill(-caller.pid!, "SIGINT");

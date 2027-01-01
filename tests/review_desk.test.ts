@@ -383,7 +383,7 @@ it("in the background of a script a pass outlasts a Ctrl-C and a pause, and a bl
   const { dir, out, start, bash, desk, asked, read, saved } = shell;
   const { line } = atDesk(shell, await desk());
   // A shell of its own, as bercail is: in a subshell of this one a pause ends no wait.
-  const script = `{ "$@"; echo "ended $?" >"${dir}/status"; } & trap : INT; wait || wait`;
+  const script = `trap : INT; { "$@"; echo "ended $?" >"${dir}/status"; } & wait || wait`;
   const caller = start(["bash", "-c", script, "script", ...bash(line)]);
   const { request } = await asked();
   const ended = once(caller, "exit");

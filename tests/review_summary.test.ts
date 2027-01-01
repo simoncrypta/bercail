@@ -281,7 +281,7 @@ it("a Ctrl-C does not reach a summarize in the background of a script", async (c
   const shell = setup(ctx);
   const { stack } = shell;
   const { argv, asked, saved } = atDesk(shell);
-  const caller = shell.start(["bash", "-c", '"$@" & trap : INT; wait || wait', "caller", ...argv]);
+  const caller = shell.start(["bash", "-c", 'trap : INT; "$@" & wait || wait', "caller", ...argv]);
   const file = await asked();
   const ended = once(caller, "exit");
   process.kill(-caller.pid!, "SIGINT");

@@ -142,7 +142,7 @@ it("ends at once on a Ctrl-C, and its passes go on", async (ctx) => {
 it("in the background of a script a Ctrl-C does not reach it, and a kill of the group ends its passes", async (ctx) => {
   const { dir, start, argv, passes, has, log } = setup(ctx);
   passes(`${held(dir)}; echo '{}'; echo "end $3" >>"${dir}/log"`);
-  const caller = start(["bash", "-c", `"$@" >"${dir}/said" & trap : INT; wait || wait`, "caller", ...argv]);
+  const caller = start(["bash", "-c", `trap : INT; "$@" >"${dir}/said" & wait || wait`, "caller", ...argv]);
   await has("start", 3);
   const ended = once(caller, "exit");
   process.kill(-caller.pid!, "SIGINT");
