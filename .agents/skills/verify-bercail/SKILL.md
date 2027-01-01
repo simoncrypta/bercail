@@ -10,7 +10,7 @@ description: >-
 At `/validate`, use `.agents/skills/verify-bercail/run.sh DIR FLAG` with a
 fresh evidence folder under `.bercail/verify/` for each pass:
 
-- `--tests-only` on each revision: affected tests and `bash tests/lint.sh`.
+- `--tests-only` on each revision: the local plan and `bash tests/lint.sh`.
   Follow `/validate` for unchanged catch-ups.
 - `--drive-only` once per job, after independent review, on the tree going
   to human review. Check that `git write-tree` matches `validate.json` and
@@ -32,9 +32,12 @@ tick) can go unseen. Untracked files and Git's index refresh don't count.
 ## Tests
 
 The test pass runs `bash tests/run.sh --affected origin/master`. Don't repeat
-it. When CI needs the full suite, the local run keeps `tests/suite.bats`,
-changed test files and the lightest affected ones, names the affected files it
-leaves out, and points to [GitHub](#the-whole-suite-on-github).
+it. A small selection runs locally. When the plan calls for the full suite on
+[GitHub](#the-whole-suite-on-github), run only new or modified test files and
+any [offline Pi checks](#pi-extensions) the change requires. If there are
+none, only lint runs. While working, you can still name a test file directly:
+`bash tests/run.sh tests/plan.test.ts`.
+
 If Git can't list the changes, only `tests/suite.bats` runs. Fetch a missing
 `origin/master` and run again. A test that writes real state or leaves a process running fails the run.
 The live proofs (`tests/run.sh --live`) are separate.
@@ -61,10 +64,10 @@ plan even when CI needs the full suite:
 
 ## The whole suite on GitHub
 
-Use this when the job or `tests.out` calls for a full result. If `tests.out`
-says `affected, but too heavy to run here`, require a passing `github.sh wait`
-for the staged tree at any stakes. For a pure replay of a verified patch,
-reuse the original run URL instead. Land CI still gates the exact commit.
+Require a passing `github.sh wait` for the staged tree on each revision,
+at any stakes, even when no tests were skipped locally. For a pure replay
+of a verified patch, reuse the original run URL instead. Land CI still gates
+the exact commit.
 
 Q2573@1 lets every bercail desk run only the `bercail-verify/` push and delete that `github.sh` prints
 without asking per job. Check the staged diff first. The guard still decides each command.
@@ -132,7 +135,7 @@ higher is a crash.
 `.bercail/verify/<timestamp>/` (gitignored):
 
 - `summary.tsv`: step, exit code, command.
-- `tests.out`: the affected tests' output and why CI needs the full suite, if it does.
+- `tests.out`: local test output. For a full plan, it says why, lists every file left to GitHub and flags the affected ones when the reader table and weights are available.
 - `checks.tsv`: `ok` or `FAIL` for each claim about the state the run left.
 - `<step>.out`: each step's output.
 - `hc-calls.log`: every call to the stand-in.

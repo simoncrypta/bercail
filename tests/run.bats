@@ -195,16 +195,21 @@ git_tree() {
   git -C "$tree" add -A
   git -C "$tree" -c user.name=test -c user.email=test@example.org commit -qm base
   git -C "$tree" update-ref refs/remotes/origin/master HEAD
-  ran_file changed
-  touch "$tree/tests/new.test.ts" "$tree/package.json"
+  touch "$tree/package.json"
   printf '#!/bin/sh\necho vp "$@" >>"$MEET/ran"\n' >"$tree/node_modules/.bin/vp"
+  run env PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" --affected origin/master
+  [[ "$status" -eq 0 && ! -s "$MEET/ran" ]] || fail "expected no local tests: $output"
+  [[ "$output" == *'GitHub only: tests/other.bats tests/suite.bats'* ]] || fail "$output"
+  ran_file changed
+  touch "$tree/tests/new.test.ts"
   local args
   for args in '--affected origin/master' '--once' ''; do
     : >"$MEET/ran"
     # shellcheck disable=SC2086 # the runner's separate arguments
     run env HC_TERMINAL_ID=t1 PATH="$BATS_TEST_TMPDIR/path" bash "$tree/tests/run.sh" $args
     [[ "$status" -eq 0 && "$output" == *'full suite on GitHub'* ]] || fail "status $status: $output"
-    [[ "$(sort "$MEET/ran")" == $'changed\nsuite\nvp test '*" tests/new.test.ts "* ]] || fail "ran: $(cat "$MEET/ran")"
+    [[ "$(sort "$MEET/ran")" == $'changed\nvp test '*" tests/new.test.ts "* ]] || fail "ran: $(cat "$MEET/ran")"
+    [[ "$output" == *'GitHub only: tests/other.bats tests/suite.bats'* ]] || fail "$output"
   done
 }
 

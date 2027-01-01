@@ -174,9 +174,9 @@ it("Pi extension and profile changes run the offline install and launch checks e
   await bash(String.raw`
   traced
   mkdir -p "$tree"/{bstack,config}/pi/extensions "$tree/src"/{desk,commands} "$tree/bin"
-  local file path required
+  local file path offline
   set -- bstack.bats {bstack_profile,bstack_setup,desk_agent,fallback,model_pin,pi_entire,review_pi,review_pr_desk}.test.ts
-  required="$(printf 'tests/%s\n' "$@" suite.bats)"
+  offline="$(printf 'tests/%s\n' "$@")"
   for file in "$@" pi_fallback.bats review_pi.bats; do
     touch "$tree/tests/$file"
     printf 'tests/%s\n' "$file" >"$tree/tests/readers/$file.reads"
@@ -191,7 +191,7 @@ it("Pi extension and profile changes run the offline install and launch checks e
   for path; do
     touch "$tree/$path"
     run plan --affected HEAD
-    [[ "$status" == 0 && "$output" == "$(printf '%s\n' "$required" tests/c.bats | sort)" ]] || fail "$path: $output"
+    [[ "$status" == 0 && "$output" == "$(printf '%s\n' "$offline" tests/c.bats tests/suite.bats | sort)" ]] || fail "$path: $output"
     rm "$tree/$path"
   done
   printf 'more\n' >>"$tree/lib/land.sh"
@@ -199,10 +199,10 @@ it("Pi extension and profile changes run the offline install and launch checks e
   printf 'tests/bstack.bats\t3000\n' >"$tree/tests/weights.tsv"
   touch "$tree/lib/config.sh"
   run --separate-stderr plan --affected HEAD --local
-  [[ "$status" == 0 && "$output" == "$required" && "$stderr" == *'over a quarter'* ]] || fail "$output $stderr"
+  [[ "$status" == 0 && "$output" == "$offline" && "$stderr" == *'over a quarter'* && "$stderr" == *'run the full suite on GitHub'* ]] || fail "$output $stderr"
   rm "$tree/tests/weights.tsv"
   run --separate-stderr plan --affected HEAD --local
-  [[ "$status" == 0 && "$output" == "$required" ]] || fail "without weights: $output $stderr"`);
+  [[ "$status" == 0 && "$output" == "$offline" && "$stderr" == *'run the full suite on GitHub'* ]] || fail "without weights: $output $stderr"`);
 });
 
 it.for([
@@ -442,7 +442,7 @@ it("a path no row lists, the npm packages, CI's files or no table runs everythin
   [[ "$status" -eq 0 && "$output" == "$(plan)" && "$stderr" == *"tests/weights.tsv"* ]] || fail "no weights: $output $stderr"`);
 });
 
-it("locally, a new file runs the readers of the files that name it, though CI runs everything", async (ctx) => {
+it("a new file lists the readers of the files that name it for GitHub", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
   traced
@@ -460,13 +460,14 @@ it("locally, a new file runs the readers of the files that name it, though CI ru
   printf '{}\n' >"$tree/lib/new.json"
   # Git would color the names it finds.
   git -C "$tree" config color.ui always
+  local left='tests/c.bats tests/compiled.bats tests/compiled.test.ts tests/suite.bats'
   run --separate-stderr plan --affected base --local
-  [[ "$output" == $'tests/c.bats\ntests/compiled.bats\ntests/compiled.test.ts\ntests/suite.bats' ]] || fail "$output"
-  [[ "$stderr" == *'full CI plan: lib/new.json'*'full suite on GitHub'* && "$stderr" != *'too heavy'* ]] || fail "$stderr"
+  [[ "$status" == 0 && -z "$output" && "$stderr" == *'full CI plan: lib/new.json'*'full suite on GitHub'* ]] || fail "$output $stderr"
+  grep -Fxq "tests/plan.sh: affected tests left to GitHub: $left" <<<"$stderr" || fail "left: $stderr"
   [[ "$(plan --affected base)" == "$(plan)" ]] || fail "CI: $(plan --affected base)"`);
 });
 
-it("locally, a changed file that shares its name with another still runs the readers of its relative imports", async (ctx) => {
+it("a changed file that shares its name with another still lists the readers of its relative imports", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
   traced
@@ -481,10 +482,11 @@ it("locally, a changed file that shares its name with another still runs the rea
   git -C "$tree" branch -qf base
   printf 'more\n' >>"$tree/src/todo.ts"
   run --separate-stderr plan --affected base --local
-  [[ "$output" == $'tests/a.bats\ntests/b.bats\ntests/c.bats\ntests/suite.bats' ]] || fail "$output"`);
+  [[ "$status" == 0 && -z "$output" ]] || fail "$output $stderr"
+  grep -Fxq 'tests/plan.sh: affected tests left to GitHub: tests/a.bats tests/b.bats tests/c.bats tests/suite.bats' <<<"$stderr" || fail "$stderr"`);
 });
 
-it("locally, a new file that nothing but a doc names runs the readers of its folder", async (ctx) => {
+it("locally, a new file that nothing but a doc names leaves the readers of its folder to GitHub", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
   traced
@@ -492,8 +494,10 @@ it("locally, a new file that nothing but a doc names runs the readers of its fol
   git -C "$tree" commit -qam docs
   git -C "$tree" branch -qf base
   printf 'x\n' >"$tree/lib/new.sh"
+  local left='tests/a.bats tests/b.bats tests/c.bats tests/e.bats tests/suite.bats'
   run --separate-stderr plan --affected base --local
-  [[ "$output" == $'tests/a.bats\ntests/b.bats\ntests/c.bats\ntests/suite.bats' ]] || fail "$output"`);
+  [[ "$status" == 0 && -z "$output" && "$stderr" == *'run the full suite on GitHub'* ]] || fail "$output $stderr"
+  grep -Fxq "tests/plan.sh: affected tests left to GitHub: $left" <<<"$stderr" || fail "left: $stderr"`);
 });
 
 it("a changed test helper no row lists runs the tests that name it, through another helper too, here and in CI", async (ctx) => {
@@ -616,35 +620,42 @@ it("a removed test runs the tests that opened it, and what was removed with it s
   [[ "$(plan --affected base)" == "$(plan)" ]] || fail "a removed source: $(plan --affected base)"`);
 });
 
-it("locally, a selection over a quarter of the weights runs its lightest files and names the others", async (ctx) => {
+it("a selection over a quarter of the weights runs only changed tests locally", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
   traced
-  # Of 400, the quarter holds suite, c and b; a would pass it.
   printf 'tests/%s.bats\t%s\n' suite 10 c 20 b 30 a 100 e 240 >"$tree/tests/weights.tsv"
   git -C "$tree" commit -qam weights
   git -C "$tree" branch -qf base
   printf 'more\n' >>"$tree/lib/land.sh"
   printf 'more\n' >>"$tree/lib/heavy.sh"
+  local left='tests/a.bats tests/b.bats tests/c.bats tests/e.bats tests/suite.bats'
   run --separate-stderr plan --affected base --local
-  [[ "$output" == $'tests/b.bats\ntests/c.bats\ntests/suite.bats' ]] || fail "$output"
-  [[ "$stderr" == *'Locally: 3 of the 5 affected test files.'* ]] || fail "$stderr"
-  [[ "$stderr" == *'too heavy to run here: tests/a.bats tests/e.bats' ]] || fail "$stderr"
+  [[ "$status" == 0 && -z "$output" && "$stderr" == *'run the full suite on GitHub'* ]] || fail "$output $stderr"
+  grep -Fxq "tests/plan.sh: affected tests left to GitHub: $left" <<<"$stderr" || fail "left: $stderr"
   # A changed test runs whatever it weighs.
   printf 'more\n' >>"$tree/tests/e.bats"
+  left='tests/a.bats tests/b.bats tests/c.bats tests/suite.bats'
   run --separate-stderr plan --affected base --local
-  [[ "$output" == $'tests/e.bats\ntests/suite.bats' ]] || fail "changed: $output"
-  [[ "$stderr" == *'too heavy to run here: tests/c.bats tests/b.bats tests/a.bats' ]] || fail "changed: $stderr"`);
+  [[ "$status" == 0 && "$output" == tests/e.bats && "$stderr" == *'run the full suite on GitHub'* ]] || fail "changed: $output $stderr"
+  grep -Fxq "tests/plan.sh: affected tests left to GitHub: $left" <<<"$stderr" || fail "changed left: $stderr"`);
 });
 
-it("locally, a package.json change does not drop the other files' readers", async (ctx) => {
+it("locally, a package.json change leaves affected tests, retrace-only and unrecorded ones to GitHub", async (ctx) => {
   const bash = await fixture(ctx);
   await bash(String.raw`
   traced
+  : >"$tree/tests/unrecorded.bats"
+  git -C "$tree" add tests/unrecorded.bats
+  git -C "$tree" commit -qm unrecorded
+  git -C "$tree" branch -qf base
+  printf 'lib/land.sh\n' >>"$tree/tests/readers/d.bats.reads"
   printf 'more\n' >>"$tree/docs/config.md"
   printf 'more\n' >>"$tree/package.json"
+  local left='tests/b.bats tests/c.bats tests/d.bats tests/plan.test.ts tests/suite.bats tests/unrecorded.bats'
   run --separate-stderr plan --affected base --local
-  [[ "$output" == $'tests/b.bats\ntests/c.bats\ntests/d.bats\ntests/suite.bats' && "$stderr" == *'full suite on GitHub'* ]] || fail "package.json: $output $stderr"`);
+  [[ "$status" == 0 && -z "$output" && "$stderr" == *'run the full suite on GitHub'* ]] || fail "package.json: $output $stderr"
+  grep -Fxq "tests/plan.sh: affected tests left to GitHub: $left" <<<"$stderr" || fail "left: $stderr"`);
 });
 
 it("a committed change counts, and so do both sides of a rename", async (ctx) => {

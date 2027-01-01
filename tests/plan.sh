@@ -6,7 +6,7 @@
 #   --affected BASE  only what the change since BASE needs (affected, below):
 #                    .bats and .test.ts files, or everything
 #   --local          with --affected, leave a full plan to GitHub: run the
-#                    lightest affected files here, and name the rest
+#                    changed tests and offline Pi checks here, name the rest
 #   --shard I/N      only the files of shard I of N, the .bats files and, in
 #                    place of vitest, the tests/*.test.ts files: longest first
 #                    by tests/weights.tsv, each to the shard with the least of
@@ -19,20 +19,29 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# CI deals a full plan to its shards. Here, with no way to tell what the change
-# affects, keep only the suite checks and changed tests.
+# CI deals a full plan to its shards. Locally, keep the changed test paths
+# (including any required Pi checks), not every reader or retraced test.
 all_items() {
   if ((!local_only)); then
     printf '%s\n' tests/*.bats vitest
     return
   fi
-  local file selection='suite checks and changed tests'
-  (($#)) || selection='only tests/suite.bats (could not list changes)'
-  printf 'tests/plan.sh: run the full suite on GitHub (verify-bercail/github.sh). Locally: %s.\n' "$selection" >&2
-  printf '%s\n' tests/suite.bats "$@" | LC_ALL=C sort -u |
-    while IFS= read -r file; do
-      if [[ "$file" =~ ^tests/[^/]+\.(bats|test\.ts)$ && -f "$file" ]]; then printf '%s\n' "$file"; fi
-    done
+  local file affected=() other=() LC_ALL=C
+  local changes=$'\n'"${1-tests/suite.bats}"$'\n' picked=$'\n'"${2-}"$'\n'
+  printf 'tests/plan.sh: run the full suite on GitHub (verify-bercail/github.sh).\n' >&2
+  (($#)) || printf 'tests/plan.sh: locally only tests/suite.bats (could not list changes)\n' >&2
+  for file in tests/*; do
+    [[ ( "$file" == *.bats || "$file" == *.test.ts ) && -f "$file" ]] || continue
+    if [[ "$changes" == *$'\n'"$file"$'\n'* ]]; then
+      printf '%s\n' "$file"
+    elif [[ "$picked" == *$'\n'"$file"$'\n'* ]]; then
+      affected+=("$file")
+    else
+      other+=("$file")
+    fi
+  done
+  ((${#affected[@]} == 0)) || printf 'tests/plan.sh: affected tests left to GitHub: %s\n' "${affected[*]}" >&2
+  ((${#other[@]} == 0)) || printf 'GitHub only: %s\n' "${other[*]}" >&2
 }
 
 # Hash and publish the same snapshot of the recordings on disk. A retrace
@@ -92,7 +101,7 @@ affected() {
     return
   fi
   # Offline launch checks can inspect Pi arguments without opening an extension.
-  # Treat them like changed tests so the local weight limit cannot drop them.
+  # Treat them like changed tests so a full plan keeps them local.
   changes="$diff"$'\n'"$new"
   while IFS= read -r path; do
     case "$path" in
@@ -108,11 +117,11 @@ affected() {
   [[ -f tests/weights.tsv ]] && readers ||
     { printf 'tests/plan.sh: no tests/readers table (bash tests/trace.sh) or tests/weights.tsv\n' >&2; all_items "$changes"; return; }
   picked="$(printf '%s\n' "$changes" | { grep . || true; } | sort -u | traced)"
-  if [[ "$picked" == "*" ]]; then all_items "$changes"; else printf '%s\n' "$picked"; fi
+  if [[ "$picked" == "*"* ]]; then all_items "$changes" "$picked"; else printf '%s\n' "$picked"; fi
 }
 
-# The test files the changed paths on stdin need, sorted, or `*` for
-# everything, with why on stderr. A retrace runs tests/plan.test.ts and the
+# The test files the changed paths on stdin need, sorted. A leading `*`
+# means everything, with why on stderr. A retrace runs tests/plan.test.ts and the
 # test whose recording changed. A path's readers are the rows that list it,
 # and the rows marked `*`, which copy the whole tree and read the copy.
 # Everything for a path no row lists, and what a trace cannot follow: the npm
@@ -130,10 +139,9 @@ affected() {
 # tests/weights.tsv (a file it lacks weighs the mean) is everything too: CI's
 # check job runs a selection alone, and a quarter is what each of its four
 # shards takes.
-# With --local, a full plan is GitHub's, and the same quarter is what runs
-# here: the tests every plan runs, then the change's other readers, lightest
-# first, and stderr names those left out. There, any path no row lists has the
-# readers of the files that name it, or, when none does, of those in its folder.
+# With --local, keep finding readers after `*` so the desk knows which tests
+# it leaves to GitHub. For an unknown path, follow the files that name it,
+# or, when none does, those in its folder.
 traced() {
   awk -F'\t' -v local_only="$local_only" -v tests="$(compgen -G 'tests/*.bats' | paste -sd' ' || true) $(compgen -G 'tests/*.test.ts' | paste -sd' ' || true)" '
     FILENAME == "tests/weights.tsv" { if ($0 !~ /^#/ && NF == 2) { weight[$1] = $2; total += $2; weighed++ } next }
@@ -152,13 +160,13 @@ traced() {
     }
     function is_doc(path) { return path ~ /^docs\/.*\.md$/ || path == "AGENTS.md" || path == "LICENSE" }
     function cost(file) { return (file in weight) ? weight[file] : weighed ? total / weighed : 0 }
-    # Adds the test files that read path to reads, and counts them in found.
+    # Count readers even when another path already picked them.
     function find_readers(path,   name, dir, cmd, line, named, n, i, r) {
       if (path in seen) return
       seen[path] = 1
-      if (path in exists) { reads[path] = 1; found++; return }
+      if (path in exists) { pick[path] = 1; found++; return }
       if (path in readers || is_doc(path)) {
-        n = split(readers[path], r, " "); for (i = 1; i <= n; i++) { reads[r[i]] = 1; found++ }
+        n = split(readers[path], r, " "); for (i = 1; i <= n; i++) { pick[r[i]] = 1; found++ }
         if (path !~ /^tests\/[^\/]+\.ts$/ || path ~ /\.test\.ts$/) return
         n = 0
       }
@@ -208,21 +216,12 @@ traced() {
         split("", seen); found = 0
         find_readers(path)
         if (!found) everything(path " is in no row of tests/readers.tsv, and no test names it")
-        for (c in copier) reads[c] = 1
+        for (c in copier) pick[c] = 1
       }
-      for (f in pick) if (f in exists) { picked++; sum += cost(f) } else delete pick[f]
-      for (f in reads) if (f in pick || !(f in exists)) delete reads[f]; else { rest++; left += cost(f) }
-      if ((sum + left) * 4 > total)
-        everything(sprintf("the selection weighs %.0f%% of tests/weights.tsv, over a quarter", 100 * (sum + left) / total))
-      for (affected = picked + rest; rest; rest--) {
-        next_file = ""
-        for (f in reads) if (next_file == "" || cost(f) < cost(next_file) || (cost(f) == cost(next_file) && f < next_file)) next_file = f
-        delete reads[next_file]
-        if (full && (left_out != "" || (sum += cost(next_file)) * 4 > total)) left_out = left_out " " next_file
-        else { pick[next_file] = 1; picked++ }
-      }
-      if (full) print "tests/plan.sh: run the full suite on GitHub (verify-bercail/github.sh). Locally: " picked " of the " affected " affected test files." >"/dev/stderr"
-      if (left_out != "") print "tests/plan.sh: affected, but too heavy to run here:" left_out >"/dev/stderr"
+      for (f in pick) if (f in exists) sum += cost(f); else delete pick[f]
+      if (sum * 4 > total)
+        everything(sprintf("the selection weighs %.0f%% of tests/weights.tsv, over a quarter", 100 * sum / total))
+      if (full) print "*" | "LC_ALL=C sort"
       for (f in pick) print f | "LC_ALL=C sort"
     }' tests/weights.tsv /dev/fd/3 -
 }
