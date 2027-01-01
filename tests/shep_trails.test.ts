@@ -160,6 +160,38 @@ it("shep board and brief show a trail's desk, report and blockers", (ctx) => {
   expect(ready).not.toMatch(/trail:7|trail:8|complete trail|--status closed/);
 });
 
+it("shep board keeps 20 trail pages and warns about omitted jobs and reviews, but JSON refuses a partial list", (ctx) => {
+  const { list, file, log, ok, fail } = trailFixture(ctx);
+  for (let page = 1; page <= 20; page++) {
+    const items = Array.from({ length: 100 }, (_, i) => {
+      const number = (page - 1) * 100 + i + 1;
+      if (number === 5) return { number, status: "open", phase: "planning", body: "Blocked by: #2000" };
+      if (number === 9) return { number, status: "open", phase: "review", title: "Ship the export" };
+      return { number, status: "open", phase: "complete", title: "Old trail", body: "Blocked by: #3000" };
+    });
+    writeJson(page === 1 ? list : file(`list-p${page}`), { items, nextPageToken: `p${page + 1}` });
+  }
+  const board = ok("board");
+  expect(board).toContain("- trail:9: Ship the export [review]");
+  expect(board).toContain("~/Work/kvm: ready, not started: trail:5");
+  expect(board).not.toMatch(/Old trail|UNKNOWN/);
+  expect(board).toMatch(/~\/Work\/kvm: .*older trails.*review/);
+  expect(read(log).match(/^entire /gm)).toHaveLength(20);
+  expect(read(log).match(/^entire trail list .*--status open/gm)).toHaveLength(20);
+  expect(fail("board", "--json")).toContain("Board incomplete: UNKNOWN");
+});
+
+it("shep board: a truncated project blocker list warns and leaves a missing blocker not checked", (ctx) => {
+  const { file, list, log, ok } = trailFixture(ctx);
+  writeJson(list, { items: [{ number: 5, status: "open", phase: "planning", body: "Blocked by: #99" }] });
+  writeJson(file("list-project"), { items: [], nextPageToken: "more" });
+  const board = ok("board");
+  expect(board).toContain("~/Work/kvm: blocker list incomplete");
+  expect(board).toContain("blocked, not started: trail:5 by #99 (not checked)");
+  expect(board).not.toMatch(/no such trail|UNKNOWN/);
+  expect(read(log).match(/^entire /gm)).toHaveLength(21);
+});
+
 it("shep board reports an unavailable or unreadable trail list as incomplete", (ctx) => {
   const { list, checked, hc } = trailFixture(ctx);
   function incomplete() {

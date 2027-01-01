@@ -123,25 +123,28 @@ export const showText = (value: Job) =>
     ].join("\n");
   });
 
-// The repo's open trails, each with what it waits on and its record.
-export const list = (repo: string) =>
+// Complete trails still settle blockers, but the board need not look up their own.
+export const listSnapshot = (repo: string, board?: { deadline: number | undefined }) =>
   Effect.gen(function* () {
     const mine = new Map((yield* records(repo)).map((r) => [r.id, r.record]));
-    const all = yield* repoTrails(repo);
-    const known = new Map<string, Trail>(all.map((t) => [String(t.number), t]));
-    const open = all.filter((t) => t.status === "open");
-    yield* knowBlockers(repo, open, known);
-    return open.map((t) => ({
+    const { items, cut } = yield* repoTrails(repo, false, board?.deadline);
+    const known = new Map<string, Trail>(items.map((t) => [String(t.number), t]));
+    const open = items.filter((t) => t.status === "open" && (!board || t.phase !== "complete"));
+    const blockersCut = yield* knowBlockers(repo, open, known, board?.deadline);
+    const trails = open.map((t) => ({
       id: `trail:${String(t.number)}`,
       title: t.title || "",
       status: t.status,
       phase: t.phase,
       priority: t.priority,
       issue_type: t.type,
-      waiting_on: waitingOn(t, known),
+      waiting_on: waitingOn(t, known, blockersCut),
       record: mine.get(`trail:${String(t.number)}`) ?? null,
     }));
+    return { trails, cut, blockersCut };
   });
+
+export const list = (repo: string) => listSnapshot(repo).pipe(Effect.map(({ trails }) => trails));
 
 export const listText = (trails: Effect.Success<ReturnType<typeof list>>) =>
   trails

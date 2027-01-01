@@ -66,6 +66,8 @@ export interface Repo {
   entire?: boolean;
   issues?: ReadonlyArray<Issue> | null;
   review?: ReadonlyArray<string> | false | null;
+  trailsCut?: boolean;
+  blockersCut?: boolean;
 }
 
 export const short = (path: string, home: string) =>

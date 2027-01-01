@@ -151,6 +151,12 @@ export const boardText = (
     } else {
       other.push(`${path} (${openText(repo)})`);
     }
+    if (repo.trailsCut) {
+      lines.push(`${path}: older trails omitted from the board and review queue`);
+    }
+    if (repo.blockersCut) {
+      lines.push(`${path}: blocker list incomplete; unchecked blockers still count`);
+    }
     if (waiting.length) {
       blocked.push(`${path}: blocked, not started: ${waiting.join("; ")}`);
     }

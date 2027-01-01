@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import { atShell, samePid } from "../desk/resume.ts";
 import { FileError, entryAt, readText, sourceExists } from "../files.ts";
-import { list } from "../jobs/show.ts";
+import { listSnapshot } from "../jobs/show.ts";
 import { at, byBytes, isJsonObject, jsonOf, parseJson } from "../json.ts";
 import { Paths, Processes } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
@@ -278,15 +278,15 @@ const openIssues = (path: string, board: boolean) =>
     return out;
   }).pipe(Effect.orElseSucceed(() => null));
 
-const openTrails = (path: string) =>
+const openTrails = (path: string, board: boolean) =>
   Effect.gen(function* () {
-    const trails = yield* list(path).pipe(Effect.timeout(6000));
+    // Leave the last second to stop the page read and render what arrived.
+    const partial = board && !(yield* RequireComplete);
+    const deadline = partial ? (yield* Clock.currentTimeMillis) + 5000 : undefined;
+    const { trails, cut, blockersCut } = yield* listSnapshot(path, { deadline }).pipe(Effect.timeout(6000));
     const issues: Array<Issue> = [];
     const review: Array<string> = [];
     for (const t of trails) {
-      if (t.phase === "complete") {
-        continue;
-      }
       if (t.phase === "building") {
         review.push(t.id.slice(6));
       }
@@ -300,7 +300,7 @@ const openTrails = (path: string) =>
         status: started ? "in_progress" : "open",
       });
     }
-    return { issues, review };
+    return { issues, review, cut, blockersCut };
   }).pipe(Effect.orElseSucceed(() => false as const));
 
 export const backendOf = (path: string) =>
@@ -324,7 +324,10 @@ export const repos = (board?: { live: ReadonlyArray<Desk>; rows: ReadonlyArray<H
           }
           const entire = backend === "entire";
           const [local, trails] = yield* Effect.all(
-            [beads ? openIssues(path, !!board) : Effect.succeed([]), entire ? openTrails(path) : Effect.succeed(null)],
+            [
+              beads ? openIssues(path, !!board) : Effect.succeed([]),
+              entire ? openTrails(path, !!board) : Effect.succeed(null),
+            ],
             { concurrency: "unbounded" },
           );
           // A missed source is UNKNOWN, never a shorter list of open jobs.
@@ -340,6 +343,8 @@ export const repos = (board?: { live: ReadonlyArray<Desk>; rows: ReadonlyArray<H
             beads,
             entire,
             review: trails && trails.review,
+            trailsCut: !!trails && trails.cut,
+            blockersCut: !!trails && trails.blockersCut,
           } satisfies Repo;
         }),
       { concurrency: "unbounded" },

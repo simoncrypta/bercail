@@ -7,7 +7,7 @@
 //
 // Entire has no dependency field: a line "Blocked by: #12, #15" in a trail's
 // body names the trails of its project that must close or merge first.
-import { Effect, Schema } from "effect";
+import { Clock, Effect, Schema } from "effect";
 import { runner } from "../exec.ts";
 import { realPath } from "../files.ts";
 import { decodeFields, decodeRecord, loose, nullable, parseJson } from "../json.ts";
@@ -145,26 +145,41 @@ export const trailShow = (repo: string, id: string) =>
 // The open trails of this repo, or with `project` every trail of its project,
 // in one list call (and its pages): the board never reads a trail at a time.
 // --repo keeps out the trails of the project's other repos; the project list,
-// read only for blockers, has the closed ones too.
-export const repoTrails = (repo: string, project = false) =>
+// read only for blockers, has the closed ones too. Only the text board can
+// show a partial list. It gives both reads the same deadline.
+export const repoTrails = (repo: string, project = false, deadline?: number) =>
   Effect.gen(function* () {
+    const name = yield* trailProject(repo);
     const scope = project
       ? []
       : ["--repo", yield* run("git", ["remote", "get-url", "origin"], repo), "--status", "open"];
     const items: Array<Trail> = [];
     let token = "";
     for (let page = 0; page < 20; page++) {
-      const out = yield* entire(repo, [
+      const read = entire(repo, [
         "trail",
         "list",
         "--project",
-        yield* trailProject(repo),
+        name,
         ...scope,
         "--limit",
         "100",
         "--json",
         ...(token ? ["--page-token", token] : []),
       ]).pipe(Effect.flatMap(decodeFields(TrailPage, `entire trail list for ${repo} returned no items array`)));
+      // Without the first repo page there is no snapshot to keep.
+      const remaining =
+        deadline !== undefined && (project || page > 0) ? deadline - (yield* Clock.currentTimeMillis) : undefined;
+      if (remaining !== undefined && remaining <= 0) {
+        break;
+      }
+      const out =
+        remaining === undefined
+          ? yield* read
+          : yield* read.pipe(Effect.timeoutOrElse({ duration: remaining, orElse: () => Effect.succeed(null) }));
+      if (out === null) {
+        break;
+      }
       // An answer of another shape is not an empty list.
       if (!Array.isArray(out.items)) {
         return yield* new JobError({ message: `entire trail list for ${repo} returned no items array` });
@@ -176,14 +191,17 @@ export const repoTrails = (repo: string, project = false) =>
         )),
       );
       if (out.nextPageToken === undefined || out.nextPageToken === null) {
-        return items;
+        return { items, cut: false };
       }
       if (typeof out.nextPageToken !== "string" || !out.nextPageToken) {
         return yield* new JobError({ message: `entire trail list for ${repo} returned a page token that is not one` });
       }
       token = out.nextPageToken;
     }
-    return yield* new JobError({ message: `more than 2000 trails in ${yield* trailProject(repo)}; the list is cut` });
+    if (deadline === undefined) {
+      return yield* new JobError({ message: `more than 2000 trails in ${name}; the list is cut` });
+    }
+    return { items, cut: true };
   });
 
 // A line that ends in "Blocked by: #12, #15" after other words: Entire once
@@ -211,31 +229,37 @@ export function blockedBy(body: string) {
   return { numbers: [...new Set(numbers)], malformed };
 }
 
-// Blockers of `trails` that `known` (the repo's trails, by number) lacks are
-// another repo's in the project, or no trail: one project-wide list adds those
-// it has, however many blockers there are.
-export const knowBlockers = (repo: string, trails: ReadonlyArray<Trail>, known: Map<string, Trail>) =>
+// One project list covers every blocker missing from the repo pages. Return
+// whether it was cut: a blocker we didn't reach might still exist.
+export const knowBlockers = (
+  repo: string,
+  trails: ReadonlyArray<Trail>,
+  known: Map<string, Trail>,
+  deadline?: number,
+) =>
   Effect.gen(function* () {
     if (trails.every((t) => blockedBy(t.body || "").numbers.every((n) => known.has(n)))) {
-      return;
+      return false;
     }
-    for (const t of yield* repoTrails(repo, true)) {
+    const { items, cut } = yield* repoTrails(repo, true, deadline);
+    for (const t of items) {
       if (!known.has(String(t.number))) {
         known.set(String(t.number), t);
       }
     }
+    return cut;
   });
 
 // What a trail still waits on: each blocker that is neither closed nor merged
 // (phase complete), or that `known` (after knowBlockers) does not have, and a
 // line that cannot be read. Empty is ready.
-export function waitingOn(trail: Trail, known: ReadonlyMap<string, Trail>): Array<string> {
+export function waitingOn(trail: Trail, known: ReadonlyMap<string, Trail>, blockersCut = false): Array<string> {
   const { numbers, malformed } = blockedBy(trail.body || "");
   const waiting: Array<string> = [];
   for (const n of numbers) {
     const blocker = known.get(n);
     if (!blocker) {
-      waiting.push(`#${n} (no such trail)`);
+      waiting.push(`#${n} (${blockersCut ? "not checked" : "no such trail"})`);
     } else if (blocker.status !== "closed" && blocker.phase !== "complete") {
       waiting.push(`#${n}`);
     }
@@ -278,7 +302,7 @@ export const trailWaits = (repo: string, trail: Trail) =>
     if (!numbers.length && !malformed) {
       return [];
     }
-    const known = new Map((yield* repoTrails(repo)).map((t) => [String(t.number), t]));
+    const known = new Map((yield* repoTrails(repo)).items.map((t) => [String(t.number), t]));
     yield* knowBlockers(repo, [trail], known);
     return waitingOn(trail, known);
   });
