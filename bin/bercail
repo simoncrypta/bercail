@@ -363,7 +363,7 @@ main() {
       ;;
     desk)
       case "${1:-}" in
-        restart | restore | model | prompt | answer) compiled desk "$@" ;;
+        restart | restore | job | model | prompt | answer) compiled desk "$@" ;;
         *)
           load_libs
           cmd_desk "$@"

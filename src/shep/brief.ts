@@ -5,7 +5,8 @@ import { bdProblem } from "../bd.ts";
 import { ExitWith } from "../commands/failed.ts";
 import { changeLine, descChange, policyAt } from "../describe.ts";
 import { gitOk, gitOut } from "../git.ts";
-import { isTrail } from "../jobs/trails.ts";
+import { comments as trailComments } from "../jobs/records.ts";
+import { isTrail, JobError, ownTrail } from "../jobs/trails.ts";
 import { compact, isJsonObject, jsonOf, nullable } from "../json.ts";
 import { Env, Paths, Proc } from "../platform/capabilities.ts";
 import { trunk } from "../repo.ts";
@@ -291,10 +292,12 @@ const comment = (row: typeof CommentView.Type, index: number) => ({
 });
 type Comment = ReturnType<typeof comment>;
 
+const isReport = (c: typeof CommentView.Type) => !/^bercail (handoff|todo):/.test(c.text ?? "");
+
 // Prefer the terminal's own report. A known desk can fall back only to notes
 // predating actors; a headless job to any but Shep's, a builder's or a judge's.
 const latest = (notes: ReadonlyArray<Comment>, address: string) => {
-  const reports = notes.filter((c) => !/^bercail (handoff|todo):/.test(c.text));
+  const reports = notes.filter(isReport);
   if (!address) {
     return reports.findLast((c) => c.author !== "shep" && !/^(builder|judge) /.test(c.author));
   }
@@ -306,6 +309,34 @@ const latest = (notes: ReadonlyArray<Comment>, address: string) => {
     )
   );
 };
+
+// A desk already names its checkout. Don't search other repos, read the screen
+// or resolve dependencies just to show the request and this desk's last report.
+export const jobDetails = (repo: string, id: string, desk: string) =>
+  Effect.gen(function* () {
+    const trail = isTrail(id);
+    const issue = trail ? yield* ownTrail(repo, id) : yield* bdIssue(repo, id);
+    if (!issue || (!trail && issue.id !== id) || typeof issue.title !== "string" || !issue.title.trim()) {
+      return yield* new JobError({ message: `could not read ${id} in ${repo}` });
+    }
+    const request = "description" in issue ? issue.description : issue.body;
+    const notes = trail
+      ? yield* trailComments(repo, id)
+      : yield* bd(["comments", id, "--json"], repo).pipe(Effect.flatMap(jsonOf));
+    const rows = yield* readComments(notes).pipe(
+      Effect.mapError(() => new JobError({ message: `could not read comments on ${id}` })),
+    );
+    const report = rows.findLast(
+      (row) => (row.author === `desk ${desk}` || row.author === `autopilot ${desk}`) && row.text && isReport(row),
+    );
+    return {
+      title: issue.title,
+      request: typeof request === "string" ? request : null,
+      url: typeof issue.url === "string" ? issue.url : null,
+      report: report?.text ?? null,
+      reportedAt: report?.created_at ?? null,
+    };
+  });
 
 const reportText = (report: Comment | undefined, count: number, more: string, budget: number) => {
   if (!report) {

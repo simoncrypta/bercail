@@ -1,8 +1,10 @@
-import { renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, type TestContext } from "vite-plus/test";
 import { busyOnce } from "./bd_busy.ts";
 import { briefFixture, json, shepContext, writeJson } from "./shep_context.ts";
+import { read } from "./shep.ts";
+import { ROOT } from "./shell.ts";
 
 const deskLine = "desk t9 blocked · space Login_App (sp1) · branch login · worktree ~/Work/app.login";
 
@@ -288,4 +290,114 @@ it("a v0.17 request ledger no longer keeps a closed issue on the board, the queu
   expect(items).not.toContainEqual(expect.objectContaining({ state: "outstanding" }));
   expect(ok("brief", "app-3", "--repo", app)).not.toMatch(/amend2|request/);
   expect(ok("board")).not.toMatch(/amend2|requested work remains/);
+});
+
+const job = [join(ROOT, "bin/bercail"), "desk", "job", "t9"];
+const stdout = ["bash", "-c", 'exec "$@" 2>"$HC_DATA/err"', "bash", ...job];
+
+it("desk job reads the named desk's request, report and staged counts in a shared repo", (ctx) => {
+  const { app, wt, issue, comments, record, worktree, desk, git, checked } = briefFixture(ctx);
+  const pay = worktree(app, "pay");
+  record({ path: pay, branch: "pay", issue: "app-2", desk: "t8", space: "sp2", repo: app });
+  writeJson(join(app, ".beads/fake/app-2.json"), { id: "app-2", title: "Ship pay", status: "open" });
+  desk("t8", pay, "working", { "bercail.issue": "app-2", "bercail.space": "sp2" });
+  writeJson(issue, {
+    id: "app-1",
+    title: "Fix the login",
+    description: "Fix the\nlogin form\n\nKeep layout",
+    status: "in_progress",
+    metadata: { bercail_task: { token: "META-SECRET" } },
+  });
+  writeJson(comments, [
+    { author: "shep", created_at: "2026-11-10T11:00:00Z", text: "bercail handoff: stage bstack" },
+    { author: "desk t9", created_at: "2026-11-10T11:30:00Z", text: "first report" },
+    { author: "desk t9", created_at: "2026-11-10T12:00:00Z", text: "latest line one\nlatest line two" },
+    { author: "shep", created_at: "2026-11-10T12:10:00Z", text: "later shep" },
+    { author: "builder t9", text: "same address, wrong role" },
+    { author: "autopilot t8", text: "other desk" },
+    { author: "desk t9", created_at: "2026-11-10T12:30:00Z", text: "bercail handoff: later" },
+  ]);
+  mkdirSync(join(wt, ".bercail"), { recursive: true });
+  writeFileSync(join(wt, ".bercail/policy.toml"), "# review this\n");
+  writeFileSync(join(wt, "login.txt"), "a\nb\n");
+  writeFileSync(join(wt, "package-lock.json"), "{\n}\n");
+  git(wt, "add", "login.txt", ".bercail/policy.toml", "package-lock.json");
+  writeFileSync(join(pay, "other.txt"), "1\n2\n3\n4\n");
+  git(pay, "add", "other.txt");
+  writeFileSync(join(app, "main.txt"), "m\n");
+  git(app, "add", "main.txt");
+  const out = checked(job, 0, { env: { GIT_INDEX_FILE: join(app, ".git/index") } });
+  expect(JSON.parse(out)).toMatchObject({
+    desk: "t9",
+    space: "sp1",
+    repo: app,
+    worktree: wt,
+    issue: "app-1",
+    state: "blocked",
+    title: "Fix the login",
+    request: "Fix the\nlogin form\n\nKeep layout",
+    url: null,
+    report: "latest line one\nlatest line two",
+    reportedAt: "2026-11-10T12:00:00Z",
+    staged: { files: 2, lines: 3, leftOut: 1, highStakes: [".bercail/policy.toml"], review: "required" },
+  });
+  expect(out).not.toMatch(/META-SECRET|screen line|Allow git push|bercail handoff/);
+});
+
+it("desk job withholds the snapshot if the desk changes while reading comments", (ctx) => {
+  const { stub, checked, terminal, records, env } = briefFixture(ctx);
+  env.RECORDS = records;
+  stub(
+    "bd",
+    `case $1 in
+    show) cat .beads/fake/app-1.json ;;
+    comments)
+      jq '.labels["bercail.issue"]="app-2"' "$HC_DATA/t9.json" >"$HC_DATA/next"
+      mv "$HC_DATA/next" "$HC_DATA/t9.json"
+      jq -c '.issue="app-2"' "$RECORDS" >"$RECORDS.next"
+      mv "$RECORDS.next" "$RECORDS"
+      echo '[]' ;;
+  esac`,
+  );
+  expect(checked(stdout, 1)).toBe("");
+  expect(json(terminal).labels["bercail.issue"]).toBe("app-2");
+  expect(json(records).issue).toBe("app-2");
+});
+
+it("desk job refuses two live desks in one space or a superseded handoff", (ctx) => {
+  const { app, wt, worktree, desk, record, checked, hc, stub } = briefFixture(ctx);
+  stub(
+    "hc",
+    `case $1 in
+    get) cat "$HC_DATA/$2.json" ;;
+    ls) case "$*" in
+      *bercail.issue=app-1) jq '.terminals |= map(select(.address == "t9"))' "$HC_DATA/ls.json" ;;
+      *bercail.space=sp1|*bercail.role=agent) cat "$HC_DATA/ls.json" ;;
+      *) echo '{"terminals":[]}' ;;
+    esac ;;
+    *) exit 2 ;;
+  esac`,
+  );
+  desk("t8", worktree(app, "pay"), "working", { "bercail.issue": "app-2", "bercail.space": "sp1" });
+  expect(checked(stdout, 1)).toBe("");
+  writeJson(join(hc, "ls.json"), { terminals: [{ address: "t9", cwd: wt, state: "live" }] });
+  record({ path: wt, branch: "login", issue: "app-2", desk: "t8", space: "sp1", repo: app });
+  expect(checked(stdout, 1)).toBe("");
+});
+
+it("desk job stops a stalled tracker before its own ten-second timeout", (ctx) => {
+  const { checked, stub, hc } = briefFixture(ctx);
+  stub("bd", `trap '' TERM; sleep 30 & echo $! >"$HC_DATA/helper"; wait`);
+  expect(checked(stdout, 1)).toBe("");
+  expect(read(join(hc, "err"))).toContain("five seconds");
+  const pid = Number(read(join(hc, "helper")));
+  expect(() => process.kill(pid, 0)).toThrow();
+});
+
+it("desk job keeps the request but reports no count if Git cannot classify staged files", (ctx) => {
+  const { checked, stub, git, wt } = briefFixture(ctx);
+  writeFileSync(join(wt, "login.txt"), "a\n");
+  git(wt, "add", "login.txt");
+  stub("git", `case "$*" in *check-attr*) exit 1 ;; esac\nPATH=\${PATH#*:} exec git "$@"`);
+  expect(JSON.parse(checked(job))).toMatchObject({ issue: "app-1", staged: null, report: null });
 });

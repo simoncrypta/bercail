@@ -342,6 +342,7 @@ const measure = (root: string, policy: Readonly<Record<string, PolicyValue>>, ba
   Effect.gen(function* () {
     const { rows, ok } = yield* numstat(root, base);
     let readable = ok;
+    let classified = true;
     let generated = new Set<string>();
     let high: Array<string> = [];
     if (rows.length > 0) {
@@ -353,6 +354,7 @@ const measure = (root: string, policy: Readonly<Record<string, PolicyValue>>, ba
       const attrs = yield* git(["-C", root, "check-attr", "-z", "--stdin", "linguist-generated"], {
         stdin: Buffer.from(`${paths.replaceAll("\n", "\0")}\0`),
       });
+      classified = attrs.exitCode === 0;
       const parts = attrs.stdout.split("\0");
       const found = new Set<string>();
       for (let i = 0; i + 2 < parts.length; i += 3) {
@@ -423,16 +425,19 @@ const measure = (root: string, policy: Readonly<Record<string, PolicyValue>>, ba
       diff_budget: budget,
       over_budget: (typeof budget === "number" || typeof budget === "bigint") && counted > budget,
     };
-    return { change, readable };
+    return { change, readable, classified };
   });
 
 // Shep's queue and brief ask for the staged patch, even on a committed branch.
-export const descChange = (root: string, policy: Readonly<Record<string, PolicyValue>>, base = "") =>
+export const stagedMeasure = (root: string, policy: Readonly<Record<string, PolicyValue>>, base = "") =>
   Effect.gen(function* () {
     const side = yield* trunkSide(root, yield* mergeHeads(root), base);
     const from = side && "commit" in side ? side : undefined;
-    return (yield* measure(root, policy, from?.commit ?? base, from?.name)).change;
+    return yield* measure(root, policy, from?.commit ?? base, from?.name);
   });
+
+export const descChange = (root: string, policy: Readonly<Record<string, PolicyValue>>, base = "") =>
+  stagedMeasure(root, policy, base).pipe(Effect.map(({ change }) => change));
 
 // A direct merge of either trunk invalidates a saved slice. Parent order
 // cannot tell us what to diff against: only the unique merge base can.

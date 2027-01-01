@@ -172,7 +172,7 @@ export const helpTree = Effect.gen(function* () {
     get(name)
       .subcommands.flatMap((g) => g.commands)
       .filter((c) => !c.unlisted && !omit.includes(c.name));
-  const desk = shell("desk", "Restore or restart a desk, switch models or answer the guard").pipe(
+  const desk = shell("desk", "Read a desk's job, restore or restart it, switch models or answer the guard").pipe(
     Command.withSubcommands([
       ...verbs("desk", ["resume-plan", "transcript", "gate", "theme", "remember", "report-resume"]),
       shell("agent", "Start bercail-desk-agent if installed, otherwise plain Pi"),

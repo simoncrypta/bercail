@@ -16,6 +16,8 @@ import type { Schema } from "effect";
 import { Clock, Console, Effect, FileSystem, Option, Random, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { bdChildEnv } from "../bd.ts";
+import { deskJob } from "../desk/job.ts";
+import { OptionalLocks } from "../git.ts";
 import { makeDirectory, readText, realPath, remove, rename, writeText } from "../files.ts";
 import { isPi } from "../dispatch/owner.ts";
 import { at } from "../json.ts";
@@ -1771,13 +1773,56 @@ const transcript = Command.make("transcript", { desk: Argument.String("desk-json
   deskTranscript(jqRead(desk)?.value).pipe(Effect.flatMap(words)),
 ).pipe(Command.withDescription("The session file a desk's record names"));
 
+// The viewer may be in a different checkout. Bound the whole read, including
+// helpers holding a child's output pipe, before printing any of the snapshot.
+const address = deskArg.pipe(
+  Argument.filter(
+    (value) => ADDRESS.test(value),
+    () => "a terminal address",
+  ),
+);
+const job = Command.make("job", { desk: address }, ({ desk }) =>
+  deskJob(desk).pipe(
+    Effect.provideService(OptionalLocks, false),
+    Effect.updateService(Env, (env) => ({
+      ...env,
+      vars: env.vars.pipe(
+        Effect.map((vars) => Object.fromEntries(Object.entries(vars).filter(([k]) => !k.startsWith("GIT_")))),
+      ),
+    })),
+    Effect.updateService(Proc, (proc) =>
+      Proc.of({
+        ...proc,
+        run: (cmd, args, options) =>
+          proc.run(cmd, args, {
+            maxBuffer: 8 * 1024 * 1024,
+            ...options,
+            killGroup: true,
+            boundChild: true,
+          }),
+      }),
+    ),
+    Effect.timeout("5 seconds"),
+    Effect.catch((error) => {
+      if (error._tag === "ExitWith") {
+        return Effect.fail(new Failed());
+      }
+      return die(
+        error._tag === "TimeoutError" ? `reading ${desk}'s job took over five seconds; refresh it` : error.message,
+      );
+    }),
+    Effect.flatMap((snapshot) => Console.log(JSON.stringify(snapshot))),
+  ),
+).pipe(Command.withDescription("Read a local desk's job, latest report and staged changes as JSON"));
+
 export const deskCommand = Command.make("desk", {}, () =>
   usage(
-    `error: usage: bercail desk restart DESK | desk restore [--dry-run] | desk model DESK PROVIDER/MODEL[:thinking] | ${ANSWER_USAGE.slice("usage: bercail ".length)}`,
+    `error: usage: bercail desk job DESK | desk restart DESK | desk restore [--dry-run] | desk model DESK PROVIDER/MODEL[:thinking] | ${ANSWER_USAGE.slice("usage: bercail ".length)}`,
   ),
 ).pipe(
-  Command.withDescription("bercail's desks: restart, restore, model, prompt, answer"),
+  Command.withDescription("bercail's desks: job, restart, restore, model, prompt, answer"),
   Command.withSubcommands([
+    job,
     restart,
     restore,
     model,

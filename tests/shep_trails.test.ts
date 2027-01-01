@@ -368,3 +368,37 @@ it("a Node start slower than 4s leaves the board's Decisions and the queue's tra
   const { queue } = trailFixture(ctx, shell);
   expect(queue().items).toMatchObject([{ trail: 6 }, { trail: 7 }]);
 });
+
+it("desk job reads an Entire trail job with no beads", (ctx) => {
+  const { kvm, fix, desk, seven, record, log, checked } = trailFixture(ctx);
+  writeJson(seven, {
+    ...json(seven),
+    title: "Read the gateway frames",
+    body: "Ask line one\nAsk line two",
+    url: "https://entire.com/et/lab/-/trails/7",
+    repoIds: ["R-kvm"],
+  });
+  desk("t9", fix, "working", { "bercail.issue": "trail:7", "bercail.space": "sp3" });
+  record({ path: fix, branch: "fix", issue: "trail:7", desk: "t9", space: "sp3", repo: kvm });
+  checked([join(ROOT, "bin/bercail"), "job", "comment", "trail:7"], 0, {
+    cwd: fix,
+    env: { BEADS_ACTOR: "autopilot t9" },
+    input: "Trail report\nline two\n",
+  });
+  writeFileSync(log, "");
+  const out = checked([join(ROOT, "bin/bercail"), "desk", "job", "t9"]);
+  expect(JSON.parse(out)).toMatchObject({
+    desk: "t9",
+    space: "sp3",
+    repo: kvm,
+    worktree: fix,
+    issue: "trail:7",
+    state: "working",
+    title: "Read the gateway frames",
+    request: "Ask line one\nAsk line two",
+    url: "https://entire.com/et/lab/-/trails/7",
+    report: "Trail report\nline two",
+    staged: { files: 0, lines: 0, leftOut: 0, highStakes: [], review: "optional" },
+  });
+  expect(read(log)).not.toMatch(/^bd /m);
+});
