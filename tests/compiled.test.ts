@@ -367,19 +367,23 @@ it.effect("proc's output budget is each execution's: the same run twice at once 
   }).pipe(Effect.provide(host(linux))),
 );
 
-// Live: the time limit runs on the real clock.
-it.live("proc's boundChild status is each execution's: a child still running at its limit times out", () =>
+it.effect("proc's boundChild status is each execution's: a child still running at its limit times out", () =>
   Effect.gen(function* () {
     const lock = join(mkdtempSync(join(tmpdir(), "proc-lock-")), "lock");
-    // Node, not a shell: the first to make the lock answers at once, the other sleeps past the limit.
+    const timeout = 500;
     const script =
-      'try { require("node:fs").mkdirSync(process.argv[1]); process.stdout.write("done") } catch { setTimeout(() => {}, 4000) }';
+      'if (!require("node:fs").mkdirSync(process.argv[1], { recursive: true })) setInterval(() => {}, 1000)';
     const job = (yield* Proc).run(process.execPath, ["-e", script, lock], {
-      timeout: 500,
+      timeout,
       killGroup: true,
       boundChild: true,
     });
-    const results = yield* Effect.all([Effect.result(job), Effect.result(job)], { concurrency: "unbounded" });
+    // Only the lock winner exits. Advance time once its status is known, however long Node took to start.
+    const run = job.pipe(
+      Effect.tap(() => TestClock.adjust(timeout)),
+      Effect.result,
+    );
+    const results = yield* Effect.all([run, run], { concurrency: "unbounded" });
     const tags = results.map((r) => (r._tag === "Success" ? `ok ${r.success.exitCode}` : r.failure._tag)).sort();
     expect(tags).toEqual(["ProcTimeout", "ok 0"]);
   }).pipe(Effect.provide(host(linux))),
