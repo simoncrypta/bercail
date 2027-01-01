@@ -646,6 +646,8 @@ and grants nothing.
   saying what it does and costs) and a `recommendation` (one choice, one line
   why; null only with no pick). Review and action questions add the action
   and base ref.
+- When a planning card asks for an outside write, get the desk's dry run first.
+  List every write on that card (repo, ref, command), including prerequisites.
 - For a live device session, get the desk's counted plan before asking. Use
   a planning card on that desk and job, choices `Run once` and `Stop`, **no
   default**. Copy its `Device scope:` line verbatim as the first line of the
