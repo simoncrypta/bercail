@@ -36,6 +36,7 @@ import { View, div } from "gpui-kit";
 import { ScrollHandle, h_flex, v_flex } from "gpui-base";
 import {
   agents,
+  checking,
   exec,
   focused,
   home,
@@ -389,6 +390,7 @@ function shellOf(space) {
 export default class BercailDesk extends View {
   init(_props, cx) {
     this.role = props()?.role ?? "header";
+    if (checking()) return;
     this.cfg = readConfig("");
     this.prev = {}; // desk address -> last status
     this.pendingReview = {}; // space id -> folder, opened when the space is shown
@@ -426,13 +428,20 @@ export default class BercailDesk extends View {
     this.scroll = ScrollHandle.new();
     // On a timer, not on render: an idle window doesn't render, and the follower
     // must come back after it exits.
-    // Only with bercail installed: the layout also works on its own.
-    cx.spawn(async () => {
-      await this.loaded;
-      this.bercail = await bercailArgv(this.backend).catch(() => null);
-      this.ensureKept();
-    });
-    cx.timer.every(60000, () => this.ensureKept());
+    // A slow lookup can span a tick. Only one caller should start the helpers.
+    let keeping = false;
+    const keep = async () => {
+      if (keeping) return;
+      keeping = true;
+      try {
+        await this.loaded;
+        await this.ensureKept();
+      } finally {
+        keeping = false;
+      }
+    };
+    cx.spawn(keep);
+    cx.timer.every(60000, keep);
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -715,7 +724,9 @@ export default class BercailDesk extends View {
   // With a backend, the one there counts and a new one starts there: it follows the
   // desks where they run, whichever window is open.
   async ensureKept() {
-    if (!this.bercail) return;
+    // bercailArgv caches successes only. A missing launcher or backend can come back.
+    const bercail = await bercailArgv(this.backend).catch(() => null);
+    if (!bercail) return;
     const here = (t) => machineOf(t.address) === (this.backend ?? null);
     for (const { name, role, args, keep } of KEPT) {
       if (terminals().some((t) => t.name === name && t.state === "live" && here(t))) continue;
@@ -734,7 +745,7 @@ export default class BercailDesk extends View {
         "--label",
         `bercail.role=${role}`,
         "--",
-        ...this.bercail,
+        ...bercail,
         ...args,
       ]).catch(() => {});
     }
@@ -743,7 +754,7 @@ export default class BercailDesk extends View {
   // Runs on every render: Herdr re-renders on any live change.
   sync(space = this.space()) {
     this.retry = false;
-    if (!space) return { desk: null, team: [] };
+    if (!space || checking()) return { desk: null, team: [] };
     const lead = deskFor(space.id);
     const f = focused();
     if (f?.pane) this.lastPane = f.pane;

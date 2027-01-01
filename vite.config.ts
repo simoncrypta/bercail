@@ -21,7 +21,7 @@ const PLATFORM_ONLY =
 // One implementation, but a mod still has to import each API from the right module.
 const herdrExports: Record<string, string> = {
   herdr:
-    "agents, closeOverlay, exec, focused, hc, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, watchFolder, window",
+    "agents, checking, closeOverlay, exec, focused, hc, home, layout, machines, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setAgentOrder, setShared, settings, shared, spaces, terminals, theme, watchFolder, window",
   "gpui-kit": "View, div, image, svg",
   "gpui-base": "Input, InputState, ScrollHandle, h_flex, v_flex",
 };

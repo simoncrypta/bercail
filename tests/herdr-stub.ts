@@ -17,6 +17,7 @@ export interface HerdrState {
   machines?: any;
   machineList?: any; // hc machine ls
   props?: any;
+  checking?: boolean;
   settings?: any;
   theme?: any; // default: each key reads as its own name
   home?: string;
@@ -95,6 +96,7 @@ export const machines = () => h().machines ?? [];
 export const notify = (n: any) => h().notes.push(n);
 export const theme = () => h().theme ?? new Proxy({}, { get: (_t, k) => String(k) });
 export const props = () => h().props ?? {};
+export const checking = () => h().checking ?? false;
 export const settings = () => h().settings ?? {};
 export const home = () => h().home ?? "/home/me";
 export const window = () => h().window ?? { platform: "linux", active: true };

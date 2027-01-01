@@ -1267,6 +1267,55 @@ it("the notifier and the routine loop are each kept running once, here or on the
   expect(started(), "box's are live").toHaveLength(0);
 });
 
+it("herdr-app check renders the desk header without starting tasks or timers", () => {
+  herdr = state({ checking: true });
+  const desk = new Desk();
+  const spawn = vi.fn();
+  const every = vi.fn();
+  desk.init({}, { spawn, timer: { every } });
+  expect(byId(desk.render({}), "desk-head")).toBeDefined();
+  expect(spawn).not.toHaveBeenCalled();
+  expect(every).not.toHaveBeenCalled();
+  expect(herdr.execs).toEqual([]);
+});
+
+it("the minute tick retries the bercail probe and starts the missing helpers once on the backend", async () => {
+  // A fresh mod: where it found bercail is kept for the window's life.
+  vi.resetModules();
+  // @ts-expect-error Herdr loads this mod as plain JavaScript.
+  const { default: Fresh } = await import("../bercail/mods/bercail-desk/main.js");
+  herdr = state({
+    files: { "/nonexistent/.config/bercail/config.toml": '[herdr]\nbackend = "box"\n' },
+    exec: (_, args) =>
+      args.includes("/usr/bin/env")
+        ? { code: 127, stdout: "", stderr: "" }
+        : { code: 1, stdout: "", stderr: '{"error":{"kind":"spawn_failed"}}' },
+  });
+  const every = vi.fn();
+  const cx = { spawn: (f: any) => f(cx), notify: () => {}, timer: { every } };
+  new Fresh().init({}, cx);
+  await new Promise((r) => setImmediate(r));
+  const [, tick] = every.mock.calls.find(([ms]) => ms === 60000)!;
+  const starts = () => herdr.execs.filter(([cmd, op]) => cmd === "hc" && op === "run");
+  expect(herdr.execs[1]).toContain("/usr/bin/env");
+  expect(starts(), "bercail absent").toEqual([]);
+
+  herdr.exec = async () => {
+    throw new Error("box offline");
+  };
+  await tick();
+  expect(herdr.execs[2]?.slice(0, 4)).toEqual(["hc", "exec", "--on", "box"]);
+  expect(starts(), "backend offline").toEqual([]);
+
+  herdr.exec = () => ({ code: 0, stdout: "{}", stderr: "" });
+  // Another tick arrives before the first lookup resolves.
+  await Promise.all([tick(), tick()]);
+  expect(starts().map((a) => [a[a.indexOf("--on") + 1], a[a.indexOf("--name") + 1]])).toEqual([
+    ["box", "bercail-notify"],
+    ["box", "bercail-routines"],
+  ]);
+});
+
 it("in the Shep view the desk keys go to bercail-shep; a command for a named terminal acts in place", async () => {
   // The `keys` copy (in the Shep column, shown only in the Shep view) sends each key to
   // bercail-shep to replay in the space view; a command for a named terminal's space acts
