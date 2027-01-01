@@ -5,7 +5,9 @@ import { basename, join } from "node:path";
 import { Clock, Console, Effect } from "effect";
 import { records } from "../dispatch/history.ts";
 import { state } from "../dispatch/host.ts";
+import { submittedDecisions } from "../dispatch/queue.ts";
 import { exists, readDirectory, readText } from "../files.ts";
+import { isTrail } from "../jobs/trails.ts";
 import { at, parseJson } from "../json.ts";
 import { commonDir } from "../reviewSource.ts";
 import { checkout, locate, readComments, readJob } from "./brief.ts";
@@ -380,6 +382,87 @@ const noticeEvent = Effect.fn(function* (ev: unknown, id: string, main: string, 
   return { key, at: when, kind, desk, text: bg ? (text(ev, "text") ?? line) : line };
 });
 
+interface Note {
+  at: string;
+  kind: string;
+  desk: string | null;
+  author: string | null | undefined;
+  text: string;
+  replyTo?: string;
+}
+
+const footer = /(?:^|\r?\n)Decision-Reply: (Q[1-9]\d*@[1-9]\d*) ([0-9a-f]{64})(?:\r?\n)?$/;
+
+// A reference corroborated by the original desk's dispatch, not a claim
+// about who wrote a comment or which turn produced it.
+const linkReplies = (
+  notes: ReadonlyArray<Note>,
+  main: string,
+  id: string,
+  own: ReadonlyArray<unknown>,
+  handoffs: Handoffs,
+) =>
+  Effect.gen(function* () {
+    const claims = notes.flatMap((note) => {
+      const match = footer.exec(note.text);
+      if (!match || !note.desk || (note.author !== `desk ${note.desk}` && note.author !== `autopilot ${note.desk}`)) {
+        return [];
+      }
+      const body = note.text.slice(0, match.index);
+      return !body.trim() || /^\s*Decision-Reply:/im.test(body) ? [] : [{ note, token: match[1], payload: match[2] }];
+    });
+    if (!claims.length) {
+      return;
+    }
+    const byToken = Map.groupBy(claims, (c) => c.token);
+    const sent = yield* submittedDecisions(main, id, byToken.keys()).pipe(Effect.orElseSucceed(() => null));
+    for (const [token, group] of byToken) {
+      const { note, payload } = group[0];
+      const dispatch = sent?.get(token);
+      const cards = own.filter((q) => tokenOf(q) === token);
+      const h = handoffs.find((row) => row.desk === note.desk);
+      if (
+        group.length !== 1 ||
+        cards.length !== 1 ||
+        dispatch?.payload !== payload ||
+        !h ||
+        h.deskReused ||
+        h.retirementTied
+      ) {
+        continue;
+      }
+      const q = cards[0];
+      const asked = ms(text(q, "createdAt"));
+      // Close withdraws a default from the panel but keeps the recorded answer.
+      const keptDefault = at(q, "status") === "withdrawn" && text(q, "answer", "source") === DEFAULT;
+      const answered = ms(text(q, "answer", "at"));
+      if (
+        h.repo !== main ||
+        h.issue !== id ||
+        !h.session ||
+        !h.path ||
+        text(q, "target", "issue") !== id ||
+        text(q, "target", "desk") !== h.desk ||
+        text(q, "target", "session") !== h.session ||
+        text(q, "target", "worktree") !== h.path ||
+        (at(q, "status") !== "answered" && !keptDefault) ||
+        !(ms(h.at) <= asked && asked < h.until && asked <= answered && answered < ms(note.at))
+      ) {
+        continue;
+      }
+      const { owner } = dispatch;
+      if (
+        text(owner, "desk") === h.desk &&
+        text(owner, "session") === h.session &&
+        text(owner, "cwd") === h.path &&
+        text(owner, "space") === text(q, "target", "space") &&
+        (!h.space || h.space === text(owner, "space"))
+      ) {
+        note.replyTo = token;
+      }
+    }
+  });
+
 const joined = (id: string, repo: string) =>
   Effect.gen(function* () {
     const { main, found } = repo ? { main: yield* checkout(repo), found: undefined } : yield* locate(id, repo);
@@ -412,8 +495,20 @@ const joined = (id: string, repo: string) =>
         ? [{ at: h.at, kind: "desk", desk: h.desk ?? null, text: `desk ${h.desk} started`, session: h.session }]
         : [],
     );
-    const written = notes
-      .filter((c) => c.created_at && !/^bercail (handoff|todo):/.test(c.text ?? ""))
+    const beads = !isTrail(id);
+    const deliveries = new Set<string>();
+    const written: Array<Note> = notes
+      .filter((c, i) => {
+        if (!c.created_at || /^bercail (handoff|todo):/.test(c.text ?? "")) {
+          return false;
+        }
+        const key = beads && text(comments[i], "id");
+        if (!key) {
+          return true;
+        }
+        const delivery = JSON.stringify([key, c.author, c.created_at, c.text]);
+        return !deliveries.has(delivery) && deliveries.add(delivery);
+      })
       .map((c) => {
         const desk = /^(?:desk|autopilot|shep-bg) (\S+)$/.exec(c.author ?? "")?.[1] ?? null;
         return {
@@ -424,6 +519,9 @@ const joined = (id: string, repo: string) =>
           text: c.text ?? "",
         };
       });
+    if (beads) {
+      yield* linkReplies(written, main, id, own, handoffs);
+    }
     const events = [...started, ...told, ...written].sort(byTime).map((ev) => {
       // The job's newest desk by then: another one means this came from a desk already replaced.
       const holder = mine.findLast((h) => ms(h.at) <= ms(ev.at))?.desk;
@@ -461,7 +559,9 @@ const historyText = ({ issue, title, gap, threads, events }: History, all: boole
     }
     const who = "author" in ev ? `${ev.author}: ` : "";
     const late = ev.late ? ` [late: desk ${ev.late} had taken over]` : "";
-    rows.push({ at: ev.at, lines: [`${day(ev.at)}  ${who}${line(ev.text)}${late}`] });
+    const ref = "replyTo" in ev && ev.replyTo ? ` [ref ${ev.replyTo}]` : "";
+    const body = ref ? ev.text.replace(footer, "") : ev.text;
+    rows.push({ at: ev.at, lines: [`${day(ev.at)}  ${who}${line(body)}${ref}${late}`] });
   }
   for (const t of threads) {
     const last = t.revisions.at(-1);

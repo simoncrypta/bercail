@@ -67,6 +67,7 @@ export type Handoff = Types.Mutable<typeof Handoff.Type> & {
   retired?: boolean;
   unresolved?: boolean;
   retirementTied?: boolean;
+  deskReused?: boolean;
 };
 const Retirement = Schema.Struct({ path: text, at: text });
 
@@ -99,23 +100,29 @@ export const records = (repo: string) =>
     }
     const retired = yield* retirements;
     const out: Array<Handoff> = [];
+    // A Beads author label names just the terminal. Count its starts before
+    // filtering by repo, since another repo can reuse the same address.
+    const starts = new Map<string, number>();
     for (const line of (yield* readText(path)).split("\n").filter(Boolean)) {
       const record: Handoff = yield* parseJson(line).pipe(
         Effect.flatMap(decodeRecord(Handoff, MALFORMED)),
         Effect.mapError(() => new DispatchError({ message: MALFORMED })),
       );
+      if (record.desk && record.ok !== false && record.agent_started !== false) {
+        starts.set(record.desk, (starts.get(record.desk) ?? 0) + 1);
+      }
       const at = record.path;
       if (!at) {
         continue;
       }
+      // A tied timestamp cannot prove that the handoff saw the current worktree.
+      record.retirementTied = retired.some((r) => r.path === at && record.at === r.at);
       if (retired.some((r) => r.path === at && typeof r.at === "string" && (record.at || "") < r.at)) {
         if (!record.repo || record.repo === repo) {
           out.push({ ...record, retired: true });
         }
         continue;
       }
-      // A tied timestamp cannot prove that the handoff saw the current worktree.
-      record.retirementTied = retired.some((r) => r.path === at && record.at === r.at);
       const main = yield* mainOf(at).pipe(Effect.option);
       if (main._tag === "Some") {
         if (main.value === repo) {
@@ -123,6 +130,11 @@ export const records = (repo: string) =>
         }
       } else if (!record.repo || record.repo === repo) {
         out.push({ ...record, unresolved: true });
+      }
+    }
+    for (const record of out) {
+      if (record.desk && (starts.get(record.desk) ?? 0) > 1) {
+        record.deskReused = true;
       }
     }
     return out;

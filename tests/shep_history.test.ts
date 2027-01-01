@@ -2,6 +2,7 @@
 // notices, joined across its desks. The ledger is written by the real store, at
 // chosen times; the rest are files as bercail writes them, in a temp HOME.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, type TestContext, vi } from "vite-plus/test";
@@ -17,7 +18,7 @@ const PRUNED = "d".repeat(40);
 type Step = { at: string; what: string };
 type Revision = Record<string, unknown> & { token: string; state: string; trace: Step[] };
 type Thread = Record<string, unknown> & { id: string; state: string; revisions: Revision[] };
-type Event = { at: string; kind: string; desk: string | null; text: string; late: string | null };
+type Event = { at: string; kind: string; desk: string | null; text: string; late: string | null; replyTo?: string };
 type History = { gap: string | null; threads: Thread[]; events: Event[] };
 
 // app-1's two desks: t1, 40 days ago, then t2, one day ago.
@@ -253,6 +254,146 @@ it("attributes late autopilot reports but not sibling comments to the replaced d
     { kind: "report", desk: "t1", late: "t2" },
     { kind: "comment", desk: null, late: null },
   ]);
+});
+
+const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+const footer = (token: string) => `Decision-Reply: ${token} ${digest(token)}`;
+
+// The dispatch filename binds the checkout, job and request ID independently of the payload.
+function dispatch(w: ReturnType<typeof world>, token: string, changes = {}, desk = "t1", issue = "app-1") {
+  const dir = join(w.state, "../desk-follow-ups", desk);
+  mkdirSync(dir, { recursive: true });
+  const suffix = digest(`${w.app}\0${issue}\0${token}`);
+  const file = join(dir, `${String(Date.parse(w.ago(28))).padStart(15, "0")}-${suffix}.json`);
+  writeJson(file, {
+    v: 2,
+    authority: false,
+    repo: w.app,
+    issue,
+    owner: { desk, session: "s1", cwd: w.first, space: "sp1" },
+    request: { id: token, payload: digest(token), kind: "decision", stage: "bstack", message: "Answer the card." },
+    delivery: "submitted",
+    ...changes,
+  });
+  return file;
+}
+
+it("links a late desk reply once to the answered revision without changing its thread", (ctx) => {
+  const w = world(ctx);
+  w.ask(32, w.spec("scope"));
+  w.at(31, () => w.store.revise("revision", "Q1@1", w.spec("scope"), same));
+  w.at(30, () => w.store.answer("pick", "Q1@2", "A", "panel picker", w.fresh));
+  const before = w.history();
+  dispatch(w, "Q1@2");
+  const comments = join(w.app, ".beads/fake/app-1.comments.json");
+  const report = { id: "one", author: "desk t1", created_at: w.ago(2), text: `Late fix.\n${footer("Q1@2")}` };
+  writeJson(comments, [report, report]);
+  const after = w.history();
+  expect(after.threads).toEqual(before.threads);
+  const reports = (h: History) => h.events.filter((e) => e.kind === "report");
+  expect(reports(after)).toMatchObject([{ desk: "t1", late: "t2", replyTo: "Q1@2" }]);
+  for (const out of [w.ok("history", "app-1", "--repo", w.app), w.ok("history", "app-1", "--repo", w.app, "--all")]) {
+    expect(out.split("\n").find((line) => line.includes("Late fix."))).toContain("[ref Q1@2]");
+    expect(out).not.toContain("Decision-Reply");
+    expect(out).not.toContain(digest("Q1@2"));
+  }
+  // A later replay needs the original evidence, not a cached association.
+  dispatch(w, "Q1@2", { delivery: "unknown" });
+  expect(reports(w.history()).map((e) => e.replyTo)).toEqual([undefined]);
+  dispatch(w, "Q1@2");
+  // Two distinct comments claiming the same dispatch: keep both, link neither.
+  writeJson(comments, [report, { ...report, id: "two" }]);
+  expect(reports(w.history()).map((e) => e.replyTo)).toEqual([undefined, undefined]);
+  writeJson(comments, [report]);
+  const retired = join(w.state, "../retired.jsonl");
+  writeJson(retired, { path: w.first, at: w.ago(960) });
+  const tied = reports(w.history());
+  writeFileSync(retired, "");
+  const other = w.repo("other");
+  w.record({ repo: other, issue: "other-1", path: other, desk: "t1", session: "s3", at: w.ago(4) });
+  const reused = reports(w.history());
+  expect([tied, reused].map((rows) => rows.map((e) => e.replyTo))).toEqual([[undefined], [undefined]]);
+});
+
+it("keeps the report link when Close retains a default, but not when it closes an unanswered card", (ctx) => {
+  const w = world(ctx);
+  w.ask(32, w.spec("timed", w.dflt));
+  w.ask(32, w.spec("unanswered"));
+  w.at(30, () => w.store.expire("Q1@1", w.fresh));
+  const tokens = ["Q1@1", "Q2@1"];
+  for (const token of tokens) dispatch(w, token);
+  writeJson(
+    join(w.app, ".beads/fake/app-1.comments.json"),
+    tokens.map((id) => ({ id, author: "desk t1", created_at: w.ago(2), text: `Report\n${footer(id)}` })),
+  );
+  const links = (h: History) => h.events.filter((e) => e.kind === "report").map((e) => e.replyTo);
+  const before = w.history();
+  expect(links(before)).toEqual(["Q1@1", undefined]);
+  for (const token of tokens) {
+    w.at(1, () => w.store.withdraw(`close-${token}`, token, "closed by the person", "panel picker"));
+  }
+  const after = w.history();
+  expect(thread(after, "Q1")).toMatchObject({ state: "withdrawn", undo: null });
+  expect(thread(after, "Q1").revisions[0].answer).toEqual(thread(before, "Q1").revisions[0].answer);
+  expect(links(after)).toEqual(["Q1@1", undefined]);
+});
+
+it("links a report only to a unique submitted dispatch for its answered revision, desk and session", (ctx) => {
+  const w = world(ctx);
+  const posts: object[] = [];
+  const reply = (name: string, changes = {}, author = "desk t1", hours = 2) => {
+    const { id } = w.ask(32, w.spec(name));
+    const token = `${id}@1`;
+    if (name !== "pending") w.at(30, () => w.store.answer(name, token, "A", "panel picker", w.fresh));
+    if (name !== "missing") dispatch(w, token, changes);
+    posts.push({ id, author, created_at: w.ago(hours), text: `${name}\n${footer(token)}` });
+    return token;
+  };
+  // An unreadable decision costs only its own reference, not the next report's.
+  writeFileSync(dispatch(w, reply("overflow")), '{"v":2,"overflow":1e999}');
+  const linked = reply("linked", {}, "autopilot t1");
+  reply("pending");
+  reply("missing");
+  reply("queued", { delivery: "queued" });
+  reply("wrong job", { issue: "app-2" });
+  reply("wrong repo", { repo: w.second });
+  reply("wrong author", {}, "desk t2");
+  reply("before answer", {}, "desk t1", 31);
+  reply("wrong session", { owner: { desk: "t1", cwd: w.first, session: "s2", space: "sp1" } });
+  for (const [name, mismatch] of Object.entries({
+    digest: { payload: digest("another payload") },
+    token: { id: "Q1@2" },
+    scope: { kind: "scope" },
+  })) {
+    const token = reply(name);
+    dispatch(w, token, { request: { id: token, kind: "decision", payload: digest(token), ...mismatch } });
+  }
+  dispatch(w, reply("duplicate"), {}, "t2");
+  const mark = footer(linked);
+  for (const text of [`Mention ${mark}`, `Middle\n${mark}\nMore`, `Two\n${mark}\n${mark}`]) {
+    posts.push({ id: text.slice(0, 3), author: "desk t1", created_at: w.ago(2), text });
+  }
+  writeJson(join(w.app, ".beads/fake/app-1.comments.json"), posts);
+  const reports = w.history().events.filter((e) => e.kind === "report");
+  expect(reports).toHaveLength(posts.length);
+  expect(reports.filter((e) => e.replyTo)).toMatchObject([
+    { replyTo: linked, text: expect.stringContaining("linked") },
+  ]);
+
+  // The same evidence on a trail cannot identify the original trail at comment time.
+  const issue = "trail:7";
+  const desk = "t4";
+  w.git(w.app, "remote", "add", "origin", "entire://aws-us-east-2.entire.io/et/lab/kvm");
+  writeJson(join(w.entire(), "show-7.json"), { number: 7, title: "Fix", repoIds: ["R-kvm"], status: "open" });
+  w.record({ repo: w.app, issue, path: w.first, desk, session: "s1", at: w.ago(40) });
+  const token = `${w.ask(32, w.spec("trail", {}, { desk, issue })).id}@1`;
+  w.at(30, () => w.store.answer("trail-answer", token, "A", "panel picker", w.fresh));
+  dispatch(w, token, {}, desk, issue);
+  const dir = join(w.state, "../jobs", `app-${digest(w.app).slice(0, 12)}`);
+  mkdirSync(dir, { recursive: true });
+  writeJson(join(dir, "7.comments.jsonl"), { author: "desk t4", created_at: w.ago(2), text: `Fix\n${footer(token)}` });
+  const trail: History = JSON.parse(w.ok("history", issue, "--repo", w.app, "--json"));
+  expect(trail.events.filter((e) => e.kind === "report").map((e) => e.replyTo)).toEqual([undefined]);
 });
 
 it("shows a stack landing once and never turns a reconstructed status into a finish", (ctx) => {

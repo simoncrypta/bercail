@@ -151,3 +151,7 @@ run, any reviewing model worked on the change or the review is incomplete.
 - Report briefly what changed, exactly what ran and what's left. Post that
   report on the job too: `bd comment <id>` or `bercail job comment trail:<n>`
   (report on stdin).
+- When the final Beads report answers one `decision` follow-up whose request
+  ID is a card token, end the comment with `Decision-Reply: Qn@rev PAYLOAD`.
+  Copy `request.id` and `request.payload` from that dispatch. Omit the line
+  for trails, missing fields or multiple decisions. It links history only.

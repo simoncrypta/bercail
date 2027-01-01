@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { Clock, Effect, Schema } from "effect";
 import { directoryEntries, exists, makeDirectory, readDirectory, readJson, writeText } from "../files.ts";
-import { decodeFields, decodeRecord, loose } from "../json.ts";
+import { at, decodeFields, decodeRecord, loose } from "../json.ts";
 import { DryRun, state } from "./host.ts";
 import type { Owner, Request } from "./model.ts";
 
@@ -19,7 +19,7 @@ const QueuedOwner = Schema.Struct({ desk: text });
 
 // A follow-up's file name ends in a hash of the request, so a retry finds it
 // under whichever desk it went to, after an adoption too.
-const sentAs = (repo: string, id: string, request: Request) =>
+const sentAs = (repo: string, id: string, request: Pick<Request, "id">) =>
   `-${createHash("sha256").update(`${repo}\0${id}\0${request.id}`).digest("hex")}.json`;
 
 export const queued = (repo: string, id: string, request: Request) =>
@@ -44,6 +44,43 @@ export const queued = (repo: string, id: string, request: Request) =>
       }
     }
     return null;
+  });
+
+// A retry uses the first hit. History needs a unique submitted decision, even
+// across desks. List names once and read only the requests the reports cite.
+export const submittedDecisions = (repo: string, id: string, tokens: Iterable<string>) =>
+  Effect.gen(function* () {
+    const root = join(yield* state, "desk-follow-ups");
+    const desks = (yield* directoryEntries(root)).filter((d) => d.type === "Directory");
+    const files = (yield* Effect.forEach(desks, ({ name }) =>
+      Effect.map(directoryEntries(join(root, name)), (entries) => entries.map((file) => ({ ...file, desk: name }))),
+    )).flat();
+    const matches = new Map<string, { payload: unknown; owner: unknown }>();
+    for (const token of tokens) {
+      const suffix = sentAs(repo, id, { id: token });
+      const hits = files.filter((f) => f.name.endsWith(suffix));
+      if (hits.length !== 1 || hits[0].type !== "File") {
+        continue;
+      }
+      const { desk, name } = hits[0];
+      // A number that overflows to Infinity makes parseJson die rather than fail.
+      const file = yield* readJson(join(root, desk, name)).pipe(Effect.catchCause(() => Effect.succeed(null)));
+      const request = at(file, "request");
+      const owner = at(file, "owner");
+      if (
+        at(file, "v") === 2 &&
+        at(file, "authority") === false &&
+        at(file, "delivery") === "submitted" &&
+        at(file, "repo") === repo &&
+        at(file, "issue") === id &&
+        at(request, "kind") === "decision" &&
+        at(request, "id") === token &&
+        at(owner, "desk") === desk
+      ) {
+        matches.set(token, { payload: at(request, "payload"), owner });
+      }
+    }
+    return matches;
   });
 
 // Write the follow-up for owner's desk; dispatch looked for an earlier one first.

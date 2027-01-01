@@ -108,6 +108,7 @@ it against the original.
      It needs `kind`, why you send it: `rebase` (the trunk moved), `ci` (a
      check failed), `review` (the person asked for changes), `decision` (an
      answer to the desk's question) or `scope` (the ask changed or grew).
+     For one Beads card's `decision`, use its `Qn@rev` as `requestId`.
      For `rebase` on a staged change, ask the desk to fetch the trunk, run
      `bercail catch-up <worktree>` and pass its `added and removed lines`
      verdict to `/validate`. Never prescribe a soft reset onto the new tip:

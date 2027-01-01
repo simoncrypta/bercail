@@ -207,7 +207,7 @@ The worker still starts. Use its name or address with bercail desk model.`,
       shell(
         "history",
         "Read one job's history",
-        "history ISSUE [--repo DIR] [--json | --all]\nShow its cards, reports, notices and landings across its desks.",
+        "history ISSUE [--repo DIR] [--json | --all]\nShow cards, reports, notices and landings across desks. A Beads report can reference the card it answers.",
       ),
       shell(
         "hold",
