@@ -1738,7 +1738,7 @@ function pipeFilter(segment: Segment | undefined): boolean {
 
 // The proof for help and dry runs goes when the command could change the alias file; what
 // each alias runs, as read before the command, stays to expand gt with.
-function graphiteInput(): Pick<GuardInput, "graphiteAliases" | "graphiteAliasRuns"> {
+export function graphiteInput(): Pick<GuardInput, "graphiteAliases" | "graphiteAliasRuns"> {
   const runs = readGraphiteAliases();
   return { graphiteAliases: runs && [...runs.keys()], graphiteAliasRuns: runs };
 }
@@ -6151,7 +6151,8 @@ export function guardOperation(command: string, cwd: string | undefined, home: s
   if (commandWords(words).length !== words.length || interpreters.has(basename(words[0])))
     return "it runs its command through an env prefix, a wrapper or a shell; run the command itself";
   // What op run or a runner starts, the guard checked as its own command. git, bercail and
-  // entire have cards that pin what they act on, which a card for the runner's words would not.
+  // entire have cards that pin what they act on, which a card for the runner's words would not,
+  // and the gt it starts may read another alias file than the guard does.
   // A shell it starts runs a script the card would show only as text.
   let started = words;
   let wrapped = false;
@@ -6165,7 +6166,7 @@ export function guardOperation(command: string, cwd: string | undefined, home: s
   const program = basename(started[0] ?? "");
   if (
     wrapped &&
-    (["git", "bercail", "entire", "herdr-app"].includes(program) ||
+    (["git", "gt", "bercail", "entire", "herdr-app"].includes(program) ||
       interpreters.has(program) ||
       Object.hasOwn(notRun, program))
   )
@@ -6865,8 +6866,25 @@ async function pinJob(read: Read, worktree: string): Promise<{ job?: string; clo
     : { job: issue };
 }
 
+// A gt command pins only under a name that is no alias: gt runs an alias as its file says at
+// the Allow, not as it said when the card went up. The worker's checks pin through here too, so
+// a card whose name became an alias since then no longer pins.
+function refuseGtAlias(argv: string[]) {
+  const aliases = readGraphiteAliases();
+  if (!aliases) throw new Unchecked("Graphite's alias file: it cannot be read, so what gt runs is unknown");
+  // The last place its command may be: a word before it may be an option's value.
+  const at = gtCommandAt(argv).findLast((k) => aliases.has(argv[k]) || gtDefaultAliases.has(argv[k])) ?? -1;
+  const runs = aliases.get(argv[at]) ?? gtDefaultAliases.get(argv[at]);
+  if (!runs) return;
+  const full = argvText([...argv.slice(0, at), ...runs, ...argv.slice(at + 1)]);
+  throw new Refused(
+    `gt ${argv[at]} is a Graphite alias, and what it runs can change while a card is open. Run the full command instead: ${full}. If that is another command, or starts with an alias too, leave it to the person.`,
+  );
+}
+
 // The objects an operation acts on now. It throws when they cannot be pinned.
 export async function pinOperation(op: GuardOp, read: Read = readOut): Promise<GuardFacts> {
+  if (op.kind === "command" && basename(op.argv[0]) === "gt") refuseGtAlias(op.argv);
   if (op.kind === "trail merge") return pinTrail(read, op.dir, op.trail, op.job);
   if (op.kind === "cleanup" && op.gone) return pinGone(read, op.path);
   // Its folder by its real path, so a symlink moved later cannot send it elsewhere.
@@ -8837,6 +8855,13 @@ export default function (pi: ExtensionAPI) {
           `Answered No from outside the desk (bercail desk answer): ${redactUrls(asked.answer.reason)} It asked: ${redactUrls(decision.reason)} Leave it for the person.`,
         );
       if (!asked.yes) return refuse(`The person said no to: ${decision.reason} Leave it for them.`);
+      // The Yes was to what gt ran when it asked, wherever in the command gt stands.
+      const runs = (from: Pick<GuardInput, "graphiteAliasRuns">) =>
+        JSON.stringify(from.graphiteAliasRuns && [...from.graphiteAliasRuns]);
+      if (/\bgt\b/.test(command ?? "") && runs(graphiteInput()) !== runs(guardInput))
+        return refuse(
+          "Graphite's alias file changed while this waited, so gt may run something else than was allowed. Run it again to ask again.",
+        );
       if (asked.answer) {
         logApproval(logged, [answeredYes], guardInput);
         decision = { ...decision, warnings: [...(decision.warnings ?? []), answeredYes] };

@@ -489,6 +489,54 @@ test("the extension publishes a desk's prompt and takes an answer: a No refuses 
   expect(approvals).toContain("answered Yes from outside the desk");
 });
 
+test("a desk's gt command runs on a Yes only while Graphite's alias file says what it said at the ask", async () => {
+  fresh();
+  vi.stubEnv("HC_TERMINAL_ID", "t1");
+  vi.stubEnv("BERCAIL_ROLE", "");
+  const config = mkdtempSync(join(process.env.HOME!, "gt-"));
+  vi.stubEnv("XDG_CONFIG_HOME", config);
+  mkdirSync(join(config, "graphite"));
+  const aliases = join(config, "graphite/aliases");
+  const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<unknown>> = {};
+  const exec = vi.fn(async (_cmd: string, args: string[]) => ({
+    code: 0,
+    stdout: JSON.stringify({ repo: args.at(-1), policy: { push: "ask", agent_may_release: false } }),
+    stderr: "",
+  }));
+  guard({ on: (name: string, handler: never) => (handlers[name] = handler), registerCommand() {}, exec } as never);
+  const run = async (command: string, meanwhile: string, outside: boolean) => {
+    writeFileSync(aliases, "bs submit\n");
+    const waiting = dialog();
+    const confirm = outside
+      ? waiting.confirm
+      : vi.fn(async () => {
+          writeFileSync(aliases, meanwhile);
+          return true;
+        });
+    const ran = handlers.tool_call(
+      { toolName: "bash", toolCallId: "g1", input: { command } },
+      { hasUI: true, cwd: "/work", ui: { confirm }, sessionManager: { getSessionId: () => "s1" } },
+    );
+    if (outside) {
+      await until(() => existsSync(join(deskPrompts(), "t1.json")));
+      const { id } = JSON.parse(readFileSync(join(deskPrompts(), "t1.json"), "utf8")) as DeskPrompt;
+      writeFileSync(aliases, meanwhile);
+      answer({ id, answer: "yes", reason: "" });
+    }
+    const result = await ran;
+    expect(confirm, command).toHaveBeenCalledOnce();
+    return result;
+  };
+  const refused = { block: true, reason: expect.stringContaining("Graphite's alias file changed while this waited") };
+  for (const outside of [true, false]) {
+    expect(await run("gt bs", "bs create --all\n", outside)).toStrictEqual(refused);
+    expect(await run("git status && sh -c 'gt bs'", "bs create --all\n", outside)).toStrictEqual(refused);
+    expect(await run("gt submit", "bs submit\nsubmit create\n", outside)).toStrictEqual(refused);
+    expect(await run("gt bs", "bs submit\n", outside)).toBeUndefined();
+    expect(await run("git push origin main", "bs create --all\n", outside)).toBeUndefined();
+  }
+});
+
 test.each(["judge", "builder"])("a %s must use a fixture instead of reading or copying bercail state", async (role) => {
   const home = mkdtempSync(join(process.env.HOME!, "proof-"));
   const state = join(home, ".local/state/bercail");

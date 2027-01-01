@@ -16,6 +16,7 @@ import {
   cleanEnv,
   decideLive,
   factsDir,
+  graphiteInput,
   guardAsks,
   guardDefault,
   guardOperation,
@@ -205,6 +206,7 @@ async function decideNow(ticket: Pick<GuardTicket, "command" | "cwd">) {
     ],
     protectedDirs: [join(stateDir(), "shep"), guardAsks()],
     todoFiles: [join(config, "..", "todo.json")],
+    ...graphiteInput(),
     readOnlyWrites: { tmp: ["/tmp"], root: ticket.cwd, exists: onDisk },
   };
   return decideLive("bash", ticket.command, input, undefined, {

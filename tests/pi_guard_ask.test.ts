@@ -2586,6 +2586,64 @@ test("Shep's production write goes to a card as the op run argv it runs, and a g
   expect(shep.confirm).not.toHaveBeenCalled();
 });
 
+// bercail-sa4nm: a card names the alias, and gt runs what its file says on the Allow.
+test("a gt alias makes no card and is answered with the full command; an ordinary gt submit goes to one as before", async () => {
+  const shep = session("shep", (args) => {
+    markStart(args.at(-1)!, "started");
+    return { code: 0 };
+  });
+  const tickets = () => (existsSync(asks()) ? readdirSync(asks()).filter((n) => n.endsWith(".json")) : []);
+  const file = join(dir, "config/graphite/aliases");
+  mkdirSync(join(dir, "config/graphite"), { recursive: true });
+  writeFileSync(file, "bs submit --no-edit\nsubs submit\n");
+  for (const [written, alias, full] of [
+    ["gt bs --stack", "bs", "gt submit --no-edit --stack"],
+    ["gt bs -m 'a b'", "bs", "gt submit --no-edit -m 'a b'"],
+    [`gt --cwd ${repo} subs`, "subs", `gt --cwd ${repo} submit`],
+    ["gt --cwd bs bs", "bs", "gt --cwd bs submit --no-edit"],
+    // An option's value before the alias.
+    ["gt --interactive false bs", "bs", "gt --interactive false submit --no-edit"],
+    // Graphite's default alias, which its file can redefine.
+    ["gt ss", "ss", "gt submit --stack"],
+  ])
+    expect(await shep.bash(`cd ${repo} && ${written}`), written).toStrictEqual({
+      block: true,
+      reason: expect.stringContaining(
+        `gt ${alias} is a Graphite alias, and what it runs can change while a card is open. Run the full command instead: ${full}`,
+      ),
+    });
+  // The gt a runner starts may read another alias file.
+  expect(await shep.bash(`cd ${repo} && op run -- gt bs`)).toStrictEqual({
+    block: true,
+    reason: expect.stringContaining("it starts gt through op run or a runner"),
+  });
+  expect(tickets()).toStrictEqual([]);
+
+  const argv = ["gt", "submit", "--stack"];
+  const handed = {
+    block: true,
+    reason: expect.stringContaining("Handed off, not run: the person answers this command gt submit --stack on"),
+  };
+  expect(await shep.bash(`cd ${repo} && gt submit --stack`)).toStrictEqual(handed);
+  const [name] = tickets();
+  expect(JSON.parse(readFileSync(join(asks(), name), "utf8"))).toMatchObject({
+    op: { kind: "command", dir: repo, argv },
+    facts: { kind: "command", dir: repo, argv },
+  });
+  rmSync(file);
+  expect(await shep.bash(`cd ${repo} && gt submit --stack`)).toStrictEqual(handed);
+  // A file it cannot read may name submit: no card, and an open one is unchecked, not changed.
+  mkdirSync(file);
+  expect(await shep.bash(`cd ${repo} && gt submit --stack`)).toStrictEqual({
+    block: true,
+    reason: expect.stringContaining(
+      "could not go to a Decisions card: Graphite's alias file: it cannot be read, so what gt runs is unknown",
+    ),
+  });
+  await expect(pin("gt submit --stack", repo)).rejects.toBeInstanceOf(Unchecked);
+  expect(tickets()).toHaveLength(2);
+});
+
 test("an ask handed off writes its ticket and starts its worker, which Shep is told of", async () => {
   let argv: string[] = [];
   const shep = session("shep", (args) => {

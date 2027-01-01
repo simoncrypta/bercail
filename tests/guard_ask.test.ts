@@ -1518,6 +1518,67 @@ it("a command whose argument changed after its card runs nothing on an Allow", a
   );
 });
 
+it("a gt card runs nothing once its name is an alias in Graphite's file, and an ordinary one runs once", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  printf '#!/bin/sh\nprintf "gt %%s\\n" "$*" >>"$LOG"\n' >"$BATS_TEST_TMPDIR/bin/gt"
+  chmod +x "$BATS_TEST_TMPDIR/bin/gt"
+  aliases="$XDG_CONFIG_HOME/graphite/aliases"
+  mkdir -p "$XDG_CONFIG_HOME/graphite"
+  ran() { grep -c '^gt ' "$LOG" || true; }
+  echo 'bs submit' >"$aliases"
+  id="$(ticket "cd $REPO && gt submit --stack")"
+  worker "$id"
+  pick "$(card "$id")" Allow >/dev/null
+  jq -e '.outcome == "ran" and .exit == 0 and .target == "gt submit --stack"' <<<"$(event "$id")" >/dev/null || fail "ordinary"
+  [[ "$(ran)" -eq 1 ]] && grep -qx 'gt submit --stack' "$LOG" || fail "ordinary ran: $(cat "$LOG")"
+
+  # submit becomes an alias while the card is open: it is withdrawn.
+  id="$(ticket "cd $REPO && gt submit --stack")"
+  worker "$id"
+  card "$id" >/dev/null
+  echo 'submit log short' >"$aliases"
+  jq -e '.outcome == "changed" and (.why | contains("no longer pins: gt submit is a Graphite alias"))' <<<"$(event "$id")" >/dev/null || fail "open"
+  rm "$aliases"
+
+  # And after the Allow, before the worker's last check.
+  id="$(ticket "cd $REPO && gt submit --stack")"
+  BERCAIL_GUARD_ASK_POLL_MS=3000 worker "$id"
+  pick "$(card "$id")" Allow >/dev/null
+  echo 'submit log short' >"$aliases"
+  jq -e '.outcome == "changed" and (.why | contains("gt submit is a Graphite alias"))' <<<"$(event "$id")" >/dev/null || fail "allowed"
+
+  # A card an older guard put up on the alias itself, which now names something else.
+  echo 'bs submit' >"$aliases"
+  id="$(ticket "cd $REPO && gt submit")"
+  jq '.command |= sub("submit$"; "bs") | .op.argv[1] = "bs" | .facts.argv[1] = "bs"' "$ASKS/$id.json" >"$ASKS/$id.tmp"
+  mv "$ASKS/$id.tmp" "$ASKS/$id.json"
+  BERCAIL_GUARD_ASK_POLL_MS=3000 worker "$id"
+  token="$(card "$id")"
+  echo 'bs create --all' >"$aliases"
+  # The worker may have withdrawn it already.
+  pick "$token" Allow >/dev/null || true
+  jq -e '.outcome == "changed" and (.why | contains("gt bs is a Graphite alias"))' <<<"$(event "$id")" >/dev/null || fail "older card"
+  [[ "$(ran)" -eq 1 ]] || fail "ran an alias: $(cat "$LOG")"`,
+  );
+});
+
+it("the worker decides a gt alias as the command its file says it runs", async (ctx) => {
+  await askCase(
+    ctx,
+    String.raw`
+  mkdir -p "$XDG_CONFIG_HOME/graphite"
+  decide() { jq -nc --arg d "$REPO" '{command: "gt zz", cwd: $d}' | bercail guard decide; }
+  echo 'zz log short' >"$XDG_CONFIG_HOME/graphite/aliases"
+  decide | jq -e '.action == "allow" and .facts == null and (.why | contains("gt log short"))' >/dev/null || fail "read: $(decide)"
+  echo 'zz merge' >"$XDG_CONFIG_HOME/graphite/aliases"
+  decide | jq -e '.action == "block" and (.reason | test("gh pr merge"))' >/dev/null || fail "merge: $(decide)"
+  echo 'zz submit --force' >"$XDG_CONFIG_HOME/graphite/aliases"
+  decide | jq -e '.action == "block" and (.reason | test("Force-push"))' >/dev/null || fail "force: $(decide)"`,
+  );
+});
+
 it("a push to an entire:// remote goes on the card as the Entire project, and the worker sends to that URL", async (ctx) => {
   await askCase(
     ctx,
