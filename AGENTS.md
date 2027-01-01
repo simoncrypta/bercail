@@ -33,7 +33,7 @@ bin/bercail <cmd>                         # this checkout's CLI; a bare `bercail
 npm ci                                    # once: bats-core and vite-plus are pinned devDependencies
 bash tests/run.sh tests/land.bats tests/land.test.ts   # one area, Bats and Vitest files alike
 bash tests/run.sh --affected origin/master   # the desk's local selection (tests/plan.sh)
-bash tests/trace.sh tests/x.bats          # after adding or moving a test, record its reads in tests/readers/x.bats.reads
+bash tests/trace.sh tests/x.bats          # after adding, editing or moving a test, record its reads in tests/readers/x.bats.reads
 bash tests/run.sh -f 'regex' tests/land.bats          # the tests whose names match
 bash tests/run.sh --live                  # the real-Pi live proofs, tagged live
 npm exec -- vp test -t 'regex'            # the TypeScript tests whose names match

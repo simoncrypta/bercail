@@ -582,9 +582,9 @@ const replayDifference = (tree: string, staged: string) =>
 const patchEntries = (base: string, tree: string) =>
   read(["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", base, tree, "--"]);
 
-// A retrace can stop after the fast-forward. Follow only our own uninterrupted
-// moves, and never restamp validation evidence for a tree it didn't check.
-const replayStart = (head: string, staged: string, branchLog: ReadonlyArray<string>, headLog: ReadonlyArray<string>) =>
+// Accept an older stamp only across uninterrupted catch-ups of the same patch.
+// Never restamp validation evidence for a tree it didn't check.
+const checkStamp = (head: string, staged: string, branchLog: ReadonlyArray<string>, headLog: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const bases = [head];
     for (const [i, move] of branchLog.entries()) {
@@ -615,7 +615,6 @@ const replayStart = (head: string, staged: string, branchLog: ReadonlyArray<stri
         );
       }
     }
-    return bases.at(-1) ?? head;
   });
 
 // A no-op merge overwrites ORIG_HEAD and a switch can carry the index from any
@@ -982,31 +981,9 @@ const checkoutFiles = (gitDir: string, staged: string, merged: string, added: Bu
 
 const recordingDiff = ["diff", ...DIFF, "--binary", "-U3"];
 
-// A recording is one line of space-separated paths. A new read or a missing
-// live dependency must still land, even beside a deletion-only row.
-const stageReaders = (start: string, tip: string, merged: string, recorded: string) =>
+const stageReaders = (merged: string, recorded: string) =>
   Effect.gen(function* () {
-    const names = ["diff", "--no-renames", "--name-only", "-z"];
-    const deleted = new Set((yield* read([...names, "--diff-filter=D", start, tip, "--"])).split("\0").filter(Boolean));
-    for (const path of (yield* read([...names, tip, merged, "--"])).split("\0")) {
-      deleted.delete(path);
-    }
-    const diff = yield* read([...recordingDiff, merged, recorded, "--", "tests/readers/*.reads"]);
-    let patch = "";
-    for (const part of diff.split(/(?=^diff --git )/m)) {
-      const [file] = files(part);
-      const hunk = file?.hunks[0];
-      if (file?.regular && file.hunks.length === 1 && hunk?.cut.length === 1 && hunk.added.length === 1) {
-        const before = hunk.cut[0] ?? "";
-        const after = hunk.added[0] ?? "";
-        const live = before.split(" ").filter((name) => !deleted.has(name));
-        if (after && before !== after && live.join(" ") === after && !part.includes("\n\\ ")) {
-          yield* Console.log(`catch-up: kept ${text(file.path)} (retrace only dropped paths trunk deleted)`);
-          continue;
-        }
-      }
-      patch += part;
-    }
+    const patch = yield* read([...recordingDiff, merged, recorded, "--", "tests/readers/*.reads"]);
     // --index requires both the row on disk and the index to match the replay.
     if (patch) {
       yield* read(["apply", "--index", "-p0", "--whitespace=nowarn"], patch);
@@ -1112,7 +1089,7 @@ export const catchUp = (dir: string) =>
     }
     const branchLog = yield* reflog(branch);
     const headLog = yield* reflog("HEAD");
-    const start = yield* replayStart(head, staged, branchLog, headLog);
+    yield* checkStamp(head, staged, branchLog, headLog);
     const custom = yield* git(["config", "--get-regexp", String.raw`^merge\.(default|renormalize|.*\.driver)$`]);
     if (custom.exitCode !== 1) {
       return yield* refuse("cannot verify a plain Git merge; check merge drivers and renormalization");
@@ -1177,7 +1154,9 @@ export const catchUp = (dir: string) =>
       });
     yield* verify(merged);
     const failed = (error: Refused) => refuse(`${error.message}; ${recover}`);
-    const recorded = yield* retrace.pipe(Effect.catch(failed));
+    // An unchanged replay must not wait for a test slot or add a row to the reviewed patch.
+    const replayed = yield* changedLines(tip, merged).pipe(Effect.catch(failed));
+    const recorded = before === replayed ? undefined : yield* retrace.pipe(Effect.catch(failed));
     let tree = merged;
     if (recorded !== undefined) {
       // Retracing can take minutes. Check the replay before touching any rows.
@@ -1185,8 +1164,7 @@ export const catchUp = (dir: string) =>
       if (recorded.length !== merged.length || !/^[0-9a-f]+$/.test(recorded)) {
         return yield* refuse(`no reader tree from tests/trace.sh; ${recover}`);
       }
-      const exact = (yield* patchEntries(head, staged)) === (yield* patchEntries(tip, merged));
-      const expected = yield* stageReaders(exact ? start : tip, tip, merged, recorded).pipe(Effect.catch(failed));
+      const expected = yield* stageReaders(merged, recorded).pipe(Effect.catch(failed));
       tree = yield* current("write-tree");
       // Another writer can stage even a reader row while git applies the recordings.
       if ((yield* read([...recordingDiff, merged, tree, "--"])) !== expected) {
@@ -1196,7 +1174,7 @@ export const catchUp = (dir: string) =>
         yield* Console.log(`catch-up: staged ${text(path)}`);
       }
     }
-    const after = yield* changedLines(tip, tree);
+    const after = tree === merged ? replayed : yield* changedLines(tip, tree);
     const changed = before === after ? "unchanged" : "changed";
     const now = (yield* gitOut(["symbolic-ref", "-q", "HEAD"])).out || "HEAD";
     yield* verify(tree);

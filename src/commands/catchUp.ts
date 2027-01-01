@@ -16,6 +16,7 @@ export const catchUpCommand = Command.make("catch-up", { worktree }, (args) =>
   Command.withShortDescription("Fast-forward a desk to its trunk, its change staged"),
   Command.withDescription(
     `A conflict leaves the desk unchanged. Follow any recovery steps printed for your checkout.
+In bercail, only a replay that changes the patch's added or removed lines retraces staged tests.
 After a fast-forward, check whether additions or removals changed, then rerun /validate on the new base.`,
   ),
 );
