@@ -365,7 +365,7 @@ const diagnostic = (text) => text.replace(/Q\d+@\d+/g, "a question");
 const refusal = (card, note) => `${cardWords(card).title}: “${card.prompt}” — ${note}`;
 
 // A held click or key can outlive the revision on screen. Keep any more specific reply.
-function late(card, current, home = false) {
+function late(card, current, home = false, unchecked = false) {
   if (!home && failures.has(card.token)) return;
   const w = current && cardWords(current);
   let reason;
@@ -374,10 +374,13 @@ function late(card, current, home = false) {
     reason = D.view.cards.some((c) => c.token.startsWith(`${id}@`))
       ? "this revision was superseded"
       : "this card is no longer open";
-  } else if (w.state) reason = w.state;
+  } else if (home && (D.error || unchecked)) reason = "can't check the card";
+  else if (home && card.canUndo === true && current.canUndo !== true && confirmable(current))
+    reason = undoUnavailable(current);
+  else if (home && confirmable(card) && confirmable(current)) reason = "the card changed; check it again";
+  else if (w.state) reason = w.state;
   else if (card.status !== "fresh") reason = `when pressed, ${cardWords(card).state}`;
   else if (card.deadline && !current.deadline) reason = "the deadline was removed; pick a choice";
-  else if (home && D.error) reason = "can't check the card";
   else if (home && answerable(current)) reason = "the card changed; pick again";
   else reason = weighty(current) && !weighty(card) ? "the review now needs an explicit choice" : w.timer;
   const message = refusal(card, `Not recorded: ${reason}.`);
@@ -603,15 +606,17 @@ function checkHome(needs) {
   if (!card) board.selected = null;
   else if (
     (card !== selected.card && JSON.stringify(card) !== JSON.stringify(selected.card)) ||
-    (selected.choice !== null && !homePickable(card))
+    (selected.choice !== null && homeMode(card) !== "answer")
   )
     board.selected = { card, choice: null };
-  // Keep the painted Enter cue until redraw, even if a poll invalidates the pick.
+  // Keep the painted actions until redraw, even if a poll invalidates the pick.
   const frame = board.frame;
   if (!frame || frame.selected !== selected) return;
+  // A successful retry before release must not erase a failed read.
+  if (D.error) frame.unchecked = true;
   if (selected !== board.selected) frame.changed = card ?? null;
   else if (
-    frame.can !== homePickable(card) ||
+    frame.mode !== homeMode(card) ||
     board.order.length !== needs.length ||
     needs.some((x, i) => x.card.token !== board.order[i])
   )
@@ -643,7 +648,8 @@ async function readJobs() {
 }
 
 function homeNeeds() {
-  const needs = [...waiting(), ...defaults()].map((card) => {
+  const cards = (D.view?.cards ?? []).filter((c) => !c.landing);
+  const needs = cards.map((card) => {
     // Older Guards can expire without a default.
     const iso = card.guard ? card.guard.defaults && card.guard.expires : card.status === "fresh" && card.deadline;
     const due = !card.defaulted && iso ? Date.parse(iso) : Infinity;
@@ -903,15 +909,30 @@ const decisionsOnly = (c) =>
   (c.kind === "action" &&
     (typeof c.target.action !== "string" || !c.target.action.trim() || c.options.some((o) => /^LGTM(?:,|$)/.test(o))));
 
-const homePickable = (c) =>
-  !D.error &&
-  !decisionsOnly(c) &&
-  !c.defaulted &&
-  !c.reversed &&
-  !c.landing &&
-  !records.get(c.token)?.busy &&
-  (!c.deadline || Number.isFinite(Date.parse(c.deadline))) &&
-  answerable(c);
+function homeMode(c) {
+  if (D.error || decisionsOnly(c) || c.landing || c.reversed || records.get(c.token)?.busy) return null;
+  if (c.defaulted)
+    return confirmable(c) && !c.push && (c.kind === "planning" || c.target.action === "commit") ? "confirm" : null;
+  return (!c.deadline || Number.isFinite(Date.parse(c.deadline))) && answerable(c) ? "answer" : null;
+}
+
+const undoUnavailable = (c) =>
+  c.canUndo === false ? "a newer card covers this topic" : "this version of bercail can't check for a newer card";
+
+// Keep the button, key and exact record together for the life of this frame.
+function homeActions(c, mode, choice) {
+  if (mode === "confirm") {
+    const actions = [{ id: "ok", key: "o", label: `o OK ${c.defaulted.choice}`, fields: { outcome: "ok" } }];
+    if (c.canUndo === true) actions.push({ id: "undo", key: "r", label: "r Undo", fields: { outcome: "reversed" } });
+    return actions;
+  }
+  if (mode !== "answer") return [];
+  const at = choice ?? startChoice(c);
+  if (at === null) return [];
+  const option = c.options[at];
+  const key = choice === null ? null : "enter";
+  return [{ id: "answer", key, label: `Answer ${option}`, fields: { choice: option } }];
+}
 
 // Numbers name a choice directly. Arrows wrap, starting at either end of an empty picker.
 function pickIndex(key, n, at) {
@@ -1440,26 +1461,36 @@ export default class BercailShep extends View {
     const forward = ["n", "down", "j"].includes(key);
     const back = ["up", "k"].includes(key);
     const choice = selected && pickIndex(key, selected.card.options.length, selected.choice);
-    if (!forward && !back && choice === null && !["/", "c", "d", "enter", "escape"].includes(key)) return;
+    const action = frame?.actions.find((a) => a.key === key);
+    if (!action && !forward && !back && choice === null && !["/", "c", "d", "enter", "escape"].includes(key)) return;
     cx.stop_propagation();
     if (e.is_held || board.pointer) return;
     if (forward || back) {
       if (!order.length) return;
       const at = order.indexOf(token);
-      const next = back ? Math.max(0, at) - 1 : at + 1;
-      const resume = key === "n" && board.resume.find((id) => order.includes(id));
-      highlight(cards[resume ? order.indexOf(resume) : (next + order.length) % order.length]);
+      if (key === "n") {
+        // Undoing stays reachable by arrow for Discuss but needs no decision.
+        const waiting = new Map(cards.filter((c) => !c.reversed).map((c) => [c.token, c]));
+        const wrap = [...board.resume, ...order.slice(at + 1), ...order.slice(0, at + 1)];
+        const next = wrap.find((id) => waiting.has(id));
+        if (next) highlight(waiting.get(next));
+      } else {
+        const next = back ? Math.max(0, at) - 1 : at + 1;
+        highlight(cards[(next + order.length) % order.length]);
+      }
+    } else if (action) {
+      if (!repeat && this.settled && !records.get(frame.selected.card.token)?.busy && frame.visible()) {
+        press.frame = frame;
+        press.action = action;
+      }
     } else if (key === "enter") {
-      if (frame?.selected.choice != null) {
-        if (!repeat && this.settled && !records.get(frame.selected.card.token)?.busy && frame.visible())
-          press.frame = frame;
-      } else if (selected?.choice === null && !records.get(token)?.busy) this.command(`decision:${token}`);
+      if (selected?.choice === null && !records.get(token)?.busy) this.command(`decision:${token}`);
     } else if (key === "d") {
       if (token) this.discuss(token, cx);
     } else if (key === "escape") {
       if (selected) highlight(selected.card);
     } else if (choice !== null) {
-      if (homePickable(selected.card)) highlight(selected.card, choice);
+      if (homeMode(selected.card) === "answer") highlight(selected.card, choice);
     } else this.command(key === "/" ? "search" : "show");
   }
 
@@ -1468,22 +1499,22 @@ export default class BercailShep extends View {
     const press = this.presses[e.key];
     this.presses[e.key] = { up: Date.now() };
     if (press?.down) this.settled = true;
-    if (!press?.frame || e.keystroke !== "enter" || Date.now() - press.at >= HOLD_MS || board.pointer) return;
+    if (!press?.frame || e.keystroke !== press.action.key || Date.now() - press.at >= HOLD_MS || board.pointer) return;
     cx.stop_propagation();
-    this.homeAnswer(press.frame, cx);
+    this.homeAnswer(press, cx);
   }
 
   // Never substitute a newer card or choice, even if the press outlived a reload.
-  homeAnswer(frame, cx) {
-    const { card, choice } = frame.selected;
+  homeAnswer({ frame, action }, cx) {
+    const { card } = frame.selected;
     const current = D.view.cards.find((c) => c.token === card.token);
-    if (!current || !homePickable(current) || JSON.stringify(current) !== JSON.stringify(card))
+    if (!current || homeMode(current) !== frame.mode || JSON.stringify(current) !== JSON.stringify(card))
       return late(card, current, true);
-    if (frame.changed !== undefined) return late(card, frame.changed, true);
+    if (frame.unchecked || frame.changed !== undefined)
+      return late(card, frame.changed === undefined ? current : frame.changed, true, frame.unchecked);
     if (frame.moved || frame !== board.frame || frame.selected !== board.selected || !window.is_window_active()) return;
     if (this.role === "nav" && !frame.visible()) return;
-    const at = choice ?? startChoice(card);
-    if (at !== null) this.record(card, { choice: card.options[at] }, cx);
+    this.record(card, action.fields, cx);
   }
 
   async command(raw) {
@@ -1837,7 +1868,7 @@ export default class BercailShep extends View {
         this.heights[id] = h;
       };
     const body = [
-      heading(D.view ? `Needs you · ${needs.length}` : "Needs you")
+      heading(D.view ? `Needs you · ${board.cards.filter((c) => !c.reversed).length}` : "Needs you")
         .id("home-needs")
         .on_size_change(measure("heading")),
     ];
@@ -1846,7 +1877,8 @@ export default class BercailShep extends View {
     else if (!D.view) body.push(heading("Checking decisions…", t.muted, 13));
     for (const [index, { card: c, due, team }] of needs.entries()) {
       const selected = c.token === board.selected?.card.token;
-      const can = homePickable(c);
+      const mode = homeMode(c);
+      const can = mode === "answer";
       const choice = selected ? board.selected.choice : null;
       if (selected && this.selectedAt !== body.length) this.scroll.scroll_to_item(body.length);
       if (selected) {
@@ -1854,20 +1886,22 @@ export default class BercailShep extends View {
         if (
           board.frame?.selected !== board.selected ||
           board.frame.moved ||
-          board.frame.can !== can ||
+          board.frame.mode !== mode ||
           board.frame.narrow !== narrow
         )
           board.frame = {
             selected: board.selected,
-            can,
+            mode,
+            actions: homeActions(c, mode, choice),
             narrow,
             since: Date.now(),
             visible: () => this.homeVisible(index, narrow),
           };
       }
       const left = due - Date.now();
-      const timer = c.defaulted ? "Shep picked" : due === Infinity ? "Waiting" : left > 0 ? timeLeft(left) : "Due";
-      const tag = [KINDS[c.kind], c.target.issue, timer].filter(Boolean).join(" · ");
+      const timer = due === Infinity ? "Waiting" : left > 0 ? timeLeft(left) : "Due";
+      const state = c.reversed ? "Undoing" : c.defaulted ? "Shep picked" : timer;
+      const tag = [KINDS[c.kind], c.target.issue, state].filter(Boolean).join(" · ");
       const detail = [c.title ? c.prompt : "", team?.join(" · ")].filter(Boolean).join("\n");
       const item = card(
         `home-${c.token}`,
@@ -1877,7 +1911,7 @@ export default class BercailShep extends View {
         tag,
         selected,
       ).on_size_change(measure(c.token));
-      const only = decisionsOnly(c);
+      const only = !c.reversed && decisionsOnly(c);
       if (selected) {
         const w = cardWords(c);
         item.child(line("n ↓ j next · ↑ k previous", t.ansi6));
@@ -1902,7 +1936,8 @@ export default class BercailShep extends View {
             ),
         );
         if (w.timer) item.child(line(w.timer, t.foreground));
-        if (w.state) item.child(line(w.state, t.ansi3).tooltip(w.why));
+        if (c.reversed && !c.reversed.choice) item.child(line(`Waiting for Shep to undo “${c.defaulted.choice}”`));
+        else if (w.state) item.child(line(w.state, t.ansi3).tooltip(w.why));
         for (const warning of w.warnings) item.child(line(warning, t.ansi3));
         if (w.push) item.child(line(w.push, t.foreground));
         if (c.recommendation) item.child(line(`★ ${c.recommendation.choice}: ${c.recommendation.why}`));
@@ -1924,7 +1959,7 @@ export default class BercailShep extends View {
           if (can) {
             control(chip, `home-choice-${c.token}-${i}`, (_e, cx) => {
               cx.stop_propagation();
-              if (homePickable(c) && board.order.includes(c.token)) highlight(c, i);
+              if (homeMode(c) === "answer" && board.order.includes(c.token)) highlight(c, i);
             })
               .px(8)
               .py(4)
@@ -1937,14 +1972,14 @@ export default class BercailShep extends View {
           item.child(chip);
         }
       }
-      if (selected && can) {
+      if (selected && mode) {
         const frame = board.frame;
-        const at = choice ?? startChoice(c);
-        if (at === null) item.child(line("Pick a choice to answer"));
-        else
+        if (!frame.actions.length) item.child(line("Pick a choice to answer"));
+        if (mode === "confirm" && c.canUndo !== true) item.child(line(`Undo unavailable: ${undoUnavailable(c)}.`));
+        for (const action of frame.actions)
           item.child(
             div()
-              .id(`home-answer-${c.token}`)
+              .id(`home-${action.id}-${c.token}`)
               .cursor_pointer()
               .rounded(5)
               .px(8)
@@ -1956,16 +1991,16 @@ export default class BercailShep extends View {
               .on_mouse_down("left", (e, cx) => {
                 cx.stop_propagation();
                 board.pointer =
-                  e.click_count > 1 || Date.now() - frame.since < 500 ? null : { frame, since: frame.since };
+                  e.click_count > 1 || Date.now() - frame.since < 500 ? null : { frame, action, since: frame.since };
               })
               .on_click((e, cx) => {
                 cx.stop_propagation();
                 const press = board.pointer;
                 board.pointer = null;
-                if (press?.frame !== frame || press.since !== frame.since || e?.click_count > 1) return;
-                this.homeAnswer(frame, cx);
+                if (press?.action !== action || press.since !== frame.since || e?.click_count > 1) return;
+                this.homeAnswer(press, cx);
               })
-              .child(`Answer ${c.options[at]}`),
+              .child(action.label),
           );
       } else if (selected && records.get(c.token)?.busy) item.child(line("Checking…"));
       body.push(item);

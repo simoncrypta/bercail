@@ -10,7 +10,9 @@ The window opens on **Home**. Press `/` to find a desk by name, job ID or title,
 
 By mouse, click a choice, then **Answer**. On a timed card, **Answer** can take the ★ it names without a pick. Click the card body to open it in Decisions.
 
-Use Decisions for guard, review, land and merge cards, writes Home can’t identify and cards where Shep has already picked. In both views a plan or action with no deadline starts with nothing selected.
+On a fresh **Shep picked** plan or plain commit, tap `o` (**OK**) to adopt the pick or, when offered, `r` (**Undo**) to ask Shep to undo its work. `n` skips **Undoing** cards. Use an arrow to highlight one for Discuss. To name a different choice, open Decisions and use **Reverse**.
+
+Use Decisions for guard, review, land and merge cards and writes Home can’t identify. In both views a plan or action with no deadline starts with nothing selected.
 
 **Work in progress** groups the other live desks by project. Click a desk to visit its lead.
 

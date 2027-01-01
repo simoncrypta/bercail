@@ -663,7 +663,15 @@ async function panel(store: QuestionStore, state: string) {
   const cards = [];
   const shown = (q: Question) =>
     waiting(q) || landing(q) || (q.status === "answered" && q.settled?.outcome === "reversed");
-  for (const q of store.snapshot().questions.filter(shown)) {
+  const { questions } = store.snapshot();
+  // Even a closed card counts. Compare question numbers, not revisions or timeout dates.
+  const laterInScope = (q: Question) =>
+    questions.some(
+      (other) =>
+        Number(other.id.slice(1)) > Number(q.id.slice(1)) &&
+        (["repo", "issue", "trailId", "topic"] as const).every((key) => other.target[key] === q.target[key]),
+    );
+  for (const q of questions.filter(shown)) {
     // A default is checked too: the person's OK or Reverse on it needs it fresh. A land
     // card whose chain runs is not: it shows how far it got, and takes no pick.
     const check = landing(q)
@@ -707,6 +715,7 @@ async function panel(store: QuestionStore, state: string) {
       // A deadline only while it is still a two-way door, with the policy just read.
       deadline: q.answer || (!note && door(q, () => mergesIn(check)).door === "two-way") ? (q.deadline ?? null) : null,
       defaulted: q.answer ? { choice: q.answer.choice, at: q.answer.at } : null,
+      canUndo: unsettled(q) ? !laterInScope(q) : undefined,
       reversed: q.settled ? { choice: q.settled.choice, at: q.settled.at } : null,
       target: { repo, topic, worktree, space, url: url ?? null, issue: issue ?? null, action: q.target.action },
       status: check.status,

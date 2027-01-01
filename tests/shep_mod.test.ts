@@ -1080,8 +1080,7 @@ it("Home wraps with bare keys, ignores choices on a default and opens a timed pl
   };
   expect(move("up")).toBe("home-discuss-Q1@1");
   expect(text(el("home-Q1@1")).join(" ")).toMatch(/Shep picked.*defaulted to Start/);
-  for (const key of ["1", "right", "o", "r", "x", "a", "shift-j", "ctrl-up"])
-    expect(move(key)).toBe("home-discuss-Q1@1");
+  for (const key of ["1", "right", "x", "a", "shift-j", "ctrl-up"]) expect(move(key)).toBe("home-discuss-Q1@1");
   expect(move("down")).toBe("home-discuss-Q2@3");
   expect(move("k")).toBe("home-discuss-Q1@1");
   expect(move("j")).toBe("home-discuss-Q2@3");
@@ -1384,6 +1383,171 @@ it("Home drops the pick at Due and won't apply an old click after Shep picked", 
   draw(home);
   expect(answers()).toEqual([]);
   expect(texts().join(" ")).not.toContain("Enter answer");
+});
+
+const homeDefault = (extra = {}) => {
+  const deadline = new Date(start - 60000).toISOString();
+  return homePlan("Q1@3", { deadline, defaulted: { choice: "Start", at: deadline }, canUndo: true, ...extra });
+};
+const homeActions = () => clicks().filter((id) => /^home-(ok|undo|answer|choice)-/.test(id));
+const homeRecords = () => answers().map(({ requestId: _requestId, ...a }) => a);
+
+it.each([
+  ["o", "ok"],
+  ["r", "reversed"],
+])("Home %s records only on release and never carries a pick past the deadline", async (key, outcome) => {
+  const deadline = new Date(start + 500).toISOString();
+  const home = await browsing([homePlan("Q1@3", { deadline })]);
+  press(home, "n", "1");
+  expect(text(el("home-answer-Q1@3"))).toContain("Answer Wait");
+  later += 600;
+  herdr.exec = panelExec({ cards: [homeDefault({ deadline, defaulted: { choice: "Start", at: deadline } })] });
+  await loadDecisions();
+  draw(home);
+  expect(text(el("home-Q1@3")).join(" ")).toMatch(/o OK.*Start.*r Undo/);
+  down(home, key);
+  later += 400;
+  up(home, key);
+  down(home, key);
+  await tick();
+  expect(answers()).toEqual([]);
+  up(home, key);
+  press(home, "o", "r"); // Still recording, neither action available.
+  expect(homeActions()).toEqual([]);
+  await tick();
+  expect(homeRecords()).toEqual([{ token: "Q1@3", outcome, source: "panel picker" }]);
+});
+
+it.each([
+  ["ok", "ok"],
+  ["undo", "reversed"],
+])("Home %s on a plain commit needs a settled click on the same action", async (button, outcome) => {
+  const home = await browsing([homeDefault({ kind: "action", target: { action: "commit" } })]);
+  expect(homeActions()).toEqual([]);
+  press(home, "n");
+  const id = `home-${button}-Q1@3`;
+  homeClick(id);
+  later += 600;
+  el("home-ok-Q1@3").on["on_mouse_down:left"]({}, cx);
+  el("home-undo-Q1@3").on.on_click(null, cx);
+  el("home-root").on.on_window_mouse_up?.({}, cx);
+  await tick();
+  expect(answers()).toEqual([]);
+  homeClick(id);
+  await tick();
+  expect(homeRecords()).toEqual([{ token: "Q1@3", outcome, source: "panel picker" }]);
+});
+
+it.each([false, undefined])("Home needs explicit permission for Undo, not OK (canUndo: %s)", async (canUndo) => {
+  const home = await browsing([homeDefault({ canUndo })]);
+  press(home, "n", "r");
+  expect(homeActions()).toEqual(["home-ok-Q1@3"]);
+  press(home, "o");
+  await tick();
+  expect(homeRecords()).toEqual([{ token: "Q1@3", outcome: "ok", source: "panel picker" }]);
+});
+
+it.each([
+  { status: "stale", reasons: ["head changed"] },
+  { kind: "guard", guard: { defaults: true } },
+  { kind: "review" },
+  { kind: "land" },
+  { kind: "action", target: { action: "merge" } },
+])("Home offers neither OK nor Undo for %j", async (extra) => {
+  const home = await browsing([homeDefault()]);
+  press(home, "n");
+  expect(homeActions()).toEqual(["home-ok-Q1@3", "home-undo-Q1@3"]);
+  herdr.exec = panelExec({ cards: [homeDefault(extra)] });
+  await loadDecisions();
+  draw(home);
+  press(home, "o", "r");
+  await tick();
+  expect(clicks()).toContain("home-discuss-Q1@3");
+  expect([homeActions(), answers()]).toEqual([[], []]);
+});
+
+it.each(["revision", "topic"])("Home refuses Undo when the %s changes before release", async (change) => {
+  const home = await browsing([homeDefault()]);
+  const next = change === "revision" ? homePlan("Q1@4") : homeDefault({ canUndo: false });
+  press(home, "n");
+  down(home, "r");
+  herdr.exec = panelExec({ cards: [next] });
+  await loadDecisions();
+  draw(home);
+  up(home, "r");
+  await tick();
+  draw(home);
+  expect(answers()).toEqual([]);
+  expect(texts().join(" ")).toMatch(change === "revision" ? /Not recorded.*superseded/ : /Not recorded.*newer card/);
+});
+
+it.each(["o", "r"])("Home explains a changed warning or a failed read during %s", async (key) => {
+  const cards = [homeDefault()];
+  const home = await browsing(cards);
+  press(home, "n");
+  down(home, key);
+  if (key === "o") cards[0] = homeDefault({ warnings: ["desk gone"] });
+  else {
+    herdr.exec = panelExec({ cards: null });
+    await loadDecisions();
+    herdr.exec = panelExec({ cards });
+  }
+  await loadDecisions();
+  up(home, key);
+  await tick();
+  draw(home);
+  expect(answers()).toEqual([]);
+  expect(texts().find((s) => s.includes("Not recorded"))).toMatch(key === "o" ? /card changed/ : /can't check/);
+});
+
+it("Home keeps a refused OK visible after another window reversed it", async () => {
+  const home = await browsing([homeDefault()]);
+  const cards = [homeDefault({ reversed: { choice: null, at: PANEL_VIEW.at } })];
+  herdr.exec = panelExec({ cards }, { accepted: false, reason: "question is reversed" });
+  press(home, "n", "o");
+  await tick();
+  draw(home);
+  expect(texts().join(" ")).toContain("Not recorded: question is reversed");
+});
+
+it("Home n skips Undoing on first highlight, wrap and resume, but arrows can visit it", async () => {
+  const undoing = homeDefault({ reversed: { choice: null, at: PANEL_VIEW.at } });
+  const cards = [undoing, homePlan("Q2@1"), homePlan("Q3@1")];
+  const home = await browsing(cards);
+  press(home, "n");
+  expect(clicks()).toContain("home-discuss-Q2@1");
+  press(home, "j", "n");
+  expect(clicks()).toContain("home-discuss-Q2@1");
+  press(home, "j", "1", "enter");
+  cards.pop();
+  await tick();
+  press(home, "n");
+  expect(clicks()).toContain("home-discuss-Q2@1");
+  press(home, "down");
+  expect(clicks()).toContain("home-discuss-Q1@3");
+});
+
+it("Home keeps Undoing for Discuss until withdrawal, then the new question starts empty", async () => {
+  const reversed = { choice: null, at: new Date(start).toISOString() };
+  const cards = [homeDefault({ reversed })];
+  const home = await browsing(cards);
+  expect(texts().join(" ")).toContain("Undoing");
+  press(home, "n");
+  expect(clicks()).not.toContain("home-discuss-Q1@3");
+  cards[0] = homeDefault({ reversed, status: "stale", reasons: ["head changed"] });
+  await loadDecisions();
+  press(home, "down", "1", "o", "r", "d");
+  expect(texts()).toContain("Needs you · 0");
+  await tick();
+  expect(text(el("home-Q1@3")).join(" ")).toMatch(/Undoing.*undo “Start”/);
+  expect([homeActions(), answers()]).toEqual([[], []]);
+  expect(calls("openOverlay").map(([, d]) => d.layout.children[0].content.props.token)).toEqual(["Q1@3"]);
+  cards[0] = homePlan("Q2@1");
+  await loadDecisions();
+  press(home, "n");
+  expect(el("home-Q1@3")).toBeUndefined();
+  expect(text(el("home-Q2@1")).join(" ")).toContain("Enter open");
+  expect(clicks()).not.toContain("home-answer-Q2@1");
 });
 
 it.each(["question is answered", "reply lost"])("Home keeps the reason after the card leaves: %s", async (reason) => {

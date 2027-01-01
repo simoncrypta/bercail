@@ -459,12 +459,16 @@ The default is the ledger's answer, not yours: source `default after timeout`, o
 
 Press `n` to highlight a card under **Needs you**. The card shows any warnings, what happens if you wait and why Shep recommends a choice. When Shep supplies effects, you can see what each choice does and costs. A card without a deadline shows its full brief even before you highlight it. Press `d` to [discuss](#discuss) the question.
 
-Answer plans and writes such as commits, pushes and releases on Home. If Home can't identify the action, open the card in Decisions. Use Decisions for guard, review (including a commit that asks for LGTM), land and merge cards. After Shep picks, use **OK** or **Reverse** there.
+Answer plans and writes such as commits, pushes and releases on Home. If Home can't identify the action, open the card in Decisions. Use Decisions for guard, review (including a commit that asks for LGTM), land and merge cards.
+
+On a **Shep picked** plan or plain commit, **OK** (`o`) makes the pick yours. Shep keeps any work it already did. **Undo** (`r`) sends [Reverse](#reversible-questions) without another choice, even if you selected one before the deadline. To name a replacement, use Decisions. Both actions require a fresh check. Home offers Undo only when the panel can confirm there's no later question on the same topic for that job, even a closed one.
+
+**Undoing** stays on Home without counting toward **Needs you**. `n` skips it, but the arrows still reach it for Discuss. Shep undoes only its own work, then asks again if needed and withdraws the old card. Closing it in Decisions hides it but doesn't cancel the undo.
 
 - **Keyboard:** `Enter` opens the card in Decisions until you pick with `1`–`9` or `←` `→`. Then `Enter` answers and `Esc` clears the pick without leaving the card. Even for Shep's ★, pick first.
 - **Mouse:** click a choice, then **Answer**. Only on a card with a deadline can you click **Answer** without picking first: the button names Shep's ★. Click the card body to open it in Decisions.
 
-Home keeps its pick separate from Decisions and clears it when you leave the card or its state changes. To answer, release `Enter` within 300 ms on the same card and pick. If the card has scrolled out of view, the first press brings it back without answering. **Answer** ignores clicks for half a second after the highlight, pick, card order or highlighted card's state changes.
+Home keeps its pick separate from Decisions and clears it when you leave the card or its state changes. Release `Enter`, `o` or `r` within 300 ms on the same card and pick. If the card has scrolled out of view, the first press brings it back without answering. **Answer**, **OK** and **Undo** ignore clicks for half a second after the highlight, pick, card order or highlighted card's state changes.
 
 After Home sees the keyboard leave, it waits for one key press and release before accepting a keyboard answer. Release held keys before switching windows. A switch between two focus checks (50 ms apart) can go unnoticed, and X11 can send a repeat as a new press.
 

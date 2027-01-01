@@ -570,6 +570,18 @@ function defaultedCommit() {
   expect(ok("expire")).toEqual(["Q1@1"]);
 }
 
+test("panel rules out Undo for a later question on the same topic, even after Close", () => {
+  defaultedCommit();
+  ok("create", spec({ requestId: "other", topic: "search" }));
+  const cards = ok("panel").cards;
+  expect(cards[0]).toMatchObject({ token: "Q1@1", canUndo: true });
+  expect(cards[1]).not.toHaveProperty("canUndo");
+
+  ok("create", spec({ requestId: "later" }));
+  ok("answer", { requestId: "close", token: "Q3@1", source: "panel picker", outcome: "closed" });
+  expect(ok("panel").cards).toMatchObject([{ token: "Q1@1", canUndo: false }, { token: "Q2@1" }]);
+});
+
 test("a defaulted commit card, after its own commit of the staged tree, accepts the person's OK", () => {
   defaultedCommit();
   git("commit", "-qm", "the default's commit");

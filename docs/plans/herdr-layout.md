@@ -26,10 +26,13 @@ then oldest first among those without a default. Show time left or Waiting.
 ↑ and `k` go back. Wrap at either end (Q2309, Q2313, Q2329, Q2363).
 Highlight a card to read its effects, warnings and keys. `d` opens Discuss.
 
-**Answer on Home** (B7 part 3, Q2685, Q2686). Accept answers on plan cards
+**Answer on Home** (B7 parts 3–4, Q2685, Q2686). Accept answers on plan cards
 and on write cards with a known action. Guard, review (including LGTM
-commits), land and merge cards say **Answer in Decisions**. Keep OK and
-Reverse there too.
+commits), land and merge cards say **Answer in Decisions**. On a fresh
+**Shep picked** plan or plain commit, `o` adopts the pick. `r` requests
+Undo without another choice, only on the current card for that topic.
+**Undoing** stays visible but no longer counts as waiting on Simon.
+`n` skips it. Arrows and `j` or `k` still reach it for Discuss.
 
 On Home, Enter opens the card in Decisions until Simon picks with `1`–`9`,
 ← → or a click. Then Enter answers and Esc clears the pick. Only the
