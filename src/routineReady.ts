@@ -1,9 +1,9 @@
 // Reads that gate a routine's offer. Only load is 75. Returning no finding
 // on a failed read would drop its hash and resend it as new on the next run.
-import { Console, Effect, Schema } from "effect";
+import { Console, Effect, FileSystem, Schema } from "effect";
 import { ExitWith } from "./commands/failed.ts";
 import { deskRoom, roomText } from "./deskRoom.ts";
-import { entryAt, readText, realPath, sourceExists } from "./files.ts";
+import { readText, realPath, sourceExists } from "./files.ts";
 import { jsonOf, nullable } from "./json.ts";
 import { fromIso } from "./land.ts";
 import { Paths } from "./platform/capabilities.ts";
@@ -13,6 +13,7 @@ import { commonDir } from "./reviewSource.ts";
 import { failed } from "./routineList.ts";
 import type { RoutineEntry } from "./routines.ts";
 import { directory, mainOf, quiet, state, stateDir } from "./shep/context.ts";
+import { ledgerExists } from "./shep/ledger.ts";
 import { queue } from "./shep/queue.ts";
 import { backendOf, desks, records } from "./shep/sources.ts";
 import { shepQuestion } from "./shepQuestion.ts";
@@ -91,18 +92,20 @@ const Card = Schema.Struct({
 export const LEDGER = "the question ledger could not be read (bercail shep questions --json --all)";
 export const readyCards = (common: string) =>
   Effect.gen(function* () {
-    // ENOENT is not a first run if the ledger has backups. Never read an older answer.
     const file = `${yield* stateDir}/questions.json`;
-    if (!(yield* sourceExists(file))) {
-      for (const slot of [1, 2, 3]) {
-        if (yield* entryAt(`${file}.${slot}`)) {
-          return yield* failed(LEDGER);
-        }
-      }
+    const present = yield* ledgerExists(file);
+    const fs = yield* FileSystem.FileSystem;
+    if (present && (yield* fs.stat(file)).type !== "File") {
+      return yield* failed(LEDGER);
     }
-    const { code, stdout } = yield* shepQuestion(["json"]).pipe(quiet);
+    // The CLI reopens the path under its lock. Bound that read in case the file changed.
+    const { code, stdout } = yield* shepQuestion(["json"]).pipe(quiet, Effect.timeout("30 seconds"));
     const decode = Schema.decodeUnknownEffect(Schema.Struct({ questions: Schema.Array(Card) }));
     const { questions } = yield* decode(code === 0 ? yield* jsonOf(stdout) : undefined);
+    // The store also returns an empty snapshot on ENOENT, even after a prior decision.
+    if (present && questions.length === 0 && !(yield* sourceExists(file))) {
+      return yield* failed(LEDGER);
+    }
     return questions.flatMap(({ target: { repo, issue, topic }, ...card }) =>
       repo === common && issue ? [{ ...card, issue, topic: topic ?? "" }] : [],
     );

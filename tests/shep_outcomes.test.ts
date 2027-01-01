@@ -81,6 +81,7 @@ const outcomes = (...args: string[]) =>
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 15000,
+      killSignal: "SIGKILL",
     },
   );
 
@@ -312,10 +313,19 @@ it("refuses a --limit below 1", () => {
   expect(() => outcomes("--limit=-1")).toThrow("bercail shep outcomes: --limit is a number of jobs, 1 or more, not -1");
 });
 
+it("outcomes refuses a FIFO ledger without waiting for a writer", () => {
+  put(join(dir, "export.jsonl"), lines([issue("app-1", "2026-12-01")]));
+  mkdirSync(join(state, "shep"), { recursive: true });
+  execFileSync("mkfifo", [join(state, "shep/questions.json")]);
+  expect(() => outcomes("--json")).toThrow("questions.json is not a regular file");
+});
+
 it("refuses a questions ledger it cannot read, naming the file", () => {
   world();
   put(join(state, "shep/questions.json"), "{torn");
   expect(() => outcomes("--json")).toThrow(
     `bercail shep outcomes: ${join(state, "shep/questions.json")} is not JSON; inspect it`,
   );
+  put(join(state, "shep/questions.json"), '{"questions":{}}');
+  expect(() => outcomes("--json")).toThrow("questions.json; inspect it");
 });

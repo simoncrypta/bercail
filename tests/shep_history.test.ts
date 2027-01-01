@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, type TestContext, vi } from "vite-plus/test";
 import { QuestionStore, type QuestionSpec } from "../shep/pi/questions.ts";
+import { cli } from "./shep.ts";
 import { json, shepContext, writeJson } from "./shep_context.ts";
 
 afterEach(() => vi.useRealTimers());
@@ -416,6 +417,13 @@ it("folds events and old versions into one line, and --all shows them", (ctx) =>
   expect(all).toContain('answered by default after timeout: "A"');
   expect(all).toContain(`${day(5)}  desk t2 finished`);
   expect(all).not.toContain("folded");
+});
+
+it("history refuses a FIFO ledger without waiting for a writer", (ctx) => {
+  const w = world(ctx);
+  w.checked(["mkfifo", join(w.state, "questions.json")]);
+  const error = w.checked(["timeout", "-s", "KILL", "10", ...cli, "history", "app-1", "--repo", w.app], 1);
+  expect(error).toContain("questions.json is not a regular file");
 });
 
 it("changes nothing, and refuses a ledger or notice it cannot read", (ctx) => {

@@ -10,6 +10,7 @@ import { at, parseJson } from "../json.ts";
 import { commonDir } from "../reviewSource.ts";
 import { checkout, locate, readComments, readJob } from "./brief.ts";
 import { badUsage, cut, flat, mainOf, problem, run, stateDir, validId } from "./context.ts";
+import { readQuestions } from "./ledger.ts";
 
 const usage = "usage: bercail shep history ISSUE [--repo DIR] [--json | --all]";
 // Shep's inbox deletes a notice this long after Shep read it (shep/pi/inbox.ts KEEP_MS).
@@ -392,11 +393,7 @@ const joined = (id: string, repo: string) =>
     const { handoffs } = history;
     const mine = handoffs.filter((h) => h.issue === id);
     const dir = yield* stateDir;
-    const ledger = join(dir, "questions.json");
-    const cards = (yield* exists(ledger)) ? at(yield* readJsonFile(ledger), "questions") : [];
-    if (!Array.isArray(cards)) {
-      return yield* problem(`cannot read the questions in ${ledger}; inspect it`);
-    }
+    const cards = yield* readQuestions(join(dir, "questions.json"));
     const own = cards.filter(
       (q) =>
         text(q, "target", "repo") === common.out &&

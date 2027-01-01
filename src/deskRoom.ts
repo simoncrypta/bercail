@@ -6,10 +6,10 @@ import { Clock, Effect, FileSystem, Option, Schema } from "effect";
 import { modelId } from "./bstack.ts";
 import { readDirectory, readJson, sourceExists } from "./files.ts";
 import { waiting } from "./heavy.ts";
-import { at } from "./json.ts";
 import { Host, Paths, Which } from "./platform/capabilities.ts";
 import type { Memory } from "./platform/capabilities.ts";
 import { lockFd, openLock } from "./platform/flock.ts";
+import { readQuestions } from "./shep/ledger.ts";
 
 // One signal's room, with its figures. by is its name in a routine's title.
 export interface Room {
@@ -221,10 +221,12 @@ export const roomText = ({ desks, why }: Room) => `${desks} new desk${desks === 
 // person: they never change the number.
 export const roomAndCards = (room: Room) =>
   Effect.gen(function* () {
-    const ledger = yield* readJson(`${(yield* Paths).state}/shep/questions.json`).pipe(
+    const questions = yield* readQuestions(`${(yield* Paths).state}/shep/questions.json`).pipe(
       Effect.orElseSucceed(() => undefined),
     );
-    const questions = at(ledger, "questions");
-    const cards = Array.isArray(questions) ? questions.filter((q) => at(q, "status") === "pending").length : 0;
+    if (!questions) {
+      return `${roomText(room)}; pending cards: UNKNOWN`;
+    }
+    const cards = questions.filter((q) => q.status === "pending").length;
     return roomText(room) + (cards === 0 ? "" : `; ${cards} card${cards === 1 ? " waits" : "s wait"} on the person`);
   });

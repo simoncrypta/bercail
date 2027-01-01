@@ -12,6 +12,7 @@ import { KINDS } from "./dispatch/input.ts";
 import { runner } from "./exec.ts";
 import { directoryEntries, exists, readDirectory, readText } from "./files.ts";
 import { at, parseJson } from "./json.ts";
+import { readQuestions } from "./shep/ledger.ts";
 
 class OutcomesError extends Schema.TaggedError<OutcomesError>()("OutcomesError", {
   message: Schema.String,
@@ -207,12 +208,7 @@ export const outcomes = (cwd: string, limit: number) =>
     );
     const mistakes = yield* jsonLines(join(dir, "shep", "mistakes.jsonl"));
     const files = yield* queued(dir);
-    const ledger = join(dir, "shep", "questions.json");
-    const questions = (yield* exists(ledger))
-      ? list(
-          at(yield* readText(ledger).pipe(Effect.flatMap(parseJson), Effect.mapError(unreadable(ledger))), "questions"),
-        )
-      : [];
+    const questions = yield* readQuestions(join(dir, "shep", "questions.json"));
     const jobs = closed.map(({ id, issue, closed }): Outcome => {
       // A first prompt is queued under its creation's id. An adoption retires the
       // creation it replaces, the first request its desk got, and any follow-up

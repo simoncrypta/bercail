@@ -586,12 +586,37 @@ posixOnly("the issues routine fails when the question ledger cannot be read", (c
   fails("the question ledger could not be read (bercail shep questions --json --all)");
 });
 
+posixOnly("the issues routine fails on a FIFO question ledger without waiting for a writer", (ctx) => {
+  const { STATE, issue, stub, fails } = issues(ctx);
+  issue("app-1", 2, "2026-11-01T08:00:00Z");
+  // Bound the query and the real question CLI it starts, so a blocked read ends and leaves no child.
+  stub("node", `exec timeout --kill-after=1 8 '${process.execPath.replaceAll("'", "'\\''")}' "$@"`);
+  execFileSync("mkfifo", [join(STATE, "questions.json")]);
+  fails("the question ledger could not be read (bercail shep questions --json --all)");
+});
+
 posixOnly("issues does not offer a skipped job when only a backup of its ledger remains", (ctx) => {
   const { STATE, issue, answered, card, fails } = issues(ctx);
   issue("app-1", 2, "2026-11-01T08:00:00Z");
   answered(card("app-1"), "Skip this issue", "2026-11-24T10:00:00Z");
   renameSync(join(STATE, "questions.json"), join(STATE, "questions.json.3"));
   fails("the question ledger could not be read (bercail shep questions --json --all)");
+});
+
+posixOnly("issues refuses an empty snapshot if the ledger disappeared before the CLI opened it", (ctx) => {
+  const { STATE, issue, answered, card, stub, fails } = issues(ctx);
+  issue("app-1", 2, "2026-11-01T08:00:00Z");
+  answered(card("app-1"), "Skip this issue", "2026-11-24T10:00:00Z");
+  stub(
+    "node",
+    `case "$1" in */question-cli.ts)
+       file="$BERCAIL_SHEP_STATE/questions.json"
+       mv "$file" "$file.1" || exit 1 ;;
+     esac
+     exec '${process.execPath.replaceAll("'", "'\\''")}' "$@"`,
+  );
+  fails("the question ledger could not be read (bercail shep questions --json --all)");
+  expect(existsSync(join(STATE, "questions.json"))).toBe(false);
 });
 
 posixOnly("issues refuses an unreadable Start result rather than treating the desk as manual", (ctx) => {

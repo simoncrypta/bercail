@@ -2,6 +2,7 @@
 // bd, hc, gh and handoff-spawn answered in memory, Pi processes as a table,
 // a simulated clock, and real git. Desk t9 owns app-1 in the fix checkout on
 // session s1, as its handoff to pr:12 says, unless a test changes that.
+import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -784,6 +785,50 @@ it.effect("a dry run of a new desk says the room, counting every live desk with 
     expect(dry.warning).toBeUndefined();
   }),
 );
+
+it.effect("a dry run distinguishes a first run from a damaged or missing ledger with backups", () =>
+  Effect.gen(function* () {
+    w.orphan();
+    const path = join(w.state, "shep/questions.json");
+    mkdirSync(join(w.state, "shep"), { recursive: true });
+    const preview = w.dispatch(w.request(), { dryRun: true });
+    expect((yield* preview).room).not.toContain("pending cards: UNKNOWN");
+    writeFileSync(`${path}.1`, '{"questions":[]}');
+    expect((yield* preview).room).toContain("pending cards: UNKNOWN");
+    for (const row of ["1e999", "null", '{"status":"unknown"}']) {
+      writeFileSync(path, `{"questions":[${row}]}`);
+      expect((yield* preview).room, row).toContain("pending cards: UNKNOWN");
+    }
+  }),
+);
+
+it("a dry run reports an unknown card count without waiting on a FIFO ledger", () => {
+  // Adoption skips the first-launch decision check. A child bounds even a blocking open.
+  const script = `
+    import { execFileSync } from "node:child_process";
+    import { mkdirSync } from "node:fs";
+    import { Effect } from "effect";
+    import { World } from "./shep_task_fixture.ts";
+    const w = new World();
+    w.orphan();
+    mkdirSync(w.state + "/shep", { recursive: true });
+    execFileSync("mkfifo", [w.state + "/shep/questions.json"]);
+    const dry = await Effect.runPromise(w.dispatch(w.request(), { dryRun: true }));
+    console.log(JSON.stringify({ status: dry.status, room: dry.room, spawns: w.spawns }));
+  `;
+  const result = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: import.meta.dirname,
+    env: w.env,
+    timeout: 15000,
+    killSignal: "SIGKILL",
+    encoding: "utf8",
+  });
+  expect(JSON.parse(result)).toEqual({
+    status: "would-start",
+    room: expect.stringContaining("pending cards: UNKNOWN"),
+    spawns: [],
+  });
+});
 
 it.effect("a new desk starts, warned that the room is unknown, when hc cannot list the desks", () =>
   Effect.gen(function* () {
