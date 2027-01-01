@@ -2128,7 +2128,7 @@ it.effect("a checkout gone some other way still refuses, and the refusal names t
     expect(w.spawns).toEqual([]);
     // Use the actual recovery record. Subsecond precision would sort before Z in the same second.
     yield* TestClock.setTime(w.now + 987);
-    yield* cli(["cleanup", "gone", "--", w.fix], null);
+    yield* cli(["cleanup", "run", "--", "off", "", "", "", "", "--gone", w.fix], null);
     const last = JSON.parse(readFileSync(retired, "utf8").trimEnd().split("\n").at(-1)!);
     expect(last).toEqual({ v: 1, at: w.iso(), path: w.fix, repo: "", branch: "fix", gone: true });
     expect(yield* w.dispatch(w.job("r2"))).toMatchObject({ status: "started", creation: { desk: "t10" } });

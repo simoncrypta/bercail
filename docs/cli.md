@@ -70,7 +70,7 @@ The `bercail` CLI, the shell helpers, and the skills your agents call by name. `
 - **130** (128+n): canceled or signaled.
 - `sandbox`, `scratch run`, `heavy` and `guard` exit with their child's code. `heavy` exits 75 when it ran nothing: no slot in time, or no queue.
 
-Two commands keep a code they documented first. `config get` exits 1 for a key that is not set. `cleanup` and `cleanup --check` exit 2 when the Herdr app, hc or Shep's question ledger did not answer, or its own checks could not finish, and cleanup's own usage errors still exit 1 until it is ported. `land` exits 2 for malformed options or a malformed `land run` card token. A branch name git refuses still exits 1: that check runs git, which can fail for its own reasons.
+Two commands keep a code they documented first. `config get` exits 1 for a key that is not set. `cleanup` and `cleanup --check` exit 2 when the Herdr app, hc or Shep's question ledger did not answer, or its own checks could not finish. `land` exits 2 for malformed options or a malformed `land run` card token. A branch name git refuses still exits 1: that check runs git, which can fail for its own reasons.
 
 Not yet moved, and still 1: `install`'s options, `shep question`'s verbs, `shep task dispatch` with no JSON on stdin, and the format check of a PR URL. `shep brief` and `shep queue` take a `--repo` with no value after it as no `--repo`. Some commands (`uninstall`, `doctor`) ignore extra words. A word with a line break in it is printed as it is, so its usage error takes more than one line.
 

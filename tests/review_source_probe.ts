@@ -6,7 +6,7 @@ import { ExitWith } from "../src/commands/failed.ts";
 import { forgeViews } from "../src/commands/reviewForge.ts";
 import { gatherGit } from "../src/commands/reviewGit.ts";
 import { printReport } from "../src/commands/reviewPr.ts";
-import { InterruptOnChildSigint } from "../src/git.ts";
+import { interruptSelf, OnChildSigint } from "../src/git.ts";
 import { platformLayer } from "../src/platform/layer.ts";
 import { detect } from "../src/platform/Platform.ts";
 import { orSay } from "../src/reviewDesk.ts";
@@ -75,7 +75,7 @@ Effect.gen(function* () {
   }
   throw new Error(`unknown probe ${check}`);
 }).pipe(
-  Effect.provideService(InterruptOnChildSigint, true),
+  Effect.provideService(OnChildSigint, interruptSelf),
   Effect.provide(Layer.unwrap(Effect.map(detect(), platformLayer)).pipe(Layer.provideMerge(NodeServices.layer))),
   NodeRuntime.runMain,
 );

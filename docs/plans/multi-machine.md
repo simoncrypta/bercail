@@ -68,8 +68,8 @@ on.
   nothing from this one: a path it names is not local, and a script it runs
   asks (`guard.ts:453`, `:4186`, `:4521`).
 - **Cleanup refuses unreviewed work.** `bercail cleanup` refuses a worktree with
-  a changed or untracked file (`lib/cleanup.sh:39`), and picks only this
-  machine's spaces (`:177`).
+  a changed or untracked file (`src/cleanup.ts:466`), and picks only this
+  machine's spaces (`src/cleanupLook.ts:86`).
 - **Trust is per machine.** `policy-trust.json` is in each machine's state
   folder (`policyTrustFile` in `src/policy.ts`).
 - **Jobs without bd exist.** A trail job's desk reads its job with
@@ -226,7 +226,7 @@ records read as they do now. The fact goes into:
 - home's own `handoffs.jsonl` line, written only when `land ask` builds the
   home worktree. Every reader of that file at home takes `path` as a folder
   here, and dispatch and the ready routine drop a line without one
-  (`src/land.ts:515`, `src/shep/sources.ts:177`, `lib/cleanup.sh:504`,
+  (`src/land.ts:515`, `src/shep/sources.ts:177`, `src/cleanup.ts:260`,
   `src/notify/lookups.ts:118`, `src/dispatch/history.ts:104`,
   `lib/routine/ready/common.sh:93`), and the guard and dispatch match its
   `desk` against home's own terminals (`guard.ts:4843`,
@@ -391,10 +391,9 @@ goes to Herdr as an issue, not into a bercail workaround.
 Each slice is one desk and one staged change, in TypeScript on Effect under
 `src/`. Each ends green. Each behavior change gets a test that fails without
 it, with `hc` and `ssh` as stand-ins, never a real machine. bercail's land
-chain is already compiled (`src/land*.ts`). `handoff-spawn` and
-`lib/cleanup.sh` are still bash, so slices 4 and 7 port the part they change
-first, or make the smallest bash change if Simon prefers to wait for their
-port.
+chain is already compiled (`src/land*.ts`). So is cleanup (`src/cleanup*.ts`), which slice 7
+changes. `handoff-spawn` is still bash, so slice 4 ports the part it changes
+first, or makes the smallest bash change if Simon prefers to wait for its port.
 
 0. **Spike on the X1, by hand.** Simon does the steps first: the tailnet
    policy, home reinstalled from a clean commit, the X1 added as an hc

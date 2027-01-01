@@ -359,18 +359,23 @@ export const recoverGone = (path: string) =>
         return yield* goneError(`${path} is still there; check it by hand before recording it as gone`);
       }
     }
-    if (empty && !(yield* removeEmpty(path))) {
-      return yield* goneError(
-        `could not remove the empty folder ${path}, or it is reached through a link; once it is gone, retry`,
-      );
-    }
-    yield* recordRetired(path, repo, branch, true).pipe(
-      Effect.tapError((error) => Console.error(error.message)),
-      Effect.catch(() => goneError(`could not record ${path} in retired.jsonl`)),
+    // A signal must not skip the ledger once the folder is gone.
+    yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        if (empty && !(yield* removeEmpty(path))) {
+          return yield* goneError(
+            `could not remove the empty folder ${path}, or it is reached through a link; once it is gone, retry`,
+          );
+        }
+        yield* recordRetired(path, repo, branch, true).pipe(
+          Effect.tapError((error) => Console.error(error.message)),
+          Effect.catch(() => goneError(`could not record ${path} in retired.jsonl`)),
+        );
+        const removed = empty ? `removed the empty folder ${path}; ` : "";
+        const next = branch ? `; a dispatch of its job starts a new desk on ${branch} or a new branch` : "";
+        yield* Console.log(`→ ${removed}recorded ${path} as retired${next}`);
+      }),
     );
-    const removed = empty ? `removed the empty folder ${path}; ` : "";
-    const next = branch ? `; a dispatch of its job starts a new desk on ${branch} or a new branch` : "";
-    yield* Console.log(`→ ${removed}recorded ${path} as retired${next}`);
   });
 
 export const retire = (main: string, branch: string, tip: string, preview?: string) =>
@@ -519,6 +524,13 @@ export const archiveRefusal = (wt: string, dir: string) =>
 const archiveError = (why: string) => Effect.fail({ code: 3, message: `${why}; nothing was removed` });
 const unfinished = Effect.fail({ code: 2, message: "cleanup's archive did not finish; nothing was removed" });
 
+// Whether the copy in DEST is there, and not a link to one.
+export const isArchived = (dest: string) =>
+  Effect.tryPromise(() => lstat(`${dest}/.bercail`)).pipe(
+    Effect.map((info) => info.isDirectory()),
+    Effect.orElseSucceed(() => false),
+  );
+
 export const archiveEvidence = (wt: string, dir: string) =>
   Effect.gen(function* () {
     const proc = yield* Proc;
@@ -556,6 +568,13 @@ export const archiveEvidence = (wt: string, dir: string) =>
         }
       }
     }
+    // A signal must not leave part of a copy under the name of a whole one.
+    yield* Effect.uninterruptible(copyEvidence(wt, dest));
+    return saved;
+  });
+
+const copyEvidence = (wt: string, dest: string) =>
+  Effect.gen(function* () {
     const created = yield* Effect.tryPromise(() => mkdir(dest, { mode: 0o700 })).pipe(
       Effect.tapError((error) => Console.error(String(error.cause))),
       Effect.isSuccess,
@@ -563,7 +582,7 @@ export const archiveEvidence = (wt: string, dir: string) =>
     if (!created) {
       return yield* archiveError(`could not make the archive dir ${dest}`);
     }
-    const copied = yield* proc.run("cp", ["-a", `${wt}/.bercail`, `${dest}/`], { stderrFd: 2 }).pipe(
+    const copied = yield* (yield* Proc).run("cp", ["-a", `${wt}/.bercail`, `${dest}/`], { stderrFd: 2 }).pipe(
       Effect.map(({ exitCode }) => exitCode === 0),
       Effect.catch((error) => Console.error(error.message).pipe(Effect.as(false))),
     );
@@ -573,8 +592,9 @@ export const archiveEvidence = (wt: string, dir: string) =>
       );
       return yield* archiveError(`could not copy ${wt}/.bercail to ${dest}`);
     }
-    const proof = yield* Effect.tryPromise(() => lstat(`${dest}/.bercail`)).pipe(Effect.orElseSucceed(() => undefined));
-    return proof?.isDirectory() ? saved : yield* unfinished;
+    if (!(yield* isArchived(dest))) {
+      return yield* unfinished;
+    }
   });
 
 const Target = Schema.Struct({ worktree: nullable(Schema.String), desk: nullable(Schema.String) });

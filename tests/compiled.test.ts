@@ -138,17 +138,15 @@ it.effect("native Windows neither advertises nor runs the POSIX cleanup handoffs
     const help = (yield* TestConsole.logLines).join("\n");
     const results = [];
     for (const args of [
-      ["gone", "--", path],
-      ["remove", "--", ""],
-      ["prepare", "--", path, "check", "self", path],
-      ["prepare", "--", path, "real", "self", path],
+      ["run", "--", "off", "", "", "", "", "--gone", path],
+      ["check", "--", path],
     ]) {
       results.push(yield* cleanup(...args).pipe(Effect.match({ onFailure: (error) => error, onSuccess: () => null })));
     }
     expect(existsSync(join(state, "retired.jsonl"))).toBe(false);
-    expect(results).toMatchObject([{ code: 2 }, { code: 2 }, { code: 2 }, { code: 2 }]);
-    expect(help).not.toMatch(/\bgone\b|\bremove\b|target|prepare|archive/);
-    expect((yield* TestConsole.errorLines).join("\n")).toContain('unknown command "prepare"');
+    expect(results).toMatchObject([{ code: 2 }, { code: 2 }]);
+    expect(help).not.toMatch(/^\s*(run|check)\b/m);
+    expect((yield* TestConsole.errorLines).join("\n")).toContain('unknown command "run"');
   }).pipe(Effect.scoped, Effect.provide(host(windows))),
 );
 

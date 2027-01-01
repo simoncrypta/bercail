@@ -176,15 +176,11 @@ check_agrees() {
   assert_eq "$(grep '^error:' <<<"$out")" "$(grep '^error:' <<<"$check")" "$why: --check gives cleanup's reason"
 }
 
-# cleanup --check on WT as lib/routine/cleanup.sh runs it, with set -e off once a caller tests its status.
+# cleanup --check on WT as lib/routine/cleanup.sh runs it: a refusal exits 3.
 routine_check() (
   # shellcheck source=/dev/null
   source "$ROOT/lib/common.sh"
-  for lib in "${BERCAIL_LIBS[@]}" cleanup; do
-    # shellcheck source=/dev/null
-    source "$ROOT/lib/$lib.sh"
-  done
-  cmd_cleanup --check "$1"
+  run_compiled cleanup check -- "$1"
 )
 
 # The processes a test starts in a worktree, and those they start (*.pid),

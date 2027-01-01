@@ -1,9 +1,10 @@
 // Cleanup once its checks passed and .bercail/ is archived: ends the space's terminals,
 // stops what still runs in the worktree, removes it, then retires the branch, records the
 // retirement and closes the space.
-import { Clock, Console, Effect, Schema } from "effect";
+import { Clock, Console, Effect } from "effect";
 import { leftoverHow, recordRetired, retire } from "./cleanup.ts";
-import { laterLook, Look, Unread } from "./cleanupLook.ts";
+import type { Look } from "./cleanupLook.ts";
+import { laterLook, Unread } from "./cleanupLook.ts";
 import { lookThenStop } from "./cleanupStop.ts";
 import { ExitWith } from "./commands/failed.ts";
 import { entryAt } from "./files.ts";
@@ -13,17 +14,16 @@ import { at, isJsonObject, jsonOf } from "./json.ts";
 
 type FirstLook = typeof Look.Type;
 
-// What the checks found, as lib/cleanup.sh hands it on.
-export const Checked = Schema.Struct({
-  wt: Schema.String,
-  main: Schema.String,
-  common: Schema.String,
-  branch: Schema.String,
-  tip: Schema.String,
-  look: Look,
-});
-// dest is where .bercail/ is archived, or "" with none.
-type Archived = typeof Checked.Type & { readonly dest: string };
+export interface Checked {
+  readonly wt: string;
+  readonly main: string;
+  readonly common: string;
+  readonly branch: string;
+  readonly tip: string;
+  readonly look: FirstLook;
+  // Where .bercail/ is archived, or "" with none.
+  readonly dest: string;
+}
 
 export const stop = (code: number, why: string) =>
   Console.error(`error: ${why}`).pipe(Effect.andThen(Effect.fail(new ExitWith({ code }))));
@@ -75,7 +75,7 @@ const unchanged = <A extends { readonly problems: ReadonlyArray<string> }, R>(
   );
 const LOOK = "its look at what Herdr shows";
 
-const removeWorktree = ({ wt, main, common, branch, tip, look, dest }: Archived) =>
+const removeWorktree = ({ wt, main, common, branch, tip, look, dest }: Checked) =>
   Effect.gen(function* () {
     const ending = look.tree.end.join(" ");
     // git drops the worktree even when a file written there meanwhile keeps its
@@ -115,7 +115,7 @@ const removeWorktree = ({ wt, main, common, branch, tip, look, dest }: Archived)
     );
   });
 
-const closeSpace = ({ wt, look }: Archived) =>
+const closeSpace = ({ wt, look }: Checked) =>
   Effect.gen(function* () {
     const { space, window } = look;
     if (!space) {
@@ -144,7 +144,7 @@ const closeSpace = ({ wt, look }: Archived) =>
 
 const count = (value: unknown) => (Array.isArray(value) ? value.length : 0);
 
-export const remove = (checked: Archived) =>
+export const remove = (checked: Checked) =>
   Effect.gen(function* () {
     const { wt, look, dest } = checked;
     yield* info(dest ? `archived .bercail/ to ${dest}/.bercail` : `no .bercail/ in ${wt} to archive`);

@@ -99,13 +99,12 @@ for (const mode of ["real", "--check"]) {
         cat >"$FAKE_BIN/node" <<'SH'
 #!/bin/sh -e
 case "$*" in
-  *"cleanup prepare "*)
+  *"cleanup run "*)
     ln -sfn "$WORK/widgets.bravo" "$STATE/target"
     rc=0
     real-node "$@" || rc=$?
     ln -sfn "$WORK/widgets.alpha" "$STATE/target"
     exit "$rc" ;;
-  *"cleanup remove "*) touch "$STATE/again"; exit 1 ;;
 esac
 exec real-node "$@"
 SH
@@ -116,7 +115,7 @@ SH
         assert_eq 2 "$rc" "$out"
         assert_kept alpha swap
         assert_kept bravo swap
-        [[ ! -e "$STATE/again" && ! -s "$CALLS" ]] || fail "looked at the wrong checkout"
+        [[ ! -s "$CALLS" ]] || fail "looked at the wrong checkout"
         assert_eq "error: cleanup's target did not finish; nothing was removed" "$out" refusal`,
       mode,
     );
@@ -133,7 +132,6 @@ for (const how of ["persistent", "restored during cp"]) {
       sed -i '2i if [[ "$1" == status && ! -e "$WORK/aside" ]]; then\
         git -C "$WORK/widgets" worktree move "$WORK/widgets.alpha" "$WORK/aside" && ln -s "$WORK/widgets.bravo" "$WORK/widgets.alpha"\
       fi' "$HERDR_APP_BIN"
-      sed -i '2i case "$*" in *"cleanup remove "*) touch "$STATE/again"; exit 1 ;; esac' "$FAKE_BIN/node"
       cat >"$FAKE_BIN/cp" <<'SH'
 #!/bin/sh -e
 "$REAL_CP" "$@"
@@ -147,65 +145,163 @@ SH
       out="$("$BERCAIL" cleanup "$STATE/target" 2>&1)" || rc=$?
       assert_eq 2 "$rc" "$out"
       assert_kept bravo "${how}"
-      [[ ! -e "$STATE/again" && "$STATE/target" -ef "$WORK/widgets.bravo" ]] || fail "expected redirect and no recheck"
+      [[ "$STATE/target" -ef "$WORK/widgets.bravo" ]] || fail "expected redirect"
       assert_eq '# alpha' "$(<"$WORK/aside/.bercail/description.md")" source
       assert_eq '# bravo' "$(<"$STATE/target/.bercail/description.md")" redirect`);
   });
 }
 
-it("cleanup needs a real archive before and after the prepare reply", async (ctx) => {
+it("cleanup needs a real archive, and the path it was given to still name the checkout after the copy", async (ctx) => {
   const { direct } = await fixture(ctx);
   await direct(String.raw`desk_space alpha
-    export ARCHIVE REAL_CP="$(command -v cp)"
+    export REAL_CP="$(command -v cp)"
     cat >"$FAKE_BIN/cp" <<'SH'
 #!/bin/sh
 case "$FAULT" in
   absent) exit 0 ;;
   link) exec ln -s "$2" "$3/.bercail" ;;
+  retargeted) ln -sfn "$STATE" "$STATE/target" ;;
 esac
 exec "$REAL_CP" "$@"
 SH
-    mv "$FAKE_BIN/node" "$FAKE_BIN/real-node"
-    cat >"$FAKE_BIN/node" <<'SH'
-#!/bin/sh
-case "$*" in
-  *"cleanup prepare "*)
-    real-node "$@" 3>"$STATE/reply" || exit $?
-    case "$FAULT" in
-      absent|link) touch "$STATE/unproved" ;;
-      replaced) set -- "$ARCHIVE"/*/.bercail; mv "$1" "$STATE/saved" && ln -s "$STATE/saved" "$1" ;;
-      retargeted) ln -sfn "$STATE" "$STATE/target" ;;
-      *) cat "$STATE/reply" >&3; exit "$FAULT" ;;
-    esac
-    cat "$STATE/reply" >&3; exit ;;
-  *"cleanup remove "*) touch "$STATE/again"; exit 1 ;;
-esac
-exec real-node "$@"
-SH
-    chmod +x "$FAKE_BIN/node" "$FAKE_BIN/cp"
-    for fault in 1 137 130 absent link replaced retargeted; do
-      rc=0 want=2 target="$WORK/widgets.alpha"
-      [[ "$fault" != 130 ]] || want=130
+    chmod +x "$FAKE_BIN/cp"
+    ln -s "$WORK/widgets.alpha" "$STATE/target"
+    for fault in absent link retargeted; do
+      rc=0 step=archive
+      FAULT="$fault" "$BERCAIL" cleanup "$STATE/target" >"$STATE/out" 2>"$STATE/err" || rc=$?
+      assert_eq 2 "$rc" "$fault: $(<"$STATE/err")"
+      [[ ! -s "$STATE/out" ]] || fail "$fault: continued"
       if [[ "$fault" == retargeted ]]; then
-        ln -s "$target" "$STATE/target"
-        target="$STATE/target"
+        step=prepare
+        [[ "$STATE/target" -ef "$STATE" && -f "$(find "$ARCHIVE" -name description.md)" ]] || fail "lost the copy"
       fi
-      FAULT="$fault" "$BERCAIL" cleanup "$target" >"$STATE/out" 2>"$STATE/err" || rc=$?
-      assert_eq "$want" "$rc" "$fault: $(<"$STATE/err")"
-      [[ ! -s "$STATE/out" && ! -e "$STATE/again" ]] || fail "$fault: continued after an unproved copy"
-      [[ ! -e "$STATE/unproved" ]] || fail "$fault: prepare claimed success"
-      case "$fault" in
-        absent|link) assert_has "$(<"$STATE/err")" "cleanup's archive did not finish; nothing was removed" "$fault" ;;
-        replaced) [[ -f "$STATE/saved/description.md" ]] || fail "no copy to replace" ;;
-        *) [[ -f "$(find "$ARCHIVE" -name description.md)" ]] || fail "$fault: lost the copy" ;;
-      esac
-      if [[ "$fault" == retargeted ]]; then
-        [[ "$target" -ef "$STATE" ]] || fail "did not retarget the link"
-        assert_eq "error: cleanup's prepare did not finish; nothing was removed" "$(<"$STATE/err")" refusal
-      fi
+      assert_eq "error: cleanup's $step did not finish; nothing was removed" "$(<"$STATE/err")" "$fault"
       mv "$ARCHIVE" "$STATE/saved-$fault"
       assert_kept alpha "$fault"
     done`);
+});
+
+it("cleanup ends no terminal if the checkout moves during the copy", async (ctx) => {
+  const { direct } = await fixture(ctx);
+  await direct(String.raw`desk_space alpha
+    export WORK REAL_CP="$(command -v cp)"
+    cat >"$FAKE_BIN/cp" <<'SH'
+#!/bin/sh -e
+"$REAL_CP" "$@"
+git -C "$WORK/widgets" worktree move "$WORK/widgets.alpha" "$WORK/aside"
+SH
+    chmod +x "$FAKE_BIN/cp"
+    rc=0
+    out="$("$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || rc=$?
+    [[ -f "$WORK/aside/.bercail/description.md" && -f "$(find "$ARCHIVE" -name description.md)" ]] || fail "expected move and copy"
+    if grep -q '^hc kill\|space.close' "$CALLS"; then fail "acted on the missing checkout: $out"; fi
+    assert_eq 2 "$rc" "$out"
+    assert_eq "error: cleanup's prepare did not finish; nothing was removed" "$out" refusal`);
+});
+
+for (const how of [
+  "a link in its logical path",
+  "CDPATH",
+  "a link to the caller's folder",
+  "a relative CDPATH from a folder whose link moved",
+]) {
+  it(`cleanup repeats the caller's cd after the copy, which ${how} can lead elsewhere`, async (ctx) => {
+    const { direct } = await fixture(ctx);
+    await direct(
+      String.raw`desk_space alpha
+        desk_space bravo
+        export REAL_CP="$(command -v cp)" LINK="$STATE/logical/target" TO="$WORK/widgets.bravo"
+        mkdir -p "$STATE/logical" "$STATE/physical/deep" "$STATE/other/deep"
+        ln -s "$WORK/widgets.alpha" "$STATE/physical/target"
+        path=../target
+        case "$1" in
+          CDPATH)
+            cd "$STATE/physical"
+            path=target
+            export CDPATH="$STATE/logical:" ;;
+          *folder)
+            ln -s "$WORK/widgets.bravo" "$STATE/other/target"
+            ln -s "$STATE/physical" "$STATE/view"
+            LINK="$STATE/view" TO="$STATE/other"
+            cd -L "$STATE/view/deep" ;;
+          *moved)
+            # The caller's own folder finds bravo through alt. The one its name leads to has no alt.
+            mkdir "$STATE/other/next"
+            ln -s "$WORK/widgets.bravo" "$STATE/other/next/target"
+            ln -s "$WORK/widgets.alpha" "$STATE/other/target"
+            ln -s "$STATE/view/next" "$STATE/physical/alt"
+            ln -s "$STATE/physical" "$STATE/view"
+            LINK="$STATE/view" TO="$STATE/other"
+            cd -L "$STATE/view"
+            path=target
+            export CDPATH=alt: ;;
+          *)
+            ln -s "$STATE/physical/deep" "$STATE/logical/deep"
+            ln -s "$WORK/widgets.alpha" "$LINK"
+            cd -L "$STATE/logical/deep" ;;
+        esac
+        cat >"$FAKE_BIN/cp" <<'SH'
+#!/bin/sh -e
+"$REAL_CP" "$@"
+ln -sfn "$TO" "$LINK"
+SH
+        chmod +x "$FAKE_BIN/cp"
+        "$BERCAIL" cleanup --check "$path" >/dev/null || fail "refused before the redirect"
+        rc=0
+        out="$("$BERCAIL" cleanup "$path" 2>&1)" || rc=$?
+        [[ "$path" -ef "$WORK/widgets.alpha" && -f "$(find "$ARCHIVE" -name description.md)" ]] || fail "expected a copy: $out"
+        assert_eq 2 "$rc" "$out"
+        assert_eq "error: cleanup's prepare did not finish; nothing was removed" "$out" refusal
+        mv "$ARCHIVE" "$STATE/saved"
+        assert_kept alpha redirect
+        assert_kept bravo redirect`,
+      how,
+    );
+  });
+}
+
+for (const how of ["moved away", "replaced by a link"]) {
+  it(`cleanup ends no terminal if the copy is ${how} before removal starts`, async (ctx) => {
+    const { direct } = await fixture(ctx);
+    await direct(
+      String.raw`desk_space alpha
+        export ARCHIVE HOW="$1" REAL_BASH="$(command -v bash)" REAL_CP="$(command -v cp)"
+        cat >"$FAKE_BIN/cp" <<'SH'
+#!/bin/sh -e
+"$REAL_CP" "$@"
+touch "$STATE/copied"
+SH
+        # Cleanup next starts Bash to repeat the caller's cd, once it has checked the copy.
+        cat >"$FAKE_BIN/bash" <<'SH'
+#!/bin/sh -e
+if [ -e "$STATE/copied" ] && [ ! -e "$STATE/taken" ]; then
+  copy="$(echo "$ARCHIVE"/*/.bercail)"
+  mv "$copy" "$STATE/taken"
+  [ "$HOW" = "moved away" ] || ln -s "$STATE/taken" "$copy"
+fi
+exec "$REAL_BASH" "$@"
+SH
+        chmod +x "$FAKE_BIN/cp" "$FAKE_BIN/bash"
+        rc=0
+        out="$("$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || rc=$?
+        [[ -f "$STATE/taken/description.md" ]] || fail "the copy was not taken: $out"
+        assert_eq 2 "$rc" "$out"
+        assert_eq "error: cleanup's prepare did not finish; nothing was removed" "$out" refusal
+        mv "$ARCHIVE" "$STATE/saved"
+        assert_kept alpha "$1"`,
+      how,
+    );
+  });
+}
+
+it("cleanup takes an absolute path from a folder that is gone", async (ctx) => {
+  const { direct } = await fixture(ctx);
+  await direct(String.raw`desk_space alpha
+    mkdir "$STATE/gone"
+    cd "$STATE/gone"
+    rmdir "$STATE/gone"
+    out="$("$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || fail "$out"
+    [[ ! -e "$WORK/widgets.alpha" ]] || fail "the worktree stays: $out"`);
 });
 
 it("cleanup refuses a logical archive parent inside the checkout even when the physical copy would be outside", async (ctx) => {
@@ -263,12 +359,8 @@ it("cleanup archive rechecks the physical parent and removes only its own failed
     dest="$ARCHIVE/20261229T000000Z-alpha"
     rc=0
     out="$("$BERCAIL" cleanup archive -- "$wt" 2>&1)" || rc=$?
-    assert_eq 1 "$rc" "$out"
+    assert_eq 2 "$rc" "$out"
     assert_has "$out" 'usage: bercail cleanup' "private operation"
-    source "$ROOT/lib/common.sh"
-    rc=0
-    run_compiled cleanup prepare -- "$wt" other self "$wt" 3>"$STATE/reply" || rc=$?
-    [[ $rc != 0 && ! -e "$ARCHIVE" && ! -s "$STATE/reply" ]] || fail "accepted an invalid mode"
     printf '#!/bin/sh\nexit 1\n' >"$FAKE_BIN/date"
     chmod +x "$FAKE_BIN/date"
     rc=0
@@ -435,6 +527,21 @@ async function goneHandoff(ctx: TestContext) {
   }
   return { check, direct, refuses };
 }
+
+it("cleanup --gone sent TERM as it removes the empty folder still records the retirement", async (ctx) => {
+  const { direct } = await fixture(ctx);
+  await direct(String.raw`wt="$WORK/widgets.gone"
+    mkdir -p "$wt" "$XDG_STATE_HOME/bercail"
+    jq -nc --arg path "$wt" --arg repo "$WORK/widgets" '{$path, $repo, branch: "gone"}' >"$XDG_STATE_HOME/bercail/handoffs.jsonl"
+    # As kill(1) on the pid the caller started, once the folder is gone.
+    printf '#!/bin/bash\n%q "$@" && kill -TERM "$(<"$STATE/pid")" && sleep 0.5\n' "$(command -v rmdir)" >"$FAKE_BIN/rmdir"
+    chmod +x "$FAKE_BIN/rmdir"
+    rc=0
+    out="$(bash -c 'echo $$ >"$STATE/pid"; exec "$@"' _ "$BERCAIL" cleanup --gone "$wt" 2>&1)" || rc=$?
+    assert_eq 143 "$rc" "$out"
+    [[ ! -e "$wt" ]] || fail "the folder stays: $out"
+    jq -e --arg p "$wt" '.path == $p and .gone' "$XDG_STATE_HOME/bercail/retired.jsonl" >/dev/null || fail "not recorded: $out"`);
+});
 
 it("cleanup --gone refuses a recorded repo ending in a newline before rmdir", async (ctx) => {
   const { check, direct, refuses } = await goneHandoff(ctx);
@@ -986,7 +1093,7 @@ SH
           fi
           err="$(<"$STATE/err")"
           if [[ "$LIST" == newline ]]; then
-            assert_eq 1 "$rc" "$mode: $err"
+            assert_eq "$([[ "$mode" == routine ]] && echo 3 || echo 1)" "$rc" "$mode: $err"
             assert_has "$err" "main checkout's path contains a newline" "$mode"
           else
             assert_eq 2 "$rc" "$mode: $err"
@@ -1052,12 +1159,10 @@ for (const fault of [
             export CDPATH="$STATE"
             step=target ;;
         esac
-        sed -i '2i case "$*" in *"cleanup remove "*) touch "$STATE/again"; exit 1 ;; esac' "$FAKE_BIN/node"
         rc=0
         out="$("$BERCAIL" cleanup widgets.alpha 2>&1)" || rc=$?
         assert_eq 2 "$rc" "$out"
         assert_kept alpha "$1"
-        [[ ! -e "$STATE/again" ]] || fail "$1: reached recheck"
         assert_eq "error: cleanup's $step did not finish; nothing was removed" "$out" refusal`,
       fault,
     );
@@ -1082,87 +1187,6 @@ it("cleanup refuses real removal when its invoking Bash has nocasematch on", asy
       unlink "$ARCHIVE"
       assert_kept alpha "$option"
     done`);
-});
-
-it("cleanup rejects a failed or damaged prepare before preview or action", async (ctx) => {
-  const { direct } = await fixture(ctx);
-  await direct(String.raw`desk_space alpha
-    desk_space bravo
-    wt="$WORK/widgets.alpha"
-    mv "$FAKE_BIN/node" "$FAKE_BIN/real-node"
-    cat >"$FAKE_BIN/node" <<'SH'
-#!/bin/sh
-case "$*" in
-  *"cleanup prepare "*)
-    if [ "$STATUS" = capture ]; then real-node "$@" 3>"$STATE/good" && exit 1; exit 2; fi
-    cat "$STATE/reply" >&3; exit "$STATUS" ;;
-esac
-exec real-node "$@"
-SH
-    chmod +x "$FAKE_BIN/node"
-    bad() {
-      local rc=0
-      STATUS="$1" prepare >"$STATE/out" 2>"$STATE/err" || rc=$?
-      assert_eq 2 "$rc" "$mode $2: $(<"$STATE/err")"
-      assert_has "$(<"$STATE/err")" "cleanup's prepare did not finish; nothing was removed" "the error"
-      [[ ! -s "$STATE/out" ]] || fail "$mode $2: preview or machine data leaked"
-      if [[ "$mode:$1" == real:capture ]]; then
-        [[ -d "$ARCHIVE" && -f "$(find "$ARCHIVE" -name description.md)" ]] || fail "expected copy before the failed reply"
-        mv "$ARCHIVE" "$STATE/saved"
-      fi
-      assert_kept alpha "$mode $2"
-    }
-    prepare() {
-      case "$mode" in
-        real) "$BERCAIL" cleanup "$wt" ;;
-        routine) routine_check "$wt" ;;
-        *) "$BERCAIL" cleanup --check "$wt" ;;
-      esac
-    }
-    for mode in --check real; do
-      bad capture "failed after a full answer"
-      [[ -s "$STATE/good" ]] || fail "no preparation"
-      cp "$STATE/good" "$STATE/reply"; bad 1 "valid answer, failed helper"
-      : >"$STATE/reply"
-      for status in 0 1 127 137; do bad "$status" "empty $status"; done
-      cat "$STATE/good" "$STATE/good" >"$STATE/reply"; bad 0 duplicate
-      sed 's/alpha/bravo/' "$STATE/good" >"$STATE/reply"; bad 0 changed
-      sed '2s/^e/E/' "$STATE/good" >"$STATE/reply"
-      if [[ "$mode" == --check ]]; then
-        (export BASHOPTS; shopt -s nocasematch; bad 0 "base64 case")
-      else
-        bad 0 "base64 case"
-      fi
-      for byte in '\000' '\377' '\n'; do
-        cp "$STATE/good" "$STATE/reply"; printf '%b' "$byte" >>"$STATE/reply"; bad 0 "$byte"
-      done
-      head -n 1 "$STATE/good" | sed 's/^{/{"wt":"other",/' >"$STATE/reply"
-      head -n 1 "$STATE/reply" | jq -Rj '@base64' >>"$STATE/reply"
-      bad 0 "duplicate key"
-      while read -r edit; do
-        head -n 1 "$STATE/good" | jq -c "$edit" >"$STATE/reply"
-        head -n 1 "$STATE/reply" | jq -Rj '@base64' >>"$STATE/reply"
-        bad 0 "$edit"
-      done <<'EOF'
-.wt |= sub("alpha"; "bravo")
-.main = null
-.common = ""
-.branch = false
-.branch = "a\nb"
-.tip = 1
-.preview |= if . == "" then "other" else "" end
-.saved = "20261229T000000Z-../other"
-.saved = null
-.saved |= if . == "" then "20261229T000000Z-alpha" else "" end
-.look.window = "false"
-.look.tree.end = ["d-alpha\nb-alpha"]
-.look.terminals[0].live = null
-EOF
-    done
-    mode=routine
-    : >"$STATE/reply"; bad 0 "routine, no answer"
-    bad capture "routine, failed helper"
-    cp "$STATE/good" "$STATE/reply"; bad 137 "routine, interrupted after a full reply"`);
 });
 
 it("cleanup exits 2, and says what it ended and what stays, when a later look or its stop cannot read", async (ctx) => {
@@ -1209,12 +1233,12 @@ for (const [signal, code] of [
     await direct(
       String.raw`desk_space alpha
         wt="$WORK/widgets.alpha"
-        # As kill(1) on the pid the caller started: git itself gets no signal.
-        printf '#!/bin/bash\n[[ " $* " != *" worktree remove "* ]] || { kill -%s "$PPID"; sleep 0.5; }\nexec %q "$@"\n' "$1" "$(command -v git)" >"$FAKE_BIN/git"
+        # As kill(1) on the pid the caller started: git itself gets no signal, and no
+        # shell in between may take it.
+        printf '#!/bin/bash\n[[ " $* " != *" worktree remove "* ]] || { kill -%s "$(<"$STATE/pid")"; sleep 0.5; }\nexec %q "$@"\n' "$1" "$(command -v git)" >"$FAKE_BIN/git"
         chmod +x "$FAKE_BIN/git"
-        # The fixture's node wrapper execs, so git's parent is cleanup.
         rc=0
-        out="$("$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
+        out="$(bash -c 'echo $$ >"$STATE/pid"; exec "$@"' _ "$BERCAIL" cleanup "$wt" 2>&1)" || rc=$?
         assert_eq "$2" "$rc" "$out"
         [[ ! -e "$wt" ]] || fail "removal cut short: $out"
         jq -e --arg p "$wt" '.path == $p' "$XDG_STATE_HOME/bercail/retired.jsonl" >/dev/null || fail "not recorded: $out"
@@ -1225,29 +1249,36 @@ for (const [signal, code] of [
   });
 }
 
-it("cleanup exits 2 on a failed preview, and removes nothing on a damaged handoff to its removal", async (ctx) => {
-  const { direct, localOut } = await fixture(ctx);
-  await localOut("child");
-  await direct(String.raw`declare rc status answer wt="$WORK/widgets.alpha"
-    desk_space alpha
-    for answer in "" '{}' '{"wt":"'"$wt"'"}'; do
+it("cleanup --check reports an unread check when only its git is interrupted, and a removal exits 130", async (ctx) => {
+  const { direct } = await fixture(ctx);
+  await direct(String.raw`desk_space alpha
+    printf '#!/bin/bash\n[[ " $* " != *" $INTERRUPTED"* ]] || kill -INT "$$"\nexec %q "$@"\n' "$(command -v git)" >"$FAKE_BIN/git"
+    chmod +x "$FAKE_BIN/git"
+    for INTERRUPTED in --show-toplevel --git-common-dir; do
+      export INTERRUPTED
       rc=0
-      out="$(node "$ROOT/src/main.ts" cleanup remove -- "" <<<"$answer" 2>&1)" || rc=$?
-      assert_eq "2 error: cleanup's prepare did not finish; nothing was removed" "$rc $out" "handoff $answer"
-      assert_kept alpha "handoff $answer"
-    done
-    sed -i '2i case "$*" in *"cleanup prepare "*) exit "$STATUS" ;; esac' "$FAKE_BIN/node"
-    for status in 0 1 130 137; do
+      out="$("$BERCAIL" cleanup --check "$WORK/widgets.alpha" 2>&1)" || rc=$?
+      assert_eq 2 "$rc" "$INTERRUPTED: $out"
+      assert_eq "error: cleanup's prepare did not finish; nothing was removed" "$out" "$INTERRUPTED"
       rc=0
-      out="$(STATUS="$status" "$BERCAIL" cleanup --check "$wt" 2>&1)" || rc=$?
-      assert_eq 2 "$rc" "--check whose preparation exits $status: $out"
-      assert_has "$out" "cleanup's prepare did not finish; nothing was removed" "the error"
-    done
-    git -C "$WORK/widgets" worktree add -q -b bravo "$WORK/widgets.bravo" master
+      out="$("$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || rc=$?
+      assert_eq 130 "$rc" "$INTERRUPTED: $out"
+      assert_kept alpha "$INTERRUPTED"
+    done`);
+});
+
+it("cleanup sent TERM as it copies the evidence finishes the copy, then stops", async (ctx) => {
+  const { direct } = await fixture(ctx);
+  await direct(String.raw`desk_space alpha
+    # As kill(1) on the pid the caller started, with the copy begun under its final name.
+    printf '#!/bin/bash\nmkdir "$3/.bercail" && kill -TERM "$(<"$STATE/pid")" && sleep 0.5\nexec %q "$@"\n' "$(command -v cp)" >"$FAKE_BIN/cp"
+    chmod +x "$FAKE_BIN/cp"
     rc=0
-    out="$(STATUS=130 "$BERCAIL" cleanup --check "$WORK/widgets.bravo" 2>&1)" || rc=$?
-    assert_eq 2 "$rc" "interrupted preview without a space: $out"
-    assert_has "$out" "cleanup's prepare did not finish; nothing was removed" "the error"`);
+    out="$(bash -c 'echo $$ >"$STATE/pid"; exec "$@"' _ "$BERCAIL" cleanup "$WORK/widgets.alpha" 2>&1)" || rc=$?
+    assert_eq 143 "$rc" "$out"
+    diff -r "$WORK/widgets.alpha/.bercail" "$(echo "$ARCHIVE"/*/.bercail)" || fail "left a partial copy: $out"
+    mv "$ARCHIVE" "$STATE/saved"
+    assert_kept alpha TERM`);
 });
 
 it("cleanup reports a changed space label containing a tab as a refusal, not a failed read", async (ctx) => {
@@ -1622,13 +1653,11 @@ for (const mode of ["--check", ""]) {
       String.raw`desk_space alpha
         wt="$WORK/widgets.alpha"
         printf 'export -n HC_TERMINAL_ID\n' >"$STATE/startup"
-        sed -i '1s:/bin/sh:/bin/bash:
-          2i case "$*" in *"cleanup remove "*) touch "$STATE/again"; exit 1 ;; esac' "$FAKE_BIN/node"
+        sed -i '1s:/bin/sh:/bin/bash:' "$FAKE_BIN/node"
         rc=0
         out="$(BASH_ENV="$STATE/startup" HC_TERMINAL_ID=d-alpha "$BERCAIL" cleanup $1 "$wt" 2>&1)" || rc=$?
         assert_eq 1 "$rc" "$out"
         assert_eq "error: refusing to clean up $wt from its own space (d-alpha); run it from Shep or another shell" "$out" refusal
-        [[ ! -e "$STATE/again" ]] || fail "reached recheck"
         assert_kept alpha "own desk"`,
       mode,
     );
@@ -2577,6 +2606,20 @@ it("cleanup --check takes one worktree, like cleanup", async (ctx) => {
   await localOut("child");
   await check('if out="$("$BERCAIL" cleanup --check 2>&1)"; then fail "--check with no worktree passes: $out"; fi');
   await direct('assert_has "$out" "usage: bercail cleanup [--check] <worktree>" "the usage names --check"');
+  await direct(String.raw`exits() {
+      local want="$1" rc=0
+      shift
+      "$BERCAIL" cleanup "$@" >"$STATE/out" 2>"$STATE/err" || rc=$?
+      assert_eq "$want" "$rc" "cleanup $*: $(<"$STATE/err")"
+      assert_eq "0 1" "$(wc -l <"$STATE/out") $(wc -l <"$STATE/err")" "one line on stderr for: $*"
+    }
+    for args in "" "--check" "a b" "--gone" "--gone relative" "--nosuch" "--check --gone /a" "branches -- $WORK" "run -- off a"; do
+      # shellcheck disable=SC2086
+      exits 2 $args
+    done
+    # A private step's name is a path like any other.
+    exits 1 space
+    exits 1 "$WORK/absent"`);
 });
 
 it("cleanup refuses, and changes nothing, while a question to the person is about the worktree or its desk", async (ctx) => {

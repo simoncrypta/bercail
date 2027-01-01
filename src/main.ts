@@ -4,7 +4,7 @@
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { Effect, Layer, Runtime } from "effect";
-import { InterruptOnChildSigint } from "./git.ts";
+import { interruptSelf, OnChildSigint } from "./git.ts";
 import { recordTiming } from "./heavyTiming.ts";
 import type { Observation } from "./platform/heavyRecorder.ts";
 import { platformLayer } from "./platform/layer.ts";
@@ -47,7 +47,7 @@ if (process.send && process.argv.length === 3 && process.argv[2] === "--heavy-re
   // the runtime interrupt the backend and report any uncertain write, or let cleanup
   // finish a removal git has started.
   let terminated = false;
-  const verbs = { todo: ["add", "target", "route", "done", "supersede"], cleanup: ["remove"] };
+  const verbs = { todo: ["add", "target", "route", "done", "supersede"], cleanup: ["run"] };
   if (Object.entries(verbs).some(([name, held]) => args[0] === name && held.includes(args[1] ?? ""))) {
     process.once("SIGTERM", () => {
       terminated = true;
@@ -55,7 +55,7 @@ if (process.send && process.argv.length === 3 && process.argv[2] === "--heavy-re
   }
   Effect.flatten(program).pipe(
     // A git that SIGINT killed interrupts bercail, as it would a shell script.
-    Effect.provideService(InterruptOnChildSigint, true),
+    Effect.provideService(OnChildSigint, interruptSelf),
     Effect.provide(Layer.unwrap(Effect.map(detect(), platformLayer)).pipe(Layer.provideMerge(NodeServices.layer))),
     NodeRuntime.runMain({
       teardown(exit, onExit) {

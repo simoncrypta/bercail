@@ -17,8 +17,6 @@ for n in "${BERCAIL_LIBS[@]}"; do
   # shellcheck source=/dev/null
   source "$lib/$n.sh"
 done
-# shellcheck source=lib/cleanup.sh
-source "$lib/cleanup.sh"
 # The question ledger checks cards with this checkout's bercail, not another on PATH.
 [[ ! -x "$lib/../bin/bercail" ]] || export BERCAIL_SELF="$lib/../bin/bercail"
 
@@ -143,11 +141,12 @@ while IFS= read -r rec; do
   fi
   jq -e 'all(.[]; .state | IN("done", "idle"))' <<<"$there" >/dev/null || continue
   rc=0
-  err="$( (HC_TERMINAL_ID="" cmd_cleanup --check "$top") 2>&1 >/dev/null)" || rc=$?
+  err="$(run_compiled cleanup check -- "$top" 2>&1 >/dev/null)" || rc=$?
   if ((rc == 0)); then
     finding "cleanup:$top" "$issue: ${job#*$'\t'} is closed; bercail cleanup can retire its worktree" \
       "$top${branch:+ (branch $branch)}" "$main" "$issue"
-  elif ((rc == 2)); then
+  elif ((rc == 1 || rc == 2 || rc == 127 || rc > 128)); then
+    # 3 is a refusal. These are a check that could not read, never ran or was killed.
     _source_failed "cleanup --check $top could not read what it needs: $(sed -n 's/^error: //p' <<<"$err" | tail -n 1)"
   fi
 done < <(jq -c 'group_by(.path) | map(last) | .[]' <<<"$records")

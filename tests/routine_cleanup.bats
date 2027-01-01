@@ -478,6 +478,18 @@ ledger() {
   "$ROOT/bin/bercail" cleanup "$WORK/widgets.alpha" || rc=$?
   assert_eq 130 "$rc" "ordinary cleanup"
   [[ -d "$WORK/widgets.alpha" && ! -e "$SEEN" ]] || fail "interruption changed the worktree or the routine's record"
+
+  # A check that never ran or was killed is not a refusal either.
+  rm "$BATS_TEST_TMPDIR/bin/git"
+  mv "$BATS_TEST_TMPDIR/bin/node" "$BATS_TEST_TMPDIR/bin/node.real"
+  printf '#!/bin/sh\ncase "$*" in *"cleanup check"*) exit "$STATUS" ;; esac\nexec "$0.real" "$@"\n' >"$BATS_TEST_TMPDIR/bin/node"
+  chmod +x "$BATS_TEST_TMPDIR/bin/node"
+  for status in 1 127 137; do
+    rc=0
+    out="$(STATUS="$status" query 2>&1)" || rc=$?
+    assert_eq 1 "$rc" "a check that exits $status: $out"
+    [[ "$out" == *"error: cleanup --check $WORK/widgets.alpha could not read what it needs:"* ]] || fail "wrong source: $out"
+  done
 }
 
 @test "the cleanup routine waits out a slow bd, and fails a run whose bd lookup is killed, so the next good run sends nothing again" {

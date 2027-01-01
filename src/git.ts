@@ -11,21 +11,21 @@ import { Env, Proc } from "./platform/capabilities.ts";
 
 export const OptionalLocks = Context.Reference<boolean>("bercail/git/OptionalLocks", { defaultValue: () => true });
 
-// Whether a child that SIGINT killed interrupts bercail itself, as a shell does when
-// its foreground child dies of SIGINT (bash: 130 for the whole script). The
-// compiled bercail's main sets it; an in-process test leaves it off.
-export const InterruptOnChildSigint = Context.Reference<boolean>("bercail/git/InterruptOnChildSigint", {
-  defaultValue: () => false,
-});
-
 // SIGINT to this process, returning once the runtime's own handler has seen it.
-const interruptSelf = Effect.promise(
+export const interruptSelf = Effect.promise(
   () =>
     new Promise<void>((resolve) => {
       process.once("SIGINT", () => resolve());
       process.kill(process.pid, "SIGINT");
     }),
 );
+
+// What a child that SIGINT killed does to bercail. The compiled bercail's main
+// interrupts itself, as a shell does when its foreground child dies of SIGINT (bash:
+// 130 for the whole script); an in-process test leaves it off.
+export const OnChildSigint = Context.Reference<Effect.Effect<void>>("bercail/git/OnChildSigint", {
+  defaultValue: () => Effect.void,
+});
 
 interface GitOptions {
   readonly cwd?: string;
@@ -59,8 +59,8 @@ const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
 // RAN comes from a run with keepOutputOnSignal.
 export const heedSigint = <A extends object>(ran: A) =>
   Effect.gen(function* () {
-    if ("signal" in ran && ran.signal === "SIGINT" && (yield* InterruptOnChildSigint)) {
-      yield* interruptSelf;
+    if ("signal" in ran && ran.signal === "SIGINT") {
+      yield* yield* OnChildSigint;
     }
     return ran;
   });

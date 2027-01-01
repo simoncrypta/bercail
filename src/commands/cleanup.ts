@@ -1,13 +1,14 @@
-// Internal operations for lib/cleanup.sh, which still owns the public grammar.
+// bercail cleanup, and what the cleanup routine asks of it. bin/bercail starts `run` with
+// what only Bash knows, then the person's words.
 import { Buffer } from "node:buffer";
-import { writeFileSync } from "node:fs";
 import { basename } from "node:path";
-import { Console, Effect, Schema, Stdio, Stream } from "effect";
+import { Console, Effect, Predicate } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import {
   archiveEvidence,
   archiveRefusal,
   backlog,
+  isArchived,
   isMisread,
   leftoverHow,
   MISREAD,
@@ -19,28 +20,26 @@ import {
 } from "../cleanup.ts";
 import type { TwoSpaces, Unread } from "../cleanupLook.ts";
 import { firstLook, isBusy, worktreeSpace } from "../cleanupLook.ts";
-import { Checked, remove, stop } from "../cleanupRemove.ts";
+import type { Checked } from "../cleanupRemove.ts";
+import { remove, stop } from "../cleanupRemove.ts";
 import { wouldStop } from "../cleanupStop.ts";
 import { realPath } from "../files.ts";
-import { git, gitOut } from "../git.ts";
-import { compact } from "../json.ts";
+import { childEnv, git, gitOut, OnChildSigint } from "../git.ts";
+import { Proc } from "../platform/capabilities.ts";
 import { variable } from "../platform/env.ts";
 import { Platform } from "../platform/Platform.ts";
 import { isDirectory, physical } from "../repo.ts";
 import { ExitWith, usage } from "./failed.ts";
 
-// A refusal exits 3: 1 is also what a program that never ran its check gives.
+// A refusal exits 3 for the routine: 1 is also what a program that never ran its check
+// gives. run turns it into the public 1.
 const refuse = (why: string | undefined) => (why === undefined ? Effect.void : stop(3, why));
 
-// On Windows the compiled CLI is public: there is no lib/cleanup.sh in front of it.
+// On Windows the compiled CLI is public: there is no Bash launcher in front of it.
 const requirePosix = (verb: string) =>
   Effect.flatMap(Platform, ({ os }) =>
     os === "windows" ? usage(`bercail cleanup: unknown command "${verb}"; run bercail cleanup --help`) : Effect.void,
   );
-
-const gone = Command.make("gone", { path: Argument.String("path") }, ({ path }) =>
-  recoverGone(path).pipe(Effect.catch(({ code, message }) => stop(code, message))),
-).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("gone")));
 
 const branches = Command.make(
   "branches",
@@ -64,15 +63,6 @@ const space = Command.make("space", onWorktree, ({ worktree: wt }) =>
     yield* Console.log(yield* looked(wt, worktreeSpace(wt)));
   }),
 );
-
-// Keep stdout for people, including the replay notice before a later refusal.
-const reply = (value: unknown) => {
-  const json = compact(value);
-  return Effect.try({
-    try: () => writeFileSync(3, `${json}\n${Buffer.from(json).toString("base64")}`),
-    catch: () => new ExitWith({ code: 1 }),
-  });
-};
 
 // Read the original branch and tip once, before checking what the worktree holds.
 const target = (path: string) =>
@@ -161,102 +151,190 @@ const target = (path: string) =>
 
 const invalidId = (id: string) => id === "" || /[\p{White_Space}\p{Cc}]/u.test(id);
 
-const prepare = Command.make(
-  "prepare",
+interface Asked {
+  readonly path: string;
+  // Where the caller's cd took PATH, the folder it started from as the caller names
+  // it, the CDPATH it searched, and the caller's own terminal, or "".
+  readonly here: string;
+  readonly cwd: string;
+  readonly cdpath: string;
+  readonly self: string;
+  readonly check: boolean;
+}
+
+const unfinished = stop(2, "cleanup's prepare did not finish; nothing was removed");
+const crashed = (error: unknown) => Console.error(String(error)).pipe(Effect.andThen(unfinished));
+
+// Whether the caller's cd still takes PATH to WT. Ask Bash, since a link, a logical ..
+// or CDPATH can lead it somewhere other than Node. A relative PATH needs both the folder
+// the caller stands in and its name for it, CWD: refuse if they have come apart.
+const RECHECK = `if [[ "$2" != /* ]]; then [[ "$1" -ef . ]] && cd -- "$1" || exit; fi
+cd -- "$2" && pwd -P && printf .`;
+const leadsTo = (wt: string, { path, cwd, cdpath }: Pick<Asked, "path" | "cwd" | "cdpath">) =>
+  Effect.gen(function* () {
+    const env = { ...(yield* childEnv), CDPATH: cdpath, BASH_ENV: "" };
+    const { exitCode, stdout } = yield* (yield* Proc).run("bash", ["-c", RECHECK, "cleanup", cwd, path], { env });
+    return exitCode === 0 && stdout === `${wt}\n.`;
+  });
+
+// A preview whose git alone was interrupted is a check that broke. Give the caller's own
+// Ctrl-C, which reaches git too, time to stop cleanup first.
+const gitInterrupted = Effect.sleep("100 millis").pipe(Effect.andThen(Effect.die(new ExitWith({ code: 130 }))));
+
+// Every check, then the archive; with check, a preview in place of the archive.
+const prepare = ({ path, here, cwd, cdpath, self, check }: Asked) =>
+  Effect.gen(function* () {
+    const home = yield* variable("HOME");
+    if (!home?.startsWith("/")) {
+      return yield* stop(2, "cleanup needs an absolute HOME; nothing was removed");
+    }
+    const checkout = yield* target(path);
+    const { wt, main, branch, tip } = checkout;
+    if (wt !== here) {
+      return yield* stop(2, "cleanup's target did not finish; nothing was removed");
+    }
+    const look = yield* looked(wt, firstLook(wt));
+    const { space, tree, terminals } = look;
+    const members = [...tree.end, ...tree.close];
+    if (self && members.includes(self)) {
+      return yield* stop(
+        3,
+        `refusing to clean up ${wt} from its own space (${self}); run it from Shep or another shell`,
+      );
+    }
+    const busy = terminals
+      .filter((t) => members.includes(t.address) && isBusy(t.status))
+      .map((t) => `terminal ${t.address} is ${t.status}`);
+    const problems = [...busy, ...tree.problems].join("; ");
+    if (problems) {
+      return yield* stop(3, `refusing to clean up ${wt}: ${problems}; nothing was removed`);
+    }
+    const why = yield* looked(wt, questionRefusal(wt, members));
+    yield* refuse(why && `refusing to clean up ${wt}: ${why}`);
+    const archive = yield* isDirectory(`${wt}/.bercail`);
+    const dir = `${home}/Work/worktree-archives/${basename(main)}`;
+    if (archive) {
+      yield* refuse(yield* archiveRefusal(wt, dir));
+    }
+    // The checkout can become a link while Herdr answers. Recheck the source, and
+    // reject a terminal no command line or message can name, before copying evidence.
+    const source = yield* realPath(wt).pipe(Effect.orElseSucceed(() => undefined));
+    if (
+      source !== wt ||
+      !(yield* isDirectory(wt)) ||
+      (space && invalidId(space)) ||
+      terminals.some(
+        (t) =>
+          invalidId(t.address) ||
+          [t.pid, t.start].some((n) => n !== null && !Number.isSafeInteger(n)) ||
+          [t.status, t.parent, t.role, t.bs, t.hs].some((s) => s?.includes("\0")),
+      )
+    ) {
+      return yield* unfinished;
+    }
+    let preview = "";
+    let dest = "";
+    if (check) {
+      const { found } = yield* looked(wt, wouldStop(wt, look));
+      const actions = [
+        archive && "archive its .bercail/",
+        tree.end.length && `end ${tree.end.join(" ")}`,
+        found && `stop ${found}`,
+        "remove the worktree",
+        space && `close Herdr space ${space}`,
+      ];
+      preview = `→ cleanup would retire ${wt}: ${actions.filter(Boolean).join(", ")}`;
+      if (branch) {
+        preview += `\n${yield* retire(main, branch, tip, wt)}`;
+      }
+    } else if (archive) {
+      // The question ledger and other checks must keep the caller's mask.
+      const saved = yield* Effect.acquireUseRelease(
+        Effect.sync(() => process.umask(0o077)),
+        () => archiveEvidence(wt, dir),
+        (mask) => Effect.sync(() => process.umask(mask)),
+      ).pipe(Effect.catch(({ code, message }) => stop(code, message)));
+      dest = `${dir}/${saved}`;
+    }
+    // The checkout or a link to it may have moved during the copy, and then the copy itself.
+    if (!(yield* leadsTo(wt, { path, cwd, cdpath }))) {
+      return yield* unfinished;
+    }
+    if (!check && !(dest ? yield* isArchived(dest) : !(yield* isDirectory(`${wt}/.bercail`)))) {
+      return yield* unfinished;
+    }
+    if (check) {
+      yield* Console.log(preview);
+    }
+    return { ...checkout, look, dest } satisfies Checked;
+  }).pipe(
+    Effect.updateService(OnChildSigint, (interrupt) => (check ? gitInterrupted : interrupt)),
+    Effect.catchDefect((defect) => (Predicate.isTagged(defect, "ExitWith") ? unfinished : crashed(defect))),
+    // A check that broke or was killed is no refusal. Only Ctrl-C on a removal keeps 130.
+    Effect.catch((error) => {
+      if (!Predicate.isTagged(error, "ExitWith")) {
+        return crashed(error);
+      }
+      const { code } = error;
+      const broke = code === 1 || code === 127 || (code >= 129 && code < 140 && (check || code !== 130));
+      return broke ? unfinished : Effect.fail(error);
+    }),
+  );
+
+// For lib/routine/cleanup.sh: --check on a physical path, from no terminal.
+const check = Command.make("check", onWorktree, ({ worktree }) =>
+  prepare({ path: worktree, here: worktree, cwd: "/", cdpath: "", self: "", check: true }),
+).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("check")));
+
+const USAGE = "usage: bercail cleanup [--check] <worktree> | bercail cleanup --gone <path>";
+
+const run = Command.make(
+  "run",
   {
-    ...onWorktree,
-    mode: Argument.Literals("mode", ["check", "real"]),
+    nocasematch: Argument.Literals("nocasematch", ["on", "off"]),
+    here: Argument.String("here"),
+    cwd: Argument.String("cwd"),
+    cdpath: Argument.String("cdpath"),
     self: Argument.String("self"),
-    expected: Argument.String("expected"),
+    words: Argument.String("word").pipe(Argument.variadic()),
   },
-  ({ worktree, mode, self, expected }) =>
+  ({ nocasematch, here, cwd, cdpath, self, words }) =>
     Effect.gen(function* () {
-      const home = yield* variable("HOME");
-      if (!home?.startsWith("/")) {
-        return yield* stop(2, "cleanup needs an absolute HOME; nothing was removed");
+      const isCheck = words[0] === "--check";
+      const rest = isCheck ? words.slice(1) : words;
+      const [path = "", gone = ""] = rest;
+      if (path === "--gone" && !isCheck) {
+        if (rest.length !== 2 || !gone.startsWith("/")) {
+          return yield* usage(`error: --gone takes the checkout's absolute path, as its handoff names it; ${USAGE}`);
+        }
+        return yield* recoverGone(gone).pipe(Effect.catch(({ code, message }) => stop(code, message)));
       }
-      const checkout = yield* target(worktree);
-      const { wt, main, branch, tip } = checkout;
-      if (wt !== expected) {
-        return yield* stop(2, "cleanup's target did not finish; nothing was removed");
+      if (rest.length !== 1 || path.startsWith("-")) {
+        return yield* usage(`error: ${USAGE}`);
       }
-      const look = yield* looked(wt, firstLook(wt));
-      const { space, tree, terminals } = look;
-      const members = [...tree.end, ...tree.close];
-      if (self && members.includes(self)) {
+      if (!isMisread(path) && !(yield* isDirectory(path))) {
+        return yield* stop(1, `${path} is not a directory; ${USAGE}`);
+      }
+      // A byte comparison here can miss a match that Bash would have refused.
+      if (!isCheck && nocasematch === "on") {
         return yield* stop(
-          3,
-          `refusing to clean up ${wt} from its own space (${self}); run it from Shep or another shell`,
+          1,
+          "refusing cleanup with nocasematch on; turn it off in Bash startup or BASHOPTS and try again",
         );
       }
-      const busy = terminals
-        .filter((t) => members.includes(t.address) && isBusy(t.status))
-        .map((t) => `terminal ${t.address} is ${t.status}`);
-      const problems = [...busy, ...tree.problems].join("; ");
-      if (problems) {
-        return yield* stop(3, `refusing to clean up ${wt}: ${problems}; nothing was removed`);
+      if (!here) {
+        return yield* stop(2, "cleanup's target did not finish; nothing was removed");
       }
-      const why = yield* looked(wt, questionRefusal(wt, members));
-      yield* refuse(why && `refusing to clean up ${wt}: ${why}`);
-      const archive = yield* isDirectory(`${wt}/.bercail`);
-      const dir = `${home}/Work/worktree-archives/${basename(main)}`;
-      if (archive) {
-        yield* refuse(yield* archiveRefusal(wt, dir));
+      const checked = yield* prepare({ path, here, cwd, cdpath, self, check: isCheck }).pipe(
+        Effect.catch(({ code }) => Effect.fail(new ExitWith({ code: code === 3 ? 1 : code }))),
+      );
+      if (!isCheck) {
+        yield* remove(checked);
       }
-      // The checkout can become a link while Herdr answers. Recheck the source
-      // and reject a look Bash cannot read before copying any evidence.
-      const source = yield* realPath(wt).pipe(Effect.orElseSucceed(() => undefined));
-      if (
-        source !== wt ||
-        !(yield* isDirectory(wt)) ||
-        (space && invalidId(space)) ||
-        terminals.some(
-          (t) =>
-            invalidId(t.address) ||
-            [t.pid, t.start].some((n) => n !== null && !Number.isSafeInteger(n)) ||
-            [t.status, t.parent, t.role, t.bs, t.hs].some((s) => s?.includes("\0")),
-        )
-      ) {
-        return yield* stop(2, "cleanup's prepare did not finish; nothing was removed");
-      }
-      let preview = "";
-      let saved = "";
-      if (mode === "check") {
-        const { found } = yield* looked(wt, wouldStop(wt, look));
-        const actions = [
-          archive && "archive its .bercail/",
-          tree.end.length && `end ${tree.end.join(" ")}`,
-          found && `stop ${found}`,
-          "remove the worktree",
-          space && `close Herdr space ${space}`,
-        ];
-        preview = `→ cleanup would retire ${wt}: ${actions.filter(Boolean).join(", ")}`;
-        if (branch) {
-          preview += `\n${yield* retire(main, branch, tip, wt)}`;
-        }
-      } else if (archive) {
-        // The question ledger and other checks must keep the caller's mask.
-        saved = yield* Effect.acquireUseRelease(
-          Effect.sync(() => process.umask(0o077)),
-          () => archiveEvidence(wt, dir),
-          (mask) => Effect.sync(() => process.umask(mask)),
-        ).pipe(Effect.catch(({ code, message }) => stop(code, message)));
-      }
-      yield* reply({ ...checkout, look, preview, saved });
     }),
-).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("prepare")));
-
-// What prepare replied, on stdin.
-const prepared = Effect.gen(function* () {
-  const stdin = yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin)));
-  return yield* Schema.decodeEffect(Schema.fromJsonString(Checked))(stdin);
-}).pipe(Effect.catch(() => stop(2, "cleanup's prepare did not finish; nothing was removed")));
-
-const removal = Command.make("remove", { dest: Argument.String("dest") }, ({ dest }) =>
-  Effect.flatMap(prepared, (checked) => remove({ ...checked, dest })),
-).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("remove")));
+).pipe(Command.unlisted, Command.provideEffectDiscard(requirePosix("run")));
 
 export const cleanupCommand = Command.make("cleanup").pipe(
   Command.withDescription("Cleanup's checks, removal and recovery"),
-  Command.withSubcommands([prepare, removal, gone, branches, space]),
+  Command.withSubcommands([run, check, branches, space]),
 );
