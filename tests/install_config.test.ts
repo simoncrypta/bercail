@@ -22,7 +22,7 @@ function fixture() {
     run(["bash", "-euo", "pipefail", "-c", `source "$ROOT/lib/common.sh"\nsource "$ROOT/lib/config.sh"\n${script}`], {
       input: "rest of install.sh\n",
     });
-  return { dest, config, sink, src, env, stub, install, cli, calls: () => read(log).trim().split("\n") };
+  return { dir, dest, config, sink, src, env, stub, install, cli, calls: () => read(log).trim().split("\n") };
 }
 
 linux("the default is bootstrap's exact template, written once without consuming install.sh", () => {
@@ -219,9 +219,101 @@ for (const engine of ["compiled", "bootstrap"]) {
     expect(calls()).toEqual(
       engine === "compiled" ? ["install config probe", "install config shipped"] : ["install config probe"],
     );
-    expect(read(join(dest, "example"))).toBe(read(join(dest, "common")));
+    expect(read(join(dest, "common"))).toBe("newline");
+    expect(read(join(dest, "example"))).toBe("newline");
   });
 }
+
+// Run the installed common.sh with this tree's compiled program, not its lib/.
+const installedSource = `share=$BERCAIL_SHARE_DIR
+  mkdir -p "$share/lib/libexec"
+  cp "$ROOT/lib/common.sh" "$share/lib/"
+  printf '%s\\n' '#!/bin/sh' 'exec node "\${TESTS_BUNDLE:-$ROOT/src/main.ts}" "$@"' >"$share/lib/libexec/bercail"
+  chmod +x "$share/lib/libexec/bercail"
+  export BERCAIL_LIB="$share/lib"
+  source "$BERCAIL_LIB/common.sh"`;
+
+for (const engine of ["compiled", "bootstrap"]) {
+  linux(`${engine} records the exact clone and update runs its own CLI, not a shorter name`, () => {
+    const { env, install, cli, calls } = fixture();
+    const clone = env.INSTALL_SRC + "\n\n";
+    for (const tree of [env.INSTALL_SRC!, clone]) {
+      mkdirSync(join(tree, "config"), { recursive: true });
+      mkdirSync(join(tree, "bin"));
+      writeFileSync(join(tree, "install.sh"), "");
+      writeFileSync(join(tree, "bin/bercail"), `printf '%s:%s' "$0" "$*"; exit 23`);
+    }
+    env.INSTALL_SRC = clone;
+    if (engine === "bootstrap") cli("echo old; exit 0");
+    const result = install(`${installedSource}
+      DRY_RUN=1 record_install_source
+      test ! -e "$BERCAIL_SOURCE_PATH_FILE"
+      record_install_source
+      unset INSTALL_SRC
+      "$ROOT/bin/bercail" update --force`);
+    expect(result.status, result.output).toBe(23);
+    expect(read(join(env.HOME!, ".local/share/bercail/source-path"))).toBe(`${clone}\n`);
+    expect(result.output).toContain(`→ [dry-run] would record install source ${clone}\n`);
+    expect(result.output).toContain(`→ recorded install source: ${clone}\n${clone}/bin/bercail:update --force`);
+    expect(calls()).toContain("install source select");
+  });
+}
+
+linux("the compiled selector distinguishes a release alias, a clone and a missing override", () => {
+  const { install } = fixture();
+  const result = install(`mkdir -p running/config recorded/config download/config
+    touch running/install.sh recorded/install.sh download/install.sh
+    ln -s download release
+    printf 'recorded\\n' >record
+    for given in missing download ''; do
+      run_compiled install source select -- "$given" running record release
+    done
+    run_compiled install source select -- '' installed record release
+    printf 'gone\\n' >record
+    run_compiled install source select -- '' installed record release`);
+  expect(result).toEqual({
+    status: 0,
+    output: ["missing:missing", "release:download", "tree:running", "tree:recorded", "release:release"]
+      .map((selection) => `install-source-v1:${selection}.\n`)
+      .join(""),
+  });
+});
+
+linux("a recorded path with raw bytes and a trailing newline stays distinct from its UTF-8 replacement", () => {
+  const { install } = fixture();
+  const result = install(`${installedSource}
+    unset INSTALL_SRC
+    raw=$'clone-\\xff\\n'
+    other=$'clone-\\xef\\xbf\\xbd\\n'
+    mkdir -p "$raw/config" "$other/config"
+    touch "$raw/install.sh" "$other/install.sh"
+    printf '%s\\n' "$raw" >"$BERCAIL_SOURCE_PATH_FILE"
+    install_src_dir | cmp - <(printf '%s' "$raw")`);
+  expect(result).toEqual({ status: 0, output: "" });
+});
+
+linux("a local install in a newline-ending directory loads that tree, even with a shorter neighbor", () => {
+  const { dir, install, stub } = fixture();
+  stub("curl", "exit 55");
+  const result = install(`tree=$'clone\\n'
+    mkdir -p clone/lib "$tree/lib" "$tree/bin"
+    printf 'exit 42\\n' >clone/lib/common.sh
+    printf 'exit 43\\n' >clone/install.sh
+    cp "$ROOT/bin/bercail" "$tree/bin/"
+    cp "$ROOT/install.sh" "$tree/"
+    printf 'printf "%%s" "$ROOT"; exit 0\\n' >"$tree/lib/common.sh"
+    bash "$tree/bin/bercail" install`);
+  expect(result).toEqual({ status: 0, output: `${dir}/clone\n` });
+});
+
+linux("reconfigure refuses the exact missing path before creating any config", () => {
+  const { dest, env, install } = fixture();
+  env.INSTALL_SRC += "\n";
+  const result = install('"$ROOT/bin/bercail" reconfigure');
+  expect(result.status).toBe(1);
+  expect(result.output).toContain(`no bercail tree at ${env.INSTALL_SRC} to deploy from`);
+  expect(existsSync(dest)).toBe(false);
+});
 
 linux("the read-only probe and an empty template never create a default", () => {
   const { dest, install } = fixture();

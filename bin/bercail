@@ -18,7 +18,8 @@ bercail_bin_dir() {
 # not copy another one into ~/.local/bin.
 bercail_mark_packaged() {
   local root
-  root="$(cd "$(bercail_bin_dir)/.." && pwd)"
+  root="$(cd "$(bercail_bin_dir)/.." && printf '%s.' "$PWD")"
+  root="${root%.}"
   if [[ -f "$root/.bercail-package" ]]; then
     export BERCAIL_PACKAGED=1
   fi
@@ -114,7 +115,8 @@ load_libs() {
 # The curl installer stays the other way in; it does not need this command.
 cmd_install() {
   local root
-  root="$(cd "$(bercail_bin_dir)/.." && pwd)"
+  root="$(cd "$(bercail_bin_dir)/.." && printf '%s.' "$PWD")"
+  root="${root%.}"
   if [[ ! -f "$root/install.sh" || ! -f "$root/lib/common.sh" ]]; then
     printf 'error: no install.sh beside this bercail (%s)\n' "$root" >&2
     printf 'install with: curl -fsSL https://bercail.dev/install.sh | bash\n' >&2
@@ -192,7 +194,8 @@ cmd_reconfigure() {
   # With no usable source-path, the tree is a curl install's release, which only
   # bercail update downloads: going on would write config, then stop at the first skill.
   local src
-  src="$(install_src_dir)"
+  src="$(install_src_dir && printf .)"
+  src="${src%.}"
   [[ -f "$src/install.sh" && -d "$src/config" ]] \
     || die "no bercail tree at $src to deploy from, and $BERCAIL_SOURCE_PATH_FILE names none: run ./install.sh in your clone, or bercail update for the latest release"
   # shellcheck disable=SC2034 # read by lib/omarchy.sh
@@ -217,7 +220,9 @@ update_from_tree() {
   lib="$(find_lib_dir)" || return 0
   # shellcheck source=/dev/null
   source "$lib/common.sh"
-  src="$(install_src_dir)"
+  # An older installed lib only prints the path. Protect any trailing newlines.
+  src="$(install_src_dir && printf .)"
+  src="${src%.}"
   # The file, not its dir: a tree whose bin/bercail links to this one is this one.
   [[ ! "$src/bin/bercail" -ef "$(bercail_bin_dir)/bercail" ]] || return 0
   # -ef too: HOME behind a symlink makes the physical path differ.

@@ -81,12 +81,14 @@ fetch_release_tree() {
 }
 
 local_root() {
-  local self="${BASH_SOURCE[0]:-${0:-}}"
-  [[ -n "$self" && "$self" != bash && "$self" != -bash && -f "$(dirname "$self")/lib/common.sh" ]] || return 1
-  cd "$(dirname "$self")" && pwd
+  local self="${BASH_SOURCE[0]:-${0:-}}" dir=.
+  [[ "$self" != */* ]] || dir="${self%/*}"
+  [[ -n "$self" && "$self" != bash && "$self" != -bash && -f "$dir/lib/common.sh" ]] || return 1
+  cd -- "${dir:-/}" && printf '%s.' "$PWD"
 }
 
-ROOT="$(local_root)" || ROOT="$(fetch_release_tree)" || exit 1
+# A local directory name may end in newlines. Protect them through $(...).
+if ROOT="$(local_root)"; then ROOT="${ROOT%.}"; else ROOT="$(fetch_release_tree)" || exit 1; fi
 # Unpacked from a release by mise or packslip: that tool owns the bercail command.
 if [[ -f "$ROOT/.bercail-package" ]]; then
   export BERCAIL_PACKAGED=1

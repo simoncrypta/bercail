@@ -118,7 +118,8 @@ _herdr_copy_path() {
 _deploy_herdr_file() {
   local src lib dest="$HERDR_APP_CONFIG_DIR/$2" shipped="$BERCAIL_SHARE_DIR/herdr-app/$2" probe
   local -a args=()
-  src="$(install_src_dir)/bercail"
+  install_src_dir src
+  src+=/bercail
   lib="$(dirname "${BASH_SOURCE[0]}")"
   if [[ "$OSTYPE" == linux* && "$(detect_os)" == linux &&
         "$HERDR_APP_LAYOUT" == layouts/bercail.json && "$HERDR_APP_KEYS_SECTION" == layout:bercail ]] &&
@@ -295,7 +296,8 @@ deploy_herdr_app_mods() {
   local -a files args=()
   list="$(_herdr_app_mod_files)" || return 1
   mapfile -t files <<<"$list"
-  src="$(install_src_dir)/bercail"
+  install_src_dir src
+  src+=/bercail
   # Let mkdir name the blocking file even when the immediate parent is absent.
   [[ -d "$mods" || ( ! -e "$mods" && ! -L "$mods" ) ]] || compatible=0
   for rel in "${files[@]}"; do
@@ -394,13 +396,16 @@ deploy_tree() {
 }
 
 deploy_install_file() {
-  copy_file "$(install_src_dir)/$1" "$2"
+  local src
+  install_src_dir src
+  copy_file "$src/$1" "$2"
 }
 
 deploy_bercail_config() {
   local src
   local -a args=()
-  src="$(install_src_dir)/config/bercail"
+  install_src_dir src
+  src+=/config/bercail
   if _compiled_config "$src"; then
     [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
     run_compiled install config shipped "${args[@]}" -- "$BERCAIL_CONFIG_DIR" "$src" </dev/null
@@ -413,9 +418,10 @@ deploy_bercail_config() {
 }
 
 deploy_lib() {
-  local rc=0 id
+  local rc=0 id src
   [[ "$DRY_RUN" -eq 1 ]] || _lib_lock || return 1
-  id="$(tree_build_id "$(install_src_dir)")"
+  install_src_dir src
+  id="$(tree_build_id "$src")"
   deploy_build_id
   deploy_compiled
   deploy_lib_folder "$id" || rc=$?
@@ -463,7 +469,7 @@ _lib_flock() {
 # or install downloaded over it) publishes nothing.
 deploy_lib_folder() {
   local id="$1" share="$BERCAIL_SHARE_DIR" dest="$BERCAIL_SHARE_DIR/lib" src new old="" cur aside="" rel
-  src="$(install_src_dir)"
+  install_src_dir src
   if [[ "$DRY_RUN" -eq 1 ]]; then
     info "[dry-run] would deploy $src/lib to $dest"
     return 0
@@ -545,9 +551,10 @@ _lib_link_in() {
 # bercail_build_id reads. Every deploy writes it, unknown included, so none
 # keeps an earlier one's.
 deploy_build_id() {
-  local tmp
+  local tmp src
   tmp="$(mktemp)" || return 1
-  tree_build_id "$(install_src_dir)" >"$tmp"
+  install_src_dir src
+  tree_build_id "$src" >"$tmp"
   copy_file "$tmp" "${BERCAIL_SHARE_DIR}/build-id" || { rm -f "$tmp"; return 1; }
   rm -f "$tmp"
 }
@@ -558,7 +565,7 @@ deploy_build_id() {
 deploy_compiled() {
   local src dest="${BERCAIL_SHARE_DIR}/libexec" out log node files rel
   local -a rels=()
-  src="$(install_src_dir)"
+  install_src_dir src
   if [[ -d "$src/libexec" ]]; then
     # Only what this release has: an earlier install's binary would run first.
     # A listing that fails is not an empty release: keep what runs now.
@@ -615,7 +622,7 @@ deploy_bash_runtime() {
   local src bash
   # shellcheck source=lib/bash-runtime.sh
   source "$(dirname "${BASH_SOURCE[0]}")/bash-runtime.sh"
-  src="$(install_src_dir)"
+  install_src_dir src
   bash="$(bash_runtime_bundled "$src")" || return 0
   if [[ "$DRY_RUN" -eq 1 ]]; then
     info "[dry-run] would copy $bash to $BERCAIL_BASH_DIR"
@@ -629,7 +636,7 @@ deploy_bash_runtime() {
 # display. Never use it to authorize a deploy.
 client_update_tag() {
   local src dir upstream oid kind tag from
-  src="$(install_src_dir)"
+  install_src_dir src
   [[ -e "$src/.git" && "${BERCAIL_REF:-}" != HEAD ]] || return 0
   dir="$(git -C "$src" rev-parse --absolute-git-dir)" || return 0
   [[ -f "$dir/FETCH_HEAD" ]] || return 0
@@ -650,7 +657,7 @@ client_update_tag() {
 # release tag) is a dev build: warn, since its version number still reads as the release.
 describe_install_source() {
   local src branch sha tag
-  src="$(install_src_dir)"
+  install_src_dir src
   if ! git -C "$src" rev-parse --git-dir >/dev/null 2>&1; then
     info "source: $src (v${BERCAIL_VERSION})"
     return 0
@@ -665,11 +672,9 @@ describe_install_source() {
 }
 
 record_install_source() {
-  local src
-  src="$(install_src_dir)"
-  # A curl install's release is found without a record, and bercail update replaces it.
-  # -ef: with HOME behind a symlink, src is the physical path.
-  [[ ! "$src" -ef "$BERCAIL_RELEASE_DIR" && -f "$src/install.sh" && -d "$src/config" ]] || return 0
+  local src kind
+  install_src_dir src kind
+  [[ "$kind" == tree ]] || return 0
   ensure_dir "$BERCAIL_SHARE_DIR"
   if [[ "$DRY_RUN" -eq 1 ]]; then
     info "[dry-run] would record install source $src"

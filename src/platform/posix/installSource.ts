@@ -1,6 +1,6 @@
 // source-path is a POSIX pathname. Keep the bytes:
 // decoding can strip a BOM or turn two different names into the same string.
-import { Buffer } from "node:buffer";
+import { Buffer, isUtf8 } from "node:buffer";
 import type { Stats } from "node:fs";
 import { constants } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
@@ -22,6 +22,38 @@ export const exists = (dir: Buffer, rel: string) => is(under(dir, rel), () => tr
 // A tree install.sh deploys from: its install.sh and config/.
 export const sourceTree = Effect.fn(function* (dir: Buffer) {
   return dir.length > 0 && (yield* isFile(under(dir, "install.sh"))) && (yield* isDir(under(dir, "config")));
+});
+
+// The installer accepts relative paths. Leave ambiguous argv and records we
+// cannot read losslessly to Bash, rather than selecting another source.
+export const selectSource = Effect.fn(function* (given: string, running: string, record: string, release: string) {
+  if ([given, running, record, release].some((path) => path.includes("\uFFFD"))) {
+    return undefined;
+  }
+  let dir = given || running;
+  let valid = yield* sourceTree(Buffer.from(dir));
+  if (!given && !valid && (yield* isFile(Buffer.from(record)))) {
+    const bytes = yield* readBoundedFile(record);
+    if (!bytes || !isUtf8(bytes) || bytes.includes(0)) {
+      return undefined;
+    }
+    dir = bytes.toString().replace(/\n$/, "");
+    valid = yield* sourceTree(Buffer.from(dir));
+  }
+  if (!given && !valid) {
+    dir = release;
+    valid = yield* sourceTree(Buffer.from(dir));
+  }
+  if (!valid) {
+    return { dir, kind: "missing" };
+  }
+  // Bash -ef follows links and compares device and inode without rounding.
+  const sameRelease = yield* Effect.tryPromise(async () => {
+    const a = await stat(dir, { bigint: true });
+    const b = await stat(release, { bigint: true });
+    return a.dev === b.dev && a.ino === b.ino;
+  }).pipe(Effect.orElseSucceed(() => false));
+  return { dir, kind: sameRelease ? "release" : "tree" };
 });
 
 const CHUNK = 64 * 1024;

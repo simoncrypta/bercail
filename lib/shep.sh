@@ -221,7 +221,8 @@ shep_run() {
 deploy_shep() {
   local src share probe rel
   local -a args=() pi=(background.ts inbox.ts follower.ts compaction.ts questions.ts question-commands.ts question-target.ts question-cli.ts discuss.ts land-chain.ts guard-sweep.ts fold.ts)
-  src="$(install_src_dir)/shep"
+  install_src_dir src
+  src+=/shep
   share="$(shep_share_dir)"
   [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
   args+=(-- "$src" "$share" "${pi[@]}")

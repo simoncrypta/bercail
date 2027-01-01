@@ -366,7 +366,8 @@ ensure_tuicr_watch_config() {
     info "enabled tuicr diff watch in $dest"
     return 0
   fi
-  src="$(install_src_dir)/config/tuicr/config.toml"
+  install_src_dir src
+  src+=/config/tuicr/config.toml
   ensure_dir "$(dirname "$dest")"
   if [[ -f "$src" ]]; then
     copy_file "$src" "$dest"
@@ -463,7 +464,8 @@ STATECHART_ENV="${BERCAIL_SHARE_DIR}/statechart.env"
 # never looks like a finished one.
 _statechart_tla_ts() {
   local src new="$STATECHART_DIR.new" cli="node_modules/tla-ts/dist/cli.js"
-  src="$(install_src_dir)/lib/statechart"
+  install_src_dir src
+  src+=/lib/statechart
   if [[ -r "$STATECHART_DIR/$cli" ]] && cmp -s "$src/package-lock.json" "$STATECHART_DIR/package-lock.json"; then
     printf '%s' "$STATECHART_DIR/$cli"
     return 0
@@ -488,7 +490,8 @@ _statechart_tla_ts() {
 # through mise's http backend. Prints the toolchain's root, the LEAN_SYSROOT
 # upstream reads. Nothing downloads when mise has it already.
 _statechart_lean() {
-  local version spec root bin
+  local version spec root bin src
+  install_src_dir src
   version="$(jq -r '.[] | select(.name == "lean") | .known' "$BERCAIL_DEPS_JSON")" || return 1
   # shellcheck disable=SC2016 # node code.
   spec="$(node --disable-warning=ExperimentalWarning --input-type=module -e '
@@ -496,7 +499,7 @@ _statechart_lean() {
     const platform = t.platformKeyOf(process);
     const tool = platform && t.miseLeanTool({ version: `v${process.argv[2]}`, platform });
     if (!tool) process.exit(1);
-    console.log(tool);' "$(install_src_dir)/skills/statechart/scripts/lean/toolchain.ts" "$version")" \
+    console.log(tool);' "$src/skills/statechart/scripts/lean/toolchain.ts" "$version")" \
     || { warn "statechart: upstream's statechart has no Lean $version for this machine"; return 1; }
   if ! root="$(mise where "$spec" 2>/dev/null)"; then
     info "installing Lean $version with mise (about 3 GB)" >&2

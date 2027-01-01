@@ -18,6 +18,7 @@ import { Env, Host, Hyprland, Proc, Which } from "../platform/capabilities.ts";
 import type { Os } from "../platform/Platform.ts";
 import { Platform } from "../platform/Platform.ts";
 import { configValue, readUserConfig, UserConfig } from "../platform/config.ts";
+import { selectSource } from "../platform/posix/installSource.ts";
 import { shellRc } from "../shellRc.ts";
 import { copier, kind, skillCopy } from "../skillCopy.ts";
 import { skillRetire } from "../skillRetire.ts";
@@ -216,6 +217,26 @@ const shep = Command.make(
       ),
     ),
 ).pipe(Command.withDescription("Prune Shep's Pi extensions and install its rules, brief and extensions"));
+
+const source = Command.make(
+  "source",
+  {
+    step: Argument.Literals("step", ["select"]),
+    given: Argument.String("given"),
+    running: Argument.String("running"),
+    record: Argument.String("record"),
+    release: Argument.String("release"),
+  },
+  ({ given, running, record, release }) =>
+    Effect.gen(function* () {
+      const selection = yield* selectSource(given, running, record, release);
+      if (!selection) {
+        return yield* new Failed();
+      }
+      // Keep trailing line breaks through Bash command substitution.
+      yield* Console.log(`install-source-v1:${selection.kind}:${selection.dir}.`);
+    }),
+).pipe(Command.withDescription("Select the source tree for the installer"));
 
 const restartFollower = Command.make(
   "restart-follower",
@@ -512,6 +533,7 @@ export const install = Command.make(
     herdr,
     herdrMods,
     shep,
+    source,
     restartFollower,
     selected,
     copy,

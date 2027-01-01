@@ -91,7 +91,8 @@ _compiled() {
   local how="$1" root bin
   shift
   bin="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  root="$(cd "$bin/.." && pwd)"
+  root="$(cd "$bin/.." && printf '%s.' "$PWD")"
+  root="${root%.}"
   if [[ -d "$bin/libexec" ]]; then bin+=/libexec; else bin="$root/libexec"; fi
   if [[ -x "$bin/bercail" ]]; then
     BERCAIL_ROOT="$root" ${how:+"$how"} "$bin/bercail" "$@"
@@ -216,27 +217,42 @@ script_dir() {
   cd -P "$(dirname "$src")" && pwd
 }
 
+# Set PATH_VAR and, for a deploy decision, KIND_VAR. An older bin/bercail
+# calls with no arguments and reads stdout. Keep newlines in directory names:
+# command substitution strips them, so the compiled reply ends in a dot.
 install_src_dir() {
-  if [[ -n "${INSTALL_SRC:-}" ]]; then
-    printf '%s' "$INSTALL_SRC"
-    return 0
+  local dir="${INSTALL_SRC:-}" running="" reply type
+  if [[ -z "$dir" ]]; then
+    running="$(cd "$(script_dir)/.." && printf '%s.' "$PWD")"
+    running="${running%.}"
   fi
-  local dir
-  dir="$(cd "$(script_dir)/.." && pwd)"
-  if [[ -f "$dir/install.sh" && -d "$dir/config" ]]; then
-    printf '%s' "$dir"
-    return 0
+  # Don't start Node per copied file when the caller only needs the path
+  # and the explicit or running tree already decides it.
+  if [[ $# == 1 && ( -n "$dir" || ( -f "$running/install.sh" && -d "$running/config" ) ) ]]; then
+    printf -v "$1" '%s' "${dir:-$running}"
+    return
   fi
-  # The installed CLI (~/.local/share/bercail/lib) is not a tree: use the clone or
-  # release it was installed from, so files it added are found before a release has them.
-  if [[ -f "$BERCAIL_SOURCE_PATH_FILE" ]]; then
-    dir="$(<"$BERCAIL_SOURCE_PATH_FILE")"
-    if [[ -n "$dir" && -f "$dir/install.sh" && -d "$dir/config" ]]; then
-      printf '%s' "$dir"
-      return 0
+  if [[ "$OSTYPE" == linux* ]] && ! shopt -q nocasematch &&
+    reply="$(run_compiled install source select -- "$dir" "$running" "$BERCAIL_SOURCE_PATH_FILE" "$BERCAIL_RELEASE_DIR" </dev/null 2>/dev/null)" &&
+    [[ "$reply" =~ ^install-source-v1:(tree|release|missing):(.+)\.$ ]]; then
+    type="${BASH_REMATCH[1]}" dir="${BASH_REMATCH[2]}"
+  else
+    # Bootstrap and paths Node can't represent. Only the last LF is a delimiter.
+    if [[ -z "$dir" && -f "$running/install.sh" && -d "$running/config" ]]; then dir="$running"; fi
+    if [[ -z "$dir" ]]; then
+      if [[ -f "$BERCAIL_SOURCE_PATH_FILE" ]]; then
+        dir="$(cat <"$BERCAIL_SOURCE_PATH_FILE" && printf .)" || dir=""
+        dir="${dir%.}"
+        dir="${dir%$'\n'}"
+      fi
+      [[ -n "$dir" && -f "$dir/install.sh" && -d "$dir/config" ]] || dir="$BERCAIL_RELEASE_DIR"
     fi
+    type=tree
+    if [[ ! -f "$dir/install.sh" || ! -d "$dir/config" ]]; then type=missing
+    elif [[ "$dir" -ef "$BERCAIL_RELEASE_DIR" ]]; then type=release; fi
   fi
-  printf '%s' "$BERCAIL_RELEASE_DIR"
+  [[ $# -lt 2 ]] || printf -v "$2" '%s' "$type"
+  if (($#)); then printf -v "$1" '%s' "$dir"; else printf '%s' "$dir"; fi
 }
 
 # The commit the bercail tree at ROOT is, as a full SHA, dirty or unknown. A

@@ -70,14 +70,15 @@ bstack_setup() {
 # --- deploy -------------------------------------------------------------------
 
 deploy_bstack() {
-  local work result=0
+  local work src result=0
   local -a flags=()
   [[ "$DRY_RUN" -ne 1 ]] || flags+=(--dry-run)
   work="$(mktemp -d)" || return 1
   bstack_warn_old_config
   _bstack_install_pi "${flags[@]}" || { rm -rf "$work"; return 1; }
-  if ! cp -R "$(install_src_dir)/bstack" "$work/src"; then
-    warn "could not read bstack/ from $(install_src_dir)"
+  install_src_dir src
+  if ! cp -R "$src/bstack" "$work/src"; then
+    warn "could not read bstack/ from $src"
     rm -rf "$work"
     return 1
   fi
@@ -88,7 +89,7 @@ deploy_bstack() {
     rm -rf "$work"
     return 1
   fi
-  if ! run_compiled bstack publish-profile "$work" "$(install_src_dir)" "${BSTACK_PI_RETIRED[@]}" "${flags[@]}"; then
+  if ! run_compiled bstack publish-profile "$work" "$src" "${BSTACK_PI_RETIRED[@]}" "${flags[@]}"; then
     result=1
     warn "could not deploy the bstack profile; fix the error above and run bercail reconfigure"
   fi
