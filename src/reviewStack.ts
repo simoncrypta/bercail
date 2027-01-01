@@ -18,6 +18,7 @@
 import { closeSync, openSync } from "node:fs";
 import type { Schema } from "effect";
 import { Console, Effect, FileSystem, Option } from "effect";
+import { die } from "./commands/config.ts";
 import { ExitWith } from "./commands/failed.ts";
 import { forgeRunner } from "./commands/reviewForge.ts";
 import { exists, nodeMessage, readText } from "./files.ts";
@@ -331,17 +332,11 @@ const removed = (path: string) => FileSystem.FileSystem.use((fs) => fs.remove(pa
 const fail = (code: number) => Effect.fail(new ExitWith({ code }));
 
 const clonePrivate = (source: string, sync: string) =>
-  Effect.gen(function* () {
-    const staged = yield* stageClone(sync);
-    if (!(yield* gitOk(["clone", "--quiet", source, staged.source], { stdoutFd: 2 }))) {
-      return yield* fail(1);
-    }
-    yield* staged.install;
-  }).pipe(
-    Effect.scoped,
-    Effect.tapErrorTag("PlatformError", (error) => Console.error(nodeMessage(error))),
-    Effect.isSuccess,
-  );
+  stageClone(sync, (dest) =>
+    gitOk(["clone", "--quiet", source, dest], { stdoutFd: 2 }).pipe(
+      Effect.flatMap((ok) => (ok ? Effect.void : fail(1))),
+    ),
+  ).pipe(Effect.catchTag("PlatformError", (error) => die(nodeMessage(error))));
 
 // The requested PR's gh stack, synced in the private clone SYNC and never in
 // SOURCE: the PR's remote stack through gh stack checkout, else the stack the
@@ -417,8 +412,8 @@ export const ghStack = (
       return yield* fail(1);
     }
     const quiet = { stdoutFd: 2 };
-    if (!(yield* isDirectory(`${sync}/.git`)) && !(yield* clonePrivate(source, sync))) {
-      return yield* fail(1);
+    if (!(yield* isDirectory(`${sync}/.git`))) {
+      yield* clonePrivate(source, sync);
     }
     const own = yield* gitOut(["-C", sync, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
     if (!own.ok || own.out === common.out) {
@@ -569,8 +564,8 @@ export const graphiteStack = (source: string, branch: string, sync: string) =>
     if (!origin.ok) {
       return failed();
     }
-    if (!(yield* exists(`${sync}/.git`)) && !(yield* clonePrivate(source, sync))) {
-      return failed();
+    if (!(yield* exists(`${sync}/.git`))) {
+      yield* clonePrivate(source, sync);
     }
     const mine = (yield* commonDir(source)).out;
     const theirs = (yield* commonDir(sync)).out;

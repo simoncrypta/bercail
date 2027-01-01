@@ -157,14 +157,13 @@ export const reviewEntry = (args: EntryArgs, seconds: number, transfer: number, 
     }
     const view = forgeView(backend === "origin", slug, dir, seconds, Number(n));
     yield* Effect.catch(view, ({ message }) => viewError(message));
-    const clone = cloneSource(host, owner, repo, backend, transfer);
-    const source = found || (yield* Effect.catch(clone, () => die(`no checkout for ${slug}`)));
+    const source = found || (yield* cloneSource(host, owner, repo, backend, transfer));
     const paths = yield* Paths;
     const folder = `${paths.bstackState ?? paths.state}/reviews/${slug}`;
     const lock = backend !== "origin" && source !== "";
     const file = `${dir}/pr-${n}.json`;
     const discover = discoverStack(slug, file, source, `${folder}/gt-sync`, backend, seconds, transfer).pipe(
-      Effect.catch(() => die(`could not discover the ${lock ? `${backend} ` : ""}stack for PR #${n}`)),
+      Effect.catchTag("ExitWith", () => die(`could not discover the ${lock ? `${backend} ` : ""}stack for PR #${n}`)),
     );
     if (lock) {
       yield* makeDirectory(folder, { recursive: true });

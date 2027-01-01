@@ -1,6 +1,7 @@
 // Drive the launcher with a local PR head and the installed layout. No case should start a real desk or pass.
 import { once } from "node:events";
 import {
+  chmodSync,
   closeSync,
   constants,
   copyFileSync,
@@ -90,6 +91,33 @@ function graphite(ctx: TestContext) {
   f.ok("git", "-C", f.work, "update-ref", "refs/branch-metadata/retry", "HEAD");
   return f;
 }
+
+it.for(["private", "source"])("a read-only %s clone stage reports both failures without a trace", (kind, ctx) => {
+  if (process.platform !== "linux" || process.getuid?.() === 0) ctx.skip("needs Linux directory permissions");
+  const { bash, dir, home, invoke, log, stack, work, wrap } = graphite(ctx);
+  bash("gt", "exit 1");
+  const dest = kind === "private" ? stack.replace(/stack-7$/, "gt-sync") : `${home}/Work/widgets`;
+  wrap(
+    "git",
+    `if [[ $1 == clone ]]; then
+      "$REAL_GIT" "$@" || exit 1
+      source=\${!#}
+      echo "\${source%/*}" >"$LOG/stage"
+      exec chmod 500 "\${source%/*}"
+    fi`,
+  );
+  const out = invoke(noRun, kind === "private" ? work : dir);
+  const stage = text(`${log}/stage`).trim();
+  chmodSync(stage, 0o700);
+  expect(out.status, out.output).toBe(1);
+  expect(out.stderr.trim().split("\n"), out.stderr).toHaveLength(1);
+  expect(out.stderr).toContain(`${stage}/source`);
+  expect(out.stdout).toBe("");
+  expect(out.stderr).toContain(dest);
+  expect(out.stderr).toMatch(/rename.*clean up.*permissions/i);
+  expect(out.stderr.match(/EACCES/g)).toHaveLength(2);
+  absent(dest);
+});
 
 it("a plain gt get exit 130 still reports the failed step", (ctx) => {
   const { bash, invoke } = graphite(ctx);
