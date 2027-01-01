@@ -26,6 +26,9 @@ openai gpt-6.10-astra 272K 128K yes yes
 openai gpt-7-astra-fast 272K 128K yes yes
 openai gpt-7-sol 272K 128K yes yes
 openai-codex gpt-6.1 272K 128K no yes
+opencode glm-6-free 272K 128K yes yes
+opencode big-pickle 272K 128K yes yes
+other a,b 272K 128K yes yes
 `;
 const LIMITS =
   "  on a plan limit: desks Astra > Opus, Shep and Discuss Opus only, background Shep Astra only, the judge Sol > Sonnet > GLM; all limited: wait for the first reset";
@@ -95,7 +98,7 @@ posixOnly("status names each login, its newest model and each role, and asks onl
       "  logins:",
       "    ok  claude  Claude plan (Claude Code via pi-claude-bridge)  claude-bridge/claude-opus-5-11:high (auto)",
       "    ok  gpt  Sign in with ChatGPT (openai, or openai-codex)  openai/gpt-6.10-astra:high (auto)",
-      "    ok  fable  claude-bridge/claude-fable-5-2:high (auto): the lead trial's judge, and background Shep without a GPT model",
+      "    ok  fable  claude-bridge/claude-fable-5-2:high (auto): background Shep without a GPT model",
       "  roles:",
       ...same("openai/gpt-6.10-astra:high"),
       `  config: [bstack] in ${home}/.config/bercail/config.toml (auto picks the newest model; set claude, fable or gpt to pin a Pi id)`,
@@ -110,6 +113,24 @@ posixOnly("status names each login, its newest model and each role, and asks onl
     "pi auth check --provider openai --no-refresh --json",
     "pi auth check --provider openai-codex --no-refresh --json",
   ]);
+});
+
+posixOnly("status shows configured sibling lists instead of the old chain", async () => {
+  config('[models]\njudge = ["sonnet", "sol"]');
+  const { out } = await status();
+  expect(out).toContain("    judge = claude-bridge/claude-sonnet-5-5:high > openai/gpt-7-sol:high");
+  expect(out).not.toContain(LIMITS);
+});
+
+posixOnly("an invalid list or incomplete catalog never silently restores defaults", async () => {
+  const free = ['["opencode/glm-6-free"]', '["sol", "opencode/big-pickle"]'];
+  for (const value of ['"astra"', "[]", "[1]", '[" sol"]', '["glm"]', '["other/a,b"]', ...free]) {
+    config(`[models]\njudge = ${value}`);
+    expect((await status()).err.join(), value).toContain("[models] judge");
+  }
+  config('[models]\njudge = ["sol"]');
+  script("pi", '/bin/cat "${0%/*}/catalog"; exit 1');
+  expect((await status()).ok).toBe(false);
 });
 
 // The ready logins, [bstack], and the models of lead, build and judge.

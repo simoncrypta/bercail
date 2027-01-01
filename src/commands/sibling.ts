@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { Clock, Console, Effect, Option, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
+import { modelFamily } from "../../bstack/pi/extensions/model-pin.ts";
 import { stagedTree } from "../describe.ts";
 import { bin, git, run } from "../dispatch/host.ts";
 import { entireExtension } from "../entireExtension.ts";
@@ -99,12 +100,12 @@ export const siblingCommand = Command.make(
       if ("refused" in judge) {
         return yield* new SiblingError({ message: judge.refused });
       }
-      if (judge.argv !== argv) {
+      if (pinOf(judge.argv) !== pinOf(argv)) {
         yield* Console.error(
           `bercail sibling: ${role} runs on ${modelOf(pinOf(argv))}, which worked on this change in this or another version; starting it on ${judge.argv[judge.argv.indexOf("--model") + 1]}`,
         );
-        argv = judge.argv;
       }
+      argv = judge.argv;
       const copied = COPIED.flatMap((key) => {
         const value = at(labels, key);
         return typeof value === "string" && value ? ["--label", `${key}=${value}`] : [];
@@ -157,7 +158,7 @@ export const siblingCommand = Command.make(
             }
             const models = yield* readText(`${profile}/models`);
             const replacement = /^blocked_review=(opencode-go\/glm-\d+(?:\.\d+)*)$/m.exec(models)?.[1];
-            const workedOnChange = [...authors].some((model) => /^glm(?:-|\d|$)/i.test(model));
+            const workedOnChange = [...authors].some((model) => modelFamily(model) === "glm");
             if (!replacement || !pinOf(argv) || workedOnChange) {
               return yield* new SiblingError({ message: "no independent paid reviewer on GLM; review blocked" });
             }
@@ -165,7 +166,9 @@ export const siblingCommand = Command.make(
             yield* writeText(`${record}.spent`, replacement, { flag: "wx", mode: 0o600 }).pipe(
               Effect.mapError(() => new SiblingError({ message: spent })),
             );
-            argv = argv.with(argv.indexOf("--model") + 1, `${replacement}:high`);
+            argv = argv
+              .with(argv.indexOf("--model") + 1, `${replacement}:high`)
+              .filter((arg) => !arg.startsWith("BERCAIL_MODEL_LIST="));
             pins.push(`BERCAIL_BLOCK_REVIEW_JUDGE=${replacement}`, `BERCAIL_REVIEW_INPUT=${record}.input`);
             yield* Console.error(`Starting ${replacement} for ${tree}. If startup fails: ${spent}`);
           } else {
@@ -173,7 +176,8 @@ export const siblingCommand = Command.make(
             pins.push(`BERCAIL_REVIEW_RECORD=${record}`, `BERCAIL_REVIEW_BINDING=${binding}`);
           }
         }
-        if (solOnly) {
+        // The original Sol pin also locks a listed judge against hand switches.
+        if (solOnly || (!afterBlock && argv.some((arg) => arg.startsWith("BERCAIL_MODEL_LIST=")))) {
           pins.push(`BERCAIL_SOL_JUDGE=${pinOf(argv)}`);
         }
         // The role and brief survive a substitution. Give Pi the final launch model outside the shared task.

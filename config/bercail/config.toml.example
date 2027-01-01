@@ -19,7 +19,7 @@ focus_follows_mouse = false
 claude = ""
 fable = ""
 gpt = ""
-# Only the web reader uses this step. Empty: the newest Kimi Pro.
+# Only the web reader uses this step. Empty: the newest DeepSeek Flash.
 opencode = ""
 # Reasoning effort of auto models: low, medium, high, xhigh, max, or none (the
 # provider's default). A model without that level gets the next one down.

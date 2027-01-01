@@ -56,7 +56,7 @@ export const modelsText = (
 export type Provider = "claude-bridge" | "openai" | "openai-codex";
 export type PiProvider = Provider | "opencode-go";
 export const providers = (family: string): ReadonlyArray<Provider> =>
-  ["gpt", "astra", "sol"].includes(family) ? ["openai", "openai-codex"] : ["claude-bridge"];
+  ["gpt", "astra", "sol", "terra", "luna"].includes(family) ? ["openai", "openai-codex"] : ["claude-bridge"];
 
 // Plain releases from one provider, in the order bstack
 // tries them: GPT's astra, then sol, then a plain release.
@@ -66,7 +66,10 @@ export const releases = (family: string, provider: string) => {
       return ["-astra", "-sol", ""].map((tail) => new RegExp(`^${provider}/gpt-[0-9][0-9.]*${tail}$`));
     case "astra":
     case "sol":
+    case "terra":
+    case "luna":
       return [new RegExp(`^${provider}/gpt-[0-9][0-9.]*-${family}$`)];
+    case "deepseek-flash":
     case "deepseek":
       return [/^opencode-go\/deepseek-v[0-9]+(?:\.[0-9]+)*-flash$/];
     case "kimi":
@@ -74,6 +77,9 @@ export const releases = (family: string, provider: string) => {
     case "glm":
       return [/^opencode-go\/glm-[0-9][0-9.]*$/];
     default:
+      if (!["claude", "opus", "sonnet", "fable", "haiku"].includes(family)) {
+        return [];
+      }
       return [new RegExp(`^claude-bridge/claude-${family === "claude" ? "opus" : family}-[0-9]+(-[0-9]{1,2})?$`)];
   }
 };
@@ -87,7 +93,7 @@ export const NAMED: Readonly<Record<string, string>> = {
   gpt: "openai/gpt-6.3-astra",
   astra: "openai/gpt-6.3-astra",
   sol: "openai/gpt-6.2-sol",
-  kimi: "opencode-go/kimi-k3.1-pro",
+  deepseek: "opencode-go/deepseek-v4.1-flash",
   glm: "opencode-go/glm-5.4",
 };
 

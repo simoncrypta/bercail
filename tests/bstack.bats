@@ -103,8 +103,7 @@ resolved() {
     if grep -q '^ANTHROPIC_' "$FAKE_PI_LAUNCH_LOG.env"; then fail "Anthropic env leaked from $1"; fi
   }
   mapfile -t names < <(jq -r 'keys[]' "$p/roles.json")
-  ((${#names[@]} == 8)) || fail "roles: ${names[*]}"
-  jq -e 'has("bstack-builder-deepseek")' "$p/roles.json" >/dev/null
+  assert_eq 'bstack-autopilot bstack-builder bstack-builder-deepseek bstack-judge bstack-judge-claude bstack-judge-sol' "${names[*]}" 'roles'
   for name in "${names[@]}"; do
     mapfile -t argv < <(jq -r --arg n "$name" '.[$n][]' "$p/roles.json")
     launched "$name" "${argv[@]}"

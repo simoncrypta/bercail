@@ -704,7 +704,7 @@ const sections = Effect.gen(function* () {
       claude,
       fable,
       gpt,
-      opencode: opencode || newestOf(rows, "kimi"),
+      opencode: opencode || newestOf(rows, "deepseek"),
       sonnet: newestOf(rows, "sonnet"),
       glm: newestOf(rows, "glm"),
     });

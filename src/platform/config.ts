@@ -37,6 +37,7 @@ export const ConfigFile = Schema.Struct({
       op_service_account: key(Schema.String),
     }),
   ),
+  models: key(Schema.Struct({ builder: key(Argv), builder_small: key(Argv), judge: key(Argv), web_reader: key(Argv) })),
   beads: key(Schema.Struct({ dolt: key(Schema.Boolean) })),
   shep: key(
     Schema.Struct({

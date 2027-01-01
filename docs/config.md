@@ -11,7 +11,7 @@ focus_follows_mouse = false        # true: the terminal under the pointer gets t
 [bstack]
 claude = ""
 gpt = ""
-opencode = ""                        # web reader only; empty: the newest Kimi Pro
+opencode = ""                        # web reader only; empty: the newest DeepSeek Flash
 effort = "high"
 lead = "gpt"
 build = "gpt"
@@ -20,6 +20,9 @@ statechart = false                   # true: the statechart skill, with tla-ts a
 compact_at = 220000                  # context tokens at which Pi compacts a desk or a builder; 0: Pi's threshold
 # exa_key_ref = "op://Vault/Item/field"  # optional: a 1Password reference, never the key
 # aa_key_ref = "op://Vault/Item/field"   # optional: the same, for the models routine
+
+[models]                             # optional: builder, builder_small, judge, web_reader
+# judge = ["sol", "sonnet", "glm"]    # first model, then fallbacks
 
 [beads]
 dolt = false                         # true: install the Dolt binary and bercail's launcher for it, not switch any database

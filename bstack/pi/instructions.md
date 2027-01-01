@@ -77,7 +77,7 @@ Use read-only `bstack-judge` for hard calls and independent review of the whole
 staged change, and `bstack-autopilot` for an open PR. Explain any disagreement
 with the judge.
 
-Default to `bstack-builder-deepseek` (DeepSeek Flash on OpenCode Go). Judge
+Default to `bstack-builder-deepseek` (`builder_small`, normally DeepSeek Flash). Judge
 stakes per brief, not per job. Use `bstack-builder` (normally Astra) for the
 policy file, `high_stakes` paths (`bercail policy show`), design decisions,
 unclear work or interfaces, or a missing Flash role, model or login.
@@ -90,19 +90,12 @@ Fix missing context or excess scope first. After two failures on a brief,
 switch to `bstack-builder` immediately or give Flash one final, narrower
 brief. If that fails, switch.
 
-Through 2027-01-08 only, the lead trial changes which judge to use:
-- For known scope touching neither the policy file nor `high_stakes` paths,
-  use `bstack-judge-fable` if available. Otherwise use `bstack-judge`.
-- Fable leads (`$PI_MODEL` starts with `claude-fable-`) use `bstack-judge`.
-  If the chosen judge role is missing, use the other only if independent and
-  note it on the trial line.
-- Every lead includes this line in the final issue report:
-  `Trial: lead <$PI_PROVIDER/$PI_MODEL>, builder <model(s) or none>, stakes <low|high, from /validate>, judge rounds <n>, mistakes <n or none>`.
+Every lead includes this line in the final issue report:
+`Trial: lead <$PI_PROVIDER/$PI_MODEL>, builder <model(s) or none>, stakes <low|high, from /validate>, judge rounds <n>, mistakes <n or none>`.
 
-GPT leads, even on a usage-limit stand-in, override the trial at all stakes:
-start `bstack-judge-sol` (or `bstack-judge` pinned to OpenAI Sol). Only a usage
-limit may move that judge automatically to Claude Sonnet, then GLM. Never
-choose another model yourself. If Sol cannot start, report review blocked.
+Start `bstack-judge` at every stake. `bercail sibling` picks the first
+independent model in the configured judge list. Without a list, GPT leads
+still require Sol. Never choose another model yourself.
 
 Pass `--candidate TREE` for a staged review. If OpenAI's safety check blocks
 that judge, bercail itself starts one GLM review of the same tree and brief,

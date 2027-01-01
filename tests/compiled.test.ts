@@ -737,7 +737,7 @@ describe("doctor", () => {
   // healthy home asks Pi for no login beyond the bridge's catalog.
   const PINS = '[bstack]\nclaude = "synthetic/c"\nfable = "synthetic/f:high"\ngpt = "synthetic/g"\n';
   const OPENCODE =
-    "\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4";
+    "\nopencode=opencode-go/deepseek-v4.1-flash\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4";
   const MODELS = `claude=synthetic/c\nfable=synthetic/f:high\ngpt=synthetic/g${OPENCODE}`;
   // Configure each reply independently: version, model listing and each
   // provider's pi auth check share the Pi stand-in.

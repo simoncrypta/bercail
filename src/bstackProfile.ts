@@ -45,13 +45,13 @@ export const retiredTemplates = Effect.fn(function* (
   return files;
 });
 
+const list = Schema.optional(Schema.NonEmptyArray(Schema.String.check(Schema.isPattern(/^[^/\s]+\/\S+$/))));
 const Resolved = Schema.Struct({
+  lists: Schema.optional(Schema.Struct({ builder: list, builder_small: list, judge: list, web_reader: list })),
   models: Schema.String,
   lead: Schema.String,
   build: Schema.String,
   judge: Schema.String,
-  fable: Schema.String,
-  gpt: Schema.String,
   deepseek: Schema.optional(Schema.String),
   sol: Schema.optional(Schema.String),
   claude: Schema.optional(Schema.String),
@@ -69,11 +69,9 @@ const launchers = Effect.fn(function* (dir: string, resolved: typeof Resolved.Ty
   const cli = !packaged && Option.isSome(yield* (yield* Which).find(local)) ? local : "bercail";
   const records = Option.getOrElse((yield* UserConfig).records, () => []);
   const ids = skillIds(configValue(records, ["bstack"], "statechart") === "true");
-  const { models } = resolved;
+  const { models, lists } = resolved;
   const lead = pin(resolved.lead);
   const judge = pin(resolved.judge);
-  const gpt = pin(resolved.gpt);
-  const fable = pin(resolved.fable);
   const load = (...files: Array<string>) => files.flatMap((file) => ["-e", `${dir}/extensions/${file}`]);
   const pi = (model: string) => [
     "pi",
@@ -96,7 +94,7 @@ const launchers = Effect.fn(function* (dir: string, resolved: typeof Resolved.Ty
     ...ids.flatMap((id) => ["--skill", `${skills}/${id}`]),
   ];
   const roles: Record<string, Array<string>> = {};
-  const add = (role: string, model: string, suffix = "") => {
+  const add = (role: string, model: string, suffix = "", chain?: ReadonlyArray<string>) => {
     roles[`bstack-${role}${suffix}`] = [
       "env",
       ...["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"].flatMap((key) => ["-u", key]),
@@ -105,29 +103,24 @@ const launchers = Effect.fn(function* (dir: string, resolved: typeof Resolved.Ty
       "GIT_MERGE_AUTOEDIT=no",
       `BERCAIL_ROLE=${role}`,
       "BERCAIL_SIBLING=1",
+      ...(chain ? [`BERCAIL_MODEL_LIST=${chain.join(" ")}`] : []),
       cli,
       "scratch",
       "run",
       "--",
-      ...agent(model, role),
+      ...agent(chain?.[0] ?? model, role),
       ...(role === "autopilot" ? [] : ["-e", `${data}/pi-extensions/bercail-desk.ts`]),
     ];
   };
-  add("builder", pin(resolved.build));
-  add("judge", judge);
+  add("builder", pin(resolved.build), "", lists?.builder);
+  add("judge", judge, "", lists?.judge);
   add("autopilot", lead);
-  if (fable) {
-    add("builder", fable, "-fable");
-  }
-  if (resolved.deepseek) {
-    add("builder", pin(resolved.deepseek), "-deepseek");
-  }
-  if (gpt.split(/[#:]/, 1)[0].endsWith("/gpt-6.3-astra") && fable.split(/[#:]/, 1)[0].includes("/claude-fable-")) {
-    add("judge", fable, "-fable");
+  if (lists?.builder_small || resolved.deepseek) {
+    add("builder", pin(resolved.deepseek ?? ""), "-deepseek", lists?.builder_small);
   }
   for (const family of ["sol", "claude"] as const) {
     const model = resolved[family];
-    if (model) {
+    if (model && !lists?.judge) {
       add("judge", pin(model), `-${family}`);
     }
   }
@@ -144,8 +137,10 @@ const launchers = Effect.fn(function* (dir: string, resolved: typeof Resolved.Ty
   ];
   const first = /(?:^|\n)(?:gpt|opencode)=([^\n]+)/.exec(models)?.[1] ?? "";
   const readerModel = shown(pin(first)).replace(/:(off|minimal|low|medium|high|xhigh|max)$/, "");
+  const chain = lists?.web_reader;
   const reader = [
-    ...pi(`${readerModel}:low`),
+    ...(chain ? ["env", `BERCAIL_MODEL_LIST=${chain.join(" ")}`] : []),
+    ...pi(chain?.[0] ?? `${readerModel}:low`),
     ...load("guard.ts", "web-fetch.ts", "web-reader.ts"),
     "--tools",
     "web_search,web_fetch,answer",
@@ -282,6 +277,6 @@ export const publishProfile = (work: string, source: string, retired: ReadonlyAr
     const rollback = change("rm", "-f", ...entries.map((file) => `${dir}/${file}`));
     yield* Effect.tapError(deploy.pipe(failAs("error")), () => rollback);
     yield* Console.log(
-      `→ bstack (pi): lead=${pin(lead)} build=${pin(build)} judge=${pin(judge)} (empty: Pi's default model)`,
+      `→ bstack (pi): lead=${pin(lead)} build=${resolved.lists?.builder?.[0] ?? pin(build)} judge=${resolved.lists?.judge?.[0] ?? pin(judge)} (empty: Pi's default model)`,
     );
   }).pipe(Effect.scoped);

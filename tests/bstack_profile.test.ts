@@ -190,12 +190,12 @@ it("deploy installs the bridge and renders the Pi profile and the roles bercail 
   roleIs(profile, "bstack-builder", astra);
   roleIs(profile, "bstack-judge", astra);
   roleIs(profile, "bstack-autopilot", astra);
-  roleIs(profile, "bstack-builder-fable", fable);
   roleIs(profile, "bstack-builder-deepseek", "opencode-go/deepseek-v4.1-flash:high");
   const launchers = json(join(profile, "roles.json"));
   hasArgs(launchers["bstack-builder-deepseek"], "-e", join(profile, "extensions/fallback.ts"));
   expect(launchers).not.toHaveProperty("bstack-builder-gpt");
-  roleIs(profile, "bstack-judge-fable", fable);
+  expect(launchers).not.toHaveProperty("bstack-builder-fable");
+  expect(launchers).not.toHaveProperty("bstack-judge-fable");
   roleIs(profile, "bstack-judge-sol", "openai/gpt-6.1-sol:high");
   roleIs(profile, "bstack-judge-claude", opus);
   expect(existsSync(templates(home))).toBe(false);
@@ -205,7 +205,7 @@ it("deploy installs the bridge and renders the Pi profile and the roles bercail 
   expect(read(join(profile, "models"))).toBe(`claude=claude-bridge/claude-opus-5-5#high
 fable=claude-bridge/claude-fable-5-2#high
 gpt=openai/gpt-6.3-astra#high
-opencode=opencode-go/kimi-k3.1-pro
+opencode=opencode-go/deepseek-v4.1-flash
 sonnet=claude-bridge/claude-sonnet-5-5
 glm=opencode-go/glm-5.4
 `);
@@ -222,7 +222,7 @@ glm=opencode-go/glm-5.4
   expect(json(join(profile, "web-reader.json")).slice(0, 3)).toEqual([
     "pi",
     "--model",
-    "opencode-go/kimi-k3.1-pro:low",
+    "opencode-go/deepseek-v4.1-flash:low",
   ]);
   roleIs(profile, "bstack-judge", fable);
   expect(json(join(profile, "review.json")).slice(0, 3)).toEqual(["pi", "--model", fable]);
@@ -281,13 +281,40 @@ it("the optional builder takes the newest plain Go Flash with the configured eff
   }
 });
 
-it("the trial judge still requires GPT 6.3 Astra and Fable, independently of the optional builder", (ctx) => {
+it("lists start on their first pin and pass the whole chain in one environment entry", (ctx) => {
+  const { config, profile, deploy, env } = configured(ctx, "claude-bridge openai xai");
+  env.FAKE_NEW_MODELS = `openai/gpt-6-luna claude-bridge/claude-haiku-5-2 opencode-go/glm-5.10
+    opencode-go/deepseek-v4.10-flash opencode-go/deepseek-v5-flash-free other/org/model`;
+  config(`[models]
+builder = ["opus", "other/org/model", "xai/grok-plain"]
+builder_small = ["deepseek-flash", "terra"]
+judge = ["sol", "glm"]
+web_reader = ["luna", "haiku"]`);
+  deploy();
+  const roles = json(join(profile, "roles.json"));
+  const sol = "openai/gpt-6.1-sol:high";
+  const check = (role: string, first: string, ...rest: string[]) => {
+    hasArgs(roles[role], `BERCAIL_MODEL_LIST=${[first, ...rest].join(" ")}`, "bercail", "scratch", "run");
+    hasArgs(roles[role], "pi", "--model", first);
+  };
+  check("bstack-builder", opus, "other/org/model:high", "xai/grok-plain");
+  check("bstack-builder-deepseek", "opencode-go/deepseek-v4.10-flash:high", "openai/gpt-6.1-terra:high");
+  check("bstack-judge", sol, "opencode-go/glm-5.10:high");
+  expect(roles).not.toHaveProperty("bstack-judge-sol");
+  expect(roles).not.toHaveProperty("bstack-judge-claude");
+  const reader = json(join(profile, "web-reader.json"));
+  const low = "openai/gpt-6-luna:low";
+  hasArgs(reader, "env", `BERCAIL_MODEL_LIST=${low} claude-bridge/claude-haiku-5-2:low`, "pi", "--model", low);
+  expect(json(join(profile, "review.json")).slice(0, 3)).toEqual(["pi", "--model", astra]);
+});
+
+it("a pinned builder is independent of the GPT and Fable pins and optional builder", (ctx) => {
   const { config, env, profile, deploy } = configured(ctx, "claude-bridge openai opencode-go");
   const build = 'build = "claude"\n';
   config(build);
   deploy();
   expect(json(join(profile, "roles.json"))).not.toHaveProperty("bstack-builder-gpt");
-  roleIs(profile, "bstack-judge-fable", fable);
+  expect(json(join(profile, "roles.json"))).not.toHaveProperty("bstack-judge-fable");
   roleIs(profile, "bstack-builder", opus);
   roleIs(profile, "bstack-judge", astra);
   env.FAKE_NEW_MODELS = "opencode-go/deepseek-v4-flash";
@@ -309,7 +336,7 @@ it("the trial judge still requires GPT 6.3 Astra and Fable, independently of the
   }
   config(build);
   deploy();
-  roleIs(profile, "bstack-judge-fable", fable);
+  noTrialJudge();
   deploy({ FAKE_PI_READY: "claude-bridge opencode-go" });
   noTrialJudge();
 });

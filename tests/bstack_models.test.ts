@@ -20,7 +20,7 @@ it("deployment orders releases with sort -V and keeps the blocked review pin sep
       "claude=",
       "fable=",
       "gpt=openai/gpt-7-astra#high",
-      "opencode=opencode-go/kimi-k3.1-pro",
+      "opencode=opencode-go/deepseek-v4.1-flash",
       "blocked_review=opencode-go/glm-5.3",
       "sonnet=claude-bridge/claude-sonnet-5-5",
       "glm=opencode-go/glm-5.10",
@@ -118,15 +118,15 @@ it("a new release reaches Shep without a bercail change; a pin stays", (ctx) => 
   expect(launch()).toBe("claude-bridge/claude-opus-5-5");
 });
 
-it("a new release reaches the judge's chain and the Kimi step at a deploy, never a variant", (ctx) => {
+it("a new release reaches the judge's chain and the Flash step at a deploy, never a variant", (ctx) => {
   const { env, deploy, resolve, profile } = configured(ctx);
   env.FAKE_NEW_MODELS = `claude-bridge/claude-sonnet-5-6 claude-bridge/claude-sonnet-5-7-fast
-    opencode-go/kimi-k3.1-pro opencode-go/kimi-k3.10-pro opencode-go/kimi-k4-free opencode-go/kimi-k4-pro-free
+    opencode-go/deepseek-v4.9-flash opencode-go/deepseek-v4.10-flash opencode-go/deepseek-v5-flash-free
     opencode-go/glm-5.3 opencode-go/glm-5.4 opencode-go/glm-5.10 opencode-go/glm-6-flash`;
   deploy();
   const models = read(join(profile, "models")).split("\n");
   expect(models.filter((line) => /^(opencode|sonnet|glm)=/.test(line))).toEqual([
-    "opencode=opencode-go/kimi-k3.10-pro",
+    "opencode=opencode-go/deepseek-v4.10-flash",
     "sonnet=claude-bridge/claude-sonnet-5-6",
     "glm=opencode-go/glm-5.10",
   ]);

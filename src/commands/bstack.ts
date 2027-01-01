@@ -2,6 +2,7 @@
 // None calls a model.
 import { Console, Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
+import { freeModel } from "../../bstack/pi/extensions/model-pin.ts";
 import type { Catalog, PiProvider, Provider } from "../bstack.ts";
 import { BRIDGE, catalog, modelsText, NAMED, newestListed, providers, releases, variant } from "../bstack.ts";
 import { bridgeCached, bridgeDeclared, claudeLogin, listModels, piReady } from "../bstackLogins.ts";
@@ -11,6 +12,7 @@ import { removeProfile } from "../bstackRemove.ts";
 import { Env, Paths, Proc, Which } from "../platform/capabilities.ts";
 import { configValue, UserConfig } from "../platform/config.ts";
 import { foreground } from "../platform/foreground.ts";
+import { get } from "../platform/toml.ts";
 import { Failed, failAs } from "./failed.ts";
 
 const ROLES = ["lead", "build", "judge"] as const;
@@ -67,7 +69,8 @@ const versionListed = Effect.fn(function* (rows: Catalog["rows"], family: string
 // Ask for logins and the offline catalog once, even with neither login: the
 // fallback pins still follow the catalog. Status keeps its own numeric ordering.
 const loadState = Effect.fn(function* (caller: "deploy" | "status") {
-  const records = Option.getOrElse((yield* UserConfig).records, () => []);
+  const user = yield* UserConfig;
+  const records = Option.getOrElse(user.records, () => []);
   const value = (key: string) => configValue(records, ["bstack"], key) ?? "";
   // Node reads bytes that are not UTF-8 as U+FFFD and passes that on; the variable may name a login's folder.
   if (Object.values(yield* (yield* Env).vars).some((text) => text.includes("\uFFFD"))) {
@@ -93,6 +96,36 @@ const loadState = Effect.fn(function* (caller: "deploy" | "status") {
     const level = model === undefined ? "" : variant(rows, model, value("effort") || "high");
     return level === "" ? (model ?? "") : `${model}#${level}`;
   });
+  const lists: Record<string, Array<string>> = {};
+  for (const role of ["builder", "builder_small", "judge", "web_reader"] as const) {
+    // A wrong type disappears from the typed view; only an absent key means defaults.
+    if (!get(records, ["models"], role)) {
+      continue;
+    }
+    const specs = user.config.models?.[role];
+    const error = (why: string) =>
+      Console.error(`error: [models] ${role}: ${why}`).pipe(Effect.andThen(Effect.fail(new Failed())));
+    if (!specs?.length) {
+      return yield* error("set a nonempty list of family names or provider/model ids in config.toml");
+    }
+    if (!complete || !rows.length) {
+      return yield* error("cannot check models: pi --list-models did not return a complete catalog");
+    }
+    const pins: Array<string> = [];
+    for (const spec of specs) {
+      const from = loggedIn(spec);
+      const pin = spec.includes("/") ? spec : newestListed(rows, spec, from.length ? from : providers(spec));
+      const exact = Buffer.from(pin ?? "").toString("latin1");
+      if (!pin || freeModel(pin) || /[\s,#]/.test(pin) || !rows.some(({ id }) => id === exact)) {
+        return yield* error(
+          `${JSON.stringify(spec)}: choose a paid family or exact provider/model from pi --list-models`,
+        );
+      }
+      const level = variant(rows, exact, role === "web_reader" ? "low" : value("effort") || "high");
+      pins.push(level ? `${pin}:${level}` : pin);
+    }
+    lists[role] = pins;
+  }
   const resolve = Effect.fn(function* (spec: string) {
     const [, name, level] =
       /^(claude|fable|gpt|opus|sonnet|astra|sol)(?:[:#](off|minimal|low|medium|high|xhigh|max))?$/.exec(spec) ?? [];
@@ -115,7 +148,7 @@ const loadState = Effect.fn(function* (caller: "deploy" | "status") {
     }
     return "";
   });
-  return { value, pi, claude, bridge, rows, complete, loggedIn, pick, resolve, roleModel };
+  return { value, pi, claude, bridge, rows, complete, loggedIn, pick, resolve, roleModel, lists };
 });
 
 const status = Effect.gen(function* () {
@@ -125,7 +158,8 @@ const status = Effect.gen(function* () {
     yield* Console.error("error: bercail bstack is not on this OS yet");
     return yield* new Failed();
   }
-  const { value, pi, claude, bridge, rows, loggedIn, resolve, roleModel } = yield* loadState("status");
+  const { value, pi, claude, bridge, rows, loggedIn, resolve, roleModel, lists } = yield* loadState("status");
+  const configured = Object.entries(lists);
   yield* log("bstack:");
   if (pi === undefined) {
     yield* log("  pi: missing (bercail bstack setup installs it)");
@@ -150,7 +184,9 @@ const status = Effect.gen(function* () {
       : "  Claude auth: no subscription login (claude auth login)",
   );
   yield* log(
-    "  on a plan limit: desks Astra > Opus, Shep and Discuss Opus only, background Shep Astra only, the judge Sol > Sonnet > GLM; all limited: wait for the first reset",
+    configured.length
+      ? "  on a plan limit: try the next listed model; all limited: web reader stops, others wait for reset"
+      : "  on a plan limit: desks Astra > Opus, Shep and Discuss Opus only, background Shep Astra only, the judge Sol > Sonnet > GLM; all limited: wait for the first reset",
   );
   yield* log("  logins:");
   for (const family of ["claude", "gpt"] as const) {
@@ -165,15 +201,19 @@ const status = Effect.gen(function* () {
   }
   const fable = yield* resolve("fable");
   if (fable !== "") {
-    yield* log(
-      `    ok  fable  ${shown(fable)} (${source("fable")}): the lead trial's judge, and background Shep without a GPT model`,
-    );
+    yield* log(`    ok  fable  ${shown(fable)} (${source("fable")}): background Shep without a GPT model`);
   }
-  yield* log("  roles:");
+  yield* log(configured.length ? "  [bstack] roles (judge reviews PRs):" : "  roles:");
   for (const role of ROLES) {
     const model = yield* roleModel(role);
     const note = !model || !rows.length || listed(rows, model) ? "" : "  (not in pi --list-models)";
     yield* log(`    ${role} = ${shown(model || "(the default model in Pi)")}${note}`);
+  }
+  if (configured.length) {
+    yield* log("  [models]:");
+    for (const [role, pins] of configured) {
+      yield* log(`    ${role} = ${pins.join(" > ")}`);
+    }
   }
   yield* log(
     `  config: [bstack] in ${user.file} (auto picks the newest model; set claude, fable or gpt to pin a Pi id)`,
@@ -194,7 +234,7 @@ const status = Effect.gen(function* () {
 });
 
 const resolveModels = Effect.gen(function* () {
-  const { value, pi, rows, complete, pick, resolve, roleModel } = yield* loadState("deploy");
+  const { value, pi, rows, complete, pick, resolve, roleModel, lists } = yield* loadState("deploy");
   const newest = Effect.fn(function* (family: string) {
     return (yield* versionListed(rows, family, providers(family))) ?? NAMED[family];
   });
@@ -221,14 +261,14 @@ const resolveModels = Effect.gen(function* () {
     claude,
     fable,
     gpt,
-    opencode: opencode || (yield* newest("kimi")),
+    opencode: opencode || (yield* newest("deepseek")),
     sonnet: yield* newest("sonnet"),
     glm: yield* newest("glm"),
   });
   const sol = yield* resolve("sol");
   const flash = yield* pick("deepseek", ["opencode-go"]);
   const deepseek = flash && pi && (yield* piReady(pi, "opencode-go")) ? flash : undefined;
-  yield* log(JSON.stringify({ lead, build, judge, claude, fable, gpt, sol, deepseek, models }));
+  yield* log(JSON.stringify({ lead, build, judge, claude, fable, gpt, sol, deepseek, models, lists }));
 });
 
 // A banner can contain several versions. Take the first, even if Pi exited nonzero.

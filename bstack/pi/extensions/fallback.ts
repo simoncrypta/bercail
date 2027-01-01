@@ -16,7 +16,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { classifyProviderError, providerEventReason, type ProviderErrorReason } from "./provider-error.ts";
-import modelPin from "./model-pin.ts";
+import modelPin, { freeModel, modelFamily } from "./model-pin.ts";
 
 type Level = ReturnType<ExtensionAPI["getThinkingLevel"]>;
 
@@ -44,8 +44,6 @@ const chains: Record<string, string[]> = {
 };
 const provider = (name: string) => name.split("/")[0];
 const id = (name: string) => name.slice(name.indexOf("/") + 1);
-// An id without its version: a judge on a newer Sonnet is no second opinion on an older one's work.
-const line = (name: string) => id(name).replace(/-?\d+(?:\.\d+)*/g, "");
 // A limit that names no reset: try again after this long, then twice as long after each refusal in
 // one pause, up to the longest. One whose reset has passed: after a second.
 const unknownReset = 5 * 60_000;
@@ -421,7 +419,7 @@ export default function (pi: ExtensionAPI) {
   const find = (ctx: { modelRegistry: { find(provider: string, id: string): any } }, name: string) => {
     const slash = name.indexOf("/");
     const model = slash > 0 ? ctx.modelRegistry.find(name.slice(0, slash), name.slice(slash + 1)) : undefined;
-    if (!model || `${model.provider}/${model.id}` !== name || /free/i.test(`${name} ${model.name}`)) return undefined;
+    if (!model || `${model.provider}/${model.id}` !== name || freeModel(name, model)) return undefined;
     return model;
   };
 
@@ -667,7 +665,7 @@ export default function (pi: ExtensionAPI) {
 
   // Pi fuzzy-matches --model: a paid-looking pin can select a -free model.
   const shep = role === "shep" || role === "discuss";
-  const free = (ctx: ExtensionContext) => shep && /-free$/i.test(ctx.model?.id ?? "");
+  const free = (ctx: ExtensionContext) => shep && freeModel(active(ctx), ctx.model);
   // A reload can find Pi on a stand-in removed from the chain. Until we can switch
   // away, neither a prompt nor a summary may spend another request there.
   const planOnly = shep || role === "shep-bg" || chains[role] === work;
@@ -770,12 +768,15 @@ export default function (pi: ExtensionAPI) {
     desk.level = event.level;
     save(active(ctx));
   });
-  // The role's chain now: its own model, then the table's steps, one per model id.
+  // The launcher resolves the list once and strips author families from a judge's list.
+  const listed = process.env.BERCAIL_MODEL_LIST?.split(" ").map((pin) => pin.replace(efforts, ""));
+  // The role's chain now: its own model, then the configured or default steps.
   const chain = () => {
     if (replacement) return [];
-    const models = routes();
     const steps = chains[role];
     if (!desk || !steps || process.env.BERCAIL_GPT_SEAT === "judge") return [];
+    if (listed) return [...new Set([desk.name, ...listed])];
+    const models = routes();
     const seen = new Set<string>();
     return [desk.name, ...steps.map((step) => models.get(step))].filter(
       (name): name is string => !!name && !seen.has(id(name)) && !!seen.add(id(name)),
@@ -783,11 +784,11 @@ export default function (pi: ExtensionAPI) {
   };
   // What a judge must not take: the models that did the work, and the work chain's.
   const workers = () => {
-    const models = routes();
-    const names = [...(process.env.BERCAIL_AUTHOR_MODELS ?? "").split(","), ...work.map((w) => models.get(w))];
-    return new Set(names.filter((name): name is string => !!name).map(line));
+    const models = listed ? undefined : routes();
+    const names = [...(process.env.BERCAIL_AUTHOR_MODELS ?? "").split(","), ...work.map((w) => models?.get(w))];
+    return new Set(names.filter((name): name is string => !!name).map(modelFamily));
   };
-  const independent = (name: string) => role !== "judge" || name === desk?.name || !workers().has(line(name));
+  const independent = (name: string) => role !== "judge" || name === desk?.name || !workers().has(modelFamily(name));
   // At a user message, back up the chain to the highest model whose limit has lifted and that has room
   // for the session. A session too large stays, and goes back at the first message after a compaction.
   const restore = async (ctx: any) => {
@@ -1010,7 +1011,7 @@ export default function (pi: ExtensionAPI) {
             error,
           );
     const steps = [...new Set([...(isDead || !planLimit ? [] : chain()), ...left])];
-    if (solJudge && !steps.length) {
+    if (solJudge && !listed && !steps.length) {
       await stopFailure(failure, ctx);
       return { continue: false };
     }

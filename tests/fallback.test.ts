@@ -1228,6 +1228,24 @@ it("a lead does not climb back to Opus without a Claude login", async () => {
   expect(desk.entries("bercail-fallback-restore")).toEqual([]);
 });
 
+it.each(["builder", "judge", "web-reader"])("a configured %s takes only its ordered list", async (role) => {
+  vi.stubEnv("BERCAIL_ROLE", role);
+  const first = "openai/gpt-6-luna";
+  const next = "opencode-go/gpt-6-luna";
+  vi.stubEnv("BERCAIL_MODEL_LIST", `${first}:low opencode/big-pickle ${next}:low`);
+  chainProfile();
+  const desk = host(as(first), ["openai", "opencode", "claude-bridge", "opencode-go"]);
+  await desk.emit("session_start");
+  await desk.settle(gptLimit(as(first)), undefined, undefined, 0);
+  expect(desk.setModel.mock.calls).toEqual([[as(next)]]);
+  desk.ctx.model = as(next);
+  const result = await desk.settle(failed(next, "429 usage limit reached"), { "retry-after": "9" });
+  const reader = role === "web-reader";
+  expect(result.continue).toBe(!reader);
+  expect(desk.entries("bercail-fallback-pause")).toMatchObject(reader ? [] : [{ data: { until: now + 9_000 } }]);
+  expect(desk.setModel).toHaveBeenCalledTimes(1);
+});
+
 it("the web reader's stand-in is the profile's opencode pin", async () => {
   vi.stubEnv("BERCAIL_ROLE", "web-reader");
   writeFileSync(join(dir, "profile/models"), `gpt=${astra}\nopencode=${glm}\n`);

@@ -4,7 +4,26 @@ bstack is opinions in files. Change the ones that don't fit.
 
 ## Models and roles
 
-Everything lives under `[bstack]` in `~/.config/bercail/config.toml`:
+Set each role's first model and fallbacks in `~/.config/bercail/config.toml`.
+Omit a list to keep that role's defaults.
+
+```toml
+[models]
+builder = ["astra", "opus"]
+builder_small = ["deepseek-flash", "sol", "sonnet"]
+judge = ["sol", "sonnet", "glm"]
+web_reader = ["deepseek-flash", "luna", "haiku"]
+```
+
+`bercail reconfigure` picks the newest plain release, preferring a signed-in
+provider. Lists require a complete offline Pi catalog and also take exact paid
+`provider/id` entries from it. Check `bercail bstack status`. On a plan limit
+a role tries only its list. The reader fails at once when spent. Other roles
+wait for the first reset.
+
+The judge skips all versions of each author's model or blocks review if none
+remain. Only GLM 5.3 can take over after an OpenAI safety stop. `review-pr`
+still uses the `[bstack]` judge below.
 
 ```toml
 [bstack]
@@ -12,7 +31,7 @@ Everything lives under `[bstack]` in `~/.config/bercail/config.toml`:
 claude = ""
 fable = ""
 gpt = "openai/gpt-6.3-astra"
-# Only the web reader uses this step. Empty: the newest Kimi Pro.
+# Only the web reader uses this step. Empty: the newest DeepSeek Flash.
 opencode = ""
 # Reasoning effort of auto models: low, medium, high (default), xhigh, max, none.
 effort = "xhigh"
@@ -38,7 +57,7 @@ for this role. Run `bercail reconfigure` after changing logins.
 If Pi lists models but not one you configured, `bercail reconfigure` and
 `bercail bstack setup` name the setting and stop before replacing the profile.
 `bercail update` reports the same error and continues the rest of the update.
-An empty or unavailable catalog skips this check.
+Only `[bstack]` pins skip this check when the catalog is empty or unavailable.
 
 A plan or family name takes a level, as in `judge = "sonnet:medium"`. `claude`,
 `fable` and `gpt` use their pin above when it is set, with the pin's own level.
@@ -48,7 +67,7 @@ pins, and is picked again at each launch.
 
 Older configs may set `lead` or `build` to `claude` explicitly. To use the
 new defaults, remove those lines and run `bercail reconfigure`. Without a GPT
-pin or login, the default lead and builder leave the choice to Pi. A GPT lead
+pin or login, the default lead and builder leave the choice to Pi. Without a judge list, a GPT lead
 requires a Sol judge ([the roles](./02-the-bstack-agent.md#the-roles)). Higher
 effort reasons longer and spends more of each plan; a model without the level
 you ask for gets the next one down.
@@ -68,7 +87,7 @@ providers, select a model, or intercept `tool_call`: a `pi` you start loads it.
 
 ### Rate limits
 
-After Pi's retries, a plan usage limit moves desks from Astra
+By default, after Pi's retries, a plan usage limit moves desks from Astra
 to Opus and the judge from Sol to Sonnet to GLM. Shep and Discuss wait on
 Opus, background Shep on Astra. The DeepSeek builder starts on Flash before
 trying Astra and Opus. With [Use balance](https://opencode.ai/docs/console/go/#usage-beyond-limits)
@@ -106,10 +125,8 @@ profile data and lists the providers found dead in the last day. See
 - **The rate-limit pause** above, and the chains.
 - **review-pr's reviewer** (`pi/review.json`): the judge's model with only Pi's
   read tools, kept inside the review's stack dir.
-- **The web reader** (`pi/web-reader.json`): the GPT model at low effort, else
-  the `opencode` line's, for one question, with only `web_search`, `web_fetch`
-  and `answer`. Nothing starts it yet
-  ([the plan](../plans/web-reader.md)).
+- **The web reader** (`pi/web-reader.json`): low effort, one question, with only
+  `web_search`, `web_fetch` and `answer`. By default it tries GPT then `opencode`.
 
 Pi's own settings and logins stay yours: bstack passes everything with flags
 and adds only the bridge package to Pi's settings, plus a 40k compaction

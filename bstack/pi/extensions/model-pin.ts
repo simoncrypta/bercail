@@ -4,6 +4,27 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 const efforts = /[#:](?:off|minimal|low|medium|high|xhigh|max)$/;
 
+// Pi's offline listing omits prices. Two OpenCode zero-cost IDs don't say free.
+export const freeModel = (pin: string, model?: ExtensionContext["model"]) =>
+  /free/i.test(`${pin} ${model?.name}`) ||
+  /^(opencode\/big-pickle|opencode-go\/beam-contributor)$/i.test(pin) ||
+  (/^opencode(-go)?\//.test(pin) && model?.cost?.input === 0 && model.cost.output === 0);
+
+// One author's family across releases, provider namespaces and variants such as zai-glm-5-3.
+export function modelFamily(pin: string) {
+  const leaf = pin.slice(pin.lastIndexOf("/") + 1).toLowerCase();
+  // Strip vendor prefixes before versions: the dot in deepseek.v3.2 is not a namespace.
+  const id = leaf.replace(/^.*\.(?=[a-z]{2})/, "").replace(/^(?:zai|nvidia|baseten|c4ai|microsoft)-/, "");
+  const name = id.replace(/[-.]?v?\d+(?:[.p]\d+)*/g, "");
+  const family = /^(?:claude-(?:sonnet|opus|haiku|fable)|gpt-(?:astra|terra|sol|luna)|deepseek-(?:flash|pro))\b/.exec(
+    name,
+  );
+  if (family) return family[0];
+  // Be conservative when Pi's providers disagree on sizes, release tags or branding.
+  if (/^k\d/.test(id)) return "kimi";
+  return id.replace(/^nemochonk-/, "mistral-").match(/^[a-z]+/)?.[0] ?? id;
+}
+
 // Pi options that take even a dash-prefixed value. The compiled CLI imports
 // this file without Pi, and Pi's parseArgs treats --model= as an unknown flag.
 const takesValue = new Set(
@@ -31,7 +52,7 @@ export default function (pi: ExtensionAPI) {
   const pin = requestedModel(process.argv);
   let refused: string | undefined;
   const active = (ctx: ExtensionContext) => (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "no model");
-  const free = (ctx: ExtensionContext) => /free/i.test(`${ctx.model?.id ?? ""} ${ctx.model?.name ?? ""}`);
+  const free = (ctx: ExtensionContext) => freeModel(active(ctx), ctx.model);
   const refuse = (ctx: ExtensionContext, reason: string) => {
     if (!refused) {
       refused = `bercail ${role}: refusing to run: ${reason}. Name an exact provider/id from pi --offline --list-models, and check the loaded Pi extensions.`;

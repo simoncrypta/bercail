@@ -335,10 +335,12 @@ it.effect("a block starts no GLM judge that is unset, free, on another tree or a
     expect(starts()).toHaveLength(2);
 
     tree = "c".repeat(40);
-    calls = [];
-    caller({ "bercail.worked.t8": "glm-5.2-flash" });
-    expect((yield* review()).ok).toBe(true);
-    yield* none("no independent paid reviewer");
+    for (const author of ["glm-5.2-flash", "us.zai.glm-5.3", "zai-glm-5-3"]) {
+      calls = [];
+      caller({ "bercail.worked.t8": author });
+      expect((yield* review()).ok).toBe(true);
+      yield* none("no independent paid reviewer");
+    }
   }),
 );
 
@@ -353,6 +355,37 @@ it.effect("a lead cannot start the review after a block itself, and a blocked bu
     const builder = blocked.map((word) => (word === "BERCAIL_ROLE=judge" ? "BERCAIL_ROLE=builder" : word));
     expect(yield* Effect.promise(() => stop(builder))).toContain("No replacement review");
     expect(starts()).toHaveLength(1);
+  }),
+);
+
+it.effect("a configured judge skips every author family or waits without launching a reviewer", () =>
+  Effect.gen(function* () {
+    reviewDesk();
+    const nova = "amazon-bedrock/amazon.nova-lite-v1:0";
+    const list = `BERCAIL_MODEL_LIST=openai/gpt-6.2-sol:high amazon-bedrock/anthropic.claude-sonnet-5-5 ${GLM} amazon-bedrock/deepseek.v3.2 ${nova}`;
+    writeFileSync(ROLES, JSON.stringify({ "bstack-judge": [...SOL.slice(0, 2), list, ...SOL.slice(2)] }));
+    const work = { "bercail.worked.t8": "gpt-6.1-sol,claude-sonnet-5-5,zai-glm-5-3,deepseek/deepseek-v3.2" };
+    caller(work);
+    expect((yield* review()).ok).toBe(true);
+    expect(starts()[0]).toContain(`BERCAIL_MODEL_LIST=${nova}`);
+    expect(starts()[0]).toContain(`BERCAIL_SOL_JUDGE=${nova}`);
+    caller({ ...work, "bercail.worked.t9": "amazon.nova-lite-v2:0" });
+    const blocked = yield* sibling("bstack-judge", "--name", "j", "Review it.");
+    expect(blocked.ok).toBe(false);
+    expect(blocked.stderr.join()).toContain("no independent judge");
+    expect(starts()).toHaveLength(1);
+  }),
+);
+
+it.effect("a configured OpenAI judge's safety block goes only to the separate GLM pin", () =>
+  Effect.gen(function* () {
+    reviewDesk();
+    const list = "BERCAIL_MODEL_LIST=openai/gpt-6.2-sol:high claude-bridge/claude-sonnet-5-6";
+    writeFileSync(ROLES, JSON.stringify({ "bstack-judge": [...SOL.slice(0, 2), list, ...SOL.slice(2)] }));
+    expect((yield* review()).ok).toBe(true);
+    yield* Effect.promise(() => stop(starts()[0]!));
+    expect(starts()[1]).toContain(`${GLM}:high`);
+    expect(starts()[1]).not.toContain(list);
   }),
 );
 

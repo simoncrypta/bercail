@@ -43,16 +43,14 @@ Every role but the lead is an `hc` sibling agent the lead starts with
 | lead | the desk | your ask; plans, routes, checks, reports |
 | build, on DeepSeek Flash | `bstack-builder-deepseek` | well-defined briefs outside the policy file and `high_stakes` paths, even on a high-stakes job |
 | build | `bstack-builder` | the policy file, `high_stakes` paths and unclear briefs |
-| build, on Fable | `bstack-builder-fable` | the same, from the Fable builder trial that ended on 2026-11-30 |
 | judge | `bstack-judge` | a second opinion on hard design calls, prose, and the intent and description check at `/validate`; the lead decides |
-| judge, on Fable | `bstack-judge-fable` | the same, for low-stakes jobs with an Opus lead in the lead trial |
-| judge, on Sol | `bstack-judge-sol` | the independent judge for GPT leads |
+| judge, on Sol | `bstack-judge-sol` | the default independent judge for GPT leads |
 | autopilot | `bstack-autopilot` | an open PR to get green |
 
 The lead, `bstack-builder` and autopilot default to GPT. A role names a plan (`claude`,
 `gpt`), `fable`, or a full Pi model id. A pin applies even without a sign-in.
 Without a GPT pin or login, the default lead and builder use Pi's default model.
-The ordinary judge tries GPT, then Fable, then Opus. GPT leads require Sol.
+Without a [judge list](08-make-it-yours.md#models-and-roles), the ordinary judge tries GPT, then Fable, then Opus. GPT leads require Sol.
 
 Before launching builders, the lead maps files to owners. Independent briefs
 run in parallel in one checkout. Edits to the same file run in sequence or go
@@ -72,12 +70,7 @@ judge from Sol to Sonnet to GLM. Shep and Discuss stay on Opus, background
 Shep on Astra. When every step is limited the role
 [waits for the first reset](../bstack.md#how-it-runs).
 
-Through 2027-01-08 the lead trial runs some desks' leads on GPT-6.3 Astra,
-started by Shep with `--model` on low-stakes jobs, to compare them with Opus
-leads. For known changes outside `high_stakes` paths and the policy file,
-Opus leads use `bstack-judge-fable` when available. Fable leads use
-`bstack-judge`. GPT leads always need an independent
-OpenAI Sol judge. If Sol cannot start, review stops; only a usage limit during review moves it down its chain. Every lead's report gets a `Trial:` line
+The lead trial ended on December 31, 2026. Every lead's report still gets a `Trial:` line
 (lead model, builder model, stakes, judge rounds, mistakes). Shep adds the
 review outcome after you review it.
 

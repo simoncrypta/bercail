@@ -64,7 +64,7 @@ it("Shep's gpt family takes Astra before a newer Sol", (ctx) => {
   const models = join(profile, "models");
   writeFileSync(
     models,
-    "claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
+    "claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\nopencode=opencode-go/deepseek-v4.1-flash\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
   );
   // A Sol and a plain GPT numbered above the newest Astra: Astra still wins.
   env.FAKE_NEW_MODELS = "openai gpt-6.2-sol 1 1 yes\\nopenai gpt-6.15-sol 1 1 yes\\nopenai gpt-6.20 1 1 yes\\n";
@@ -75,7 +75,7 @@ it("Shep's gpt family takes Astra before a newer Sol", (ctx) => {
     "claude-bridge claude-opus-5-5 1 1 yes\\nopenai gpt-6.2-sol 1 1 yes\\nopenai gpt-6.5-sol 1 1 yes\\nopenai gpt-6.4 1 1 yes\\n";
   writeFileSync(
     models,
-    "claude=claude-bridge/claude-opus-5-5#high\nfable=\ngpt=openai/gpt-6.5-sol#high\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
+    "claude=claude-bridge/claude-opus-5-5#high\nfable=\ngpt=openai/gpt-6.5-sol#high\nopencode=opencode-go/deepseek-v4.1-flash\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
   );
   expect(report().output).toContain("shep=openai/gpt-6.5-sol:high)");
 });
@@ -216,7 +216,7 @@ ${gptOut}${noSetsid}`);
   // With no pins the same deployed pick goes stale when a login disappears.
   writeFileSync(
     models,
-    "claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
+    "claude=\nfable=\ngpt=openai/gpt-6.10-astra#high\nopencode=opencode-go/deepseek-v4.1-flash\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
   );
   env.FAKE_OPENAI_STATUS = '{"status":"ready","token":"synthetic"}';
   const automatic = report();
@@ -243,7 +243,7 @@ ${gptOut}${noSetsid}`);
   pins('claude = "claude-bridge/gone#high"\ngpt = "openai/gone:max"\nlead = "gpt"');
   writeFileSync(
     models,
-    "claude=claude-bridge/gone#high\nfable=\ngpt=openai/gone:max\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
+    "claude=claude-bridge/gone#high\nfable=\ngpt=openai/gone:max\nopencode=opencode-go/deepseek-v4.1-flash\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
   );
   const gone = report();
   expect(gone.status).toBe(1);
@@ -254,7 +254,7 @@ ${gptOut}${noSetsid}`);
   copyFileSync(saved, config);
   writeFileSync(
     models,
-    "claude=\nfable=\ngpt=\nopencode=opencode-go/kimi-k3.1-pro\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
+    "claude=\nfable=\ngpt=\nopencode=opencode-go/deepseek-v4.1-flash\nsonnet=claude-bridge/claude-sonnet-5-5\nglm=opencode-go/glm-5.4\n",
   );
   env.FAKE_STATUS_METHOD = "api_key";
   expect(report().status).toBe(1);
