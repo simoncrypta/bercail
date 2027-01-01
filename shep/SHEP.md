@@ -645,7 +645,8 @@ and grants nothing.
   what is decided and why now), `effects` (one line per choice, in order,
   saying what it does and costs) and a `recommendation` (one choice, one line
   why; null only with no pick). Review and action questions add the action
-  and base ref.
+  and base ref. Verify in the code or a run that each safeguard still applies,
+  or mark the claim unchecked on the card.
 - When a planning card asks for an outside write, get the desk's dry run first.
   List every write on that card (repo, ref, command), including prerequisites.
 - For a live device session, get the desk's counted plan before asking. Use
