@@ -10,6 +10,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import deps from "../../lib/deps.json" with { type: "json" };
 import { configMigrate } from "../configMigrations.ts";
 import { FileError } from "../files.ts";
+import { installCompiled } from "../installCompiled.ts";
 import { installHerdr } from "../installHerdr.ts";
 import { installHerdrMods } from "../installHerdrMods.ts";
 import { installShep } from "../installShep.ts";
@@ -312,6 +313,16 @@ const reconfigure = Command.make(
     }),
 ).pipe(Command.withDescription("Check the source tree and plan the reconfigure steps"));
 
+const compiled = Command.make(
+  "compiled",
+  {
+    step: Argument.Literals("step", ["runtime", "build-id", "plan", "bundle"]),
+    dry: preview,
+    args: Argument.String("arg").pipe(Argument.variadic()),
+  },
+  ({ step, dry, args }) => installCompiled(step, dry, args).pipe(Effect.mapError(() => new Failed())),
+).pipe(Command.withDescription("Select install artifacts, read a build ID or bundle and check a clone"));
+
 const restartFollower = Command.make(
   "restart-follower",
   { step: Argument.Literals("step", ["probe", "run"]) },
@@ -610,6 +621,7 @@ export const install = Command.make(
     source,
     installRecord,
     reconfigure,
+    compiled,
     restartFollower,
     selected,
     copy,

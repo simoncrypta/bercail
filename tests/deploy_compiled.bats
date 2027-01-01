@@ -51,6 +51,128 @@ EOF
   chmod +x "$INSTALL_SRC/node_modules/.bin/vp"
 }
 
+# Log the Linux installer boundary, not node --version or the bundle it tests.
+trace_installer() {
+  [[ "$OSTYPE" == linux* ]] || skip 'Linux installer'
+  need_compiled
+  export CALLS="$BATS_TEST_TMPDIR/calls"
+  : >"$CALLS"
+  mv "$BATS_TEST_TMPDIR/bin/node" "$BATS_TEST_TMPDIR/bin/real-node"
+  cat >"$BATS_TEST_TMPDIR/bin/node" <<'EOF'
+#!/bin/sh
+if [ "$2" = --version ]; then echo checked >>"$CALLS"; fi
+if [ "$2 $3" != 'install compiled' ]; then exec "${0%/*}/real-node" "$@"; fi
+if [ "$4" = "$STOP_AT" ]; then echo "$4:stop" >>"$CALLS"; echo 'Error: stopped'; exit 21; fi
+"${0%/*}/real-node" "$@" || exit $?
+echo "$4" >>"$CALLS"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/node"
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+}
+
+@test "Linux deploys the clone's clean or dirty build ID independently of the caller's repository" {
+  trace_installer
+  INSTALL_SRC="$BATS_TEST_TMPDIR/work tree"
+  git_init "$INSTALL_SRC"
+  sha="$(git -C "$INSTALL_SRC" rev-parse HEAD)"
+  export GIT_DIR="$HOME/other" GIT_WORK_TREE="$HOME" GIT_INDEX_FILE="$HOME/index"
+  deploy_build_id
+  [[ "$(<"$BERCAIL_SHARE_DIR/build-id")" == "$sha" ]]
+  touch "$INSTALL_SRC/untracked"
+  deploy_build_id
+  [[ "$(<"$BERCAIL_SHARE_DIR/build-id")" == dirty ]]
+  [[ "$(<"$CALLS")" == $'build-id\nbuild-id' ]]
+}
+
+@test "Linux reads only the release's first build ID line and replaces an earlier ID with unknown" {
+  trace_installer
+  printf 'dir\0ty\nignored\n' >"$INSTALL_SRC/build-id"
+  deploy_build_id
+  rm "$INSTALL_SRC/build-id"
+  DRY_RUN=1 deploy_build_id
+  [[ "$(<"$BERCAIL_SHARE_DIR/build-id")" == dirty ]]
+  deploy_build_id
+  [[ "$(<"$BERCAIL_SHARE_DIR/build-id")" == unknown ]]
+  [[ "$(<"$CALLS")" == $'build-id\nbuild-id\nbuild-id' ]]
+}
+
+@test "Linux skips the release's private Mac bash even on a dry run" {
+  trace_installer
+  mkdir -p "$INSTALL_SRC/libexec/bash/darwin-x64/bin"
+  cp "$BASH" "$INSTALL_SRC/libexec/bash/darwin-x64/bin/bash"
+  out="$(DRY_RUN=1 deploy_bash_runtime; deploy_bash_runtime)"
+  [[ -z "$out" && ! -e "$BERCAIL_SHARE_DIR/bash" ]]
+  [[ "$(<"$CALLS")" == $'runtime\nruntime' ]]
+}
+
+@test "Linux plans a release before checking clone dependencies, even with an empty libexec" {
+  trace_installer
+  clone
+  old_binary
+  mkdir "$INSTALL_SRC/libexec"
+  deploy_compiled
+  [[ ! -e "$DEST/bercail" && ! -e "$INSTALL_SRC/packed" ]]
+  [[ "$(<"$CALLS")" == plan ]]
+}
+
+@test "Linux previews a stale clone but refuses to pack it when deploying" {
+  trace_installer
+  clone
+  old_binary
+  echo '{"packages":{}}' >"$INSTALL_SRC/node_modules/.package-lock.json"
+  out="$(DRY_RUN=1 deploy_compiled 2>&1)"
+  [[ "$out" == *'would bundle'* && -x "$DEST/bercail" ]]
+  out="$(deploy_compiled 2>&1)"
+  [[ "$out" == *'effect missing'*'npm ci'* && ! -e "$DEST" && ! -e "$INSTALL_SRC/packed" ]]
+  [[ "$(<"$CALLS")" == $'plan\nplan' ]]
+}
+
+@test "Linux builds and checks the bundle without passing on the deploy lock or reading the installer" {
+  trace_installer
+  clone
+  cat >"$INSTALL_SRC/node_modules/.bin/vp" <<'EOF'
+#!/bin/sh
+[ "$PWD" = "$INSTALL_SRC" ] && [ ! /proc/self/fd/9 -ef "$CALLS" ] || exit 42
+[ "$*" = "pack src/main.ts --no-config -f esm --platform node --target node$(node -p process.versions.node) -d ${11}" ] || exit 43
+echo 'if (process.argv[2] !== "--version") process.exit(44)' >"${11}/main.mjs"
+EOF
+  { deploy_compiled 9>>"$CALLS"; read -r rest; } <<<'rest of install.sh'
+  [[ "$rest" == 'rest of install.sh' && -s "$DEST/bercail.mjs" ]]
+  [[ "$(<"$CALLS")" == $'plan\nchecked\nbundle' ]]
+}
+
+@test "Linux rebuilds a clone when pruning removes the installed launcher that planned it" {
+  trace_installer
+  clone
+  local lib="$BERCAIL_SHARE_DIR/lib"
+  mkdir -p "$lib" "$DEST"
+  cp "$ROOT/lib/"{common,config,node_modules_fresh}.sh "$lib/"
+  cat >"$DEST/bercail" <<'EOF'
+#!/bin/sh
+exec node "$ROOT/src/main.ts" "$@"
+EOF
+  chmod +x "$DEST/bercail"
+  # shellcheck source=/dev/null
+  source "$lib/common.sh"
+  # shellcheck source=/dev/null
+  source "$lib/config.sh"
+  deploy_lib
+  [[ "$(installed)" == 'bundle of the clone version' ]] || fail "$(installed)"
+  [[ ! -e "$DEST/bercail" && -e "$INSTALL_SRC/packed" ]]
+  [[ "$(<"$CALLS")" == $'build-id\nplan\nchecked' ]]
+}
+
+@test "Linux can bootstrap after a failed plan but never retries a failed bundle" {
+  trace_installer
+  clone
+  out="$(STOP_AT=plan deploy_compiled 2>&1)"
+  [[ "$out" != *'stopped'* && -s "$DEST/bercail.mjs" ]]
+  rm "$INSTALL_SRC/packed"
+  out="$(STOP_AT=bundle deploy_compiled 2>&1)"
+  [[ "$out" == *'could not bundle'*'Error: stopped'* && ! -e "$DEST" && ! -e "$INSTALL_SRC/packed" ]] || fail "$out"
+  [[ "$(<"$CALLS")" == $'plan:stop\nchecked\nplan\nbundle:stop' ]]
+}
+
 @test "a portable release's bundle runs, not the binary an earlier install left" {
   old_binary
   mkdir -p "$INSTALL_SRC/libexec"

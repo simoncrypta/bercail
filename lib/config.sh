@@ -551,10 +551,16 @@ _lib_link_in() {
 # bercail_build_id reads. Every deploy writes it, unknown included, so none
 # keeps an earlier one's.
 deploy_build_id() {
-  local tmp src
+  local tmp src reply
   tmp="$(mktemp)" || return 1
   install_src_dir src
-  tree_build_id "$src" >"$tmp"
+  if [[ "$OSTYPE" == linux* && ( ! -f "$src/build-id" || -r "$src/build-id" ) ]] && ! shopt -q nocasematch &&
+    reply="$(run_compiled install compiled build-id -- "$src" </dev/null 2>/dev/null 9>&-)" &&
+    [[ "$reply" =~ ^install-compiled-v1:([0-9a-f]{40}|[0-9a-f]{64}|dirty|unknown)$ ]]; then
+    printf '%s\n' "${reply#*:}" >"$tmp"
+  else
+    tree_build_id "$src" >"$tmp"
+  fi
   copy_file "$tmp" "${BERCAIL_SHARE_DIR}/build-id" || { rm -f "$tmp"; return 1; }
   rm -f "$tmp"
 }
@@ -563,10 +569,32 @@ deploy_build_id() {
 # libexec/ as it is, else from a clone a bundle of src/ (vp pack, after npm ci).
 # A tree with neither leaves none, never an older one.
 deploy_compiled() {
-  local src dest="${BERCAIL_SHARE_DIR}/libexec" out log node files rel
-  local -a rels=()
+  local src dest="${BERCAIL_SHARE_DIR}/libexec" out log node files rel plan lib built=0
+  local -a rels=() args=()
   install_src_dir src
-  if [[ -d "$src/libexec" ]]; then
+  lib="${BASH_SOURCE[0]%/*}"
+  [[ "$lib" != "${BASH_SOURCE[0]}" ]] || lib=.
+  [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)
+  # Only planning can fall back. A failed build may have left a partial bundle.
+  # Neither the installer nor any child it leaves running may keep lib.lock.
+  if [[ "$OSTYPE" == linux* && -x /bin/bash ]] && ! shopt -q nocasematch &&
+    plan="$(run_compiled install compiled plan "${args[@]}" -- "$src" "$lib" </dev/null 2>/dev/null 9>&-)" &&
+    [[ "$plan" =~ ^install-compiled-v1:(release|missing|preview|stale:.*|bundle:.+)$ ]] &&
+    [[ "$DRY_RUN" -ne 1 || "$plan" != install-compiled-v1:bundle:* ]]; then
+    plan="${plan#*:}"
+  elif [[ -d "$src/libexec" ]]; then
+    plan=release
+  elif [[ ! -f "$src/src/main.ts" || ! -x "$src/node_modules/.bin/vp" ]] || ! node="$(node --version 2>/dev/null)"; then
+    plan=missing
+  elif [[ "$DRY_RUN" -eq 1 ]]; then
+    plan=preview
+  elif ! log="$(bash "$lib/node_modules_fresh.sh" "$src" 2>&1 9>&-)"; then
+    plan="stale:$log"
+  else
+    plan=bootstrap
+  fi
+
+  if [[ "$plan" == release ]]; then
     # Only what this release has: an earlier install's binary would run first.
     # A listing that fails is not an empty release: keep what runs now.
     # Not its bash for macOS: that one goes to BERCAIL_BASH_DIR (deploy_bash_runtime).
@@ -580,7 +608,7 @@ deploy_compiled() {
     for rel in "${rels[@]}"; do copy_file "$src/libexec/$rel" "$dest/$rel"; done
     return 0
   fi
-  if [[ ! -f "$src/src/main.ts" || ! -x "$src/node_modules/.bin/vp" ]] || ! node="$(node --version 2>/dev/null)"; then
+  if [[ "$plan" == missing ]]; then
     run rm -rf "$dest"
     if [[ "$src" -ef "$BERCAIL_RELEASE_DIR" ]]; then
       # GitHub's source archive: what v0.15.0 to v0.21.0 update from, and a branch or sha in BERCAIL_REF.
@@ -590,25 +618,35 @@ deploy_compiled() {
     fi
     return 0
   fi
-  if [[ "$DRY_RUN" -eq 1 ]]; then
+  if [[ "$plan" == preview ]]; then
     info "[dry-run] would bundle $src/src/main.ts into $dest/bercail.mjs"
     return 0
   fi
-  # A bundle can start even with an older version of a dependency.
-  if ! log="$(bash "$(dirname "${BASH_SOURCE[0]}")/node_modules_fresh.sh" "$src" 2>&1 9>&-)"; then
+  if [[ "$plan" == stale:* ]]; then
     run rm -rf "$dest"
-    warn "no compiled bercail installed from $src: $log"
+    warn "no compiled bercail installed from $src: ${plan#*:}"
     return 0
+  fi
+  # A plain installed lib/ can run the planner from the very libexec/ we
+  # prune next. Use its checked Node version, but build in this shell.
+  if [[ "$plan" == bundle:* && ( "$lib/libexec" -ef "$dest" ||
+      ( ! -d "$lib/libexec" && "$lib/../libexec" -ef "$dest" ) ) ]]; then
+    node="${plan#*:}"
+    plan=bootstrap
   fi
   out="$(mktemp -d)"
   # A host release's binary from an earlier install would run before the bundle,
   # and a bundle of older code is worse than none.
   prune_for_deploy "$dest" bercail.mjs
   # vp can leave missing dependencies as external imports and still exit 0.
-  # Without fd 9: a process either leaves running must not hold deploy_lib's lock.
-  if log="$(cd "$src" && node_modules/.bin/vp pack src/main.ts --no-config -f esm --platform node \
-    --target "node${node#v}" -d "$out" 2>&1 9>&-)" &&
-    log="$(node "$out/main.mjs" --version 2>&1 9>&-)"; then
+  if [[ "$plan" == bootstrap ]]; then
+    if log="$(cd "$src" && node_modules/.bin/vp pack src/main.ts --no-config -f esm --platform node \
+      --target "node${node#v}" -d "$out" 2>&1 9>&-)" &&
+      log="$(node "$out/main.mjs" --version 2>&1 9>&-)"; then built=1; fi
+  elif log="$(run_compiled install compiled bundle -- "$src" "$out" "${plan#*:}" </dev/null 2>&1 9>&-)"; then
+    built=1
+  fi
+  if ((built)); then
     copy_file "$out/main.mjs" "$dest/bercail.mjs"
   else
     run rm -rf "$dest"
@@ -619,10 +657,15 @@ deploy_compiled() {
 
 # Validate a release's runtime before an update replaces the files that need it.
 deploy_bash_runtime() {
-  local src bash
+  local src bash reply
   # shellcheck source=lib/bash-runtime.sh
   source "$(dirname "${BASH_SOURCE[0]}")/bash-runtime.sh"
   install_src_dir src
+  if [[ "$OSTYPE" == linux* && -n "${src:-}" ]] && ! shopt -q nocasematch &&
+    reply="$(run_compiled install compiled runtime </dev/null 2>/dev/null)" &&
+    [[ "$reply" == install-compiled-v1:skip ]]; then
+    return 0
+  fi
   bash="$(bash_runtime_bundled "$src")" || return 0
   if [[ "$DRY_RUN" -eq 1 ]]; then
     info "[dry-run] would copy $bash to $BERCAIL_BASH_DIR"

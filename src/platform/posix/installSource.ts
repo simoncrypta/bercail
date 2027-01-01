@@ -11,8 +11,8 @@ import { readBoundedFile } from "../../runtime.ts";
 
 // test -f and -d: links followed, any failure false.
 const is = (path: Buffer, kind: (info: Stats) => boolean) => Effect.promise(() => stat(path).then(kind, () => false));
-const isFile = (path: Buffer) => is(path, (info) => info.isFile());
-const isDir = (path: Buffer) => is(path, (info) => info.isDirectory());
+export const isFile = (path: Buffer) => is(path, (info) => info.isFile());
+export const isDir = (path: Buffer) => is(path, (info) => info.isDirectory());
 const read = (path: Buffer) => Effect.promise(() => readFile(path).catch(() => undefined));
 // "$src/rel" as bash builds it: as written, not normalized.
 const under = (dir: Buffer, rel: string) => Buffer.concat([dir, Buffer.from(`/${rel}`)]);
@@ -136,7 +136,7 @@ const reads = async (path: Buffer, text: Buffer) => {
 
 // Bash's `read -r` drops NULs and stops at the first LF. Don't read the rest
 // of a deployment file or block on a regular file replaced by a FIFO.
-export const firstLineSha = (path: string) =>
+export const firstLineBuildId = (path: string) =>
   Effect.promise(async () => {
     let file: FileHandle | undefined;
     try {
@@ -155,7 +155,7 @@ export const firstLineSha = (path: string) =>
         const end = part.indexOf("\n");
         line += (end < 0 ? part : part.slice(0, end)).replaceAll("\0", "");
         if (end >= 0 || bytesRead === 0) {
-          return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(line) ? line : undefined;
+          return /^(?:[0-9a-f]{40}|[0-9a-f]{64}|dirty)$/.test(line) ? line : undefined;
         }
       }
       return undefined;
@@ -165,6 +165,10 @@ export const firstLineSha = (path: string) =>
       await file?.close().catch(() => undefined);
     }
   });
+
+// Doctor can compare commits, never two dirty trees.
+export const firstLineSha = (path: string) =>
+  firstLineBuildId(path).pipe(Effect.map((id) => (id === "dirty" ? undefined : id)));
 
 // A file that cannot be opened, read or closed reads as something else.
 export const readsAs = (path: string, text: Buffer) =>
