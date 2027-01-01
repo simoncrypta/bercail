@@ -10,6 +10,7 @@ import { nodeMessage, readText } from "./files.ts";
 import { at, compact, isJsonObject, jqCompare, jqEqual, literalAt, numberAs, numbersOf, savedJson } from "./json.ts";
 import { Env, Paths, Proc, Which } from "./platform/capabilities.ts";
 import { UserConfig } from "./platform/config.ts";
+import { variable } from "./platform/env.ts";
 import { killOnSignal } from "./platform/signals.ts";
 import type { State } from "./todo.ts";
 import { given, reserveAdd, targetNames, TodoError } from "./todo.ts";
@@ -36,25 +37,30 @@ const unknownClose = "outcome unknown; check the card in Fizzy before retrying";
 const unknownSupersede = "outcome unknown; check the comment and card in Fizzy; do not repost or mark done to recover";
 type Command = "board show" | "card list" | "card show" | "card create" | "card close" | "comment create";
 
+// Find the executable here, but let Fizzy search for .fizzy.yaml from home.
+export const fizzyCli = Effect.gen(function* () {
+  const env = yield* (yield* Env).vars;
+  const bin = (yield* variable("FIZZY_BIN")) ?? "fizzy";
+  const { home: cwd, join } = yield* Paths;
+  // With PATH absent (not empty), leave bare names to the system's default search.
+  if (env.PATH === undefined && basename(bin) === bin) {
+    return { bin, exe: bin, cwd };
+  }
+  const found = yield* (yield* Which).find(bin);
+  const exe = Option.map(found, (path) => (isAbsolute(path) ? path : join(process.cwd(), path)));
+  return { bin, exe: Option.getOrUndefined(exe), cwd };
+});
+
 // The envelope's data. When it fails, why in one line: Fizzy's error and hint,
 // else the CLI's stderr, else its status. The answer is there once the CLI exits:
 // a helper it left in its process group is killed, not waited for, and stderr is
 // a file, which one outside the group can hold.
 const ask = (account: string, command: Command, args: ReadonlyArray<string>, uncertain?: string) =>
   Effect.gen(function* () {
-    const env = yield* (yield* Env).vars;
-    const bin = env.FIZZY_BIN || "fizzy";
+    const { bin, exe, cwd } = yield* fizzyCli;
     const cannotRun = `fizzy ${command} failed: cannot run ${bin}`;
-    const { home: cwd, join } = yield* Paths;
-    // Find the executable here, but let Fizzy search for .fizzy.yaml from home.
-    // With PATH absent (not empty), leave bare names to the system's default search.
-    let exe = bin;
-    if (env.PATH !== undefined || basename(bin) !== bin) {
-      const found = yield* (yield* Which).find(bin);
-      if (Option.isNone(found)) {
-        return yield* noWrite(cannotRun);
-      }
-      exe = isAbsolute(found.value) ? found.value : join(process.cwd(), found.value);
+    if (exe === undefined) {
+      return yield* noWrite(cannotRun);
     }
     const argv = [...command.split(" "), ...args, "--profile", account, "--json"];
     const errors = yield* FileSystem.FileSystem.use((fs) => fs.makeTempFileScoped()).pipe(

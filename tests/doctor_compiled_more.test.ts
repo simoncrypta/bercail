@@ -253,6 +253,22 @@ function todoHost(ctx: TestContext) {
   return { ...host, targets, board };
 }
 
+it("doctor finds a relative FIZZY_BIN here but checks the login and board from home", (ctx) => {
+  const { bin, env, board, script, report } = todoHost(ctx);
+  board("03fb");
+  env.FIZZY_BIN = "./check-fizzy";
+  script(
+    "check-fizzy",
+    `[ . -ef "$HOME" ] || exit 3
+case "$*" in
+  'auth status --profile 6102600 --json') echo '{"ok":true,"data":{"authenticated":true}}' ;;
+  'board show 03fb --profile 6102600 --json') echo '{"ok":true,"data":{"name":"bercail"}}' ;;
+  *) exit 9 ;;
+esac`,
+  );
+  expect(report({ cwd: bin }).output).toContain('ok  todos bercail: fizzy, logged in; board "bercail"');
+});
+
 it("a board whose fizzy is killed by a signal is unreachable with 128 and the signal", (ctx) => {
   const { board, script, report } = todoHost(ctx);
   board("03fb");

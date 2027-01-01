@@ -35,6 +35,7 @@ import { bounded, runtimeOfInstall } from "../runtime.ts";
 import { leaseHeld } from "../scratch.ts";
 import { skillIds } from "../skills.ts";
 import { todoState } from "../todo.ts";
+import { fizzyCli } from "../todoBackends.ts";
 import { atLeast, versionIn, XYZ } from "../versions.ts";
 import { webNotice } from "./web.ts";
 
@@ -1132,25 +1133,11 @@ const sections = Effect.gen(function* () {
         })),
       );
 
-  // A todo backend's CLI at BIN. Its stdin is empty. One that cannot start
-  // answers nothing, as under Bash.
-  const todoCli = (bin: string) =>
-    Effect.fn(function* (...args: ReadonlyArray<string>) {
-      return yield* proc
-        .run(bin, args, {
-          killGroup: true,
-          stdoutEncoding: "latin1",
-          stderrEncoding: "latin1",
-          keepOutputOnSignal: true,
-        })
-        .pipe(Effect.catchTag("ProcError", () => Effect.succeed({ exitCode: 126, stdout: "", stderr: "" })));
-    });
-
   // A Fizzy target's check on TARGET's fields, kept in FROM: the CLI there, the
   // account and board, a token for the account (local), then a read of the board.
   const fizzyCheck = Effect.fn(function* (jq: string, target: string, from: string) {
-    const bin = yield* found((yield* variable("FIZZY_BIN")) ?? "fizzy");
-    if (bin === undefined) {
+    const { exe, cwd } = yield* fizzyCli;
+    if (exe === undefined) {
       return "missing\tthe fizzy CLI is not installed (https://github.com/basecamp/fizzy-cli)";
     }
     // _todo_fizzy_conf's two reads.
@@ -1159,7 +1146,16 @@ const sections = Effect.gen(function* () {
     if (!/^[A-Za-z0-9][A-Za-z0-9._~-]*$/.test(account) || !/^[A-Za-z0-9]+$/.test(board)) {
       return `incomplete\taccount and board are not the ids in a board URL (${from}; docs/config.md#todos)`;
     }
-    const fizzy = todoCli(bin);
+    const fizzy = (...args: ReadonlyArray<string>) =>
+      proc
+        .run(exe, args, {
+          cwd,
+          killGroup: true,
+          stdoutEncoding: "latin1",
+          stderrEncoding: "latin1",
+          keepOutputOnSignal: true,
+        })
+        .pipe(Effect.catchTag("ProcError", () => Effect.succeed({ exitCode: 126, stdout: "", stderr: "" })));
     const auth = yield* fizzy("auth", "status", "--profile", account, "--json");
     const login = heard(auth.exitCode === 0 ? auth.stdout : "");
     if (!(yield* jqOn(jq, ["-e", ".data.authenticated == true"], login)).ok) {
