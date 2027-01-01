@@ -102,7 +102,9 @@ Call by name. Skills install to `~/.agents/skills`, where Pi finds them. Older r
 | `code-review` | Review the staged change against the job, principles and goals |
 | `statechart` | Model a stateful change in TLA+, check it with tla-ts, chart it for the owner, and replay it on the real code. Only with `[bstack] statechart = true`. See [statecharts](bstack.md#statecharts) |
 
-For the four judgment skills, put a project version in `.agents/skills/<name>/SKILL.md`. In a trusted project Pi gives it precedence on desks and in sibling roles. Without project trust or with `--no-approve`, Pi uses the global copy. Shep reads `project-goals` and, for new ideas or forks, `empirical-research` directly from the job repo, falling back to the global files.
+For the four judgment skills, put a project version in `.agents/skills/<name>/SKILL.md`. In a trusted project Pi gives it precedence on desks and in sibling roles. Without project trust or with `--no-approve`, Pi uses the global copy. The desk names the project skills Pi skipped. Shep reads `project-goals` and, for new ideas or forks, `empirical-research` directly from the job repo, falling back to the global files.
+
+If you trust the project, choose **Trust** in Pi's `/trust` menu and restart Pi without `--no-approve`. This trusts the project's other Pi resources too.
 
 If you already have a personal skill under one of those names in `~/.agents/skills`, bercail warns and leaves it in place, along with any link to it in `~/.pi/agent/skills`. To use the shipped default, move your copy aside and run `bercail update`.
 
