@@ -1,21 +1,56 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# Fails on `printf … | grep -q` (or echo or cat, or grep -m) in the shell files named.
-# Under pipefail, grep can exit at its first match before the writer is done;
-# the writer dies of SIGPIPE and the pipeline fails about once in a thousand
-# runs (ledger key pipefail-grep-q). Every file is checked, not only those that
-# say pipefail: a file that sources lib/common.sh runs under it too.
+# A grep that stops early can give any writer SIGPIPE and fail the pipeline
+# under pipefail (ledger key pipefail-grep-q). Check even files that inherit
+# pipefail from their caller, where ShellCheck misses it.
 # tests/lint.sh runs this on every tracked shell file.
 set -euo pipefail
 
-# printf, echo or cat where a command starts, its arguments, a pipe, then a grep
-# with -q, -m, --quiet, --silent or --max-count among its options.
-re='(^|[;&|({!]|\b(if|then|do|elif|else|while|until)\b)[[:space:]]*(printf|echo|cat)[[:space:]][^|;&]*\|[[:space:]]*grep([[:space:]]+-[[:alnum:]-]+)*[[:space:]]+(-[[:alnum:]]*[qm]|--quiet|--silent|--max-count)'
+# Keep awk from taking a name like generated=lint.sh for an assignment.
+files=()
+for path; do
+  [[ $path == /* ]] || path="./$path"
+  files+=("$path")
+done
 
-# grep exits 1 on no match, and 2 on a file it cannot read, which must fail.
-hits="$(grep -nHE "$re" "$@")" || [[ $? -eq 1 ]]
-hits="$(grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' <<<"$hits" || true)"
+hits="$(awk '
+  # In both `grep -- -q` and `grep -Fe -q`, -q is a pattern.
+  function stops_early(args,    opt, takes_arg) {
+    # Keep quoted parts of a word together, including --regexp="two words".
+    while (match(args, /^([^[:space:]|;&<>()"\047\\]|\\.|"([^"\\]|\\.)*"|\047[^\047]*\047)+/)) {
+      opt = substr(args, 1, RLENGTH)
+      args = substr(args, RLENGTH + 1)
+      sub(/^[[:space:]]+/, "", args)
+      if (takes_arg) {
+        takes_arg = 0
+        continue
+      }
+      if (opt !~ /^-/ || opt == "--") return 0
+      if (opt ~ /^--/) {
+        if (opt ~ /^--(quiet|silent|max-count)([^[:alnum:]-]|$)/) return 1
+        takes_arg = opt ~ /^--(regexp|file|label|binary-files|directories|devices|include|exclude|exclude-from|exclude-dir|after-context|before-context|context|group-separator)$/
+      } else {
+        # A short option taking an argument consumes the rest of its cluster.
+        sub(/[ABCdDef].+$/, "", opt)
+        if (opt ~ /[qm]/) return 1
+        takes_arg = opt ~ /[ABCdDef]$/
+      }
+    }
+  }
+  /^[[:space:]]*#/ { next }
+  {
+    # Match the pipe (| or |&, not ||), regardless of what feeds it.
+    line = $0
+    while (match(line, /(^|[^|])\|&?[[:space:]]*grep[[:space:]]+/)) {
+      line = substr(line, RSTART + RLENGTH)
+      if (stops_early(line)) {
+        print FILENAME ":" FNR ":" $0
+        next
+      }
+    }
+  }
+' "${files[@]}")"
 [[ -n "$hits" ]] || exit 0
 printf '%s\n' "$hits" >&2
-printf 'lint: printf, echo or cat piped into grep -q or -m, above: grep can exit before the writer is done, and under pipefail the SIGPIPE fails the pipeline. Use grep -q PATTERN <<<"$var", grep -q PATTERN FILE..., [[ ]], or case.\n' >&2
+printf 'lint: piping into grep -q or -m can kill the writer with SIGPIPE and fail under pipefail. For a match test, use grep PATTERN >/dev/null to drain the pipe, or grep -q PATTERN FILE.\n' >&2
 exit 1

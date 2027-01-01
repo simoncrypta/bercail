@@ -769,7 +769,7 @@ migrate_worktrunk_names_and_copy() {
   # A file that mentions copy-ignored beyond bercail's hook line may set it
   # already; one that does not still gets the table only if wt reads the
   # result, since a second table makes the file invalid and wt drops all of it.
-  if grep -F 'copy-ignored' "$dest" | grep -Fvxq 'copy-ignored = "wt step copy-ignored"'; then
+  if grep -F 'copy-ignored' "$dest" | grep -Fvx 'copy-ignored = "wt step copy-ignored"' >/dev/null; then
     grep -Fq '".beads/*"' "$dest" && grep -Fq '".bercail/*"' "$dest" || info "bercail left $dest as it is; $hint"
     return 0
   fi

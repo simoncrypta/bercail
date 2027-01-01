@@ -97,7 +97,7 @@ done
 # What bercail's shell code needs: 4.4+, associative arrays, [[ -v ]], mapfile, compgen.
 ./bash -c '((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) &&
   declare -A seen=([a]=1) && [[ -v seen[a] ]] && mapfile -t -d "" lines < <(printf "1\0002\000") &&
-  ((${#lines[@]} == 2)) && compgen -e | grep -qx PATH' || die "the built bash cannot run bercail"
+  ((${#lines[@]} == 2)) && compgen -e | grep -x PATH >/dev/null' || die "the built bash cannot run bercail"
 built="$(./bash -c 'echo "${BASH_VERSION%%(*}"')"
 [ "$built" = "$version" ] || die "built bash $built, not $version"
 codesign --force --sign - bash

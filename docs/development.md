@@ -3,7 +3,7 @@
 ## Hacking on bercail
 
 ```bash
-bash tests/lint.sh            # shellcheck -S warning and the printf | grep -q check on every tracked shell file, vp check, src/'s stricter lint and Effect diagnostics, and the mods' lint
+bash tests/lint.sh            # shellcheck -S warning and a check for pipes into grep -q or -m on every tracked shell file, vp check, src/'s stricter lint and Effect diagnostics, and the mods' lint
 herdr-app check bercail/mods/bercail-desk
 herdr-app check bercail/mods/bercail-shep
 herdr-app check bercail/mods/bercail-spaces

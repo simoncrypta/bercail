@@ -1427,7 +1427,7 @@ lc_trail_plain() {
   [[ "$(entire_calls 'trail link')" == "entire trail link 7 --no-auto-merge --branch pay --base master --json" ]] \
     || fail "link: $(entire_calls 'trail link')"
   [[ "$(entire_calls 'trail merge')" == "entire trail merge app/1 --json" ]] || fail "merge: $(entire_calls 'trail merge')"
-  trail_json '.phase == "complete" and .changes[0].status == "merged"' | grep -qx true || fail "trail: $(trail_json)"
+  trail_json '.phase == "complete" and .changes[0].status == "merged"' | grep -x true >/dev/null || fail "trail: $(trail_json)"
   ! grep -q '^bd close' "$LOG" || fail "bd close ran"
   [[ ! -e "$WT" ]] || fail "the worktree stays"
   [[ "$(git -C "$MAIN" rev-parse HEAD)" == "$sha" ]] || fail "main is not fast-forwarded"
@@ -1690,7 +1690,7 @@ lc_trail_other_open_change() {
   card Q1@1 | jq -e '.landing.result.warnings == ["trail:7 stays open for app/9"]' >/dev/null \
     || fail "warnings: $(card Q1@1 | jq -c .landing.result.warnings)"
   [[ "$(entire_calls 'trail merge')" == "entire trail merge app/10 --json" ]] || fail "merge: $(entire_calls 'trail merge')"
-  trail_json '.phase' | grep -qx '"active"' || fail "trail: $(trail_json)"
+  trail_json '.phase' | grep -x '"active"' >/dev/null || fail "trail: $(trail_json)"
   [[ ! -e "$WT" ]] || fail "the worktree stays"
 }
 

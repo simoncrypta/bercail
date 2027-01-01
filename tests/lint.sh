@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # What the unit suite cannot see: a shellcheck warning in any tracked shell
-# file (the .bats files too); `printf | grep -q`, which shellcheck misses and
-# pipefail turns into a rare failure (tests/lint_grep_q.sh); probes that dump
+# file (the .bats files too); pipes into grep -q or -m, even when pipefail
+# is inherited (tests/lint_grep_q.sh); probes that dump
 # core on the host, even from a sandbox; the format, lint and types of the
 # TypeScript and JavaScript (vp check); the compiled
 # bercail's stricter pass, Cloudflare's lint preset and Effect's diagnostics on

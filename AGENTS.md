@@ -37,7 +37,7 @@ bash tests/trace.sh tests/x.bats          # after adding, editing or moving a te
 bash tests/run.sh -f 'regex' tests/land.bats          # the tests whose names match
 bash tests/run.sh --live                  # the real-Pi live proofs, tagged live
 npm exec -- vp test -t 'regex'            # the TypeScript tests whose names match
-bash tests/lint.sh                        # shellcheck -S warning and the printf | grep -q check on every shell file, vp check, src/'s stricter lint and Effect diagnostics, the mods' lint (CI runs this)
+bash tests/lint.sh                        # shellcheck -S warning and a check for pipes into grep -q or -m on every shell file, vp check, src/'s stricter lint and Effect diagnostics, the mods' lint (CI runs this)
 npm exec -- vp check --fix                # format, lint and type-check the TypeScript and JavaScript
 herdr-app check bercail/mods/bercail-desk # each mod you touch
 .agents/skills/verify-bercail/run.sh      # local checks; see verify-bercail for /validate passes

@@ -155,7 +155,7 @@ desk_space() {
 assert_kept() {
   local name="$1" why="$2"
   [[ -d "$WORK/widgets.$name/.bercail" ]] || fail "$why: the worktree and its .bercail/ stay"
-  git -C "$WORK/widgets" worktree list | grep -q "widgets.$name " || fail "$why: the worktree stays registered"
+  git -C "$WORK/widgets" worktree list | grep "widgets.$name " >/dev/null || fail "$why: the worktree stays registered"
   jq -e --arg id "sp-$name" 'any(.spaces[]; .id == $id)' "$STATE/herdr.json" >/dev/null || fail "$why: its space stays open"
   [[ "$(jq -r '[.[] | select(.state == "live")] | length' "$STATE/hc.json")" == "$(jq length "$STATE/hc.json")" ]] \
     || fail "$why: no terminal is ended"
