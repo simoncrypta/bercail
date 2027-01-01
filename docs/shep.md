@@ -187,6 +187,8 @@ The replay limits some rows: once 6.3 ran a command Shep had not, it got a stub 
 
 A gap of more than 30 minutes between your messages starts a new conversation. A session change doesn't. The list reads only Shep's `pi-sessions/`, so Discuss stays separate. Desk news, rollover summaries and Shep's replies don't count. Messages copied by Pi's `/fork` count only once. Previews print locally without saving an index, starting Pi or changing which session continues.
 
+Copy an ID from the list into `bercail shep chats SESSION:ENTRY` to print just that conversation. It shows your messages and Shep's replies from the saved text, not a summary. It doesn't start Pi or change which session `--continue` resumes.
+
 ## Diagrams in chat
 
 Only Shep's chat loads [pi-unicode-charts](https://github.com/IgorWarzocha/howaboua-agent-stuff/tree/f8d64bb900f00d3924931cb63f2f6ae2e0cc3ba1/packages/pi-unicode-charts), which draws fenced `chart` blocks as bar charts, line charts, sparklines, scatter plots or heatmaps.

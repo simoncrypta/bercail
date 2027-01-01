@@ -1,7 +1,7 @@
 // Shep's compiled commands.
 import { resolve } from "node:path";
 import { Console, Effect, Option, Stdio, Stream } from "effect";
-import { Command, Flag } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import { taskCommand } from "../dispatch/ready.ts";
 import { compact, parseJson } from "../json.ts";
 import { outcomes as outcomesOf, outcomesText } from "../outcomes.ts";
@@ -67,12 +67,12 @@ const status = Command.make("status", {}, () => shepStatus).pipe(
   Command.withDescription("Shep's inbox, delivery receipts, routine loop and background workers"),
 );
 
-const chats = Command.make("chats", {}, () =>
-  shepChats.pipe(
+const chats = Command.make("chats", { id: Argument.String("SESSION:ENTRY").pipe(Argument.optional) }, ({ id }) =>
+  shepChats(Option.getOrUndefined(id)).pipe(
     Effect.flatMap((text) => Console.log(text)),
     failAs("bercail shep chats"),
   ),
-).pipe(Command.withDescription("List local conversations newest first, with your opening words and message count"));
+).pipe(Command.withDescription("List local conversations newest first, or print one by ID without resuming it"));
 
 const runtime = Command.make("runtime", {}, () =>
   Effect.gen(function* () {
