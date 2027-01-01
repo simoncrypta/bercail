@@ -2,10 +2,11 @@
 // Herdr app and a fake hc: what it archives, removes, ends and closes, and what
 // it refuses. The cases are the G3 entries in the mistakes ledger.
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, type TestContext, vi } from "vite-plus/test";
-import { ROOT } from "./shell.ts";
+import { json, ROOT } from "./shell.ts";
 import { shellChild } from "./shell_child.ts";
 
 vi.setConfig({ testTimeout: 300_000 });
@@ -910,6 +911,108 @@ it("cleanup keeps a branch when git cherry ignores a difference inside a string"
   await direct(String.raw`assert_eq "$tip" "$(git -C "$repo" rev-parse refs/heads/alpha)" "branch kept"
     assert_has "$out" "branch alpha stays: not proven on master" reason`);
 });
+
+for (const when of ["before", "after"]) {
+  it(`parallel cleanups retire both branches when a worktree vanishes ${when} ref deletion`, async (ctx) => {
+    const { direct } = await fixture(ctx);
+    await direct(
+      String.raw`export repo="$WORK/widgets" real="$(command -v git)" when="$1"
+      for b in alpha bravo; do git -C "$repo" worktree add -qb "$b" "$repo.$b"; done
+      cat >"$FAKE_BIN/git" <<'SH'
+#!/bin/bash -e
+wait_for() {
+  until [[ -e "$STATE/$1" ]]; do
+    if (( SECONDS > 30 )); then echo "timeout waiting for $1" >&2; exit 1; fi
+    sleep .01
+  done
+}
+# Remove bravo between alpha's real Git listing and its count of worktree directories.
+if [[ "$*" == *"worktree remove $repo.bravo" ]]; then
+  touch "$STATE/ready"
+  wait_for listed
+  "$real" "$@"
+  touch "$STATE/gone"
+  exit
+elif [[ "$*" == *"worktree remove $repo.alpha" ]]; then
+  wait_for ready
+elif [[ "$who" == alpha && "$*" == *"worktree list --porcelain -z" && ! -e "$repo.alpha" && ! -e "$STATE/listed" ]]; then
+  if [[ "$when" == before ]] || ! "$real" -C "$repo" show-ref --verify --quiet refs/heads/alpha; then
+    "$real" "$@" >"$STATE/listed.tmp"
+    mv "$STATE/listed.tmp" "$STATE/listed"
+    wait_for gone
+    exec cat "$STATE/listed"
+  fi
+fi
+exec "$real" "$@"
+SH
+      chmod +x "$FAKE_BIN/git"
+      who=bravo "$BERCAIL" cleanup "$repo.bravo" & pid=$!
+      who=alpha "$BERCAIL" cleanup "$repo.alpha"
+      wait "$pid"
+      [[ -s "$STATE/listed" && ! -e "$repo.alpha" && ! -e "$repo.bravo" ]]
+      assert_eq '' "$(git -C "$repo" branch --list alpha bravo)" 'both branches deleted'`,
+      when,
+    );
+  });
+}
+
+const spec = join(import.meta.dirname, "statechart/cleanup");
+const graph = json(join(spec, "graph.json"));
+it("cleanup replays the current ownership model", () => {
+  for (const key of ["spec", "config"]) {
+    const hash = createHash("sha256")
+      .update(readFileSync(join(spec, graph[key])))
+      .digest("hex");
+    expect(hash, "run tests/statechart/cleanup/check.sh").toBe(graph[`${key}_sha256`]);
+  }
+});
+
+// Each read state has one prefix of unclear answers. Replay it through each possible
+// decision, letting the other side of the deletion see a free branch on its first read.
+for (const [from, action, to] of graph.steps) {
+  const { phase, retries } = graph.states[from].vars;
+  const next = graph.states[to].vars;
+  if (action === "Ended" || next.retries) continue;
+  it(`cleanup ownership: ${phase}, ${retries} retries, then ${action}`, async (ctx) => {
+    const { direct } = await fixture(ctx);
+    await direct(
+      String.raw`export repo="$WORK/widgets" real="$(command -v git)" phase=$1 retries=$2 action=$3
+      git -C "$repo" worktree add -qb alpha "$repo.alpha"
+      tip="$(git -C "$repo" rev-parse alpha)"
+      : >"$STATE/deletes"
+      : >"$STATE/reads"
+      cat >"$FAKE_BIN/git" <<'SH'
+#!/bin/bash -e
+if [[ "$*" == *'update-ref --no-deref --stdin' ]]; then
+  echo delete >>"$STATE/deletes"
+elif [[ "$*" == *'worktree list --porcelain -z' && ! -e "$repo.alpha" ]]; then
+  side=Before
+  if [[ -s "$STATE/deletes" ]]; then side=After; fi
+  if [[ "$side" == "$phase" ]]; then
+    echo read >>"$STATE/reads"
+    if [[ "$action" == Unclear ]] || (( $(wc -l <"$STATE/reads") <= retries )); then exit 128; fi
+    if [[ "$action" == Occupied ]]; then
+      "$real" -C "$repo" worktree add -q --detach "$repo.other"
+      "$real" -C "$repo.other" symbolic-ref HEAD refs/heads/alpha
+    fi
+  fi
+fi
+exec "$real" "$@"
+SH
+      chmod +x "$FAKE_BIN/git"
+      "$BERCAIL" cleanup "$repo.alpha"
+      assert_eq "$((retries + 1))" "$(wc -l <"$STATE/reads")" reads
+      assert_eq "$4" "$(wc -l <"$STATE/deletes")" deletions
+      if [[ $5 == After || $5 == Deleted ]]; then tip=''; fi
+      assert_eq "$tip" "$(git -C "$repo" branch --list alpha --format='%(objectname)')" "$5"`,
+      phase,
+      String(retries),
+      action,
+      String(next.deletes),
+      next.phase,
+    );
+  });
+}
 
 for (const reason of [
   "trunk",

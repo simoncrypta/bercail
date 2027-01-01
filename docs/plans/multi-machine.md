@@ -68,7 +68,7 @@ on.
   nothing from this one: a path it names is not local, and a script it runs
   asks (`guard.ts:453`, `:4186`, `:4521`).
 - **Cleanup refuses unreviewed work.** `bercail cleanup` refuses a worktree with
-  a changed or untracked file (`src/cleanup.ts:466`), and picks only this
+  a changed or untracked file (`src/cleanup.ts:482`), and picks only this
   machine's spaces (`src/cleanupLook.ts:86`).
 - **Trust is per machine.** `policy-trust.json` is in each machine's state
   folder (`policyTrustFile` in `src/policy.ts`).
@@ -226,7 +226,7 @@ records read as they do now. The fact goes into:
 - home's own `handoffs.jsonl` line, written only when `land ask` builds the
   home worktree. Every reader of that file at home takes `path` as a folder
   here, and dispatch and the ready routine drop a line without one
-  (`src/land.ts:515`, `src/shep/sources.ts:177`, `src/cleanup.ts:260`,
+  (`src/land.ts:515`, `src/shep/sources.ts:177`, `src/cleanup.ts:264`,
   `src/notify/lookups.ts:118`, `src/dispatch/history.ts:104`,
   `lib/routine/ready/common.sh:93`), and the guard and dispatch match its
   `desk` against home's own terminals (`guard.ts:4843`,

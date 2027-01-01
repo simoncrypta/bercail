@@ -18,6 +18,8 @@ tests/statechart/heavy-queue/proof/** linguist-generated=true
 tests/statechart/home-pick/graph.json linguist-generated=true
 # Written by tests/statechart/dispatch-lock/check.sh.
 tests/statechart/dispatch-lock/graph.json linguist-generated=true
+# Written by tests/statechart/cleanup/check.sh.
+tests/statechart/cleanup/graph.json linguist-generated=true
 # Written by tests/statechart/todo-add/check.sh.
 tests/statechart/todo-add/graph.json linguist-generated=true
 # git archive (packaging/build.sh, GitHub source archives) writes the commit into build-id.

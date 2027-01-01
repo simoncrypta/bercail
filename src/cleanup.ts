@@ -170,7 +170,11 @@ const checkedOut = (main: string, ref: string, preview?: string) =>
       }
     }
     return false;
-  }).pipe(Effect.orElseSucceed(() => undefined));
+  }).pipe(
+    Effect.orElseSucceed(() => undefined),
+    // Another cleanup can remove a worktree between Git's listing and the directory count.
+    Effect.repeat({ times: 2, while: (busy) => busy === undefined }),
+  );
 
 // Only preflight accepts a bare repo as the first entry. Branch deletion and
 // --gone need a checkout there too.
