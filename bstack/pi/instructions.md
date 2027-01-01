@@ -32,6 +32,10 @@ system prompt overrides this.
   `bercail root --issue <id> --why '<reason>' -- <program> <arg>...`, never
   `sudo`. Absolute paths, no stdin, allow at least five minutes for polkit.
   Refusal or timeout: don't retry, report a `Todo:`.
+- Autoresearch is off. If asked for a proposal, follow `docs/shep.md` in
+  bercail: one Beads evidence comment, then one line in the report comment:
+  `Autoresearch: "<id>: <title>" --proposal <evidence-comment-UUID>`.
+  No todo, install, run or spending.
 - For anything only the person can do, report `Todo: "<text>"` in plain words
   without secrets. Shep adds it to Fizzy. Never run `bercail todo add` or
   write to Fizzy or Basecamp yourself.

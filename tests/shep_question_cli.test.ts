@@ -3,7 +3,7 @@
 // a merge pick's steps included.
 // The fixture is tests/shep_question_cli_fixture.ts.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import { captureTarget } from "../shep/pi/question-target.ts";
@@ -22,6 +22,184 @@ import {
   setRepo,
   pick,
 } from "./shep_question_cli_fixture.ts";
+
+describe("autoresearch proposal", () => {
+  function proposal() {
+    const report = "5cbdd822-73d7-46b6-9a09-64a6d378ac17";
+    const evidence = "124ed14f-c341-40b7-b148-f5757b017cda";
+    for (const path of ["measure.sh", "check.sh", "data", "other"])
+      writeFileSync(join(repo, path), `: > "$HOME/executed" # ${path}\n`);
+    writeFileSync(join(repo, ".gitattributes"), "check.sh text filter=fixture\n");
+    git("add", ".");
+    git("commit", "-qm", "frozen inputs");
+    git("branch", "-M", "master");
+    git("switch", "-qc", "topic");
+    const owner = { desk: "t9", cwd: repo, branch: "topic", session: "desk-session", space: "sp1" };
+    const task = { owner, branch: owner.branch, repo };
+    json(join(dir, "issue.json"), [{ id: "app-1", title: "Login", metadata: { bercail_task: task } }]);
+    writeFileSync(
+      join(dir, "bin/bd"),
+      `#!/bin/sh
+[ "$PWD" = '${repo}' ] || exit 2
+case "$*" in
+  'show app-1 --json') /bin/cat '${dir}/issue.json';;
+  'comments app-1 --json') /bin/cat '${dir}/comments.json';;
+  *) exit 2;;
+esac\n`,
+    );
+    const policy = { root: repo, repo, trusted: true, sha256: "f".repeat(64), policy: { high_stakes: ["oth*"] } };
+    json(join(dir, "policy.json"), policy);
+    const terms = {
+      base: git("rev-parse", "HEAD"),
+      metric: "latency",
+      unit: "ms",
+      direction: "lower",
+      warmup: 1,
+      samples: [12, 11, 12, 13, 12],
+      gain: 3,
+      seed: 1,
+      concurrency: 1,
+      toolchain: "Node 26.15.0",
+      measure: "measure.sh",
+      check: "check.sh",
+      dataset: "data",
+      edit: ["file"],
+      exclude: ["other"],
+      frozen: Object.fromEntries(["measure.sh", "check.sh", "data"].map((p) => [p, git("rev-parse", `HEAD:${p}`)])),
+      workload: "offline-synthetic",
+      checks: "unchanged",
+      credentials: false,
+      paid: false,
+      model: "claude-bridge/claude-opus-5-6",
+      plan: "Claude Max",
+      retries: 3,
+      providerRetries: 0,
+      attempts: 10,
+      seconds: 1800,
+      stop: "first-cap",
+    };
+    const common = { issue_id: "app-1", author: "desk t9" };
+    const line = `Autoresearch: "app-1: Login" --proposal ${evidence}`;
+    const write = (changes = {}, origin = {}, source = {}) =>
+      json(join(dir, "comments.json"), [
+        { ...common, id: report, text: `Report\n${line}`, ...origin },
+        { ...common, id: evidence, text: JSON.stringify({ ...terms, ...changes }), ...source },
+      ]);
+    write();
+    const args = [repo, "app-1", report];
+    const reject = (reason: RegExp) => {
+      const result = call("proposal", undefined, args);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(reason);
+    };
+    return { args, terms, policy, write, reject, line, report, evidence };
+  }
+
+  test("reads both desk comments, measures noise and binds the terms without opening a question", () => {
+    const { args, terms, write, report, evidence, policy } = proposal();
+    const read = () => ok("proposal", undefined, args);
+    const first = read();
+    expect(first).toMatchObject({
+      authority: false,
+      report,
+      evidence,
+      terms,
+      noise: 2,
+      digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    write({ seconds: 900 });
+    expect(read().digest).not.toBe(first.digest);
+    write();
+    expect(read().digest).toBe(first.digest);
+    json(join(dir, "policy.json"), { ...policy, policy: { high_stakes: [] } });
+    expect(read().digest).not.toBe(first.digest);
+    expect(existsSync(join(env.HOME!, "executed"))).toBe(false);
+    expect(ok("json").questions).toEqual([]);
+  });
+
+  test.each(["filter.fixture.clean", "core.fsmonitor"])("refuses %s without running it", (key) => {
+    const { args } = proposal();
+    git("config", key, `: > "$HOME/helper"; /bin/cat`);
+    writeFileSync(join(repo, "check.sh"), ': > "$HOME/executed" # other.sh\n');
+    const result = call("proposal", undefined, args);
+    expect(existsSync(join(env.HOME!, "helper"))).toBe(false);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/filter|monitor/);
+  });
+
+  test("rejects changed frozen bytes even when Git normalizes them away", () => {
+    const { reject } = proposal();
+    writeFileSync(join(repo, "check.sh"), ': > "$HOME/executed" # check.sh\r\n');
+    git("add", "check.sh");
+    expect(git("status", "--porcelain")).toBe("");
+    reject(/frozen/);
+  });
+
+  test("rejects ambiguous, foreign or substituted evidence", () => {
+    const { write, line, reject } = proposal();
+    for (const text of [
+      line.replace("Login", "Other"),
+      `${line}\n${line}`,
+      line.replace(/ --proposal .*/, " --proposal https://example.org"),
+    ]) {
+      write({}, { text });
+      reject(/report|Autoresearch|evidence/);
+    }
+    write({}, { author: "desk t10" });
+    reject(/report/);
+    write({}, {}, { issue_id: "app-2" });
+    reject(/evidence/);
+  });
+
+  test("rejects a changed checkout, session or untrusted policy", () => {
+    const { policy, reject } = proposal();
+    json(join(dir, "policy.json"), { ...policy, trusted: false });
+    reject(/trusted/);
+    json(join(dir, "policy.json"), policy);
+    record({ session: "replaced" });
+    reject(/session/);
+    record();
+    writeFileSync(join(repo, "untracked"), "unfinished");
+    reject(/clean/);
+    git("add", "untracked");
+    reject(/clean/);
+    git("restore", "--staged", "untracked");
+    rmSync(join(repo, "untracked"));
+    writeFileSync(join(repo, "check.sh"), "true");
+    reject(/clean/);
+    git("restore", "check.sh");
+    mkdirSync(join(repo, ".auto"));
+    reject(/session/);
+  });
+
+  test("rejects missing or unsafe terms rather than filling them in", () => {
+    const { write, reject, terms } = proposal();
+    for (const [bad, why] of [
+      [{ base: "a".repeat(40) }, /base/],
+      [{ warmup: 0 }, /warmup/],
+      [{ samples: [1, 2, 3, 4] }, /samples/],
+      [{ gain: 2 }, /gain/],
+      [{ check: "true" }, /check/],
+      [{ frozen: { ...terms.frozen, data: "0".repeat(40) } }, /frozen/],
+      [{ edit: ["check.sh"] }, /edit/],
+      [{ edit: ["other"], exclude: [] }, /edit/],
+      [{ edit: ["../file"] }, /edit/],
+      [{ checks: "weakened" }, /checks/],
+      [{ workload: "remote" }, /workload/],
+      [{ credentials: true }, /credentials/],
+      [{ paid: true }, /paid/],
+      [{ plan: "API" }, /plan/],
+      [{ providerRetries: 1 }, /providerRetries/],
+      [{ seconds: undefined }, /seconds/],
+      [{ attempts: 11 }, /attempts/],
+      [{ stop: "never" }, /stop/],
+      [{ workingDir: "elsewhere" }, /unexpected/],
+    ] as const) {
+      write(bad);
+      reject(why);
+    }
+  });
+});
 
 test("target helper resolves facts from the explicitly named checkout", () => {
   const saved = process.env;

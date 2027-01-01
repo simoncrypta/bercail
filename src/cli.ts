@@ -254,6 +254,7 @@ Add --all for the whole ledger.`,
           shell("answer", "Record the person's answer from JSON on stdin or in one argument"),
           shell("withdraw", "Withdraw a question from JSON on stdin"),
           shell("get", "Read revision Qn@rev"),
+          shell("proposal", "Check Autoresearch evidence only", "proposal WORKTREE ISSUE REPORT-UUID"),
           shell(
             "check",
             "Check freshness",

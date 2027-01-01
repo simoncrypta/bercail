@@ -4,6 +4,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -934,6 +935,90 @@ function trunkOf(cwd: string): string {
   const named = attempt("config", "--get", "init.defaultBranch");
   if (named && has(named)) return named;
   return has("master") ? "master" : "main";
+}
+
+// A proposal comes from the owning desk's report and a separate comment on the same local job.
+export function proposalFacts(dir: string, issue: string, report: string) {
+  text(dir, "worktree");
+  text(issue, "issue");
+  if (!/^\w[\w.-]*$/.test(issue)) fail("a proposal needs a local beads issue");
+  const worktree = realpathSync(git(realpathSync(dir), "rev-parse", "--show-toplevel"));
+  // Even a read of the index can run a monitor, and status can run a clean filter.
+  const config = git(worktree, "config", "--null", "--name-only", "--list").split("\0");
+  if (config.some((key) => /^(core\.fsmonitor|filter\..*\.(clean|process))$/is.test(key)))
+    fail("the pilot needs a checkout without Git filters or a filesystem monitor");
+  const job = beadsJob(worktree, issue);
+  const { owner, branch: handoff } = job.metadata?.bercail_task ?? {};
+  if (owner?.cwd !== worktree || !owner.desk || typeof owner.branch !== "string" || owner.branch !== handoff)
+    fail("the owner desk must name this worktree and branch");
+  const base = `refs/heads/${trunkOf(worktree)}`;
+  const action = "autoresearch";
+  const { target, warnings } = inspectTarget(
+    { kind: "action", repo: worktree, issue, topic: action, desk: owner.desk, base, action },
+    false,
+    false,
+  );
+  if (warnings.length) fail(warnings.join("; "));
+  if (
+    target.worktree !== worktree ||
+    target.branch !== `refs/heads/${owner.branch}` ||
+    target.session !== owner.session ||
+    target.space !== owner.space
+  )
+    fail("the owner desk must match the worktree, branch, session and space");
+  if (target.head !== target.base) fail(`HEAD must match the local trunk ${base}`);
+  const states = /^(MERGE_HEAD|CHERRY_PICK_HEAD|REVERT_HEAD|BISECT_START|rebase-apply|rebase-merge|sequencer)$/;
+  const unfinished = readdirSync(git(worktree, "rev-parse", "--absolute-git-dir")).find((name) => states.test(name));
+  if (unfinished) fail(`unfinished Git operation: ${unfinished}`);
+  const sessions = /^(\.auto|autoresearch\.(hooks|jsonl|md|ideas\.md|checks\.sh|sh|config\.json))$/;
+  const existing = readdirSync(worktree).find((name) => sessions.test(name));
+  if (existing) fail(`existing autoresearch session: ${existing}`);
+  if (/^([a-zS] |. 160000 )/m.test(git(worktree, "ls-files", "-v", "--stage")))
+    fail("the pilot needs a clean index without hidden files or submodules");
+  if (git(worktree, "--no-optional-locks", "--no-replace-objects", "status", "--porcelain=v2", "--untracked-files=all"))
+    fail("a proposal needs a clean index and worktree, including untracked files");
+  target.stagedTree = headers(worktree, target.head!)?.tree ?? fail("cannot read the base tree");
+
+  const comments: { id: string; issue_id: string; author: string; text: string }[] = JSON.parse(
+    run("bd", ["comments", issue, "--json"], worktree, 10_000),
+  );
+  if (!Array.isArray(comments)) fail(`bd comments ${issue} returned no comment list`);
+  const comment = (id: string, name: string) => {
+    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id)) fail(`${name} must be a comment UUID`);
+    const matches = comments.filter((c) => c?.id === id);
+    const c = matches[0];
+    if (matches.length !== 1 || c.issue_id !== issue || c.author !== `desk ${owner.desk}`)
+      fail(`${name} must be one comment by desk ${owner.desk} on ${issue}`);
+    text(c.text, name);
+    return c;
+  };
+  const source = comment(report, "report");
+  text(job.title, "issue title");
+  const prefix = `Autoresearch: "${issue}: ${job.title}" --proposal `;
+  const lines = source.text.split(/\r?\n/).filter((line) => line.trimStart().startsWith("Autoresearch:"));
+  if (lines.length !== 1 || !lines[0].startsWith(prefix)) fail("expected one Autoresearch: line with the exact title");
+  const evidence = comment(lines[0].slice(prefix.length), "evidence");
+  if (source.id === evidence.id) fail("report and evidence must be distinct comments");
+
+  const { trusted, sha256, policy } = policyOf(worktree, target.repo);
+  const globs: string[] = policy.high_stakes;
+  if (trusted !== true || typeof sha256 !== "string" || !/^[\da-f]{64}$/.test(sha256)) fail("need a trusted policy");
+  if (!Array.isArray(globs) || globs.some((g) => typeof g !== "string" || !g.trim())) fail("invalid high_stakes rules");
+  const specs = globs.flatMap((g) => g.split("\n")).map((g) => `:(glob)${g}`);
+  const listed = scratch(worktree, ["ls-files", "-z", "--", ".bercail/policy.toml", ...specs], () => ({
+    GIT_LITERAL_PATHSPECS: "0",
+    GIT_ICASE_PATHSPECS: "0",
+  }));
+  if (listed.error || listed.status !== 0) fail(`cannot list high_stakes paths: ${listed.error ?? listed.stderr}`);
+  const high = new Set(listed.stdout.split("\0").filter(Boolean));
+  const files = new Map<string, string>();
+  for (const entry of git(worktree, "--no-replace-objects", "ls-tree", "-rz", target.head!).split("\0")) {
+    const blob = /^100(?:644|755) blob ([\da-f]+)\t(.+)$/s.exec(entry);
+    if (entry.includes("\ufffd")) fail("cannot resolve an exact UTF-8 path in HEAD");
+    if (blob) files.set(blob[2], blob[1]);
+  }
+  const raw = (path: string) => git(worktree, "hash-object", "--no-filters", "--", path);
+  return { target, report: source, evidence, policy: { sha256, policy }, files, high, raw };
 }
 
 // The GitHub repo a push URL names, as owner/name, or null.

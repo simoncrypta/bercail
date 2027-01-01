@@ -36,6 +36,7 @@ import {
   mergeReview,
   policyChange,
   policyTouched,
+  proposalFacts,
   pushedPolicy,
   tagTaken,
   repoOf,
@@ -93,6 +94,9 @@ async function main() {
       throw new Error("get requires an explicit Qn@revision token");
     result = store.snapshot().questions.find((q) => tokenOf(q) === args[0]);
     if (!result) throw new Error("unknown question revision");
+  } else if (op === "proposal") {
+    if (args.length !== 3) throw new Error("proposal needs WORKTREE ISSUE REPORT-UUID");
+    result = proposal(proposalFacts(args[0], args[1], args[2]));
   } else if (op === "panel") result = await panel(store, state);
   // What Shep's runtime runs on its timer: records the defaults that are due, then sweeps
   // the land chains (a pick with no worker, a worker gone, a result not told) and the guard
@@ -353,9 +357,69 @@ async function main() {
     }
   } else
     throw new Error(
-      "usage: question-cli.ts list | json | pending | get Qn@revision | waiting | panel | expire | create | revise | advise | reply | answer | withdraw | guard-create | land-create | land-result | thread TOPIC | check Qn@revision | discuss Qn@revision | closed Qn@revision OPENING | push-approval DIR REMOTE REFSPEC... | policy-trust Qn@revision | guard-default Qn@revision TICKET | guard-wait Qn@revision TICKET | guard-claim Qn@revision TICKET | land-claim Qn@revision | land-step Qn@revision STEP [DETAIL] | land-check Qn@revision [COMMIT [--landed]] | land-tell Qn@revision",
+      "usage: question-cli.ts list | json | pending | get Qn@revision | proposal WORKTREE ISSUE REPORT-UUID | waiting | panel | expire | create | revise | advise | reply | answer | withdraw | guard-create | land-create | land-result | thread TOPIC | check Qn@revision | discuss Qn@revision | closed Qn@revision OPENING | push-approval DIR REMOTE REFSPEC... | policy-trust Qn@revision | guard-default Qn@revision TICKET | guard-wait Qn@revision TICKET | guard-claim Qn@revision TICKET | land-claim Qn@revision | land-step Qn@revision STEP [DETAIL] | land-check Qn@revision [COMMIT [--landed]] | land-tell Qn@revision",
     );
   console.log(JSON.stringify(result));
+}
+
+// Read data only. Shep still has to inspect the scripts and the desk's claims about the workload.
+function proposal({ target, report, evidence, policy, files, high, raw }: ReturnType<typeof proposalFacts>) {
+  const refuse = (field: string): never => {
+    throw new Error(`Autoresearch evidence: check ${field} with the desk`);
+  };
+  let terms;
+  try {
+    terms = JSON.parse(evidence.text);
+  } catch {
+    return refuse("the JSON comment");
+  }
+  const object = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
+  if (!object(terms)) refuse("the JSON object");
+  const fixed = {
+    base: target.head,
+    workload: "offline-synthetic",
+    checks: "unchanged",
+    credentials: false,
+    paid: false,
+    model: "claude-bridge/claude-opus-5-6",
+    plan: "Claude Max",
+    retries: 3,
+    providerRetries: 0,
+    stop: "first-cap",
+  };
+  for (const [key, value] of Object.entries(fixed)) if (terms[key] !== value) refuse(key);
+  const labels = ["metric", "unit", "toolchain"];
+  for (const key of labels) if (typeof terms[key] !== "string" || !terms[key].trim()) refuse(key);
+  if (!["lower", "higher"].includes(terms.direction)) refuse("direction");
+  if (!Number.isSafeInteger(terms.seed)) refuse("seed");
+  const counts = ["warmup", "concurrency", "attempts", "seconds"];
+  for (const key of counts) if (!Number.isSafeInteger(terms[key]) || terms[key] < 1) refuse(key);
+  if (terms.attempts > 10 || terms.seconds > 1800) refuse("attempts (max 10) and seconds (max 1800)");
+  const { samples, gain, frozen, edit, exclude } = terms;
+  if (!Array.isArray(samples) || samples.length < 5 || !samples.every(Number.isFinite)) refuse("samples");
+  const noise = Math.max(...samples) - Math.min(...samples);
+  if (!Number.isFinite(gain) || gain <= noise) refuse("gain above the full sample range");
+
+  const file = (p: unknown): p is string => typeof p === "string" && /^[\w./-]+$/.test(p) && files.has(p);
+  if (!object(frozen)) refuse("frozen");
+  for (const [path, blob] of Object.entries(frozen))
+    if (!file(path) || files.get(path) !== blob || raw(path) !== blob) refuse("frozen paths and blob IDs");
+  const inputs = ["measure", "check", "dataset"];
+  for (const key of inputs) if (!file(terms[key]) || !Object.hasOwn(frozen, terms[key])) refuse(key);
+  if (new Set(inputs.map((key) => terms[key])).size !== inputs.length) refuse("distinct measure, check and dataset");
+  if (!Array.isArray(exclude) || !exclude.every(file)) refuse("exclude");
+  if (
+    !Array.isArray(edit) ||
+    !edit.length ||
+    !edit.every(file) ||
+    edit.some((p: string) => Object.hasOwn(frozen, p) || high.has(p) || exclude.includes(p))
+  )
+    refuse("edit paths outside frozen, excluded and high-stakes files");
+  const other = ["direction", "seed", "samples", "gain", "frozen", "edit", "exclude"];
+  const keys = [...Object.keys(fixed), ...labels, ...counts, ...inputs, ...other];
+  if (Object.keys(terms).some((key) => !keys.includes(key))) refuse("unexpected fields");
+  const digest = createHash("sha256").update(JSON.stringify({ target, report, evidence, policy })).digest("hex");
+  return { authority: false, target, report: report.id, evidence: evidence.id, terms, noise, digest };
 }
 
 // A guard card's spec: Allow or Deny on the guard's reason, bound to the folder's repo and

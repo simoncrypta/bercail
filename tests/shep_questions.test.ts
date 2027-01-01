@@ -1033,6 +1033,15 @@ describe("durable targeted questions", () => {
   });
   const askRun = () => tokenOf(store.create("ask", card, resolveSpec));
 
+  test("a pending autoresearch card blocks another proposal only for the same repo and job", () => {
+    askRun();
+    const other = { ...card, target: { ...target, topic: "other" }, run: { ...run, digest: "e".repeat(64) } };
+    expect(() => store.create("duplicate", other, resolveSpec)).toThrow(/Q1@1 is still open/);
+    for (const change of [{ issue: "app-2" }, { repo: "/other/main" }])
+      store.create(JSON.stringify(change), { ...card, target: { ...target, ...change } }, resolveSpec);
+    expect(store.snapshot().questions.map(tokenOf)).toEqual(["Q1@1", "Q2@1", "Q3@1"]);
+  });
+
   test("autoresearch cannot be opened or revised as a bare action, and old bare cards grant nothing", () => {
     expect(() => store.create("bare", bare, resolveSpec)).toThrow(/autoresearch/);
     const q = store.create("other", { ...research, options: bare.options }, resolveSpec);

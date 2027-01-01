@@ -376,6 +376,49 @@ To recover, first run a fresh reader: `bercail shep questions --json --all >/dev
 
 No model checks Shep's replies for a decision asked without a card. A shadow pilot (bercail-zftg) ran the offline detector's classifier on two days of replies whose turn made no card: 154 of its 163 yeses restated a card already on the panel, as half of those replies did, against the rule on pending decisions (bercail-70j3). Only 7 replies asked a new decision with no card, 6 of them soft offers or recommendations; it flagged all 7, and sent 24% of replies to Opus, against 16% offline. A nudge on every yes would be wrong 156 times in 163; one only in turns with no open card, 3 times in 8, and it would miss 2 of the 7. The runner, verdict log and labels are in the private archive `20261214T195037Z-decision-router-shadow`.
 
+### Autoresearch proposals (off)
+
+A desk can document a candidate on a Beads job without asking to run it.
+Post the evidence as one JSON comment. Use its UUID from `bd comments ISSUE --json`
+in a separate report comment by the same desk, on a line of its own:
+
+```text
+Autoresearch: "<id>: <exact title>" --proposal <evidence UUID>
+```
+
+`bercail shep question proposal WORKTREE ISSUE REPORT-UUID` checks both comments,
+the owning desk, its clean checkout at local trunk and its trusted policy.
+It refuses submodules, clean or process filters and filesystem monitors. Frozen
+bytes must match HEAD without filters. The result includes the terms, sample range
+and a digest of the comments, target and policy. It grants nothing and runs neither script.
+
+Example evidence (replace the angle brackets with full Git object IDs):
+
+```json
+{
+  "base": "<HEAD>", "metric": "latency", "unit": "ms", "direction": "lower",
+  "warmup": 1, "samples": [12, 11, 12, 13, 12], "gain": 3,
+  "seed": 1, "concurrency": 1, "toolchain": "Node 26.15.0",
+  "measure": "measure.sh", "check": "check.sh", "dataset": "data.json",
+  "frozen": {"measure.sh": "<blob>", "check.sh": "<blob>", "data.json": "<blob>"},
+  "edit": ["src/find.ts"], "exclude": ["tests/find.ts"],
+  "workload": "offline-synthetic", "checks": "unchanged", "credentials": false, "paid": false,
+  "model": "claude-bridge/claude-opus-5-6", "plan": "Claude Max", "retries": 3, "providerRetries": 0,
+  "attempts": 10, "seconds": 1800, "stop": "first-cap"
+}
+```
+
+All fields are required. After warmup, take at least five samples with fixed
+inputs. The useful gain, in the metric's units, must exceed the range, whether
+`lower` or `higher` wins. Commands mean `bash -- <measure>` and `bash -- <check>`.
+Use exact tracked regular files, not globs. Record each frozen blob with
+`git rev-parse HEAD:<path>`. Frozen, excluded and high-stakes files cannot be edited.
+The pilot stops at the first cap: at most ten attempts including the baseline,
+crashes and interruptions, or 1,800 seconds including startup, retries and pauses.
+Shep must still check the desk's claims against the source, especially the workload,
+inputs and unchanged checks. Return gaps to the desk. The [plan](plans/pi-autoresearch.md)
+keeps runs off until every gate passes.
+
 ### Reversible questions
 
 A decision that can be walked back should not keep work waiting on you. Shep marks such a question `reversible`. It waits for you until its deadline, 30 minutes after it was asked by default (`[shep] decision_timeout` in [config](config.md), in minutes; `0` never defaults), then takes Shep's recommendation. Shep's brief on the card says it defaults to the recommendation when the card counts down, and in chat Shep gives the returned deadline; with none returned, it waits for you.
