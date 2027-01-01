@@ -583,7 +583,7 @@ assert.equal(result.status, ${status});
 const lines = result.stderr.trim().split('\\n').filter(Boolean);
 assert.equal(lines.filter(line => line === 'caught').length, ${traps});
 assert.equal(lines.filter(line => line.includes('Broken pipe')).length, ${errors});
-assert.equal(lines.length, ${traps + errors});
+assert.equal(lines.length, ${traps + errors}, result.stderr);
 JS`);
     if (traps) {
       await check(`[[ $(grep -cx caught "$BATS_TEST_TMPDIR/trap.log") == ${traps} ]] || fail "trap lost its fd"`);
