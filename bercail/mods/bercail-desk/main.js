@@ -752,7 +752,7 @@ export default class BercailDesk extends View {
   }
 
   // Runs on every render: Herdr re-renders on any live change.
-  sync(space = this.space()) {
+  sync(space = this.space(), switching = false) {
     this.retry = false;
     if (!space || checking()) return { desk: null, team: [] };
     const lead = deskFor(space.id);
@@ -788,7 +788,10 @@ export default class BercailDesk extends View {
     // not a throw, and this runs on every render.
     try {
       const tree = layout();
-      if (restorePanel(tree)) run("layout.set", { layout: tree });
+      if (restorePanel(tree)) {
+        if (switching) this.retry = true;
+        else run("layout.set", { layout: tree });
+      }
       const stack = findNode(tree, "agent-stack");
       if (stack) {
         const id = desk ? `desk-${desk.address}` : null;
@@ -808,10 +811,10 @@ export default class BercailDesk extends View {
         }
         const want = id ?? "empty";
         const change = children.length !== kids.length || children.some((c, i) => c !== kids[i]);
-        this.retry = change; // render() wakes this copy to see whether it landed
+        this.retry ||= change; // render() wakes this copy to see whether it landed
         const goal = change && JSON.stringify([children.map((c) => c.id), want]);
         const now = Date.now();
-        if (change && (goal !== this.lastSet?.goal || !(now - this.lastSet.at < RETRY_MS))) {
+        if (change && !switching && (goal !== this.lastSet?.goal || !(now - this.lastSet.at < RETRY_MS))) {
           this.lastSet = { goal, at: now };
           stack.children = children;
           stack.active = want; // set with the tree: a separate select can lose to the file
@@ -946,9 +949,15 @@ export default class BercailDesk extends View {
         )
         .child(div().text_color(t.dim).text_size(12).child("Ctrl+Shift+A"));
     }
-    const { desk, team } = this.sync();
+    // On a space switch sheet-tabs restores the panel. A layout.set from this
+    // frame would write the previous panel back. Read the fresh tree on redraw.
+    const space = this.space();
+    const switching = this.renderedSpace !== undefined && this.renderedSpace !== space?.id;
+    if (space) this.renderedSpace = space.id;
+    const { desk, team } = this.sync(space, switching);
+    if (this.retry && switching) cx.notify();
     // An idle window doesn't render: wake this copy when a change it sent is due again.
-    if (this.retry && !this.retryTimer) {
+    else if (this.retry && !this.retryTimer) {
       this.retryTimer = cx.timer.after(RETRY_MS, (cx) => {
         this.retryTimer = null;
         cx.notify();

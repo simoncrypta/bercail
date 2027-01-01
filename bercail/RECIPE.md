@@ -173,9 +173,7 @@ lights at 12,16).
     Each pane has a 32px header, even when there is only one. It shows the
     branch beside the folder and uses the program's background when set.
   - **Files / Changes**, hidden at first, opens at 368px (280–900px).
-    The tab bar remembers the panel per space. When a desk first loads,
-    it can inherit the previous space's panel instead. Select the panel
-    you want again to save it.
+    The tab bar remembers the panel per space.
 - Terminal text padding is 6×18px. The layout defaults to Graphite.
   Herdr’s theme picker overrides it.
 
@@ -421,7 +419,8 @@ lights at 12,16).
   env expands there. Every bercail call and `hc run` uses the argv that worked.
 - `layout.set` writes the whole tree: a `layout.show`/`layout.hide` sent in the
   same moment is undone. The navigator writes a view it has just asked for
-  into the tree it sets.
+  into the tree it sets. On a space switch the desk waits for the next
+  render before replacing the tree so the tab bar can restore the panel.
 - At a mod's `init`, `layout()` is null and `terminals()` empty; right after,
   the layout arrives before the core's terminals. Starting Shep before
   `terminals()` lists anything would start a second one.

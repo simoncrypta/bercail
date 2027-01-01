@@ -740,6 +740,49 @@ it("the shipped layout has a panel stack holding panel-body", async () => {
   }
 });
 
+it.each([
+  ["files", "changes"],
+  ["changes", "files"],
+  ["files", "hidden"],
+  ["hidden", "changes"],
+])("a first mount keeps the panel restored by the tab bar (%s to %s)", (from, to) => {
+  setupHeader([D("t7", "s2"), D("t8", "s3")]);
+  const cx = { notify: vi.fn(), timer: { after: () => 1 } };
+  const restore = (choice: string) => {
+    if (choice === "hidden") return run("layout.hide", { id: "panel" });
+    run("layout.select", { stack: "panel-body", child: choice });
+    run("layout.show", { id: "panel" });
+  };
+  const panel = () => (find(herdr.layout, "panel").hidden ? "hidden" : find(herdr.layout, "panel-body").active);
+  restore(from);
+  d.render(cx);
+
+  // Both mods read one snapshot. Herdr applies the tab bar's commands before the desk's.
+  const switchTo = (space: string, choice: string) => {
+    herdr.focused = { space, pane: "p1" };
+    const snapshot = stub.layout();
+    const frozen = vi.spyOn(stub, "layout").mockImplementation(() => structuredClone(snapshot));
+    restore(choice);
+    d.render(cx);
+    frozen.mockRestore();
+  };
+  switchTo("s2", to);
+  expect(panel()).toBe(to);
+  expect(cx.notify).toHaveBeenCalledOnce();
+  // Another switch before the redraw must not mount the desk we just left.
+  switchTo("s3", from);
+  expect(cx.notify).toHaveBeenCalledTimes(2);
+  d.render(cx);
+  expect([panel(), stack().active]).toEqual([from, "desk-t8"]);
+  expect(ids()).not.toContain("desk-t7");
+  switchTo("s2", to);
+  d.render(cx);
+  expect([panel(), stack().active]).toEqual([to, "desk-t7"]);
+  switchTo("s3", from);
+  expect([panel(), stack().active]).toEqual([from, "desk-t8"]);
+  expect(cx.notify).toHaveBeenCalledTimes(3);
+});
+
 it("the panel keys and the tab bar's buttons open, switch and close one panel", async () => {
   {
     const d = setup({ terminals: [] });
