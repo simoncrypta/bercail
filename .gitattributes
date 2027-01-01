@@ -14,6 +14,8 @@ tests/statechart/heavy-queue/graph-lane.json linguist-generated=true
 tests/statechart/heavy-queue/sha256sums linguist-generated=true
 tests/statechart/heavy-queue/chart/** linguist-generated=true
 tests/statechart/heavy-queue/proof/** linguist-generated=true
+# Written by tests/statechart/home-pick/check.sh.
+tests/statechart/home-pick/graph.json linguist-generated=true
 # Written by tests/statechart/dispatch-lock/check.sh.
 tests/statechart/dispatch-lock/graph.json linguist-generated=true
 # Written by tests/statechart/todo-add/check.sh.
