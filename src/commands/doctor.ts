@@ -28,7 +28,7 @@ import { octal, searchAccount, secretProblem, secretRows } from "../deskSecret.t
 import { projectTrust } from "../entireExtension.ts";
 import { HERDR_RESUME_MIN, keyConflicts } from "../herdr.ts";
 import { at, compact, jsonOf } from "../json.ts";
-import { entireCapture, physical, tilde } from "../repo.ts";
+import { entireSettings, physical, tilde } from "../repo.ts";
 import { routineLoopStatus } from "../routineList.ts";
 import { routineEntries } from "../routines.ts";
 import { bounded, runtimeOfInstall } from "../runtime.ts";
@@ -1395,21 +1395,23 @@ const sections = Effect.gen(function* () {
     const top = toplevel.out;
     const [own, local] = [`${top}/.entire/settings.json`, `${top}/.entire/settings.local.json`] as const;
     const shared = yield* regular(own);
-    const on = yield* entireCapture(top);
-    if (!shared && !on) {
+    const capture = yield* entireSettings(top);
+    if (!shared && capture && !capture.on) {
       return;
     }
     yield* log("");
     yield* log(`Entire (${top}):`);
-    // git_backend_entire_capture; with no jq, bash's reads nothing, so off too.
+    if (!capture) {
+      return yield* log("  unknown  Git could not tell whether Entire ignores .entire/settings.local.json");
+    }
     const jq = yield* found("jq");
-    if (jq === undefined || !on) {
+    if (jq === undefined || !capture.on) {
       return yield* log("  ok  off here (enabled: false)");
     }
     const read = (...args: ReadonlyArray<string>) => jqOn(jq, args);
     // entire enable --local writes settings.local.json alone. A settings.json
     // made for a hint would turn Entire on for everyone who clones.
-    const files = [...(shared ? [own] : []), ...((yield* regular(local)) ? [local] : [])];
+    const files = [...(shared ? [own] : []), ...(capture.useLocal ? [local] : [])];
     const file = shared ? ".entire/settings.json" : ".entire/settings.local.json";
     if (!shared) {
       yield* log(

@@ -338,8 +338,8 @@ it("an origin hosted on Entire (et/) is entire, offline; a GitHub mirror on Enti
 });
 
 it("Entire capture: settings.local.json's enabled, else a settings.json that does not say false", async () => {
-  const { dir, direct, ok } = await fixture();
-  const root = join(dir, "cap");
+  const { direct, ok, repo, git } = await fixture();
+  const root = await repo("cap");
   mkdirSync(join(root, ".entire"), { recursive: true });
   const project = join(root, ".entire/settings.json");
   const local = join(root, ".entire/settings.local.json");
@@ -363,6 +363,17 @@ it("Entire capture: settings.local.json's enabled, else a settings.json that doe
   expect(await capture()).toBe(true);
   writeFileSync(local, '{"enabled": false}\n');
   expect(await capture()).toBe(false);
+  writeFileSync(project, '{"enabled": true}\n');
+  await git(root, "add", "-f", ".entire/settings.local.json");
+  expect(await capture()).toBe(true);
+  writeFileSync(project, '{"enabled": false}\n');
+  writeFileSync(local, '{"enabled": true}\n');
+  expect(await capture()).toBe(false);
+  rmSync(project);
+  expect(await capture()).toBe(false);
+  writeFileSync(join(root, ".git/index"), "broken");
+  writeFileSync(local, '{"enabled": false}\n');
+  expect(await capture()).toBe(true);
   // A pipe is never read. The writer lets a read that happens end.
   rmSync(local);
   await direct('mkfifo "$1"', project);

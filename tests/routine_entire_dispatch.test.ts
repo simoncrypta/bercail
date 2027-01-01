@@ -148,13 +148,16 @@ esac
 posixOnly(
   "the entire-dispatch routine writes the day's dispatch to a file and sends one event, never with --local",
   (ctx) => {
-    const { routineDir, routine, dispatches, log, inboxFiles } = entireDispatch(ctx);
+    const { cwd, routineDir, routine, dispatches, log, inboxFiles } = entireDispatch(ctx);
+    writeJson(join(cwd, "Work/off/.entire/settings.local.json"), { enabled: false });
+    writeFileSync(join(cwd, "Work/off/.git/index"), "broken");
     const file = join(routineDir, `${day()}.md`);
     const dispatch = "dispatch --repos gh/o/a,et/lab/b --jurisdiction us --since 1d --voice neutral";
     let ran = routine(["run", "entire-dispatch"]);
     expect(ran.status, `run: ${ran.out}`).toBe(0);
     starts(ran.out, "entire-dispatch: emitted, 1 found (1 new, 0 changed); run ", `the run: ${ran.out}`);
     expect(dispatches(), "a cloud dispatch of the Entire repos, over the last day").toEqual([dispatch]);
+    expect(log(), "unreadable index is not consent to dispatch").not.toContain("gh/o/off");
     expect(log(), `it passed --local: ${log()}`).not.toContain("--local");
     expect(text(file), "the markdown is the day's file").toBe(`# Dispatch\n\n${dispatch}`);
     expect(inboxFiles(), "one event").toHaveLength(1);

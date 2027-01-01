@@ -345,6 +345,9 @@ posixOnly("Entire's capture setting, from settings.json and settings.local.json"
   } finally {
     writer.kill();
   }
+  write(join(entire, "settings.local.json"), '{"enabled":false}');
+  write(join(f.repo, ".git/index"), "broken");
+  expect((await effective(f.repo)).entire, "unreadable index").toBe(true);
 });
 
 // The guard's rule, key by key: [key, a value that loosens it, one that does not].

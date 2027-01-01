@@ -9,6 +9,7 @@ import { boundMs, variable } from "./platform/env.ts";
 import { records as tomlRecords } from "./platform/toml.ts";
 import { childEnv, git, gitOut } from "./git.ts";
 import { isJsonObject, jsonOf } from "./json.ts";
+import { runner } from "./exec.ts";
 
 // ~/ at the start of PATH is HOME, as bash expands it in config.toml's keys.
 export const tilde = (home: string, path: string) => (path.startsWith("~/") ? `${home}/${path.slice(2)}` : path);
@@ -107,11 +108,10 @@ const readJsonFile = (path: string) =>
     Effect.orElseSucceed(() => ({ ok: false, value: undefined })),
   );
 
-// git_backend_entire_capture: settings.local.json's enabled, when it says
-// either, has the last word: entire enable --local writes that file alone. Else
-// settings.json is there, and its enabled is not false. Settings it cannot read
-// are off.
-export const entireCapture = (root: string) =>
+// Entire ignores a local file in this worktree's index, even before a commit.
+const checkoutGit = runner(/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR)$/, {}, 4096);
+
+export const entireSettings = (root: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const file = (path: string) =>
@@ -120,20 +120,34 @@ export const entireCapture = (root: string) =>
         Effect.orElseSucceed(() => false),
       );
     const [own, local] = [`${root}/.entire/settings.json`, `${root}/.entire/settings.local.json`];
+    let useLocal = false;
     if (yield* file(local)) {
+      const tracked = yield* checkoutGit("git", ["ls-files", "--", ".entire/settings.local.json"], root, 3000).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (tracked === undefined) {
+        return undefined;
+      }
+      useLocal = tracked === "";
+    }
+    if (useLocal) {
       const read = yield* readJsonFile(local);
       // jq's .enabled | select(type == "boolean").
       if (isJsonObject(read.value) && typeof read.value.enabled === "boolean") {
-        return read.value.enabled;
+        return { on: read.value.enabled, useLocal };
       }
     }
     if (!(yield* file(own))) {
-      return false;
+      return { on: false, useLocal };
     }
     const read = yield* readJsonFile(own);
     // jq's .enabled != false: null has none, any other kind of value is an error.
-    return read.ok && (read.value === null || (isJsonObject(read.value) && read.value.enabled !== false));
+    const on = read.ok && (read.value === null || (isJsonObject(read.value) && read.value.enabled !== false));
+    return { on, useLocal };
   });
+
+// As in git_backend_entire_capture, an unreadable index cannot rule out capture.
+export const entireCapture = (root: string) => Effect.map(entireSettings(root), (settings) => settings?.on ?? true);
 
 // lib/git-backend.sh's git_backend, for the compiled bercail: gh, gt, origin or
 // entire, and its warnings on stderr. tests/git_backend_parity.test.ts holds it

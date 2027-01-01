@@ -847,7 +847,11 @@ it("the guard decides from bercail policy show --json", async (ctx) => {
     status: 0,
     output: "true\nblock",
   });
-  await direct(String.raw`printf '{"enabled":false}\n' >"$REPO/.entire/settings.local.json"`);
+  await direct(String.raw`printf '{"enabled":true}\n' >"$REPO/.entire/settings.json"
+    printf '{"enabled":false}\n' >"$REPO/.entire/settings.local.json"
+    git -C "$REPO" add -f .entire/settings.local.json`);
+  expect(await run('decide "$WT" "git push --all origin"')).toEqual({ status: 0, output: "block" });
+  await direct('git -C "$REPO" rm -q --cached .entire/settings.local.json');
   await direct('policy trust "$WT" >/dev/null');
   await check('[[ "$(decide "$WT" "git commit -m x")" == allow+warning ]]');
   await check('[[ "$(decide "$WT" "git push origin main")" == allow ]]');

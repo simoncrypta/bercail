@@ -173,6 +173,15 @@ it("a repo on in settings.local.json alone is checked by that file, and new work
   expect(doctor()).toBe("");
 });
 
+it("doctor ignores tracked local settings for capture and checkpoint visibility", (ctx) => {
+  const { doctor, git, settings, local } = enabled(ctx);
+  writeFileSync(local, '{"enabled":true,"strategy_options":{"push_sessions":false}}');
+  git("add", "-f", local);
+  expect(doctor("PUBLIC")).toContain("warning  checkpoints (full agent transcripts) go to github:acme/checkpoints");
+  rmSync(settings);
+  expect(doctor()).toBe("");
+});
+
 function brain(ctx: TestContext) {
   const fixture = enabled(ctx);
   const { repo, home } = fixture;

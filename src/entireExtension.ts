@@ -8,7 +8,7 @@ import { run } from "./dispatch/host.ts";
 import { entryAt, readJson } from "./files.ts";
 import { at, isJsonObject } from "./json.ts";
 import { Paths } from "./platform/capabilities.ts";
-import { entireCapture, isFile, physical, tilde } from "./repo.ts";
+import { entireSettings, isFile, physical, tilde } from "./repo.ts";
 
 const EXTENSION = ".pi/extensions/entire/index.ts";
 
@@ -77,7 +77,7 @@ const entireOn = (root: string) =>
         return false;
       }
     }
-    return yield* entireCapture(root);
+    return (yield* entireSettings(root))?.on ?? false;
   });
 
 // The extension's path for a Pi that starts in GIVEN with AGENT as its --agent-dir,

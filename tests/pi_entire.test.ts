@@ -151,6 +151,10 @@ it("git that fails, or a GIT_DIR of another repo, is no yes", (ctx) => {
   expect(extension(), "staged only").toBe("");
   git("commit", "-qm", "entire again");
   expect(extension(repo)).toBe(file);
+  writeJson(join(repo, ".entire/settings.local.json"), { enabled: true });
+  writeFileSync(join(repo, ".git/index"), "broken");
+  expect(extension(), "unreadable index").toBe("");
+  rmSync(join(repo, ".entire/settings.local.json"));
   stub("git", "exit 1");
   expect(extension()).toBe("");
 });

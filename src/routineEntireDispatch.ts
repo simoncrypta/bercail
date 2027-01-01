@@ -10,7 +10,7 @@ import { byBytes, compact, isJsonObject, jsonOf, messageOf } from "./json.ts";
 import { writeWhole } from "./notify/inbox.ts";
 import { Proc } from "./platform/capabilities.ts";
 import { variable } from "./platform/env.ts";
-import { entireCapture, originUrl } from "./repo.ts";
+import { entireSettings, originUrl } from "./repo.ts";
 import { failed, localStamp, out, routineFiles } from "./routineList.ts";
 import { now } from "./routineRun.ts";
 import { repoList } from "./shep/sources.ts";
@@ -50,7 +50,7 @@ const slugOf = (main: string) =>
       return hosted[1];
     }
     const github = /^(?:https:\/\/|ssh:\/\/git@|git@)github\.com[:/]([^/]+\/[^/]+)$/.exec(url);
-    return github && (yield* entireCapture(main)) ? `gh/${github[1]}` : undefined;
+    return github && (yield* entireSettings(main))?.on ? `gh/${github[1]}` : undefined;
   });
 
 // The jurisdictions entire repo view places a repo in, or none for its null.

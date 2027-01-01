@@ -28,9 +28,9 @@ and `.pi/extensions/entire/index.ts`, so every worktree has them:
 { "commit_linking": "always", "telemetry": false, "redaction": { "pii": { "enabled": true } } }
 ```
 
-`.entire/settings.local.json` is per worktree: a new desk worktree never sees
-it, so anything desks need goes in `settings.json`. Of the two,
-`entire enable --local` writes only this one. bercail counts Entire as on in
+Entire ignores `.entire/settings.local.json` if Git tracks it. An untracked
+one stays in this worktree, so anything desks need goes in `settings.json`.
+`entire enable --local` writes only the local file. bercail counts Entire as on in
 that checkout, as `entire status` does, and doctor warns that new worktrees go
 uncaptured.
 

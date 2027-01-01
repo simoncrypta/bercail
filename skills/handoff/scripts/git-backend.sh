@@ -134,13 +134,18 @@ git_backend_entire_remote() {
   [[ "$url" =~ ^entire://[^/]+/et/[^/]+/[^/]+$ ]]
 }
 
-# Entire captures agent sessions in the checkout at ROOT: settings.local.json's
+# Entire captures agent sessions in ROOT: an untracked settings.local.json's
 # enabled, when it says either, has the last word (entire enable --local writes
 # that file alone). Else settings.json is there and does not say enabled: false.
 git_backend_entire_capture() {
-  local dir="$1/.entire" enabled=""
-  [[ ! -f "$dir/settings.local.json" ]] \
-    || enabled="$(jq -r '.enabled | select(type == "boolean")' "$dir/settings.local.json" 2>/dev/null)" || true
+  local dir="$1/.entire" enabled="" tracked=""
+  if [[ -f "$dir/settings.local.json" ]]; then
+    # A failed index read cannot rule out capture.
+    tracked="$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+      git -C "$1" ls-files -- .entire/settings.local.json 2>/dev/null)" || return 0
+    [[ -n "$tracked" ]] \
+      || enabled="$(jq -r '.enabled | select(type == "boolean")' "$dir/settings.local.json" 2>/dev/null)" || true
+  fi
   if [[ -z "$enabled" ]]; then
     [[ -f "$dir/settings.json" ]] || return 1
     enabled="$(jq -r '.enabled != false' "$dir/settings.json" 2>/dev/null)" || return 1
