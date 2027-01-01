@@ -131,7 +131,7 @@ When the terminal closes or `bercail shep run` gets `SIGHUP`, `SIGINT` or `SIGTE
 
 ## Shep on Pi
 
-Shep runs in `~/.local/state/bercail/shep/workspace`, with sessions in `pi-sessions/` beside it, and continues the most recent session at each start (`pi --continue`). It shares the desk lead's extensions and logins (`~/.local/share/bercail/pi/lead.json`). Without that lead, or the guard it loads, Shep starts no Pi and says to run `bercail update`; so do Discuss and a background Shep. Its rules and [start context](#what-shep-knows) go in with `--append-system-prompt`, and it loads no context files, so your global Pi `AGENTS.md` is untouched. Its extensions include the desk's `bercail-desk.ts`, `inbox.ts` ([desk events](#desk-events)), `follower.ts` (keeps [the follower](#the-follower) running), `compaction.ts` ([compaction](#compaction)) and `question-commands.ts` ([questions](#targeted-questions)). It gets the `handoff`, `desk-restore`, `how`, `why`, `unslop` and `describe` skills that are installed, and needs `pi` on the PATH (`bercail bstack setup`).
+Shep runs in `~/.local/state/bercail/shep/workspace`, with sessions in `pi-sessions/` beside it, and continues the most recent session at each start (`pi --continue`). It shares the desk lead's extensions and logins (`~/.local/share/bercail/pi/lead.json`). Without that lead, or the guard it loads, Shep starts no Pi and says to run `bercail update`; so do Discuss and a background Shep. Its rules and [start context](#what-shep-knows) go in with `--append-system-prompt`, and it loads no context files, so your global Pi `AGENTS.md` is untouched. Its extensions include the desk's `bercail-desk.ts`, `inbox.ts` ([desk events](#desk-events)), `follower.ts` (keeps [the follower](#the-follower) running), `compaction.ts` ([compaction](#compaction)), `question-commands.ts` ([questions](#targeted-questions)) and `fold.ts` ([folded rows](#folded-rows)). It gets the `handoff`, `desk-restore`, `how`, `why`, `unslop` and `describe` skills that are installed, and needs `pi` on the PATH (`bercail bstack setup`).
 
 For successful Bash output over 10,000 characters, Shep may see just the two ends, the missing range and a command to read the first omitted page from the saved Pi session. Read all the omitted text before acting on the job: it may contain an approval, a hold or a problem. Shep never shortens failed or truncated results, recognized question, card and guard reads, or results it can't verify in the saved session. `compaction.log` records times and sizes, not text, for cuts and reads that match the paging command exactly. Across eight live sessions on December 29–30, 2026, this saved 7.8% of all tool text after rereads, measured in characters.
 
@@ -819,6 +819,14 @@ A [routine](routines.md#the-event) run that found something new or changed, or t
 While you talk to Shep, everything in its inbox waits: desk news, blocked desks, failed landings and the notices of your picks. A pick is still recorded, and its worker still acts, at once. The news goes as one message after 3 quiet minutes, or at Shep's first idle moment once the oldest item is 10 minutes old by its own time. Quiet means no change to the editor's text, no message from you, and Shep has not just finished answering one. A draft you leave alone does not extend the wait, nor do arrow keys or clicks on a card. Shep's footer shows how many are waiting (`3 news waiting`).
 
 A message you send always goes first, even before news past 10 minutes. If it starts no turn within 30 seconds (a command took it, or Pi refused it), it stops holding news back. The time you last talked is kept in `~/.local/state/bercail/shep/talked-at`, and each item keeps its own, so a restart resets neither wait.
+
+### Folded rows
+
+In Shep's chat, an event message takes one line per event: what happened, then the card's or space's title, such as `You picked "LGTM, ship it" · Ship the login?`. A bash call takes one line too: its `#` label or first command, and how many more lines it has. **ctrl+o** shows both in full, as it does any tool's output.
+
+A folded call still shows a guard warning, the reason the guard refused it or handed it off, and the last lines of a command that failed. An event in words `shep/pi/fold.ts` does not know keeps its own text, cut to the width.
+
+A resumed session starts folded. This changes only what you see, not what Pi saves, what the model receives or what the guard checks. Desks don't load `fold.ts`.
 
 ### Claims and persistence
 

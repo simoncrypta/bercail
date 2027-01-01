@@ -220,7 +220,7 @@ shep_run() {
 # Install Shep's package: its rules, the background Shep's brief, and Pi extensions.
 deploy_shep() {
   local src share probe rel
-  local -a args=() pi=(background.ts inbox.ts follower.ts compaction.ts questions.ts question-commands.ts question-target.ts question-cli.ts discuss.ts land-chain.ts guard-sweep.ts)
+  local -a args=() pi=(background.ts inbox.ts follower.ts compaction.ts questions.ts question-commands.ts question-target.ts question-cli.ts discuss.ts land-chain.ts guard-sweep.ts fold.ts)
   src="$(install_src_dir)/shep"
   share="$(shep_share_dir)"
   [[ "$DRY_RUN" -ne 1 ]] || args+=(--dry-run)

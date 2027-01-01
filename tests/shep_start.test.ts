@@ -71,6 +71,7 @@ it("Shep defaults to Opus in its own folder and sessions, with Shep rules and in
     `-e ${share}/pi/follower.ts`,
     `-e ${share}/pi/compaction.ts`,
     `-e ${share}/pi/question-commands.ts`,
+    `-e ${share}/pi/fold.ts`,
     `--append-system-prompt ${share}/SHEP.md`,
     `--append-system-prompt ${state}/context.md`,
     "--no-context-files",
@@ -547,6 +548,7 @@ it("deploy installs Shep rules, the background brief and Pi extensions", () => {
     "pi/discuss.ts",
     "pi/land-chain.ts",
     "pi/guard-sweep.ts",
+    "pi/fold.ts",
   ]) {
     expect(readFileSync(join(share, rel)).equals(readFileSync(join(ROOT, "shep", rel))), rel).toBe(true);
   }

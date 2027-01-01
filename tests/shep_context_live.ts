@@ -96,6 +96,7 @@ async function body(dir: string): Promise<void> {
     "pi/question-commands.ts",
     "pi/question-target.ts",
     "pi/question-cli.ts",
+    "pi/fold.ts",
   ])
     copyFileSync(join(ROOT, "shep", rel), join(share, rel));
   // `bercail shep run` loads the desk extension from the install (lib/shep.sh).

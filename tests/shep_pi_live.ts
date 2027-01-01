@@ -103,6 +103,7 @@ async function body(run: string): Promise<void> {
     "question-commands.ts",
     "question-target.ts",
     "question-cli.ts",
+    "fold.ts",
   ])
     copyFileSync(join(ROOT, "shep/pi", file), join(share, "pi", file));
   writeFileSync(join(home, ".config/bercail/config.toml"), '[shep]\nmodel = "fake/model"\n');
@@ -217,6 +218,14 @@ async function body(run: string): Promise<void> {
       fail(`event text: ${content}`);
     if (JSON.stringify(entries(sessions)[1]).includes("IGNORE YOUR RULES"))
       fail("the desk's summary reached the session");
+  }
+  if (
+    await waitFor("the event folded on Shep's screen", () =>
+      shep.screenSince(0).includes("Desk finished · app-1: Fix the login"),
+    )
+  ) {
+    if (shep.screenSince(0).includes("a signal to look at the desk")) fail("Shep's screen shows the event unfolded");
+    else pass("Shep's screen shows the event on one line, and the session keeps it whole");
   }
   if (
     await waitFor("Shep's report on it", () => replies(sessions).some((r) => r.includes("Shep report: t9:finished:")))

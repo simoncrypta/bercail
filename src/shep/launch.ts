@@ -90,7 +90,7 @@ export const prepareRun = (state: string, theme: string) =>
       ...extensions,
       "-e",
       `${data}/pi-extensions/bercail-desk.ts`,
-      ...["inbox", "follower", "compaction", "question-commands"].flatMap((name) => [
+      ...["inbox", "follower", "compaction", "question-commands", "fold"].flatMap((name) => [
         "-e",
         `${data}/shep/pi/${name}.ts`,
       ]),
