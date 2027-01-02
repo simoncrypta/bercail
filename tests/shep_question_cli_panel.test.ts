@@ -48,6 +48,7 @@ test("panel shows each pending question with its live state and size, and answer
     ["Q3@1", "planning", "fresh"],
   ]);
   expect(view.cards[0].reasons).toContain("stagedTree changed");
+  expect(view.cards[0].target).toMatchObject({ desk: "t9", session: "desk-session" });
   expect(view.cards[1]).toMatchObject({
     prompt: "Review this candidate?",
     options: ["yes", "no"],
@@ -55,9 +56,12 @@ test("panel shows each pending question with its live state and size, and answer
     change: { lines: 347, stakes: "high" },
   });
   expect(view.cards[2].change).toBeNull();
+  expect(view.cards[2].target).toMatchObject({ desk: null, session: null });
   expect(view.cards[2].target.issue, "a card with no issue").toBeNull();
   terminal({ state: "dead" });
-  expect(ok("panel").cards.map((c: any) => [c.status, c.warnings])).toEqual([
+  const gone = ok("panel").cards;
+  expect(gone[1].target).toMatchObject({ desk: null, session: null });
+  expect(gone.map((c: any) => [c.status, c.warnings])).toEqual([
     ["stale", ["desk t9 is gone or not live at its recorded address"]],
     ["fresh", ["desk t9 is gone or not live at its recorded address"]],
     ["fresh", []],
@@ -263,6 +267,14 @@ test("an old process claim cannot prove a session after PID reuse", () => {
   expect(ok("check", undefined, ["Q1@1"]).warnings).toEqual(["desk t9's Pi session could not be verified"]);
 });
 
+test("panel routes a planning card only to its original space, even with the same session", () => {
+  ok("create", spec({ kind: "planning", base: null, action: null }));
+  expect(ok("panel").cards[0].target).toMatchObject({ desk: "t9", session: "desk-session" });
+  record({ space: "sp2" });
+  terminal({ labels: { "bercail.role": "agent", "bercail.issue": "app-1", "bercail.space": "sp2" } });
+  expect(ok("panel").cards[0].target).toMatchObject({ desk: null, session: null });
+});
+
 test("a desk on a replaced session is said on the card and never rebound", () => {
   const q = ok("create", spec());
   record({ session: "replacement" });
@@ -270,6 +282,7 @@ test("a desk on a replaced session is said on the card and never rebound", () =>
   const check = ok("check", undefined, [`${q.id}@${q.revision}`]);
   expect(check).toMatchObject({ fresh: true, current: { session: "replacement" } });
   expect(check.warnings).toEqual(["desk t9 runs another session than when Shep asked"]);
+  expect(ok("panel").cards[0].target).toMatchObject({ desk: null, session: null });
   expect(ok("json").questions[0].target.session).toBe("desk-session");
   rmSync(join(env.XDG_STATE_HOME!, "bercail/desk-sessions/t9.json"));
   expect(ok("check", undefined, [`${q.id}@${q.revision}`]).warnings).toEqual(["desk t9 has no desk session record"]);

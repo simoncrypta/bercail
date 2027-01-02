@@ -446,6 +446,20 @@
           "window_drag": true
         },
         {
+          "id": "card-bar",
+          "type": "block",
+          "hidden": true,
+          "content": {
+            "mod": "bercail-shep",
+            "props": {
+              "role": "card-bar"
+            }
+          },
+          "size": {
+            "px": 32
+          }
+        },
+        {
           "id": "work-body",
           "type": "row",
           "resizable": false,
@@ -606,6 +620,16 @@
                             "mod": "changes",
                             "props": {
                               "bare": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "desk-card",
+                          "type": "block",
+                          "content": {
+                            "mod": "bercail-shep",
+                            "props": {
+                              "role": "desk-card"
                             }
                           }
                         }

@@ -34,7 +34,7 @@ Undo without another choice, only on the current card for that topic.
 **Undoing** stays visible but no longer counts as waiting on Simon.
 `n` skips it. Arrows and `j` or `k` still reach it for Discuss.
 
-On Home, Enter opens the card in Decisions until Simon picks with `1`–`9`,
+On Home, Enter opens the card until Simon picks with `1`–`9`,
 ← → or a click. Then Enter answers and Esc clears the pick. Only the
 **Answer** button can take the ★ without a pick, and only when it names
 the choice on a card with a deadline. After an answer, clear the highlight
@@ -63,6 +63,8 @@ choices, history, chat and **Ask the desk**. The terminal narrows to make
 room. Hide the card to get the width back. There’s no intermediate page,
 second live-desk button or separate terminal preview. Without a desk, the
 card itself fills the page (D14).
+
+B6 part 1 is read-only. Opening a card moves once. Before the move, missing desks and old layouts go to Decisions with a reason. After it, the space keeps its program and a failed check changes only the panel. **Answer in Decisions** opens that revision. Guard, review, merge and land cards keep opening in Decisions.
 
 ### Opening and answering from Home
 

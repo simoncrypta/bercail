@@ -483,6 +483,7 @@ export function loadDecisions() {
 // ledger on the backend can't be watched from here: the count looks every 30 seconds.
 // Data never moves the view or the keyboard: only the count and the cards change.
 function watchDecisions(cx, onHome = false) {
+  const deskCard = props()?.role === "desk-card";
   // A clock comes within the header's hour, then its 10 minutes, then runs out, with no
   // ledger change: redraw while one runs, and once more when the last one drawn has run out.
   let ran = false;
@@ -501,7 +502,8 @@ function watchDecisions(cx, onHome = false) {
     if (!D.loading && (ran || soonest())) redraw(cx); // a load redraws when it ends
   });
   cx.spawn(async (cx) => {
-    await (D.loading ?? loadDecisions()); // the other copy's first load will do
+    // The desk card gets one fresh read once its space shows.
+    if (!deskCard) await (D.loading ?? loadDecisions());
     for (;;) {
       const dir = S.backend ? null : D.view?.state; // a backend's path is not this computer's
       let paths = null;
@@ -589,6 +591,40 @@ const board = {
   open: null,
   showingJobs: false,
 };
+
+// One visit per window. Keep the painted revision and the binding checked by panel,
+// never a new occupant of the same space. A stale staged tree alone doesn't break it.
+let beside = null;
+const cardShown = (tree) => !find(tree, "panel")?.hidden && find(tree, "panel-body")?.active === "desk-card";
+
+function routeProblem({ card, space, terminal }, tree) {
+  const current = D.view?.cards.find((c) => c.token === card.token);
+  if (D.error) return "Couldn't verify the desk. Check Shep’s questions.";
+  if (!current) return "This revision is no longer open.";
+  const t = card.target;
+  if (!t.space || !t.desk || !t.session) return "No verified desk for this card.";
+  const lead = terminals().find((a) => a.address === terminal && a.state === "live")?.labels;
+  if (
+    JSON.stringify(current.target) !== JSON.stringify(t) ||
+    !spaces().some((s) => s.id === space && s.folder === t.worktree) ||
+    lead?.["bercail.role"] !== "agent" ||
+    lead["bercail.space"] !== t.space ||
+    (lead["bercail.issue"] || null) !== (t.issue || null)
+  )
+    return "The desk or its session changed.";
+  const body = find(find(tree, "panel"), "panel-body");
+  if (!find(tree, "card-bar") || !find(body, "desk-card") || !find(tree, "agent-stack"))
+    return "This layout has no desk card panel.";
+  return null;
+}
+
+function leaveCard() {
+  beside = null;
+  const tree = layout();
+  const bar = find(tree, "card-bar");
+  if (bar && !bar.hidden) run("layout.hide", { id: bar.id });
+  if (cardShown(tree)) run("layout.hide", { id: "panel" });
+}
 
 function highlight(card, choice = null) {
   board.selected = { card, choice };
@@ -1327,6 +1363,10 @@ export default class BercailShep extends View {
       this.input.focus();
       return;
     }
+    if (this.role === "desk-card") {
+      this.h = cx.focus_handle();
+      return watchDecisions(cx, true);
+    }
     if (this.role === "home") {
       this.scroll = ScrollHandle.new();
       this.heights = {};
@@ -1549,6 +1589,7 @@ export default class BercailShep extends View {
     const view = this.pending?.target ?? viewOf(layout());
     const [c, arg] = raw.split(/:(.*)/s);
     if (c === "settings" || c === "search") this.unsettle();
+    if (beside && ["search", "pick", "goto", "space", "review-next", "desk"].includes(c)) leaveCard();
     switch (c) {
       case "toggle":
         if (view === "shep" && !find(layout(), "home")) this.show("space");
@@ -1560,13 +1601,24 @@ export default class BercailShep extends View {
       case "show":
         if (view) this.show("shep");
         break;
-      case "decision":
-        if (view === "home" && board.order.includes(arg))
-          this.show("shep", () => {
-            board.open = arg;
-            if (!decisionsShown()) togglePanel(PANEL_ID, false);
-            decisionsChanged();
-          });
+      case "decision": {
+        const card = board.cards.find((c) => c.token === arg);
+        if (view === "home" && card) this.visitCard(card);
+        break;
+      }
+      case "card-decisions":
+      case "card-next":
+      case "card-toggle":
+        if (view !== "space" || !beside || beside.card.token !== arg || focused()?.space !== beside.space) break;
+        if (c !== "card-toggle" && (!cardShown(layout()) || !beside.checked)) break;
+        if (c === "card-next") {
+          const list = homeNeeds().map((n) => n.card);
+          const i = list.findIndex((c) => c.token === arg);
+          const next = [...list.slice(i + 1), ...list.slice(0, i)].find((c) => !c.reversed);
+          if (i >= 0 && next) this.visitCard(next);
+        } else if (c !== "card-toggle") this.openDecision(arg, routeProblem(beside, layout()));
+        else if (cardShown(layout())) run("layout.hide", { id: "panel" });
+        else this.showCard(beside);
         break;
       case "routines":
         if (view) this.show("shep", showRoutines);
@@ -1620,6 +1672,44 @@ export default class BercailShep extends View {
     }
   }
 
+  openDecision(token, reason = null) {
+    this.show("shep", () => {
+      board.open = token;
+      board.reason = reason;
+      if (!decisionsShown()) togglePanel(PANEL_ID, false);
+      decisionsChanged();
+    });
+  }
+
+  visitCard(card) {
+    if (card.guard || decisionsOnly(card)) return this.openDecision(card.token);
+    const space = qualify(card.target.space, S.backend);
+    const terminal = qualify(card.target.desk, S.backend);
+    const visit = { card, space, terminal };
+    const problem = routeProblem(visit, layout());
+    if (problem) return this.openDecision(card.token, problem);
+    run("layout.show", { id: "card-bar" });
+    this.showCard(visit);
+    if (focused()?.space !== space) run("space.select", { id: space });
+    this.show("space");
+  }
+
+  showCard({ card, space, terminal }) {
+    beside = { card, space, terminal, from: focused()?.space };
+    run("layout.select", { stack: "panel-body", child: "desk-card" });
+    run("layout.show", { id: "panel" });
+  }
+
+  async checkVisit(b) {
+    // A read already in flight may predate the move. Only update the panel.
+    await D.loading;
+    if (beside !== b) return;
+    await loadDecisions();
+    if (beside !== b) return;
+    b.checked = true;
+    decisionsChanged();
+  }
+
   // Put the keyboard back first so a command that moves it (an agent, a pick) wins.
   inSpace(view, cmd) {
     if (this.pending || (view && view !== "space")) this.show("space", () => run(...cmd));
@@ -1629,6 +1719,8 @@ export default class BercailShep extends View {
   // Defer the action until the requested view shows.
   show(view, after = null) {
     board.showingJobs = false;
+    if (view !== "space") leaveCard();
+    board.open = board.reason = null;
     if (view !== "home") this.leaveHome();
     if (view === "home" && !find(layout(), "home")) view = "shep";
     if (this.pending) {
@@ -1711,12 +1803,19 @@ export default class BercailShep extends View {
     const to = focusPlan(view, was, f, shep, ready, gone ? null : back, ps, space);
     if (to) run("pane.focus", to);
     after?.();
+    if (beside && view === "space") {
+      if (f?.space === beside.space) beside.check ??= this.checkVisit(beside);
+      else if (beside.check || f?.space !== beside.from) leaveCard();
+    }
     return view;
   }
 
   render(cx) {
     const t = theme();
     switch (this.role) {
+      case "desk-card":
+      case "card-bar":
+        return this.deskCard(t);
       case "header":
         return this.header(t).on_window_mouse_move((e) => this.followShep(e));
       case "empty":
@@ -1784,6 +1883,71 @@ export default class BercailShep extends View {
           )
           .when(!rail, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(KEY))),
       );
+  }
+
+  deskCard(t) {
+    const b = beside;
+    if (!b || focused()?.space !== b.space || viewOf(layout()) !== "space") return div();
+    const { token } = b.card;
+    const link = (id, label) =>
+      div()
+        .id(id)
+        .px(10)
+        .py(5)
+        .rounded(5)
+        .bg(t.raised)
+        .text_color(t.foreground)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click(() => run(`bercail-shep.${id}:${token}`))
+        .child(label);
+    if (this.role === "card-bar")
+      return h_flex()
+        .size_full()
+        .items_center()
+        .gap(10)
+        .px(10)
+        .text_size(13)
+        .text_color(t.muted)
+        .child(link("card-toggle", cardShown(layout()) ? "Hide card" : "Show card"))
+        .child("Typing here is outside Shep’s record. Answer in Decisions.");
+    const panel = v_flex()
+      .id("desk-decision")
+      .size_full()
+      .p(14)
+      .gap(12)
+      .text_size(14)
+      .text_color(t.foreground)
+      .track_focus(this.h)
+      .on_mouse_down("left", () => this.h.focus())
+      .on_key_down((e, cx) => {
+        if (!this.h.is_focused() || e.is_held || !["n", "c"].includes(e.keystroke)) return;
+        cx.stop_propagation();
+        run(e.keystroke === "n" ? `bercail-shep.card-next:${token}` : "bercail-shep.show");
+      })
+      .overflow_y_scrollbar();
+    if (!b.checked) return panel.child("Checking the desk…");
+    const problem = routeProblem(b, layout());
+    if (problem) return panel.child(problem).child(link("card-decisions", "Open Decisions"));
+    const c = D.view.cards.find((x) => x.token === token);
+    const w = cardWords(c);
+    const line = (s, color = t.muted) => {
+      if (s) panel.child(div().flex_none().text_color(color).child(s));
+    };
+    line(`${w.title} · ${w.word || (c.deadline ? w.timer : "Waiting")}`, t.ansi6);
+    line(c.title, t.foreground);
+    line(c.prompt, t.foreground);
+    line(w.why, t.ansi3);
+    for (const warning of w.warnings) line(warning, t.ansi3);
+    line(w.push);
+    line(c.brief);
+    if (c.recommendation) line(`★ ${c.recommendation.choice}: ${c.recommendation.why}`, t.ansi6);
+    if (c.advice) line(`Shep suggests ${c.advice.choice}: ${c.advice.why}`);
+    for (const [i, option] of c.options.entries()) {
+      line(choiceLabel(c, option), t.foreground);
+      line(c.effects?.[i]);
+    }
+    return panel.child(link("card-decisions", "Answer in Decisions").flex_none());
   }
 
   // Needs you starts below a full-width heading. Wrapped rows are as tall as
@@ -2783,6 +2947,8 @@ export default class BercailShep extends View {
   // (nextCommand): only this panel.
   decisions(t, cx) {
     if (board.open) {
+      this.advanceTo = null;
+      if (!D.view?.cards.some((c) => c.token === board.open)) board.reason = "This revision is no longer open.";
       this.choose(board.open);
       board.open = null;
       // After the view switch gives Shep focus, show which decision was opened.
@@ -2903,6 +3069,7 @@ export default class BercailShep extends View {
           .map((x) => div().px(12).pb(4).text_color(t.dim).child(x)),
       )
       .when(Boolean(error), (el) => el.child(say(`Can't read Shep's questions: ${diagnostic(error)}`, t.blocked)))
+      .when(Boolean(board.reason), (el) => el.child(say(board.reason, t.ansi3)))
       .when(Boolean(note), (el) => el.child(say(diagnostic(note), t.blocked)))
       .when(Boolean(done), (el) => el.child(say(done.text)))
       .children(

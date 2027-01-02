@@ -1072,6 +1072,133 @@ const homePlan = (token = "Q1@3", extra = {}) =>
     ...extra,
   });
 
+const boundPlan = () => ({
+  ...homePlan("Q2@3"),
+  target: { repo: "/w/.git", topic: "plan", issue: "b-1", worktree: "/w/job", desk: "t5", space: "s2", session: "pi" },
+  effects: ["Tomorrow", "Now"],
+});
+
+async function beside(cards: any[]) {
+  const home = await browsing(cards);
+  herdr.terminals!.push(DESK("t5", "s2", "b-1"));
+  herdr.spaces = [SPACES[0], { ...SPACES[1], folder: "/w/job" }];
+  showDesk("t5");
+  return home;
+}
+
+it("Enter opens a read-only card beside Pi, Hide and Show keep the desk and Answer opens that revision", async () => {
+  press(await beside([boundPlan(), homePlan()]), "j", "enter");
+  expect(calls("space.select")).toEqual([["space.select", { id: "s2" }]]);
+  herdr.focused = { space: "s2", pane: "p2", terminal: "t2" };
+  v.sync();
+  await tick();
+  expect(columns()).toContain("work");
+  const panel = find(herdr.layout, "panel");
+  expect([panel.hidden, find(panel, "panel-body").active]).toEqual([false, "desk-card"]);
+  draw(copy("desk-card"));
+  expect(clicks()).toEqual(["card-decisions"]);
+  expect(texts()).toEqual(expect.arrayContaining(["Start today?", "Tomorrow", "Now", boundPlan().brief]));
+  await clickCommand("card-bar", "card-toggle");
+  expect(panel.hidden).toBe(true);
+  expect(text(copy("card-bar").render(cx)).join(" ")).toMatch(/outside Shep/);
+  await clickCommand("card-bar", "card-toggle");
+  await tick();
+  expect(panel.hidden).toBe(false);
+  await clickCommand("desk-card", "card-decisions");
+  const decisions = copy("decisions");
+  draw(decisions);
+  expect(decisions.sel).toBe("Q2@3");
+  expect([answers(), runs()]).toEqual([[], []]);
+});
+
+it.each(["no desk", "old layout", "home", "goto"])("card click: %s", async (change) => {
+  await beside([boundPlan()]);
+  if (change === "old layout") find(herdr.layout, "panel-body").children.pop();
+  if (change === "no desk") herdr.terminals = [shep];
+  el("home-Q2@3").on.on_click();
+  await v.command(shepCommand(herdr.calls.at(-1)![0]));
+  if (change === "home" || change === "goto") {
+    expect(calls("space.select")).toHaveLength(1);
+    await v.command(change);
+    v.sync();
+    v.sync();
+    expect(find(herdr.layout, "panel").hidden).toBe(true);
+    expect(find(herdr.layout, "card-bar").hidden).toBe(true);
+    if (change === "home") expect(columns()).toEqual(["home"]);
+    else expect(calls("mod.open")).toHaveLength(1);
+  } else {
+    v.sync();
+    expect(columns()).toContain("shep");
+    const d = copy("decisions");
+    draw(d);
+    expect(texts().join(" ")).toMatch(/desk|layout/);
+    expect(d.sel).toBe("Q2@3");
+  }
+  expect(answers()).toEqual([]);
+});
+
+it.each(["judge", "shell", "files", "changes", "space", "session", "revision", "error", "refresh"])(
+  "a card moves once and a late check leaves %s alone",
+  async (choice) => {
+    const cards = [boundPlan()];
+    const home = await beside(cards);
+    const labels = { "bercail.role": "bstack-judge", "bercail.space": "s2" };
+    herdr.terminals!.push({ address: "t6", state: "live", parent: "t5", labels });
+    const active = choice === "judge" ? "t6" : "t5";
+    if (active === "t6") showDesk(active);
+    herdr.focused = f({ space: "s2", terminal: active });
+    const reply = Promise.withResolvers<void>();
+    herdr.exec = async (cmd, args = []) => {
+      if (said([cmd, ...args]) !== "shep question panel") return okExec();
+      await reply.promise;
+      return panelExec({ cards: choice === "error" ? null : cards })(cmd, args);
+    };
+    const reads = () => herdr.execs.filter((e) => said(e) === "shep question panel").length;
+    const before = reads();
+    press(home, "j", "enter");
+    v.sync();
+    expect(columns()).toContain("work");
+    expect(herdr.calls.some(([name]) => name.startsWith("bercail-desk.visit:"))).toBe(false);
+    leave();
+    const panel = copy("desk-card");
+    draw(panel);
+    if (choice === "shell") herdr.focused = f({ space: "s2", pane: "p2", terminal: "t2" });
+    if (choice === "space") herdr.focused = f({ pane: "p1", terminal: "t1" });
+    if (choice === "files" || choice === "changes") {
+      // @ts-expect-error Herdr loads this mod as plain JavaScript.
+      const { default: Desk } = await import("../bercail/mods/bercail-desk/main.js");
+      const desk = new Desk();
+      await desk.command(choice);
+      await desk.command(choice);
+    }
+    const start = herdr.calls.length;
+    await tick();
+    if (choice === "session") cards[0].target.session = "another";
+    if (choice === "revision") cards[0].token = "Q2@4";
+    later += 2100;
+    v.sync();
+    reply.resolve();
+    await tick();
+    v.sync();
+    expect(reads() - before).toBe(1);
+    if (choice === "refresh") {
+      cards[0].token = "Q2@4";
+      await loadDecisions();
+      v.sync();
+    }
+    expect(herdr.panelFocused).toBe(false);
+    const actions = herdr.calls.slice(start);
+    const cleanup = ["card-bar", "panel"].map((id) => ["layout.hide", { id }]);
+    expect(actions).toEqual(choice === "space" ? cleanup : []);
+    expect(find(herdr.layout, "agent-stack").active).toBe(`desk-${active}`);
+    if (["session", "revision", "error", "refresh"].includes(choice)) {
+      draw(panel);
+      expect(clicks()).toEqual(["card-decisions"]);
+      expect(texts().join(" ")).toMatch(/session|revision|verify/);
+    }
+  },
+);
+
 it("Home wraps with bare keys, ignores choices on a default and opens a timed plan after Esc", async () => {
   const past = new Date(start - 60000).toISOString();
   const home = await browsing([

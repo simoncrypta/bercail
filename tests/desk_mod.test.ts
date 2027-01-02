@@ -946,8 +946,8 @@ it("the shipped layout has a panel stack holding panel-body", async () => {
     expect(find(panel, "panel-body")?.type, "panel-body is a stack inside the panel").toBe("stack");
     expect(
       find(panel, "panel-body").children.map((c: any) => c.id),
-      "panel-body must hold files and changes",
-    ).toEqual(["files", "changes"]);
+      "panel-body must hold files, changes and the decision card",
+    ).toEqual(["files", "changes", "desk-card"]);
     expect([panel.min, panel.max], "panel min/max").toEqual([280, 900]);
     expect(panel.size?.px, "panel width").toBeGreaterThanOrEqual(panel.min);
   }
@@ -1103,6 +1103,11 @@ it("a shown space gets its desk once, under its Shell (no tab of its own); a qui
     await settle();
     expect(starts(), "started a desk before the core listed the space's Shell").toHaveLength(0);
     herdr.terminals = [{ address: "t-sh", state: "live", labels: {} }];
+    run("layout.show", { id: "card-bar" });
+    show(d, "s1");
+    await settle();
+    expect(starts(), "a card visit must not replace a lost desk").toHaveLength(0);
+    run("layout.hide", { id: "card-bar" });
     show(d, "s1");
     await settle();
     expect(JSON.stringify(starts()), "auto-start in the shown space").toEqual(

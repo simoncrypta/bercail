@@ -485,8 +485,10 @@ On a **Shep picked** plan or plain commit, **OK** (`o`) makes the pick yours. Sh
 
 **Undoing** stays on Home without counting toward **Needs you**. `n` skips it, but the arrows still reach it for Discuss. Shep undoes only its own work, then asks again if needed and withdraws the old card. Closing it in Decisions hides it but doesn't cancel the undo.
 
-- **Keyboard:** `Enter` opens the card in Decisions until you pick with `1`–`9` or `←` `→`. Then `Enter` answers and `Esc` clears the pick without leaving the card. Even for Shep's ★, pick first.
-- **Mouse:** click a choice, then **Answer**. Only a timed card with a ★ lets you click **Answer** without picking first. The button names Shep's choice. Click the card body to open it in Decisions.
+- **Keyboard:** `Enter` opens the card until you pick with `1`–`9` or `←` `→`. Then `Enter` answers and `Esc` clears the pick without leaving the card. Even for Shep's ★, pick first.
+- **Mouse:** click a choice, then **Answer**. Only a timed card with a ★ lets you click **Answer** without picking first. The button names Shep's choice. Click the card body to open it.
+
+Open a plan or write to read it in its desk’s space. The space keeps the last program it showed. If the desk or layout is unavailable before the move, Decisions opens instead and says why. The card never starts a replacement desk. After the move, the panel checks the desk, session and revision again. A failed check replaces the card with a reason and a link to Decisions, without moving the keyboard. **Answer in Decisions** opens the same revision. Guard, review, land and merge cards still open in Decisions.
 
 Home keeps its pick separate from Decisions and clears it when you leave the card or its state changes. Release `Enter`, `o` or `r` within 300 ms on the same card and pick. If the card has scrolled out of view, the first press brings it back without answering. **Answer**, **OK** and **Undo** ignore clicks for half a second after the highlight, pick, card order or highlighted card's state changes.
 

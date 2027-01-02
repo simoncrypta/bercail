@@ -6,9 +6,11 @@ The window opens on **Home**. Press `/` to find a desk by name, job ID or title,
 
 **Needs you** shows one card per decision, soonest default first, then the oldest waits. Press `n`, `↓` or `j` to highlight the next card, `↑` or `k` for the previous one. The list wraps at both ends. Press `d` or click **Discuss** to talk it over. If Home says decisions are unavailable, it keeps the last list until the next successful read.
 
-[Answer on Home](shep.md#answering-on-home): pick with `1`–`9` or `←` `→`, then tap `Enter` to answer or `Esc` to clear the pick. With no pick, `Enter` opens the card in [Decisions](shep.md#answering), even when Shep recommends a choice. After answering, press `n` for the next card.
+[Answer on Home](shep.md#answering-on-home): pick with `1`–`9` or `←` `→`, then tap `Enter` to answer or `Esc` to clear the pick. With no pick, `Enter` opens the card, even when Shep recommends a choice. After answering, press `n` for the next card.
 
-By mouse, click a choice, then **Answer**. On a timed card, **Answer** can take the ★ it names without a pick. Click the card body to open it in Decisions.
+By mouse, click a choice, then **Answer**. On a timed card, **Answer** can take the ★ it names without a pick. Click the card body to open it.
+
+A plan or write opens in its desk’s space without switching programs. If a sibling is showing, click **lead** to return to Pi. **Hide card** gives the space back. **Files** and **Changes** replace the card. **Show card** checks the desk again. Click the card to use `n` for the next decision or `c` for Shep. Typing in Pi stays outside Shep’s record. **Answer in Decisions** opens [that revision](shep.md#answering) without picking.
 
 On a **Guard** card, `1` picks **Allow** and `2` picks **Deny**. Nothing starts selected. Losing focus clears your pick. If **Answer Allow** or **Answer Deny** is out of view, the first `Enter` scrolls to it without answering. Picking doesn’t stop the clock.
 

@@ -868,12 +868,15 @@ export default class BercailDesk extends View {
     this.retry = false;
     if (!space || checking()) return { desk: null, team: [] };
     const lead = deskFor(space.id);
+    const bar = findNode(layout(), "card-bar");
     const f = focused();
     if (f?.pane) this.lastPane = f.pane;
     if (lead) {
       this.hadDesk.add(space.id);
     } else if (
       !this.hadDesk.has(space.id) &&
+      // A card visit must never replace a desk lost during the switch.
+      (!bar || bar.hidden) &&
       !space.machine &&
       terminals().some((t) => t.address === shellOf(space) && t.state === "live")
     ) {

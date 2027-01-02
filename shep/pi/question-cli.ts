@@ -698,7 +698,17 @@ async function panel(store: QuestionStore, state: string) {
         change = { lines: c.lines, stakes: c.stakes };
       } catch {}
     }
-    const { repo, topic, worktree, space, url, issue } = q.target;
+    const { repo, topic, worktree, space, url, issue, action, desk, session } = q.target;
+    // A stale approval can still have its original desk. Guard checks don't inspect the desk.
+    const { current } = check;
+    const route =
+      q.kind !== "guard" &&
+      current?.session &&
+      (["repo", "issue", "trailId", "worktree", "desk", "space", "session"] as const).every(
+        (key) => current[key] === q.target[key],
+      )
+        ? { desk, session }
+        : { desk: null, session: null };
     const note = rebaseNote(check);
     // The person's Ask again, until Shep revises or withdraws it, whatever the live check
     // says now; and the trunk the desk catches up with.
@@ -725,7 +735,7 @@ async function panel(store: QuestionStore, state: string) {
       defaulted: q.answer ? { choice: q.answer.choice, at: q.answer.at } : null,
       canUndo: unsettled(q) ? !laterInScope(q) : undefined,
       reversed: q.settled ? { choice: q.settled.choice, at: q.settled.at } : null,
-      target: { repo, topic, worktree, space, url: url ?? null, issue: issue ?? null, action: q.target.action },
+      target: { repo, topic, worktree, space, url: url ?? null, issue: issue ?? null, action, ...route },
       status: check.status,
       reasons: check.reasons,
       warnings: check.warnings,
