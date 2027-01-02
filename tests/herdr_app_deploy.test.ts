@@ -505,46 +505,57 @@ it("update keeps the app's layout edits and restores the mod", async () => {
 
 const oldLayout = `jq '.background = "old"' "$ROOT/bercail/layouts/bercail.json" >"$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json"`;
 
+const oldKeys = '{"layout:bercail":{"ctrl-shift-r":"old.review"}}';
+const newReview = '.["layout:bercail"]["ctrl-shift-r"] == "bercail-desk.review"';
+
 linux.each([
-  ["layout", "layouts/bercail.json", '{"background":"old"}', '.background == "chrome"'],
-  [
-    "keys",
-    "keys.json",
-    '{"layout:bercail":{"ctrl-shift-r":"old.review"}}',
-    '.["layout:bercail"]["ctrl-shift-r"] == "bercail-desk.review"',
-  ],
-])("a failed compiled %s copy keeps the old record so the next update retries", async (step, file, old, updated) => {
+  ["linked", "layout", "layouts/bercail.json", '{"background":"old"}', '.background == "chrome"'],
+  ["linked", "keys", "keys.json", oldKeys, newReview],
+  ["plain", "keys", "keys.json", oldKeys, newReview],
+])("a cut-short %s %s copy keeps the file and record for retry", async (kind, step, file, old, updated) => {
   const { direct, stub, bash, predicate } = await compiled();
-  // A linked layout, like the keymap, is copied in place.
   await direct(
     `mkdir -p "$APP/layouts" "$BERCAIL_SHARE_DIR/herdr-app/layouts"
-    live="$APP/$1"; record="$BERCAIL_SHARE_DIR/herdr-app/$1"
+    export live="$APP/$1"; record="$BERCAIL_SHARE_DIR/herdr-app/$1"
+    export target="$live"
+    if [[ $3 == linked ]]; then
+      target="$HOME/live"
+      ln -s "$target" "$live"
+    fi
     echo "$2" >"$HOME/old"
     cp "$HOME/old" "$record"
-    cp "$HOME/old" "$HOME/live"
-    ln -s "$HOME/live" "$live"`,
+    cp "$HOME/old" "$target"
+    chmod 640 "$target"`,
     file,
     old,
+    kind,
   );
   stub(
     "cp",
     `for dest; do :; done
-    if [ "$dest" = "$HOME/.config/herdr-app/${file}" ]; then
-      echo 'cp: simulated app write failure' >&2; exit 1
+    # Cut off the new content, not the cp -p that preserves the old mode.
+    if [ "$1" = -- ]; then
+      case "$dest" in
+        "$live"|"$target"|"\${target%/*}"/.bc-*/f)
+          printf '{' >"$dest"
+          echo 'cp: simulated app write failure' >&2; exit 1 ;;
+      esac
     fi
     exec /usr/bin/cp "$@"`,
   );
   const failed = await bash("deploy_herdr_app");
   expect(failed.status, failed.output).toBe(0);
   expect(failed.output).toContain("cp: simulated app write failure");
-  if (step === "keys") expect(failed.output).toContain("key ctrl-shift-r: yours is old.review");
   expect(await predicate('cmp "$HOME/old" "$live"')).toBe(true);
   expect.soft(await predicate('cmp "$HOME/old" "$record"')).toBe(true);
+  if (step === "keys") expect(failed.output).toContain("key ctrl-shift-r: yours is old.review");
 
   stub("cp", 'exec /usr/bin/cp "$@"');
   const retried = await bash("deploy_herdr_app");
   expect(retried.status, retried.output).toBe(0);
   expect(await predicate(`[[ $(grep -cx "install herdr $1" "$HOME/calls") == 2 ]]`, step)).toBe(true);
+  expect(await predicate('[[ -L "$live" ]]')).toBe(kind === "linked");
+  expect(await predicate('[[ "$live" -ef "$target" && $(stat -c %a "$target") == 640 ]]')).toBe(true);
   expect(await predicate('jq -e "$1" "$live" >/dev/null', updated)).toBe(true);
   expect(await predicate('jq -e "$1" "$record" >/dev/null', updated)).toBe(true);
 });

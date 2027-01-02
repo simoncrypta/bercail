@@ -6,7 +6,7 @@ import { FileError } from "./files.ts";
 import { keyConflicts } from "./herdr.ts";
 import { Env, Proc } from "./platform/capabilities.ts";
 import { isFile } from "./repo.ts";
-import { copier } from "./skillCopy.ts";
+import { copier, kind } from "./skillCopy.ts";
 
 interface Install {
   readonly step: "probe" | "layout" | "keys";
@@ -35,13 +35,24 @@ const temporary = Effect.gen(function* () {
 });
 
 // A failed copy must leave the old record in place for the next update.
-const publish = Effect.fn(function* (src: string, dest: string, dry: boolean, record = false) {
-  const { copy } = yield* copier(dry);
-  return yield* copy(src, dest, record ? null : dest).pipe(
-    Effect.tapError(({ message }) => Console.error(message.startsWith("cp:") ? message : `error: ${message}`)),
-    Effect.isSuccess,
-  );
-});
+const publish = Effect.fn(
+  function* (src: string, dest: string, dry: boolean, what: "layout" | "keys" | "record") {
+    const { copy, paths } = yield* copier(dry);
+    const display = what === "layout" ? dest : null;
+    if (what === "record" || dry) {
+      return yield* copy(src, dest, display);
+    }
+    // copy writes through links in place. Give it the target so it stages beside it instead.
+    const entry = yield* kind(dest, false);
+    const target = entry === "SymbolicLink" ? (yield* paths("realpath", "-ez", "--", dest))[0] : dest;
+    if (!target || (entry !== undefined && !(yield* isFile(target)))) {
+      return yield* new FileError({ message: `${dest} does not point to a regular file` });
+    }
+    yield* copy(src, target, display);
+  },
+  Effect.tapError(({ message }) => Console.error(message.startsWith("cp:") ? message : `error: ${message}`)),
+  Effect.isSuccess,
+);
 
 const layout = Effect.fn(function* ({ source, dest, shipped, lib, force, dry }: Install) {
   const fs = yield* FileSystem.FileSystem;
@@ -96,7 +107,7 @@ const layout = Effect.fn(function* ({ source, dest, shipped, lib, force, dry }: 
       }
       yield* unchanged;
       if (!dry) {
-        yield* publish(next, shipped, false, true);
+        yield* publish(next, shipped, false, "record");
       }
       return;
     }
@@ -117,9 +128,9 @@ const layout = Effect.fn(function* ({ source, dest, shipped, lib, force, dry }: 
       return yield* failure("merge live desks");
     }
   }
-  const installed = yield* publish(out, dest, dry);
+  const installed = yield* publish(out, dest, dry, "layout");
   if (installed && !dry) {
-    yield* publish(next, shipped, false, true);
+    yield* publish(next, shipped, false, "record");
   }
 });
 
@@ -178,9 +189,8 @@ const keys = Effect.fn(function* ({ source, dest, shipped, lib, dry }: Install) 
   if (dry) {
     return;
   }
-  // Unlike the layout, an existing keymap is always updated in place.
-  if (same || (yield* proc.run("cp", ["--", tmp, dest], { inheritOutput: true })).exitCode === 0) {
-    yield* publish(ours, shipped, false, true);
+  if (same || (yield* publish(tmp, dest, false, "keys"))) {
+    yield* publish(ours, shipped, false, "record");
   }
   if (yield* isFile(dest)) {
     for (const line of yield* keyConflicts("jq", dest, section, Buffer.from(defaults.stdout))) {
