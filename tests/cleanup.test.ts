@@ -1327,6 +1327,39 @@ it("cleanup exits 2, and says what it ended and what stays, when a later look or
     [[ -d "$WORK/widgets.delta" ]] || fail "removed with its processes unread"`);
 });
 
+for (const stream of ["stdout", "stderr"]) {
+  it(`cleanup finishes retirement when the ${stream} pipe closes during worktree removal`, async (ctx) => {
+    const { direct } = await fixture(ctx);
+    await direct(String.raw`desk_space alpha
+      wt="$WORK/widgets.alpha"
+      git -C "$WORK/widgets" merge -q --ff-only alpha
+      export REAL_GIT="$(command -v git)"
+      cat >"$FAKE_BIN/git" <<'SH'
+#!/bin/bash -e
+if [[ " $* " == *" worktree remove "* ]]; then
+  : >"$STATE/removing"
+  until [[ -e "$STATE/closed" ]]; do (( SECONDS < 30 )); sleep 0.01; done
+fi
+exec "$REAL_GIT" "$@"
+SH
+      chmod +x "$FAKE_BIN/git"
+      sed -i '/"do space.close")/a\    echo closing >&2' "$HERDR_APP_BIN"
+      set -o pipefail
+      rc=0
+      "$BERCAIL" cleanup "$wt" ${stream === "stderr" ? '2>&1 >"$STATE/out"' : ""} | bash -ec '
+        until [[ -e "$STATE/removing" ]]; do (( SECONDS < 30 )); sleep 0.01; done
+        exec 0<&-
+        : >"$STATE/closed"
+      ' || rc=$?
+      [[ -e "$STATE/closed" && ! -e "$wt" ]] || fail "removal cut short (exit $rc)"
+      jq -se --arg p "$wt" --arg r "$WORK/widgets" 'map(del(.at)) == [{v:1,path:$p,repo:$r,branch:"alpha"}]' \
+        "$XDG_STATE_HOME/bercail/retired.jsonl" >/dev/null || fail "not recorded (exit $rc)"
+      if git -C "$WORK/widgets" show-ref --verify --quiet refs/heads/alpha; then fail "landed branch stays"; fi
+      jq -e '.spaces == []' "$STATE/herdr.json" >/dev/null || fail "space stays open (exit $rc)"
+      [[ $rc == 0 || $rc == 141 ]] || fail "unexpected exit $rc"`);
+  });
+}
+
 for (const [signal, code] of [
   ["TERM", 143],
   ["INT", 130],
@@ -1962,64 +1995,51 @@ it("cleanup stops a dev server still writing in the worktree, which no terminal 
   );
 });
 
+const assertWait = String.raw`assert_eq 1 "$(grep -c '^→ waiting ' <<<"$out")" "one wait notice: $out"
+    assert_has "$(grep '^→ waiting ' <<<"$out")" "process $late (bash)" "what cleanup waits for"`;
+
 it("cleanup signals no process it did not find, one started as it stopped the rest, and keeps the worktree when it outlives the wait", async (ctx) => {
   const { check, direct, localOut } = await fixture(ctx);
   await localOut("child");
   await direct(String.raw`declare wt first late
     desk_space alpha
     wt="$WORK/widgets.alpha"
-    export BERCAIL_PROC_DIR=/proc
-    first="$(in_worktree "$wt" setsid bash "$(exiting)" "$BATS_TEST_TMPDIR/late" 30)"
+    export BERCAIL_PROC_DIR=/proc BERCAIL_TEST_BOUND_MS=300
+    first="$(in_worktree "$wt" setsid bash "$(exiting)" "$BATS_TEST_TMPDIR/late")"
     pid_of late-ready >/dev/null`);
   await check(
     'if out="$("$BERCAIL" cleanup "$wt" 2>&1)"; then fail "cleanup removes it with a process it never saw: $out"; fi',
   );
   await direct('late="$(pid_of late)"');
   await direct(
-    'assert_has "$out" "cleanup stopped: process $late (sleep) still runs in $wt after it sent TERM to process $first (bash)" "the reason"',
+    'assert_has "$out" "cleanup stopped: process $late (bash) still runs in $wt after it sent TERM to process $first (bash)" "the reason"',
   );
+  await direct(assertWait);
   await check('running "$late" || fail "the one it did not find is not signalled"');
   await check('[[ -d "$wt/.bercail" ]] || fail "the worktree stays"');
 });
 
-it("cleanup waits for one that a process it sent TERM leaves on its way out, in a session of their own", async (ctx) => {
-  const { check, direct, localOut } = await fixture(ctx);
-  await localOut("child");
-  await direct(String.raw`declare wt first late
-    desk_space alpha
-    wt="$WORK/widgets.alpha"
-    export BERCAIL_PROC_DIR=/proc
-    first="$(in_worktree "$wt" setsid bash "$(exiting)" "$BATS_TEST_TMPDIR/late" 1)"
-    pid_of late-ready >/dev/null`);
-  await check('out="$("$BERCAIL" cleanup "$wt" 2>&1)" || fail "cleanup stops on one still on its way out: $out"');
-  await direct('late="$(pid_of late)"');
-  await direct('assert_has "$out" "stopped process $first (bash)" "the report names what it stopped"');
-  await check('[[ "$out" != *"process $late "* ]] || fail "the one it waited for is not named: $out"');
-  await check('[[ ! -e "$wt" ]] || fail "the worktree is gone"');
-});
-
-it("cleanup refuses at once one that starts as it stops the rest, in a session another process outside the worktree shares", async (ctx) => {
-  const { check, direct, localOut } = await fixture(ctx);
-  await localOut("child");
-  await direct(String.raw`declare wt first late
-    desk_space alpha
-    wt="$WORK/widgets.alpha"
-    export BERCAIL_PROC_DIR=/proc
-    # The session's leader waits outside the worktree; it could have started the late one too.
-    in_worktree "$BATS_TEST_TMPDIR" setsid bash -c '(cd "$1" && exec bash "$2" "$3" 3) & echo $! >"$4"; wait' \
-      sh "$wt" "$(exiting)" "$BATS_TEST_TMPDIR/late" "$BATS_TEST_TMPDIR/first.pid" >/dev/null
-    first="$(pid_of first)"
-    pid_of late-ready >/dev/null`);
-  await check(
-    'if out="$("$BERCAIL" cleanup "$wt" 2>&1)"; then fail "cleanup waits out one it cannot tie to what it stopped: $out"; fi',
-  );
-  await direct('late="$(pid_of late)"');
-  await direct(
-    'assert_has "$out" "cleanup stopped: process $late (sleep) still runs in $wt after it sent TERM to process $first (bash)" "the reason"',
-  );
-  await check('running "$late" || fail "the one it did not find is not signalled"');
-  await check('[[ -d "$wt/.bercail" ]] || fail "the worktree stays"');
-});
+for (const session of ["private", "shared"]) {
+  it(`cleanup waits for a late child in a ${session} session without signalling it`, async (ctx) => {
+    const { direct } = await fixture(ctx);
+    await direct(String.raw`desk_space alpha
+      wt="$WORK/widgets.alpha"
+      export BERCAIL_PROC_DIR=/proc
+      stem="$BATS_TEST_TMPDIR/late"
+      # Without setsid the child shares the test shell's session outside the worktree.
+      first="$(in_worktree "$wt" ${session === "private" ? "setsid" : ""} bash "$(exiting)" "$stem")"
+      pid_of late-ready >/dev/null
+      set -o pipefail
+      out="$("$BERCAIL" cleanup "$wt" 2>&1 | while IFS= read -r line; do
+        echo "$line"
+        if [[ $line == '→ waiting '* ]]; then echo 1<>"$stem.fifo"; fi
+      done)" || fail "cleanup stopped: $out"
+      late="$(pid_of late)"
+      assert_has "$out" "stopped process $first (bash)" "the report names what it stopped"
+      ${assertWait}
+      [[ -e "$stem.done" && ! -e "$wt" ]] || fail "child did not finish or worktree stays: $out"`);
+  });
+}
 
 it("cleanup does not send KILL to a process that left the worktree on TERM", async (ctx) => {
   const { direct, localOut } = await fixture(ctx);

@@ -25,8 +25,8 @@ export const ambiguousEnv = (env: Readonly<Record<string, string>>) =>
 export const variable = (name: string): Effect.Effect<string | undefined> =>
   Config.option(Config.String(name)).pipe(Effect.map(Option.getOrUndefined), Effect.orDie);
 
-// The ten seconds land gives a backend probe and bd list before it stops them,
-// or BERCAIL_TEST_BOUND_MS (1 to 9999 ms): a test that waits them out sets it shorter.
-export const boundMs = variable("BERCAIL_TEST_BOUND_MS").pipe(
-  Effect.map((ms) => (ms !== undefined && /^[1-9][0-9]{0,3}$/.test(ms) ? Number(ms) : 10_000)),
+// Tests that wait out a deadline can shorten it to 1–9999 ms.
+export const testBoundMs = variable("BERCAIL_TEST_BOUND_MS").pipe(
+  Effect.map((ms) => (ms !== undefined && /^[1-9][0-9]{0,3}$/.test(ms) ? Number(ms) : undefined)),
 );
+export const boundMs = Effect.map(testBoundMs, (ms) => ms ?? 10_000);

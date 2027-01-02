@@ -231,12 +231,13 @@ set_term() {
     "$STATE/hc.json" >"$STATE/c.tmp" && mv "$STATE/c.tmp" "$STATE/hc.json"
 }
 
-# exiting STEM SECONDS: a script that waits on a child, writes STEM-ready.pid
-# once its trap is set and, on TERM, leaves a sleep of SECONDS in its folder,
-# as a trap's rm does on the way out, writes its pid to STEM.pid, and ends.
+# On TERM leave a child in the worktree, as a trap's rm might. It ends when
+# the test sees cleanup waiting and releases it, or at a safety deadline.
 exiting() {
   cat >"$BATS_TEST_TMPDIR/exiting.sh" <<'EOF'
-trap '(exec sleep "$2") & echo $! >"$1.pid"; exit' TERM
+mkfifo "$1.fifo" || exit 1
+exec 4<>"$1.fifo"
+trap '(read -r -t 30 <&4 && : >"$1.done") & echo $! >"$1.pid"; exit' TERM
 sleep 30 & echo $! >"$1-ready.pid"
 wait
 EOF

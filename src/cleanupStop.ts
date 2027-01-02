@@ -1,12 +1,12 @@
 // Stops what still runs in a worktree cleanup removes: a dev server a desk started
 // detached, which no hc terminal holds, writes there while git removes it.
 import { Buffer, isUtf8 } from "node:buffer";
-import { Clock, Effect } from "effect";
+import { Clock, Console, Effect } from "effect";
 import type { Look } from "./cleanupLook.ts";
 import { laterLook } from "./cleanupLook.ts";
 import type { Running } from "./platform/capabilities.ts";
 import { Processes } from "./platform/capabilities.ts";
-import { variable } from "./platform/env.ts";
+import { testBoundMs, variable } from "./platform/env.ts";
 
 type Found = Running & { readonly name: string };
 
@@ -68,43 +68,21 @@ const processesIn = (folder: string, spared: Spared) =>
     return found;
   });
 
-// The sessions no process but those in LIST was seen in: one that starts in such a
-// session later descends from them, even once its parent has ended. Read after LIST, so
-// a child newer than it makes its session shared. Best effort: a member that ends
-// unseen meanwhile could leave a successor.
-const sessionsOf = (list: ReadonlyArray<Found>) => {
-  const listed = new Map(list.map(({ pid, start }) => [pid, start]));
-  return Effect.map(running, (all) => {
-    const own = new Set<number>();
-    const shared = new Set<number>();
-    for (const { pid, start, session } of all) {
-      (listed.get(pid) === start ? own : shared).add(session);
-    }
-    for (const session of shared) {
-      own.delete(session);
-    }
-    return own;
-  });
-};
-
-const stillRunning = (list: ReadonlyArray<Found>, except?: ReadonlySet<number>) =>
+const stillRunning = (list: ReadonlyArray<Found>) =>
   Effect.gen(function* () {
     for (const one of list) {
-      if (!except?.has(one.session) && (yield* one.still)) {
+      if (yield* one.still) {
         return true;
       }
     }
     return false;
   });
 
-// Sends TERM to what runs in WT, then KILL to those still there 5 seconds on. left is
-// what runs there then: one that outlives KILL by 2 seconds, or one that started since,
-// which is not signalled unseen. Those get 5 seconds to end first while each is in a
-// session that held only what it found, as a trap's rm on its way out is.
+// Signal only the original list. A trap's rm can outlive its parent in any
+// session, so give everything left one shared deadline to finish on its own.
 const stopIn = (folder: string, spared: Spared) =>
   Effect.gen(function* () {
     const list = yield* processesIn(folder, spared);
-    const sessions = list.length ? yield* sessionsOf(list) : new Set<number>();
     const stopped: Array<Found> = [];
     for (const [signal, seconds] of [
       ["SIGTERM", 5],
@@ -124,14 +102,21 @@ const stopIn = (folder: string, spared: Spared) =>
         yield* Effect.sleep("100 millis");
       }
     }
-    const end = (yield* Clock.currentTimeMillis) + 5000;
-    for (;;) {
-      const left = yield* processesIn(folder, spared);
-      if (left.length === 0 || (yield* Clock.currentTimeMillis) >= end || (yield* stillRunning(left, sessions))) {
-        return { stopped, left };
+    let left = yield* processesIn(folder, spared);
+    if (left.length) {
+      const grace = (yield* testBoundMs) ?? 60_000;
+      const end = (yield* Clock.currentTimeMillis) + grace;
+      yield* Console.log(`→ waiting up to ${grace / 1000} seconds for ${named(left)} to exit`);
+      while (left.length) {
+        const remaining = end - (yield* Clock.currentTimeMillis);
+        if (remaining <= 0) {
+          break;
+        }
+        yield* Effect.sleep(Math.min(500, remaining));
+        left = yield* processesIn(folder, spared);
       }
-      yield* Effect.sleep("100 millis");
     }
+    return { stopped, left };
   });
 
 const named = (list: ReadonlyArray<Found>) => list.map(({ pid, name }) => `process ${pid} (${name})`).join(", ");

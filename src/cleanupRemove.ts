@@ -11,6 +11,7 @@ import { entryAt } from "./files.ts";
 import { git } from "./git.ts";
 import { focusedSpace, hc, hcQuiet, herdr, herdrQuiet, keepFocus } from "./herdr.ts";
 import { at, isJsonObject, jsonOf } from "./json.ts";
+import { Proc } from "./platform/capabilities.ts";
 
 type FirstLook = typeof Look.Type;
 
@@ -144,8 +145,16 @@ const closeSpace = ({ wt, look }: Checked) =>
 
 const count = (value: unknown) => (Array.isArray(value) ? value.length : 0);
 
+const lostOutput = (error: NodeJS.ErrnoException) => {
+  process.exitCode = error.code === "EPIPE" ? 141 : 1;
+};
+
 export const remove = (checked: Checked) =>
   Effect.gen(function* () {
+    // Bash execs cleanup. Keep these listeners through its last buffered write:
+    // main.ts leaves stdout to us, and a lost reader changes only the exit code.
+    process.stdout.on("error", lostOutput);
+    process.stderr.on("error", lostOutput);
     const { wt, look, dest } = checked;
     yield* info(dest ? `archived .bercail/ to ${dest}/.bercail` : `no .bercail/ in ${wt} to archive`);
     const ended = new Set<string>();
@@ -218,4 +227,17 @@ export const remove = (checked: Checked) =>
     if (isJsonObject(sidebar)) {
       yield* Console.log(`Herdr sidebar: ${count(sidebar.spaces)} open, ${count(sidebar.recent)} recent`);
     }
-  });
+  }).pipe(
+    // hc and herdr-app would otherwise inherit the closed pipe and die on SIGPIPE.
+    Effect.updateService(Proc, (proc) =>
+      Proc.of({
+        ...proc,
+        run: (cmd, args, options) =>
+          options?.stderrFd === 2
+            ? proc
+                .run(cmd, args, { ...options, stderrFd: undefined })
+                .pipe(Effect.tap(({ stderr }) => (stderr ? Console.error(stderr.replace(/\n$/, "")) : Effect.void)))
+            : proc.run(cmd, args, options),
+      }),
+    ),
+  );
