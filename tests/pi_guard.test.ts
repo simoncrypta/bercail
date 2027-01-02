@@ -5562,6 +5562,62 @@ test("only Shep writes to Fizzy; every role reads, and no role logs in, trusts a
 });
 
 for (const cli of ["node src/main.ts", "node libexec/bercail.mjs"]) {
+  test(`CLI parity: ${cli} tool update needs the same approval as bercail`, () => {
+    const update = "tool update entire --path /bin/entire";
+    asked(`bercail ${update}`, tui);
+    for (const input of [tui, headless, judge, roles.shep])
+      assertDeepEqual(decision(`${cli} ${update}`, input), decision(`bercail ${update}`, input));
+  });
+  test(`CLI parity: ${cli} catch-up respects read-only roles outside the sandbox`, () => {
+    allowed(`bercail sandbox "$TMPDIR/b" -- ${cli} catch-up "$TMPDIR/b/r"`, judge);
+    blocked(`${cli} catch-up .`, judge, /read-only/);
+  });
+  test(`CLI parity: ${cli} catch-up counts as a git step`, () => {
+    const gitSteps: string[] = [];
+    allowed(`${cli} catch-up .`, { ...tui, gitSteps });
+    assertDeepEqual(gitSteps, ["bercail catch-up"]);
+  });
+  test(`CLI parity: ${cli} catch-up invalidates the branch read before a push`, () => {
+    const desk = at("desk", policies.branch);
+    allowed("git push", desk);
+    asked(`${cli} catch-up . && git push`, desk);
+  });
+  // lib/todo.sh passes a timeout and, for add, the usage text before the caller's arguments.
+  const list = "work https://3.basecamp.com/1/buckets/2/todolists/3";
+  test.each([
+    ["add Review", "add -- 30 'usage: bercail todo add TITLE' Review"],
+    ["done 900", "done -- 30 900"],
+    ["supersede 900 --by 901", "supersede -- 30 900 --by 901"],
+    ["route --default work", "route -- 30 --default work"],
+    [`target add ${list}`, `target -- 30 add ${list}`],
+    ["target rm work", "target -- 30 rm work"],
+  ])(`CLI parity: only Shep runs ${cli} todo %s`, (args, compiled) => {
+    const command = `${cli} todo ${compiled}`;
+    allowed(command, roles.shep);
+    for (const input of [tui, headless, judge])
+      assertDeepEqual(decision(command, input), decision(`bercail todo ${args}`, input), command);
+  });
+  test(`CLI parity: ${cli} routine ask belongs to the Routines panel`, () => {
+    blocked(`${cli} routine ask cleanup 'pause it'`, roles.shep, /Routines panel/);
+  });
+  test(`CLI parity: ${cli} reads, help and config previews run without a write`, () => {
+    const gitSteps: string[] = [];
+    for (const verb of ["catch-up", "tool update", "todo add", "routine ask"])
+      for (const flag of ["--help", "-h"]) allowed(`${cli} ${verb} ${flag}`, { ...judge, gitSteps });
+    assertDeepEqual(gitSteps, []);
+    allowed(`${cli} config set shep rollover true --dry-run`, judge);
+    for (const args of ["list -- 30 --json", "show -- 30 900", "target -- 30 list", "target -- 30 show work"])
+      allowed(`${cli} todo ${args}`, judge);
+  });
+  test(`CLI parity: ${cli} only exempts help immediately after the command`, () => {
+    for (const args of [". --help", "--help=true", "--version"]) blocked(`${cli} catch-up ${args}`, judge);
+    asked(`${cli} tool update entire --help`, tui);
+    blocked(`${cli} todo add -- 30 usage --help`, judge);
+  });
+  test(`CLI parity: printing ${cli} commands does not run them`, () => {
+    allowed(`echo ${cli} todo done 900`, judge);
+    allowed(`printf '%s\\n' ${cli} routine ask`, judge);
+  });
   const writes = [
     "/w",
     "--gone /w",
@@ -5595,6 +5651,14 @@ for (const cli of ["node src/main.ts", "node libexec/bercail.mjs"]) {
   );
 }
 
+test("CLI parity: the native todo target takes a timeout even when run from libexec", () => {
+  const input = { ...tui, cwd: "/work/libexec" };
+  for (const cli of ["./bercail", "/work/libexec/bercail"]) {
+    blocked(`${cli} todo target -- 5 rm work`, input, /Shep/);
+    allowed(`${cli} todo target -- 5 show rm`, input);
+  }
+});
+
 test("CLI entry points: check is a worktree name for the launcher, not the routine's read", () => {
   asked("bercail cleanup check", tui);
   allowed("libexec/bercail cleanup check -- /w", headless);
@@ -5610,6 +5674,8 @@ test("CLI entry points: let a desk read in a sandbox, run another CLI or print a
   allowed(`${cli} cleanup run -- off /box/repo / '' '' --check /box/repo`, tui);
   allowed(`${cli} job show trail:3 --repo /box/repo`, tui);
   allowed("node other/main.ts cleanup /w", tui);
+  for (const args of ["tool update entire", "catch-up .", "todo done 900", "routine ask cleanup"])
+    allowed(`node other/main.ts ${args}`, judge);
   allowed("echo node src/main.ts cleanup /w", tui);
 });
 

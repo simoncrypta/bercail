@@ -2930,22 +2930,22 @@ function decideFizzyCall(call: string[], role: string): GuardDecision {
 }
 
 // The words after bercail todo, or undefined when the command is not one.
-function todoArgs(words: string[]): string[] | undefined {
+function todoArgs(words: string[], cwd?: string): string[] | undefined {
   const plain = plainWords(words);
-  const at = plain.findIndex((word, i) => basename(word) === "bercail" && plain[i + 1] === "todo");
-  return at < 0 ? undefined : plain.slice(at + 2);
-}
-
-// bercail todo add, done or supersede: a write to the person's todo backend.
-function writesTodo(words: string[]): boolean {
-  const args = todoArgs(words);
-  return args !== undefined && ["add", "done", "supersede"].includes(args[0]);
-}
-
-// bercail todo route, or target add or rm: where Shep writes in the person's account.
-function setsTodoTarget(words: string[]): boolean {
-  const args = todoArgs(words);
-  return args !== undefined && (args[0] === "route" || (args[0] === "target" && ["add", "rm"].includes(args[1])));
+  // A runner's script is checked as its own command. Don't match a script path in printed text.
+  const at = plain.findIndex(
+    (word, i) => plain[i + 1] === "todo" && (i === 0 ? bercailEntry(word) : bercailEntry(word) === "launcher"),
+  );
+  if (at < 0) return undefined;
+  const args = plain.slice(at + 2);
+  // lib/todo.sh passes target -- SECONDS OP. Keep the public spelling too.
+  if (
+    args[0] === "target" &&
+    bercailEntry(plain[at], cwd) === "compiled" &&
+    !["add", "rm", "list", "show"].includes(args[1])
+  )
+    args.splice(1, 1);
+  return args;
 }
 
 // lib/common.sh runs the native CLI, the portable bundle or the checkout's src/main.ts.
@@ -3010,7 +3010,7 @@ function decideSpaceClose(words: string[], input: GuardInput): GuardDecision {
 // bercail tool update replaces a program every session runs, so the person says yes first.
 function decideToolUpdate(words: string[], input: GuardInput): GuardDecision {
   const plain = plainWords(words);
-  if (basename(plain[0] ?? "") !== "bercail" || plain[1] !== "tool" || plain[2] !== "update") return allow;
+  if (!bercailEntry(plain[0]) || plain[1] !== "tool" || plain[2] !== "update") return allow;
   if (readOnlyRole(input.role)) return block(readOnly);
   if (!input.hasUI) return block(toolUpdateHeadless);
   if (input.role === "shep-bg") return block(backgroundOnly);
@@ -3260,7 +3260,12 @@ function argvRunsPicker(argv: unknown): boolean {
 // bercail routine ask: the person's request to Shep, which only the Routines panel sends.
 function isRoutineAsk(words: string[]): boolean {
   const plain = plainWords(words);
-  return plain.some((word, i) => basename(word) === "bercail" && plain[i + 1] === "routine" && plain[i + 2] === "ask");
+  return plain.some(
+    (word, i) =>
+      plain[i + 1] === "routine" &&
+      plain[i + 2] === "ask" &&
+      (i === 0 ? bercailEntry(word) : bercailEntry(word) === "launcher"),
+  );
 }
 
 // bercail config set or unset, or routine enable or disable: a write to the person's
@@ -5788,14 +5793,22 @@ function readBash(
     const refused = sync && !help ? noChange(input.role) : undefined;
     if (refused) decision = worse(decision, refused);
     if (isPolicyTrust(words)) decision = worse(decision, input.role === "shep" ? ask(trustAsk) : block(trustCommand));
-    if (!help && words[0] === "bercail" && words[1] === "catch-up") {
-      input.gitSteps?.push("bercail catch-up");
-      if (!here.boxed) decision = worse(decision, noChange(input.role) ?? allow);
+    // A runner's child records its own git step, but the next push is in the outer shell.
+    const cli = inner && bercailEntry(inner.words[0]) === "compiled" ? inner.words : invoked;
+    const entry = bercailEntry(cli[0], runHere.cwd);
+    // Only trust help right after the verb. Later flags can be literal data.
+    const firstArg = cli[1] === "catch-up" ? cli[2] : cli[3];
+    const compiledHelp = entry === "compiled" && !unread && ["--help", "-h"].includes(firstArg);
+    if (!help && !compiledHelp && entry && cli[1] === "catch-up") {
+      if (cli === invoked) {
+        input.gitSteps?.push("bercail catch-up");
+        if (!here.boxed) decision = worse(decision, noChange(input.role) ?? allow);
+      }
       branchMoved = true;
     }
     if (!help) decision = worse(decision, decideCleanup(invoked, runHere, unread));
     decision = worse(decision, decideSpaceClose(words, here));
-    decision = worse(decision, decideToolUpdate(words, here));
+    if (!compiledHelp) decision = worse(decision, decideToolUpdate(invoked, here));
     decision = worse(decision, decideJob(invoked, here));
     if (words[0] === "bd") {
       const migration = bdMigration(words, exact && !here.xargs);
@@ -5829,14 +5842,18 @@ function readBash(
     }
     decision = worse(decision, decideHcInput(words, here, subbed));
     if (questionOp(words, "push-approval")) decision = worse(decision, block(pushApprovalCommand));
-    if (isRoutineAsk(words)) decision = worse(decision, block(routineAsk));
+    if (!compiledHelp && isRoutineAsk(invoked)) decision = worse(decision, block(routineAsk));
     if (
       ["guard-create", "guard-default", "guard-wait", "guard-claim"].some((op) => questionOp(words, op)) ||
       runsGuardAsk(invoked)
     )
       decision = worse(decision, block(guardAskCommand));
-    if (writesTodo(words) && input.role !== "shep") decision = worse(decision, block(basecampWrite));
-    if (setsTodoTarget(words) && input.role !== "shep") decision = worse(decision, block(todoTargets));
+    if (!compiledHelp && input.role !== "shep") {
+      const args = todoArgs(invoked, runHere.cwd);
+      if (args && ["add", "done", "supersede"].includes(args[0])) decision = worse(decision, block(basecampWrite));
+      if (args && (args[0] === "route" || (args[0] === "target" && ["add", "rm"].includes(args[1]))))
+        decision = worse(decision, block(todoTargets));
+    }
     if (isLand(invoked) && input.role !== "shep") decision = worse(decision, block(landCommand));
     if (sweepsLand(invoked) && !words.includes("--dry-run"))
       decision = worse(decision, askOr(here, landSweepAsk, headless, "publish"));
