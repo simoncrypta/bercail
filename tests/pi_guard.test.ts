@@ -5991,11 +5991,30 @@ test("reading lib/cleanup.sh or asking bercail cleanup for help runs with no car
     "sed -n 1,40p lib/cleanup.sh",
     "bercail cleanup --help",
     "bin/bercail cleanup --help",
+    "bercail help cleanup",
   ];
   for (const command of reads) for (const input of [tui, shep, { ...tui, role: "lead" }]) allowed(command, input);
-  // Help in any other shape is still read as a cleanup.
+  // An extra argument or a nested shell still asks.
   for (const command of ["bercail cleanup --help /work.feature", "bash -c 'bercail cleanup --help'"])
     assertEqual(decision(command, tui).action, "ask", command);
+});
+
+test("only a standalone launcher cleanup -h skips the cleanup card", () => {
+  for (const input of [tui, headless, roles.shep]) {
+    allowed("bercail cleanup -h", input);
+    allowed("bin/bercail cleanup -h", input);
+  }
+  for (const args of ["/w", "--gone /w", "-h /w", "/w -h", "./-h", "$flag", '"-h"', "-h $(pwd)"])
+    asked(`bercail cleanup ${args}`, tui);
+  asked("libexec/bercail cleanup -h", tui);
+  asked("(bercail cleanup -h)", tui);
+  asked("bercail cleanup -h &", tui);
+  asked("bin/bercail cleanup -h > out", tui);
+  asked('bin/bercail cleanup --help > "$TMPDIR/help.log" 2>&1', tui);
+  asked("bercail cleanup -h {logfd}<<'EOF' > out\nnote\nEOF", tui);
+  asked("(bin/bercail cleanup -h;) <<< note", tui);
+  blocked("bin/bercail cleanup -h; gt submit --help", tui, /has 2 parts/);
+  blocked("bercail cleanup -h > /work/config", { ...tui, protectedFiles: ["/work/config"] }, /decides what/);
 });
 
 test("only Shep runs bercail land; every other role is refused", () => {

@@ -1760,7 +1760,7 @@ function cliHelp(words: string[], strict: boolean, graphiteAliases: readonly str
   if (name === "git") return ["--help", "-h"].includes(words[2]) && gitHelpBuiltins.has(words[1]);
   if (name === "bercail" && words[1] === "catch-up") return ["--help", "-h"].includes(words[2]);
   if (words[2] !== "--help") return false;
-  // bercail cleanup --help fails its argument check with the usage line and changes nothing.
+  // Both the launcher and the compiled CLI take a bare cleanup --help.
   if (name === "bercail") return words[1] === "cleanup";
   // Graphite expands aliases before parsing help, even aliases named submit or merge.
   return (
@@ -5918,7 +5918,16 @@ function readBash(
       }
       branchMoved = true;
     }
-    if (!help) decision = worse(decision, decideCleanup(invoked, runHere, unread));
+    // bin/bercail handles -h before cleanup. Match the whole command, not a segment
+    // that may inherit redirects from an enclosing group.
+    const shortCleanupHelp =
+      entry === "launcher" &&
+      bareForm &&
+      typed.length === 3 &&
+      typed[0] === raw[0] &&
+      typed[1] === "cleanup" &&
+      typed[2] === "-h";
+    if (!help && !shortCleanupHelp) decision = worse(decision, decideCleanup(invoked, runHere, unread));
     decision = worse(decision, decideSpaceClose(words, here));
     if (!compiledHelp) decision = worse(decision, decideToolUpdate(invoked, here));
     decision = worse(decision, decideJob(invoked, here));
