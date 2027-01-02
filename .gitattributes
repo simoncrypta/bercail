@@ -1,34 +1,12 @@
-# Written by tests/statechart/shep-inbox/check.sh; review the spec, configs and view instead.
-tests/statechart/shep-inbox/graph.json linguist-generated=true
-tests/statechart/shep-inbox/sha256sums linguist-generated=true
-tests/statechart/shep-inbox/chart/** linguist-generated=true
-# Written by tests/statechart/guard-card/check.sh, including the Lean proof report.
-tests/statechart/guard-card/sha256sums linguist-generated=true
-tests/statechart/guard-card/graph.json linguist-generated=true
-tests/statechart/guard-card/chart/** linguist-generated=true
-tests/statechart/guard-card/proof/** linguist-generated=true
-# Written by tests/statechart/heavy-queue/check.sh, including the Lean proof report.
-tests/statechart/heavy-queue/graph.json linguist-generated=true
-tests/statechart/heavy-queue/graph-two.json linguist-generated=true
-tests/statechart/heavy-queue/graph-lane.json linguist-generated=true
-tests/statechart/heavy-queue/sha256sums linguist-generated=true
-tests/statechart/heavy-queue/chart/** linguist-generated=true
-tests/statechart/heavy-queue/proof/** linguist-generated=true
-# Written by tests/statechart/pickup/check.sh.
-tests/statechart/pickup/graph.json linguist-generated=true
+# Reserve these paths for files each model's check.sh writes.
+tests/statechart/*/graph.json linguist-generated=true
+tests/statechart/*/graph-*.json linguist-generated=true
+tests/statechart/*/sha256sums linguist-generated=true
+tests/statechart/*/chart/** linguist-generated=true
+tests/statechart/*/proof/** linguist-generated=true
 # The replay checks both inputs byte for byte, including on Windows.
 tests/statechart/pickup/Pickup.tla text eol=lf
 tests/statechart/pickup/replay.cfg text eol=lf
-# Written by tests/statechart/home-pick/check.sh.
-tests/statechart/home-pick/graph.json linguist-generated=true
-# Written by tests/statechart/dispatch-lock/check.sh.
-tests/statechart/dispatch-lock/graph.json linguist-generated=true
-# Written by tests/statechart/cleanup/check.sh.
-tests/statechart/cleanup/graph.json linguist-generated=true
-# Written by tests/statechart/todo-add/check.sh.
-tests/statechart/todo-add/graph.json linguist-generated=true
-# Written by tests/statechart/desk-start/check.sh.
-tests/statechart/desk-start/graph.json linguist-generated=true
 # git archive (packaging/build.sh, GitHub source archives) writes the commit into build-id.
 build-id export-subst
 # Written by tests/trace.sh: which files each test file read.
