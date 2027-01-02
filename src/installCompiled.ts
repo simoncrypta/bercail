@@ -1,11 +1,13 @@
 import { Buffer } from "node:buffer";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
-import { Effect, Stdio, Stream } from "effect";
-import { Failed } from "./commands/failed.ts";
+import { dirname } from "node:path";
+import { Effect, FileSystem, Stdio, Stream } from "effect";
+import { Failed, failAs } from "./commands/failed.ts";
 import { Env, Proc } from "./platform/capabilities.ts";
 import { ambiguousEnv } from "./platform/env.ts";
 import { exists, firstLineBuildId, isDir, isFile } from "./platform/posix/installSource.ts";
+import { copier, kind } from "./skillCopy.ts";
 
 // Keep diagnostics as bytes until Bash selects the lines to show.
 const write = (bytes: string) =>
@@ -38,8 +40,67 @@ const buildId = Effect.fn(function* (src: string) {
   return /^(?:[0-9a-f]{40}|[0-9a-f]{64}|dirty)$/.test(id) ? id : "unknown";
 });
 
+// Probe before choosing a writer. treeFiles rejects names argv cannot carry;
+// the trailing /. follows a linked libexec just as cd would.
+const libFiles = Effect.fn(function* (share: string) {
+  const from = `${share}/libexec`;
+  if (!(yield* isDir(Buffer.from(from)))) {
+    return [];
+  }
+  return yield* (yield* copier(false)).treeFiles(`${from}/.`);
+});
+
+// Bash alone owns the lock and can publish. Even if it dies while cp is
+// running, the launcher's recovery glob cannot see this nested candidate.
+const copyLib = Effect.fn(function* (src: string, share: string, initial: string, work: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const proc = yield* Proc;
+  const run = Effect.fn(function* (command: string, ...args: Array<string>) {
+    const { exitCode } = yield* proc.run(command, args, { stderrFd: 2 });
+    if (exitCode !== 0) {
+      return yield* new Failed();
+    }
+  });
+  // A failed link falls back to cp; only a successful diff can skip publication.
+  const succeeds = (command: string, ...args: Array<string>) =>
+    proc.run(command, args, { silent: true }).pipe(
+      Effect.map(({ exitCode }) => exitCode === 0),
+      Effect.orElseSucceed(() => false),
+    );
+
+  const parent = yield* fs.lstat(work);
+  if (parent.type !== "Directory" || (parent.mode & 0o077) !== 0 || work.startsWith("-")) {
+    return yield* new Failed();
+  }
+  const ready = `${work}/ready`;
+  yield* fs.makeDirectory(ready, { mode: 0o700 });
+  yield* run("cp", "-R", `${src}/lib/.`, `${ready}/`);
+  yield* run("find", ready, "-type", "l", "-delete");
+  for (const rel of ["git-backend.sh", "toml.sh"]) {
+    yield* run("cp", `${src}/skills/handoff/scripts/${rel}`, `${ready}/${rel}`);
+  }
+  yield* run("find", ready, "-name", "*.sh", "-exec", "chmod", "+x", "{}", "+");
+  const id = yield* buildId(src);
+  yield* fs.writeFileString(`${ready}/build-id`, `${id}\n`);
+  yield* fs.makeDirectory(`${ready}/libexec`, { recursive: true });
+  for (const rel of yield* libFiles(share)) {
+    const from = `${share}/libexec/${rel}`;
+    const to = `${ready}/libexec/${rel}`;
+    yield* fs.makeDirectory(dirname(to), { recursive: true });
+    if (!(yield* succeeds("ln", from, to))) {
+      yield* run("cp", "-p", from, to);
+    }
+  }
+  if (id !== initial) {
+    return yield* reply("changed");
+  }
+  const dest = `${share}/lib`;
+  const same = (yield* kind(dest, false)) === "SymbolicLink" && (yield* succeeds("diff", "-r", `${dest}/`, ready));
+  return yield* reply(same ? "same" : "ready");
+});
+
 export const installCompiled = Effect.fn(function* (step: string, dry: boolean, args: ReadonlyArray<string>) {
-  const [src, dir, version] = args;
+  const [src, dir] = args;
   const env = yield* Env;
   if (args.some((arg) => arg.includes("\uFFFD")) || !(yield* env.namesIntact) || ambiguousEnv(yield* env.vars)) {
     return yield* new Failed();
@@ -59,6 +120,17 @@ export const installCompiled = Effect.fn(function* (step: string, dry: boolean, 
   }
   if (!src || !dir) {
     return yield* new Failed();
+  }
+
+  if (!dry && !src.startsWith("-") && !dir.startsWith("-")) {
+    if (step === "lib-probe" && args.length === 2) {
+      yield* libFiles(dir);
+      return yield* reply("lib");
+    }
+    const [, , initial, work] = args;
+    if (step === "lib-copy" && args.length === 4 && initial && work) {
+      return yield* copyLib(src, dir, initial, work).pipe(failAs("error"));
+    }
   }
 
   // Merge descriptors before the child writes, not after reading two pipes.
@@ -94,6 +166,7 @@ export const installCompiled = Effect.fn(function* (step: string, dry: boolean, 
     return yield* reply(fresh.exitCode === 0 ? `bundle:${node.stdout}` : `stale:${fresh.stdout}`);
   }
 
+  const version = args[2];
   if (step !== "bundle" || dry || args.length !== 3 || version === undefined) {
     return yield* new Failed();
   }

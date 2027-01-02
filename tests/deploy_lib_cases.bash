@@ -8,6 +8,36 @@ declare status output
 BIN="$HOME/.local/bin"
 mkdir -p "$BIN" "$T"
 
+# Reject the probe like an older CLI, or delegate to this checkout's installer.
+if [[ "$OSTYPE" == linux* ]]; then
+  export REAL_NODE
+  REAL_NODE="$(command -v node)"
+  : >"$T/calls"
+  cat >"$T/node" <<'EOF'
+#!/usr/bin/env bash
+case "$2 $3 $4" in
+  'install compiled lib-probe'|'install compiled lib-copy') ;;
+  *) exit 127 ;; # Keep the other steps on their original Bash path.
+esac
+lock="$HOME/.local/share/bercail/lib.lock"
+if [[ /proc/self/fd/9 -ef "$lock" ]] || flock -n "$lock" true; then echo "bad lock" >>"$T/calls"; fi
+echo "$4" >>"$T/calls"
+[[ "$ENGINE" != Bash ]] || exit 1
+# A dead owner also closed the pipe for the reply. Record the writer's exit
+# even when that last write fails.
+rc=0
+"$REAL_NODE" "$@" || rc=$?
+if [[ "$4" == lib-copy ]]; then
+  echo "$9" >"$T/${6##*/}.work"
+  : >"$T/${6##*/}.done"
+  [[ "$FAULT" != writer ]] || exit 21
+fi
+exit "$rc"
+EOF
+  chmod +x "$T/node"
+  export PATH="$T:$PATH"
+fi
+
 fail() {
   printf '%s\n' "$*"
   exit 1
@@ -87,6 +117,14 @@ hold() {
   for ((i = 0; i < 200; i++)); do [[ -e "$PAUSE/go" ]] && return 0; sleep 0.05; done
   exit 1
 }
+if [[ "$FAULT" == restore && ${0##*/} == mv && ${*: -1} == "$HOME/.local/share/bercail/lib" ]]; then
+  echo "refused: $1" >&2
+  exit 1
+fi
+if [[ "$FAULT" == sweep && ${0##*/} == find && "$*" == *' -mmin +1440 '* ]]; then
+  echo 'sweep failed' >&2
+  exit 1
+fi
 # shellcheck disable=SC2053 # PAUSE_AT and PAUSE_AFTER are patterns
 if [[ -n "${PAUSE:-}" && -n "${PAUSE_AFTER:-}" ]]; then
   "/usr/bin/${0##*/}" "$@" || exit
@@ -99,6 +137,7 @@ EOF
   chmod +x "$T/pause-bin/cp"
   ln "$T/pause-bin/cp" "$T/pause-bin/ln"
   ln "$T/pause-bin/cp" "$T/pause-bin/mv"
+  ln "$T/pause-bin/cp" "$T/pause-bin/find"
 }
 
 case_1() { # a bercail that starts, or loads a lib or the compiled bercail late, during an update gets one release
@@ -318,4 +357,63 @@ case_8() { # an update stopped between the renames that make an older install's 
   [[ ! -e "$share/lib" ]] || fail "the update was not stopped between the renames: $(ls -la "$share")"
   capture "$BIN/bercail" help
   ((status == 0)) || fail "the installed bercail does not run: $status: $output"
+}
+
+case_orphan() {
+  local share="$HOME/.local/share/bercail" owner deploy link abandoned
+  release_tree a
+  release_tree b
+  setup_workers
+  trap ': >"$T/go"' EXIT
+  INSTALL_SRC="$T/a" PATH="$T/pause-bin:$PATH" PAUSE="$T" PAUSE_AT='*/git-backend.sh' \
+    libs 'echo "$BASHPID" >"$T/owner"; deploy_lib' &
+  deploy=$!
+  await "$T/paused" || fail 'a did not reach the handoff copy'
+  owner="$(<"$T/owner")"
+  [[ "$owner" =~ ^[1-9][0-9]*$ && /proc/$owner/fd/9 -ef "$share/lib.lock" ]] || fail 'not the lock owner'
+  kill -KILL "$owner"
+  if wait "$deploy"; then fail 'the deploy survived'; else [[ $? == 137 ]]; fi
+  flock -n "$share/lib.lock" true || fail 'the copier kept the lock'
+  if compgen -G "$share/lib-??????/common.sh"; then fail 'the reader can see the partial copy'; fi
+  deploy_from b
+  link="$(readlink "$share/lib")"
+  : >"$T/go"
+  await "$T/a.done" || fail 'the orphan did not finish'
+  abandoned="$(<"$T/a.work")"
+  cmp "$T/a/lib/common.sh" "$abandoned/ready/common.sh" || fail 'lost the private copy'
+  [[ "$(readlink "$share/lib")" == "$link" ]] || fail 'the orphan published'
+  [[ "$(folder_releases)" == 'b b b' ]] || fail "visible releases: $(folder_releases)"
+  touch -d '2 days ago' "$abandoned"
+  deploy_from a
+  [[ ! -e "$abandoned" ]] || fail 'the sweep left the abandoned copy'
+}
+
+case_failure() {
+  local share="$HOME/.local/share/bercail"
+  release_tree a
+  FAULT=writer capture deploy_from a
+  [[ -f "$T/a.done" && $status != 0 && ! -e "$share/lib" && ! -L "$share/lib" ]] || fail "writer: $status: $output"
+  if compgen -G "$share/lib-*"; then fail 'failed copy left behind'; fi
+}
+
+case_restore() {
+  local dest="$HOME/.local/share/bercail/lib" old
+  release_tree a
+  setup_workers
+  mkdir -p "$dest"
+  : >"$dest/mine"
+  FAULT=restore capture deploy_from a
+  for old in "$dest"-??????/lib; do
+    [[ -f "$old/mine" && ! -e "$dest" && $status == 1 && "$output" == *"refused: $old"*"move $old to $dest"* ]] \
+      || fail "restore: $status: $output"
+  done
+}
+
+case_sweep() {
+  local dest="$HOME/.local/share/bercail/lib"
+  release_tree a
+  setup_workers
+  FAULT=sweep capture deploy_from a
+  [[ $status == 1 && "$output" == *'sweep failed'* && -L "$dest" ]] || fail "sweep: $status: $output"
+  cmp "$T/a/lib/desk.sh" "$dest/desk.sh"
 }

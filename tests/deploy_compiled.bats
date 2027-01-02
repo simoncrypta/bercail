@@ -159,7 +159,30 @@ EOF
   deploy_lib
   [[ "$(installed)" == 'bundle of the clone version' ]] || fail "$(installed)"
   [[ ! -e "$DEST/bercail" && -e "$INSTALL_SRC/packed" ]]
-  [[ "$(<"$CALLS")" == $'build-id\nplan\nchecked' ]]
+  # Probe the replacement bundle, not the launcher pruned by the build.
+  [[ "$(<"$CALLS")" == $'build-id\nplan\nchecked\nlib-probe' ]]
+}
+
+@test "Linux copies nested libexec files with their mode when a hard link fails, then reuses the same release" {
+  trace_installer
+  mkdir -p "$INSTALL_SRC/libexec/tools"
+  local tool=libexec/tools/helper first
+  printf 'helper\n' >"$INSTALL_SRC/$tool"
+  chmod 751 "$INSTALL_SRC/$tool"
+  cat >"$BATS_TEST_TMPDIR/bin/ln" <<'EOF'
+#!/bin/sh
+case "$1" in */tools/helper) exit 1 ;; esac
+exec /usr/bin/ln "$@"
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/ln"
+  deploy_lib
+  first="$BERCAIL_SHARE_DIR/$(readlink "$BERCAIL_SHARE_DIR/lib")"
+  cmp "$first/$tool" "$BERCAIL_SHARE_DIR/$tool"
+  [[ ! "$first/$tool" -ef "$BERCAIL_SHARE_DIR/$tool" ]]
+  [[ "$(stat -c %a "$first/$tool")" == 751 ]]
+  deploy_lib
+  [[ "$first" -ef "$BERCAIL_SHARE_DIR/lib" ]]
+  [[ "$(grep '^lib-' "$CALLS")" == $'lib-probe\nlib-copy\nlib-probe\nlib-copy' ]]
 }
 
 @test "Linux can bootstrap after a failed plan but never retries a failed bundle" {

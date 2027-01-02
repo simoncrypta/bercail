@@ -468,7 +468,7 @@ _lib_flock() {
 # tree that is another release by the time its libs are copied (another update
 # or install downloaded over it) publishes nothing.
 deploy_lib_folder() {
-  local id="$1" share="$BERCAIL_SHARE_DIR" dest="$BERCAIL_SHARE_DIR/lib" src new old="" cur aside="" rel
+  local id="$1" share="$BERCAIL_SHARE_DIR" dest="$BERCAIL_SHARE_DIR/lib" src new old="" cur aside="" rel work reply
   install_src_dir src
   if [[ "$DRY_RUN" -eq 1 ]]; then
     info "[dry-run] would deploy $src/lib to $dest"
@@ -476,25 +476,46 @@ deploy_lib_folder() {
   fi
   ensure_dir "$share"
   new="$(mktemp -d "$share/lib-XXXXXX")" || return 1
+  # Probe after deploy_compiled: it can replace the command we run. Close 9
+  # in the subshell itself, or it keeps a saved copy while the child runs.
+  if [[ "$OSTYPE" == linux* ]] && ! shopt -q nocasematch &&
+    reply="$(exec 9>&-; run_compiled install compiled lib-probe -- "$src" "$share" </dev/null 2>/dev/null)" &&
+    [[ "$reply" == install-compiled-v1:lib ]]; then
+    # Only this shell can make a candidate visible to find_lib_dir. If we
+    # die the copier can finish, but only under lib-XXXXXX/ready/.
+    work="$new"
+    reply="$(exec 9>&-; run_compiled install compiled lib-copy -- "$src" "$share" "$id" "$work" </dev/null)" || reply=""
+    if [[ "$reply" == install-compiled-v1:ready ]]; then
+      if new="$(mktemp -d "$share/lib-XXXXXX")" && mv -T "$work/ready" "$new"; then
+        rmdir "$work"
+      else
+        [[ -z "$new" ]] || rmdir "$new"
+        new="$work"
+        reply=""
+      fi
+    fi
   # The links into the skills tree go in as files: there is no skills
   # tree beside the installed lib/.
-  if ! (cp -R "$src/lib/." "$new/" && find "$new" -type l -delete \
+  elif ! (cp -R "$src/lib/." "$new/" && find "$new" -type l -delete \
     && for rel in git-backend.sh toml.sh; do cp "$src/skills/handoff/scripts/$rel" "$new/$rel" || exit 1; done \
     && find "$new" -name '*.sh' -exec chmod +x {} + \
     && tree_build_id "$src" >"$new/build-id" && mkdir -p "$new/libexec" && _lib_link_in "$share/libexec" "$new/libexec"); then
-    rm -rf "$new"
-    warn "could not copy $src/lib into $new; the installed lib/ is as it was"
-    return 1
+    reply=""
+  elif [[ "$(cat "$new/build-id")" != "$id" ]]; then
+    reply=install-compiled-v1:changed
+  elif [[ -L "$dest" ]] && diff -r "$dest/" "$new" >/dev/null 2>&1; then
+    reply=install-compiled-v1:same
+  else
+    reply=install-compiled-v1:ready
   fi
-  if [[ "$(cat "$new/build-id")" != "$id" ]]; then
+  if [[ "$reply" != install-compiled-v1:ready ]]; then
     rm -rf "$new"
-    warn "$src changed while this update copied it (another update or install ran); the installed lib/ is as it was: run bercail update again"
+    case "$reply" in
+      install-compiled-v1:same) info "unchanged: $dest"; return 0 ;;
+      install-compiled-v1:changed) warn "$src changed while this update copied it (another update or install ran); the installed lib/ is as it was: run bercail update again" ;;
+      *) warn "could not copy $src/lib into $new; the installed lib/ is as it was" ;;
+    esac
     return 1
-  fi
-  if [[ -L "$dest" ]] && diff -r "$dest/" "$new" >/dev/null 2>&1; then
-    rm -rf "$new"
-    info "unchanged: $dest"
-    return 0
   fi
   info "install: $dest -> ${new##*/}"
   if [[ -L "$dest" ]]; then

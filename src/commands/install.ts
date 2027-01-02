@@ -316,12 +316,12 @@ const reconfigure = Command.make(
 const compiled = Command.make(
   "compiled",
   {
-    step: Argument.Literals("step", ["runtime", "build-id", "plan", "bundle"]),
+    step: Argument.Literals("step", ["runtime", "build-id", "plan", "bundle", "lib-probe", "lib-copy"]),
     dry: preview,
     args: Argument.String("arg").pipe(Argument.variadic()),
   },
   ({ step, dry, args }) => installCompiled(step, dry, args).pipe(Effect.mapError(() => new Failed())),
-).pipe(Command.withDescription("Select install artifacts, read a build ID or bundle and check a clone"));
+).pipe(Command.withDescription("Select install artifacts, read a build ID, bundle a clone or stage its library"));
 
 const restartFollower = Command.make(
   "restart-follower",

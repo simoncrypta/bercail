@@ -90,39 +90,65 @@ it("a deploy onto a folder, or a link to one, fails and leaves the folder as it 
 
 // The installed lib/ folder (deploy_lib_folder): each case is a Bash function in
 // deploy_lib_cases.bash, which prints why when it fails.
-const LIB_FOLDER_CASES: [string, string][] = [
-  ["a bercail that starts, or loads a lib or the compiled bercail late, during an update gets one release", "case_1"],
+type LibCase = [name: string, fn: string, deploys: number];
+const LIB_FOLDER_CASES: LibCase[] = [
+  [
+    "a bercail that starts, or loads a lib or the compiled bercail late, during an update gets one release",
+    "case_1",
+    2,
+  ],
   [
     "two updates that overlap run one after the other, and leave each folder and a held bercail on one release",
     "case_2",
+    3,
   ],
   [
     "a deploy of lib/ moves an older install's folder aside, adds a folder only for a changed release, and drops a folder a day after it is replaced",
     "case_3",
+    4,
   ],
-  ["a bercail on a release that had no compiled bercail does not run a later release's", "case_4"],
-  ["a deploy whose release is replaced while it copies, as another download does, publishes nothing", "case_5"],
-  ["a deploy that dies right after it points lib/ at its folder leaves the folder it replaced for a day", "case_6"],
+  ["a bercail on a release that had no compiled bercail does not run a later release's", "case_4", 2],
+  ["a deploy whose release is replaced while it copies, as another download does, publishes nothing", "case_5", 2],
+  ["a deploy that dies right after it points lib/ at its folder leaves the folder it replaced for a day", "case_6", 4],
   [
     "an update to a release from before lib/ was a link gives it a folder of its own, not the one a bercail is on",
     "case_7",
+    1,
   ],
   [
     "an update stopped between the renames that make an older install's lib/ folder a link leaves a bercail that runs",
     "case_8",
+    1,
   ],
 ];
 
-for (const [name, fn] of LIB_FOLDER_CASES) {
-  it(name, () => {
-    const { run, dir } = isolate();
+const PRIVATE_COPY_CASES: LibCase[] = [
+  ["killing only the lock owner leaves its copier unable to publish over the next deploy", "case_orphan", 3],
+  ["a failed writer is not retried even when it left a complete candidate", "case_failure", 1],
+  ["a failed restore reports the exact move to recover the old folder", "case_restore", 1],
+  ["a failed sweep leaves the new link in place", "case_sweep", 1],
+];
+
+function libCase(engine: string, [name, fn, deploys]: LibCase) {
+  it(`${name} (${engine})`, (ctx) => {
+    const { run, dir, needCompiled } = isolate();
+    if (process.platform === "linux") needCompiled(ctx);
     const script = `set -e
       capture() { ${BATS_RUN}; }
       source "$ROOT/tests/deploy_lib_cases.bash"
       "$1"`;
     const result = run(["bash", "-c", script, "case", fn], {
-      env: { T: join(dir, "case") },
+      env: { T: join(dir, "case"), ENGINE: engine },
     });
     expect(result.status, result.output).toBe(0);
+    if (process.platform === "linux") {
+      const calls = engine === "Bash" ? "lib-probe\n" : "lib-probe\nlib-copy\n";
+      expect(readFileSync(join(dir, "case/calls"), "utf8")).toBe(calls.repeat(deploys));
+    }
   });
+}
+
+for (const c of LIB_FOLDER_CASES) libCase("Bash", c);
+if (process.platform === "linux") {
+  for (const c of [...LIB_FOLDER_CASES, ...PRIVATE_COPY_CASES]) libCase("Effect", c);
 }
