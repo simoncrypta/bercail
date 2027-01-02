@@ -114,7 +114,7 @@ export type GuardInput = {
   hcEnv?: boolean;
   /** The guard's own HC_TERMINAL_ID, not one set in the command. */
   selfTerminal?: string;
-  /** The machine hc run or exec --on starts this command on: a terminal it names is that machine's. */
+  /** A remote hc machine or a separate systemd root. Paths there cannot name a local checkout. */
   machine?: string;
   /** This command came through a runner from words with a substitution, whose output may
    *  change an argument the guard reads. */
@@ -1554,6 +1554,10 @@ const wrappers: Record<string, string[]> = {
   nohup: [],
   setsid: [],
   nice: ["-n", "--adjustment"],
+  flock: ["-w", "--timeout", "--wait", "-E", "--conflict-exit-code", "--start", "--length"],
+  stdbuf: ["-i", "--input", "-o", "--output", "-e", "--error"],
+  ionice: ["-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"],
+  watch: ["-n", "--interval", "-q", "--equexit", "-s", "--shotsdir"],
   timeout: ["-k", "--kill-after", "-s", "--signal"],
   xargs: [
     "-a",
@@ -1599,10 +1603,8 @@ function unwrapped(words: string[]): string[] {
   return run ? unwrapped(run) : words;
 }
 
-// The words with no empty one, as gh, op and entire find their command (gh "" pr merge runs pr
-// merge). heavy's --name may be empty, and must not take the program for its value.
-const withoutEmpties = (words: string[]) =>
-  words.filter((word, i) => word !== "" || (words[i - 1] === "--name" && words.includes("heavy")));
+// gh, op and entire can skip empty words (gh "" pr merge runs pr merge).
+const withoutEmpties = (words: string[]) => words.filter((word) => word !== "");
 
 // DROPPED, when given, gets what it read past.
 function commandWords(words: string[], dropped?: Dropped): string[] {
@@ -1621,14 +1623,27 @@ function commandWords(words: string[], dropped?: Dropped): string[] {
     const name = basename(word);
     if (Object.hasOwn(wrappers, name)) {
       dropped?.names.push(name);
+      let watchExec = false;
       i++;
       while (i < words.length && words[i].startsWith("-")) {
         if (dropped && name === "run0" && /^(-D|--chdir)(=|$)/.test(words[i])) dropped.dir = chdirValue(words, i);
         const option = words[i++];
         if (option === "--") break;
         // In xargs -rn 1, only the last flag can take the next word.
-        const flag = name === "xargs" ? option.replace(/^-[0oprtx]+(.)$/, "-$1") : option;
+        let flag = option;
+        if (name === "xargs") flag = option.replace(/^-[0oprtx]+(.)$/, "-$1");
+        if (name === "flock") flag = option.replace(/^-[xsenouF]+([wE])$/, "-$1");
+        if (name === "watch") {
+          watchExec ||= option === "--exec" || /^-[^-nqs]*x/.test(option);
+          flag = option.replace(/^-[^-nqs]+([nqs])$/, "-$1");
+        }
         if (wrappers[name].includes(flag)) i++;
+      }
+      // watch joins the command for a shell unless -x. flock only does so for FILE -c SCRIPT.
+      if (name === "watch" && !watchExec) return ["sh", "-c", words.slice(i).join(" ")];
+      if (name === "flock") {
+        i++; // The lock file.
+        if (words[i] === "-c" || words[i] === "--command") return ["sh", "-c", words[i + 1] ?? ""];
       }
       if (name === "timeout") i++; // The duration precedes the command.
       continue;
@@ -2062,10 +2077,55 @@ function pipeScript(producer: Segment | undefined): string | undefined {
 function shellScripts(
   words: string[],
   noteData?: (offset: number) => void,
-): { script: string; offset: number; policyOnly?: boolean }[] {
+): { script: string; offset: number; policyOnly?: boolean; unknownDir?: boolean }[] {
   const cmd = words[0];
-  // util-linux script runs -c's command in $SHELL on a new terminal; its one operand is the
-  // log file, so -c may come after it.
+  // An action word can be a pattern (-name -exec). Check every possible start rather
+  // than miss the next action, even if that means checking text passed to echo.
+  if (cmd === "find") {
+    const scripts = [];
+    for (let i = 1; i < words.length; i++) {
+      const action = words[i];
+      if (!/^-(exec|ok)(dir)?$/.test(action)) continue;
+      let end = i + 1;
+      while (end < words.length && words[end] !== ";") {
+        if (words[end] === "+" && words[end - 1] === "{}" && action.startsWith("-exec")) break;
+        end++;
+      }
+      scripts.push({
+        script: argvText(words.slice(i + 1, end)),
+        offset: wordOffset(words, i + 1),
+        unknownDir: action.endsWith("dir"),
+      });
+    }
+    return scripts;
+  }
+  // Login su changes to the target home. A lone dash selects login only as the first operand, even after --.
+  if (cmd === "su") {
+    let login = false;
+    let first: string | undefined;
+    let command: { script: string; offset: number } | undefined;
+    for (let i = 1; i < words.length; i++) {
+      const word = words[i];
+      if (word === "--") {
+        first ??= words[i + 1];
+        break;
+      }
+      if (word === "-" || !word.startsWith("-")) first ??= word;
+      login ||= word === "--login" || /^-[fmpPT]*l/.test(word);
+      const prefix = /^(--(?:session-)?command=|-[flmpPT]*c)/.exec(word)?.[0];
+      if (prefix && (prefix.endsWith("=") || prefix.length < word.length))
+        command = { script: word.slice(prefix.length), offset: wordOffset(words, i) + prefix.length };
+      else if (prefix || word === "--command" || word === "--session-command") {
+        i++;
+        command = { script: words[i] ?? "", offset: wordOffset(words, i) };
+      } else if (
+        ["-s", "--shell", "-g", "--group", "-G", "--supp-group", "-w", "--whitelist-environment"].includes(word)
+      )
+        i++;
+    }
+    return command ? [{ ...command, unknownDir: login || first === "-" }] : [];
+  }
+  // script's log file can precede the shell command.
   if (cmd === "script")
     for (let i = 1; i < words.length && words[i] !== "--"; i++) {
       const word = words[i];
@@ -4243,6 +4303,13 @@ function expandTemps(word: string, vars: TempVars): string {
 // op's global flags that take a value.
 const opValue = new Set(["--account", "--config", "--encoding", "--format", "--session"]);
 
+// Global flags may precede the group or its verb.
+function pastOpFlags(words: string[]): string[] {
+  let i = 1;
+  while (i < words.length && (!words[i] || words[i].startsWith("-"))) i += opValue.has(words[i]) ? 2 : 1;
+  return words.slice(i);
+}
+
 // op's words from its subcommand on, past the global flags; undefined when it is not op,
 // or asks for help, which prints no secret. A --help after op run's -- is its command's.
 function opArgs(words: string[]): string[] | undefined {
@@ -4250,9 +4317,7 @@ function opArgs(words: string[]): string[] | undefined {
   if (cmd.length === 0 || basename(cmd[0]) !== "op") return undefined;
   const own = cmd.includes("--") ? cmd.slice(0, cmd.indexOf("--")) : cmd;
   if (own.some((word) => word === "--help" || word === "-h")) return undefined;
-  let i = 1;
-  while (i < cmd.length && (!cmd[i] || cmd[i].startsWith("-"))) i += opValue.has(cmd[i]) ? 2 : 1;
-  return cmd.slice(i);
+  return pastOpFlags(cmd);
 }
 
 // op read, op inject, and op item get with --fields, --otp or --reveal print a secret.
@@ -4269,7 +4334,8 @@ function readsSecret(words: string[]): boolean {
 function revealsVault(words: string[], raw: string[]): boolean {
   const args = opArgs(words);
   if (!args) return false;
-  const [group, verb] = args.filter((word) => word !== "");
+  const group = args[0];
+  const [verb] = pastOpFlags(args);
   const item = group === "item" || group === "items";
   if ((item || group === "vault" || group === "vaults") && (verb === "list" || verb === "ls")) return true;
   if (group === "service-account" || group === "sa") return true;
@@ -4563,18 +4629,25 @@ function decideRoot(words: string[], input: GuardInput, hidden: boolean): GuardD
 // that take a value. npm starts it from a subcommand, pnpm, yarn and bun from one or by its
 // name alone, and op run after its --.
 const runners: Record<string, string[]> = {
-  npx: ["-p", "--package", "-w", "--workspace", "--prefix"],
+  npx: ["-p", "--package", "-w", "--workspace", "--prefix", "--script-shell"],
   bunx: ["-p", "--package", "--cwd"],
   vpx: [],
   node: ["-r", "--require", "--import", "--loader"],
   tsx: ["-r", "--require", "--import", "--tsconfig"],
-  npm: ["-w", "--workspace", "--prefix"],
+  npm: ["-w", "--workspace", "--prefix", "--package", "--script-shell"],
+  mise: ["-C", "--cd", "-E", "--env", "-j", "--jobs"],
+  "systemd-run": (
+    "-H --host -M --machine -C --capsule -u --unit --description --slice --service-type -p --property --uid --gid --nice " +
+    "--working-directory --root-directory -E --setenv --on-active --on-boot --on-startup --on-unit-active " +
+    "--on-unit-inactive --on-calendar --timer-property --path-property --socket-property"
+  ).split(" "),
   pnpm: ["-F", "--filter", "--filter-prod", "-C", "--dir"],
   yarn: ["--cwd", "-p", "--package"],
   bun: ["--cwd", "-c", "--config"],
 };
 const runnerSubs: Record<string, string[]> = {
   npm: ["exec", "x"],
+  mise: ["exec", "x"],
   pnpm: ["exec", "dlx"],
   yarn: ["run", "exec", "dlx"],
   bun: ["x", "run", "exec"],
@@ -4598,7 +4671,13 @@ const notRun: Record<string, RegExp> = {
 const shellValue = ["-o", "+o", "-O", "+O", "-W", "-X"];
 // Runner options that move the folder it starts the command in. A workspace, a filter or
 // a prefix picks one the guard cannot place.
-const runnerDirs: Record<string, string[]> = { "-C": ["pnpm"], "--dir": ["pnpm"], "--cwd": ["bun", "yarn"] };
+const runnerDirs: Record<string, string[]> = {
+  "-C": ["pnpm", "mise"],
+  "--cd": ["mise"],
+  "--working-directory": ["systemd-run"],
+  "--dir": ["pnpm"],
+  "--cwd": ["bun", "yarn"],
+};
 const runnerLost: Record<string, string> = {
   "-F": "pnpm",
   "--filter": "pnpm",
@@ -4628,14 +4707,31 @@ function runWords(words: string[]): Started | undefined {
   const valued = Object.hasOwn(runners, name) ? runners[name] : shellValue;
   let i = 1;
   let dir: string | null | undefined;
-  const flags = () => {
-    while (i < words.length && /^[-+]/.test(words[i])) {
+  let scope = false;
+  let otherRoot = false;
+  let property = false;
+  let call: string | undefined;
+  const flags = (tools = false) => {
+    while (i < words.length && (tools || /^[-+]/.test(words[i]))) {
       const option = words[i++];
       if (option === "--") break;
+      if (tools && !option.startsWith("-")) continue;
       if (Object.hasOwn(notRun, name) && notRun[name].test(option)) return false;
+      if (name === "systemd-run") {
+        scope ||= option === "--scope";
+        if (option === "--same-dir" || option === "-d") dir = ".";
+        otherRoot ||= /^(-[HMC]|--(host|machine|capsule|root-directory)(=|$))/.test(option);
+        if (/^(-p|--property(=|$))/.test(option)) {
+          property = true;
+          const value = option.startsWith("-p") ? option.slice(2) || words[i] : chdirValue(words, i - 1);
+          otherRoot ||= /^(RootDirectory|RootImage)=/.test(value ?? "");
+        }
+      }
       const key = option.split("=")[0];
       if (runnerDirs[key]?.includes(name)) dir = option.includes("=") ? chdirValue(words, i - 1) : words[i];
       if (runnerLost[key] === name) dir = null;
+      if ((name === "npm" || name === "npx") && (key === "-c" || key === "--call"))
+        call = option.includes("=") ? option.slice(key.length + 1) : words[i++];
       if (valued.includes(option)) i++;
     }
     return true;
@@ -4645,11 +4741,20 @@ function runWords(words: string[]): Started | undefined {
     // yarn workspace NAME starts yarn again, in a folder the guard cannot place.
     if (name === "yarn" && words[i] === "workspace") return { words: ["yarn", ...words.slice(i + 2)], dir: null };
     if (runnerSubs[name].includes(words[i])) i++;
-    else if (name === "npm" || runnerOwn[name]?.includes(words[i])) return undefined;
-    if (!flags()) return undefined;
+    else if (name === "npm" || name === "mise" || runnerOwn[name]?.includes(words[i])) return undefined;
+    // mise exec [tools…] -- COMMAND: tool versions are not the program.
+    if (!flags(name === "mise")) return undefined;
+  }
+  // A scope inherits the caller's directory. Services default to / or the user's home,
+  // and a service property can change the root or working directory.
+  if (name === "systemd-run") {
+    // An absolute path in the child would otherwise restore trust in the local checkout at that path.
+    if (otherRoot) return { words: words.slice(i), dir: null, on: "another systemd root" };
+    if (property && !scope) dir = null;
+    else if (!scope && dir !== "." && (!dir || !isAbsolute(dir))) dir = null;
   }
   return {
-    words: words.slice(i),
+    words: call === undefined ? words.slice(i) : ["sh", "-c", call],
     ...(dir === undefined ? {} : { dir }),
     ...(Object.hasOwn(notRun, name) ? { file: true as const } : {}),
   };
@@ -5502,10 +5607,13 @@ function readBash(
       const scripts = shellScripts(argv, (offset) => {
         if (empties) source.data.add(operand(offset));
       });
-      for (const { script, offset, policyOnly } of scripts) {
+      for (const { script, offset, policyOnly, unknownDir } of scripts) {
+        const child = unknownDir
+          ? { ...here, cwd: undefined, cwds: [undefined], runnerLost: true }
+          : { ...here, cwds: scriptDirs };
         nested(
           script,
-          { ...here, cwds: scriptDirs, hiddenArgs: true, unreadPush: unread || undefined },
+          { ...child, hiddenArgs: true, unreadPush: unread || undefined },
           part,
           offset,
           site,
@@ -5666,7 +5774,7 @@ function readBash(
       gitEnv = branchMoved = true;
       vars.clear();
     }
-    // On another machine (hc exec --on) a path names that machine's checkout, not one here.
+    // On another machine or under a different root a path cannot name a checkout here.
     const remote = here.machine !== undefined;
     const forge = forgeCall(words, gitEnv || gitConfigEnv || remote ? undefined : here.cwd);
     // gt as it may run: an alias in Graphite's file can name submit or merge, with flags and a
@@ -5690,17 +5798,19 @@ function readBash(
     // entire's own words keep --repo: it is one of entire's value flags, and can itself be
     // another flag's value, so stripping it with the next word could drop the verb. forge.dir
     // still takes the folder's trust away.
-    const entire = forge.words[0] === "entire" && !pluginCall(forge.words);
+    const call = pluginCall(forge.words);
+    const entire = forge.words[0] === "entire" && !call;
     // entire's words as bash passes them, empty ones included: an empty value (--project "")
     // would take the next word, the verb, in their place.
     const kept = entire ? emptiesKept(raw, words) : undefined;
     const ownWords = entire ? (kept?.words ?? words) : forge.words;
     // cobra skips any other empty word: entire "" trail merge runs trail merge.
-    const skipped = ownWords.filter((word, i) => word || entireValueFlags.has(ownWords[i - 1]));
+    const valued = entire ? entireValueFlags : pluginValueFlags;
+    const skipped = ownWords.filter((word, i) => word || valued.has(ownWords[i - 1]));
     const readings = [
       entire ? entireValueReading(ownWords) : undefined,
       ownWords,
-      entire && skipped.length < ownWords.length ? skipped : undefined,
+      skipped.length < ownWords.length && (entire || call) ? skipped : undefined,
     ];
     // entire itself, as Shep wrote it: no substitution, no shell it runs in, and no prefix or
     // wrapper (env -C, sudo, …) that commandWords dropped and that could change its folder or argv.
@@ -5713,7 +5823,6 @@ function readBash(
     // or Graph call only as the one command a Shep card would run, by name, with no selector
     // forgeCall dropped: no runner, path, or earlier export or PATH=… that changes what runs.
     // Only a local setup change reads it, so only one parses the command again.
-    const call = entire ? undefined : pluginCall(forge.words);
     const plainArgv =
       (entire
         ? kept?.whole === true

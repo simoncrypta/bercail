@@ -620,6 +620,12 @@ for (const [command, reason] of [
   test(`an empty option value hides nothing: ${command}`, () =>
     blocked(command, { ...headless, home: "/h", deskSecret: { file: "/h/secrets/repo.op", root: "/work" } }, reason));
 }
+test("empty words cannot hide Brain setup on a desk", () => {
+  blocked('entire brain "" --repo "" setup', tui, /Suggest it/);
+});
+test("empty words after heavy's name cannot hide a force-push", () => {
+  blocked('bercail heavy --name "" -- git -C --name "" "" push --force', tui, /Force-push/);
+});
 test("a command with an empty word gets the answer it gets without one", () => {
   allowed('git -C "" status', judge);
   allowed('gh -R "" pr view 5', judge);
@@ -1473,6 +1479,10 @@ test.each([
   ["git push origin one; bercail cleanup /w", [pushAsks("one"), "Retire this worktree?"]],
   // The same question twice is still two actions.
   ["bercail cleanup /a; bercail cleanup /b", ["Retire this worktree?", "Retire this worktree?"]],
+  [
+    "find . -exec bercail cleanup /a \\; -exec bercail cleanup /b \\;",
+    ["Retire this worktree?", "Retire this worktree?"],
+  ],
   ["git push origin one && echo ok && git tag v1.0.0", [pushAsks("one"), "Allow this tag or release?"]],
   ["git push origin one | sudo tee /etc/x", [pushAsks("one"), "This runs as root"]],
   ["bash -c 'git push origin one; bercail cleanup /w'", [pushAsks("one"), "Retire this worktree?"]],
@@ -3942,6 +3952,114 @@ for (const command of [
 ]) {
   test(`shell prefix checks ${command}`, () => blocked(command, auto, /Force-push/));
 }
+
+test.each([
+  ["find . -exec git push --force \\;", "find . -exec git status \\;"],
+  ["find . -exec echo {} \\; -exec git push --force \\;", "find . -exec echo {} \\; -exec git status \\;"],
+  ["find . -exec git push --force {} +", "find . -exec git status -- {} +"],
+  ["find . -execdir git push --force {} +", "find . -execdir git status -- {} +"],
+  ["find . -ok git push --force \\;", "find . -ok git status \\;"],
+  ["find . -okdir git push --force \\;", "find . -okdir git status \\;"],
+  ["flock FILE git push --force", "flock FILE git status"],
+  ["flock -w 2 FILE git push --force", "flock -w 2 FILE git status"],
+  ["flock FILE -c 'git push --force'", "flock FILE -c 'git status'"],
+  ["stdbuf -oL git push --force", "stdbuf -oL git status"],
+  ["ionice -c3 git push --force", "ionice -c3 git status"],
+  ["watch git push --force", "watch git status"],
+  ["watch -n 2 'git push --force'", "watch -n 2 'git status'"],
+  ["watch -x git push --force", "watch -x git status"],
+  ["watch -s shots git push --force", "watch -s shots git status"],
+  ["watch --shotsdir shots git push --force", "watch --shotsdir shots git status"],
+  ["su -c 'git push --force'", "su -c 'git status'"],
+  ["systemd-run --user git push --force", "systemd-run --user git status"],
+  ["mise exec -- git push --force", "mise exec -- git status"],
+  ["npx -c 'git push --force'", "npx -c 'git status'"],
+  ["npm exec -c 'git push --force'", "npm exec -c 'git status'"],
+  ["npm exec --package tool -c 'git push --force'", "npm exec --package tool -c 'git status'"],
+])("a launcher checks its command: %s", (push, read) => {
+  allowed(read, tui);
+  blocked(push, tui, /Force-push/);
+});
+
+test.each(["-name -exec", "-path -execdir", "-newer -ok", "-name -okdir"])(
+  "a find predicate cannot hide the following action: %s",
+  (predicate) => {
+    allowed(`find . ${predicate} -exec git status \\;`, tui);
+    blocked(`find . ${predicate} -exec git push --force \\;`, tui, /Force-push/);
+  },
+);
+
+test.each(["-execdir", "-okdir"])("find %s cannot borrow the starting directory's push policy", (action) => {
+  const input = { ...tui, policies: { "/work": policy({ push: "main" }) } };
+  allowed("find . -exec git push origin feature \\;", input);
+  asked(`find . ${action} git push origin feature \\;`, input);
+});
+
+test.each([
+  "find . -exec echo -exec git push --force \\;",
+  "find . -execdir printf %s -exec git push --force \\;",
+  "find . -ok printf %s {} + -exec git push --force \\;",
+  "find . -okdir printf %s {} + -exec git push --force \\;",
+])("find checks even a possible action in printed data: %s", (command) => blocked(command, tui, /Force-push/));
+
+test.each([
+  "find . -exec echo git push --force \\;",
+  "find . -execdir printf %s git push --force \\;",
+  "find . -ok printf %s {} + git push --force \\;",
+  "find . -okdir printf %s {} + git push --force \\;",
+  "flock FILE echo git push --force",
+  "flock FILE echo -c 'git push --force'",
+  "watch -x echo 'ok; git push --force'",
+  "npx echo -c 'git push --force'",
+  "npm exec -- echo -c 'git push --force'",
+])("a launcher leaves child arguments alone: %s", (command) => allowed(command, tui));
+
+test("su distinguishes a leading login dash even after the option delimiter", () => {
+  allowed("su -c 'git status' -- - fixture", tui);
+  asked("su -c './sample.sh' -- - fixture", tui);
+});
+test("su distinguishes a shell argument after the username from a login dash", () => {
+  allowed("su fixture -c './sample.sh' -", tui);
+});
+test("su distinguishes a login option after the script from a positional argument", () => {
+  asked("su fixture -c './sample.sh' --login", tui);
+  allowed("su fixture -c './sample.sh' -- --login", tui);
+});
+test.each(["--login fixture -c", "- fixture -c", "-lc", "-l --command"])(
+  "login su changes to the target home instead of borrowing the caller's policy: %s",
+  (options) => {
+    const input = { ...tui, policies: { "/work": policy({ push: "main" }) } };
+    allowed("su fixture -c 'git push origin feature'", input);
+    allowed(`su ${options} 'git status'`, input);
+    asked(`su ${options} 'git push origin feature'`, input);
+  },
+);
+
+test("a service without a known directory cannot borrow the caller's push policy", () => {
+  const input = { ...tui, policies: { "/work": policy({ push: "main" }) } };
+  allowed("git push origin feature", input);
+  asked("systemd-run --user git push origin feature", input);
+  asked("systemd-run --machine=guest --working-directory=/work git push origin feature", input);
+});
+test.each(["--machine=guest", "--root-directory=/guest", "-p RootDirectory=/guest"])(
+  "a path inside another systemd root cannot select a local policy: %s",
+  (flag) => {
+    const input = { ...tui, policies: { "/work": policy({ push: "main" }) } };
+    asked(`systemd-run ${flag} git -C /work push origin feature`, input);
+  },
+);
+test("a local systemd scope inherits the caller's directory, even with resource limits", () => {
+  allowed("systemd-run --user --scope -p CPUQuota=50% node scripts/check.ts", tui);
+  const input = { ...tui, policies: { "/work": policy({ push: "main" }) } };
+  allowed("systemd-run --user --scope git push origin feature", input);
+  allowed("systemd-run --user --same-dir git push origin feature", input);
+});
+test("a service uses its working directory's push policy", () => {
+  const input = { ...tui, policies: { "/work": defaultPolicy, "/other": policy({ push: "main" }) } };
+  allowed("systemd-run --user --working-directory=/other git push origin feature", input);
+  asked("systemd-run --user --working-directory=/other git push origin feature; git push origin feature", input);
+});
+
 test("a command behind bercail heavy is judged as itself, for every role", () => {
   for (const heavy of ["bercail heavy -- ", "~/.local/bin/bercail heavy --name x -- "]) {
     blocked(`${heavy}gh pr merge 5`, at("desk", policies.loosest), /gh pr merge/);
@@ -6072,6 +6190,18 @@ test("in a repo with a desk secret, the environment and OP_SERVICE_ACCOUNT_TOKEN
   }
   allowed("env", tui);
   allowed('echo "$OP_SERVICE_ACCOUNT_TOKEN"', tui);
+});
+
+test.each([
+  "op item --account x list",
+  "op vault --format json list",
+  "op item --account x get y --reveal",
+  "op item --format json get y",
+])("op flags before the verb do not hide a vault listing or secret: %s", (command) =>
+  blocked(command, deskLead, /listing the vault/),
+);
+test("op flags before the verb still allow a masked read", () => {
+  allowed("op item --account x get y", deskLead);
 });
 
 test("in a repo with a desk secret, the vault is not listed and no secret is printed", () => {
