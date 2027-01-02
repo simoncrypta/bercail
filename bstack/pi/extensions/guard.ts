@@ -207,7 +207,7 @@ const hooksPath = "Skipping git hooks with core.hooksPath is blocked. Run the co
 const configKey = (key: string) =>
   `Setting ${key} changes what a later git push or commit does without the guard seeing it. Leave it as it is.`;
 const prMerge =
-  "Pull request merging is blocked (gh pr merge, gh stack merge, gt merge, gh api .../pulls/N/merge). Do not merge the pull request.";
+  "Pull request merging is blocked (gh pr merge, gh stack merge, gt merge, gh api REST or GraphQL merges). Do not merge the pull request.";
 const toMain = "A push to main or master is blocked. Push the pull request branch instead.";
 const headless = "A headless run stages its changes and leaves the push to the person.";
 const deskCommit =
@@ -2218,13 +2218,14 @@ function forgeCall(words: string[], cwd: string | undefined) {
 
 function isForgeMerge(words: string[]): boolean {
   const plain = plainWords(words);
+  if (words[0] === "gt") return plain[1] === "merge";
+  if (words[0] !== "gh") return false;
+  if (plain[1] !== "api") return (plain[1] === "pr" || plain[1] === "stack") && plain[2] === "merge";
+  const { writes, endpoint, fields } = ghApiRequest(words);
   return (
-    (words[0] === "gt" && plain[1] === "merge") ||
-    (words[0] === "gh" && (plain[1] === "pr" || plain[1] === "stack") && plain[2] === "merge") ||
-    (words[0] === "gh" &&
-      plain[1] === "api" &&
-      ghApiWrites(words) &&
-      words.some((word) => /\/pulls\/\d+\/merge(?:$|\?)/.test(word)))
+    writes &&
+    (/\/pulls\/\d+\/merge(?:-async)?\/?$/.test(endpoint) ||
+      (/(?:^|\/)graphql\/?$/.test(endpoint) && fields.some(ghMergeQuery)))
   );
 }
 
@@ -2809,45 +2810,47 @@ function isGhRelease(words: string[]): boolean {
   return plain[1] === "release" && ["create", "edit", "delete", "upload", "delete-asset"].includes(plain[2]);
 }
 
+// Only the inline query field can name the operation. Ignore mentions in strings and comments.
+function ghMergeQuery(word: string): boolean {
+  if (!word.startsWith("query=")) return false;
+  const query = word.slice(6).replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|#[^\r\n]*/g, " ");
+  return (
+    /(?:^|})[\s,]*mutation\b/.test(query) &&
+    /\b(?:mergePullRequest|enqueuePullRequest|enablePullRequestAutoMerge)[\s,]*\(/.test(query)
+  );
+}
+
 // With fields and no method, gh api posts. An explicit GET still only reads.
-function ghApiWrites(words: string[]): boolean {
+function ghApiRequest(words: string[]) {
   let method: string | undefined;
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i];
+  let endpoint = "";
+  const fields: string[] = [];
+  for (let i = words.indexOf("api") + 1; i < words.length; i++) {
+    // gh accepts -i (include headers) bundled with the next flag, e.g. -iXPUT.
+    const word = words[i].replace(/^-i+(?=[XfFHqtp])/, "-");
+    const field = /^(?:-[fF]=?|--(?:raw-)?field=)([\s\S]+)$/.exec(word);
     if (word === "-X" || word === "--method") method = words[++i];
     else if (word.startsWith("--method=")) method = word.slice(9);
-    else if (/^-X.+/.test(word)) method = word.slice(2);
+    else if (/^-X.+/.test(word)) method = word.slice(2).replace(/^=/, "");
+    else if (["-f", "-F", "--field", "--raw-field"].includes(word)) fields.push(words[++i] ?? "");
+    else if (field) fields.push(field[1]);
     else if (
-      [
-        "-f",
-        "-F",
-        "--field",
-        "--raw-field",
-        "--input",
-        "-H",
-        "--header",
-        "-q",
-        "--jq",
-        "-t",
-        "--template",
-        "-p",
-        "--preview",
-        "--cache",
-      ].includes(word)
+      ["--input", "-H", "--header", "-q", "--jq", "-t", "--template", "-p", "--preview", "--cache"].includes(word)
     )
       i++;
+    else if (!word.startsWith("-")) endpoint = word.split(/[?#]/, 1)[0];
   }
-  if (method) return !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase());
-  return words.some(
-    (word) => ["-f", "-F", "--field", "--raw-field", "--input"].includes(word.split("=")[0]) || /^-[fF].+/.test(word),
-  );
+  const writes = method
+    ? !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase())
+    : fields.length > 0 || words.some((word) => /^--input(?:=|$)/.test(word));
+  return { writes, endpoint, fields };
 }
 
 function isGhApiRelease(words: string[]): boolean {
   return (
     words[0] === "gh" &&
     plainWords(words)[1] === "api" &&
-    ghApiWrites(words) &&
+    ghApiRequest(words).writes &&
     words.some((word) => /(^|\/)(releases|git\/refs\/tags|git\/tags)(\/|$|\?)/.test(word))
   );
 }
