@@ -606,7 +606,7 @@ function checkHome(needs) {
   if (!card) board.selected = null;
   else if (
     (card !== selected.card && JSON.stringify(card) !== JSON.stringify(selected.card)) ||
-    (selected.choice !== null && homeMode(card) !== "answer")
+    (selected.choice !== null && !homePick(card, selected.choice))
   )
     board.selected = { card, choice: null };
   // Keep the painted actions until redraw, even if a poll invalidates the pick.
@@ -910,19 +910,29 @@ function cardKeys(card, at, busy) {
 
 // An older panel omits the action. Never guess which write it approves. A commit
 // can also approve the staged tree (reviewOf in shep/pi/questions.ts).
-const decisionsOnly = (c) =>
-  !["planning", "action"].includes(c.kind) ||
-  Boolean(c.guard) ||
-  ["guard", "review", "land", "merge"].includes(c.target.action) ||
-  (c.kind === "action" &&
-    (typeof c.target.action !== "string" || !c.target.action.trim() || c.options.some((o) => /^LGTM(?:,|$)/.test(o))));
+function decisionsOnly(c) {
+  if (c.guard) return c.kind !== "guard" || Boolean(c.defaulted);
+  return (
+    !["planning", "action"].includes(c.kind) ||
+    ["guard", "review", "land", "merge"].includes(c.target.action) ||
+    (c.kind === "action" &&
+      (typeof c.target.action !== "string" || !c.target.action.trim() || c.options.some((o) => /^LGTM(?:,|$)/.test(o))))
+  );
+}
 
 function homeMode(c) {
   if (D.error || decisionsOnly(c) || c.landing || c.reversed || records.get(c.token)?.busy) return null;
+  if (c.guard) return "answer";
   if (c.defaulted)
     return confirmable(c) && !c.push && (c.kind === "planning" || c.target.action === "commit") ? "confirm" : null;
   return (!c.deadline || Number.isFinite(Date.parse(c.deadline))) && answerable(c) ? "answer" : null;
 }
+
+// A pending guard can still take Deny when it can't take Allow.
+const homePick = (c, i) =>
+  homeMode(c) === "answer" &&
+  takes(c, c.options[i]) &&
+  (!c.guard || c.options[i] === "Deny" || Boolean(c.brief?.trim()));
 
 const undoUnavailable = (c) =>
   c.canUndo === false ? "a newer card covers this topic" : "this version of bercail can't check for a newer card";
@@ -936,7 +946,7 @@ function homeActions(c, mode, choice) {
   }
   if (mode !== "answer") return [];
   const at = choice ?? startChoice(c);
-  if (at === null) return [];
+  if (at === null || !homePick(c, at)) return [];
   const option = c.options[at];
   const key = choice === null ? null : "enter";
   return [{ id: "answer", key, label: `Answer ${option}`, fields: { choice: option } }];
@@ -1409,10 +1419,15 @@ export default class BercailShep extends View {
     }
     if (this.role !== "nav") return;
     this.h = cx.focus_handle();
+    board.focused = () => {
+      if (this.h.is_focused() && this.homeKeys()) return true;
+      this.unsettle();
+      return false;
+    };
     this.unsettle();
     cx.timer.every(50, () => {
       if (!window.is_window_active()) board.pointer = null;
-      if (!this.h.is_focused() || !this.homeKeys()) this.unsettle();
+      board.focused();
     });
     // A click, a popup closing or a hidden pane taking focus needn't redraw Home.
     // Only Herdr's local status lists overlays such as its command palette.
@@ -1498,7 +1513,10 @@ export default class BercailShep extends View {
     } else if (key === "escape") {
       if (selected) highlight(selected.card);
     } else if (choice !== null) {
-      if (homeMode(selected.card) === "answer") highlight(selected.card, choice);
+      if (selected.card.guard && (repeat || !this.settled || frame?.selected !== selected)) return;
+      if (homePick(selected.card, choice)) highlight(selected.card, choice);
+      else if (selected.card.guard && ["left", "right"].includes(key) && homePick(selected.card, 1))
+        highlight(selected.card, 1);
     } else this.command(key === "/" ? "search" : "show");
   }
 
@@ -1520,8 +1538,10 @@ export default class BercailShep extends View {
       return late(card, current, true);
     if (frame.unchecked || frame.changed !== undefined)
       return late(card, frame.changed === undefined ? current : frame.changed, true, frame.unchecked);
+    if (card.guard && !board.focused()) return;
     if (frame.moved || frame !== board.frame || frame.selected !== board.selected || !window.is_window_active()) return;
-    if (this.role === "nav" && !frame.visible()) return;
+    if (card.guard && !homePick(current, frame.selected.choice)) return late(card, current, true);
+    if ((this.role === "nav" || card.guard) && !frame.visible()) return;
     this.record(card, action.fields, cx);
   }
 
@@ -1778,8 +1798,19 @@ export default class BercailShep extends View {
     }
     const h = this.heights[board.order[index]];
     const y = this.scroll.offset().y;
-    if (height > 0 && top >= y - 1 && top + Math.min(h, height) <= y + height + 1) return true;
-    this.scroll.scroll_to_item(index + 1);
+    if (board.cards[index].guard) {
+      // Answer is last, inside 16px padding and a 1px border. Herdr can only
+      // reveal direct children, so put a scroll target beside that button.
+      const bottom = top + h - 17;
+      const button = this.heights[`answer-${board.order[index]}`];
+      if (!(button > 0 && bottom >= button && height > 0)) return false;
+      if (bottom - button >= y - 1 && bottom <= y + height + 1) return true;
+      board.frame.reveal = { top: bottom - button, height: button };
+      this.scroll.scroll_to_item(board.order.length + 1);
+    } else {
+      if (height > 0 && top >= y - 1 && top + Math.min(h, height) <= y + height + 1) return true;
+      this.scroll.scroll_to_item(index + 1);
+    }
     decisionsChanged();
     return false;
   }
@@ -1888,6 +1919,7 @@ export default class BercailShep extends View {
       const mode = homeMode(c);
       const can = mode === "answer";
       const choice = selected ? board.selected.choice : null;
+      const keys = c.guard && !homePick(c, 0) ? "2" : `1-${Math.min(9, c.options.length)}`;
       if (selected && this.selectedAt !== body.length) this.scroll.scroll_to_item(body.length);
       if (selected) {
         this.selectedAt = body.length;
@@ -1932,9 +1964,7 @@ export default class BercailShep extends View {
             .when(only, (row) => row.child(div().child("Answer in Decisions:")))
             .when(choice === null, (row) => row.child(div().font_semibold().child("Enter")))
             .when(!only && choice === null, (row) => row.child(div().child("open")))
-            .when(can, (row) =>
-              row.child(div().child(`${choice === null ? "· " : ""}1-${Math.min(9, c.options.length)} ←→ select`)),
-            )
+            .when(can, (row) => row.child(div().child(`${choice === null ? "· " : ""}${keys} ←→ select`)))
             .child(
               link(`home-discuss-${c.token}`, "d Discuss", (_e, cx) => {
                 cx.stop_propagation();
@@ -1954,26 +1984,33 @@ export default class BercailShep extends View {
         if (c.advice) item.child(line(`Shep suggests ${c.advice.choice}: ${c.advice.why}`));
       }
       if (c.brief && (selected || !c.deadline || weighty(c))) item.child(line(c.brief));
-      if (c.guard) {
-        // Plain text until guard answers move to Home. The worker can ask before Shep advises.
-        item.child(line(`Allow: ${c.effects?.[0] ?? "The worker runs it once if the checks pass."}`));
-        item.child(line(`Deny: ${c.effects?.[1] ?? "The worker does not run it."}`));
-      } else if (selected || c.kind === "planning" || c.kind === "action") {
+      if (c.guard || selected || c.kind === "planning" || c.kind === "action") {
         for (const [i, option] of c.options.entries()) {
-          const label = choiceLabel(c, option);
+          const enabled = homePick(c, i);
+          const effect =
+            c.effects?.[i] ?? (i ? "The worker does not run it." : "The worker runs it once if the checks pass.");
+          const label = c.guard ? `${option}: ${effect}` : choiceLabel(c, option);
           const chip = v_flex()
             .gap(2)
             .text_size(13)
             .child(
               div()
                 .font_semibold()
-                .child(can ? `${i + 1} ${label}` : label),
+                .child(enabled ? `${i + 1} ${label}` : label),
             );
-          if (selected && c.effects) chip.child(div().text_size(12).child(c.effects[i]));
-          if (can) {
+          if (c.guard && can && !enabled)
+            chip.child(
+              line(
+                `Allow unavailable: ${c.brief?.trim() ? cardWords(c).state || "deadline reached" : "no brief"}`,
+                t.ansi3,
+              ),
+            );
+          if (!c.guard && selected && c.effects) chip.child(div().text_size(12).child(c.effects[i]));
+          if (enabled) {
             control(chip, `home-choice-${c.token}-${i}`, (_e, cx) => {
               cx.stop_propagation();
-              if (homeMode(c) === "answer" && board.order.includes(c.token)) highlight(c, i);
+              if (c.guard && !board.focused?.()) return;
+              if (homePick(c, i) && board.order.includes(c.token)) highlight(c, i);
             })
               .px(8)
               .py(4)
@@ -1994,6 +2031,7 @@ export default class BercailShep extends View {
           item.child(
             div()
               .id(`home-${action.id}-${c.token}`)
+              .when(Boolean(c.guard), (el) => el.on_size_change(measure(`answer-${c.token}`)))
               .cursor_pointer()
               .rounded(5)
               .px(8)
@@ -2005,7 +2043,9 @@ export default class BercailShep extends View {
               .on_mouse_down("left", (e, cx) => {
                 cx.stop_propagation();
                 board.pointer =
-                  e.click_count > 1 || Date.now() - frame.since < 500 ? null : { frame, action, since: frame.since };
+                  e.click_count > 1 || Date.now() - frame.since < 500 || (c.guard && !board.focused())
+                    ? null
+                    : { frame, action, since: frame.since };
               })
               .on_click((e, cx) => {
                 cx.stop_propagation();
@@ -2020,6 +2060,8 @@ export default class BercailShep extends View {
       body.push(item);
     }
     if (!board.selected) this.selectedAt = null;
+    const reveal = board.frame?.reveal;
+    if (reveal) body.push(div().absolute().left(0).top(reveal.top).w(1).h(reveal.height));
     const total = checking ? "Project unknown · Find desks with /" : (count ?? "Live desks unavailable");
     body.push(heading(`Work in progress · ${total}`));
     for (const { name, live } of work) {
@@ -3061,6 +3103,11 @@ export default class BercailShep extends View {
   // The keys start over when the panel or the window loses the keyboard (init's timer looks):
   // a key pressed elsewhere may still be down when it comes back.
   unsettle() {
+    if (this.role === "nav" && board.selected?.card.guard && board.selected.choice !== null) {
+      board.pointer = board.frame = null;
+      board.selected = { card: board.selected.card, choice: null };
+      decisionsChanged();
+    }
     this.presses = {};
     this.settled = false;
   }

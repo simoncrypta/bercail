@@ -6,13 +6,15 @@ The window opens on **Home**. Press `/` to find a desk by name, job ID or title,
 
 **Needs you** shows one card per decision, soonest default first, then the oldest waits. Press `n`, `↓` or `j` to highlight the next card, `↑` or `k` for the previous one. The list wraps at both ends. Press `d` or click **Discuss** to talk it over. If Home says decisions are unavailable, it keeps the last list until the next successful read.
 
-[Answer a plan or write on Home](shep.md#answering-on-home): pick with `1`–`9` or `←` `→`, then tap `Enter` to answer or `Esc` to clear the pick. With no pick, `Enter` opens the card in [Decisions](shep.md#answering), even when Shep recommends a choice. After answering, press `n` for the next card.
+[Answer on Home](shep.md#answering-on-home): pick with `1`–`9` or `←` `→`, then tap `Enter` to answer or `Esc` to clear the pick. With no pick, `Enter` opens the card in [Decisions](shep.md#answering), even when Shep recommends a choice. After answering, press `n` for the next card.
 
 By mouse, click a choice, then **Answer**. On a timed card, **Answer** can take the ★ it names without a pick. Click the card body to open it in Decisions.
 
+On a **Guard** card, `1` picks **Allow** and `2` picks **Deny**. Nothing starts selected. Losing focus clears your pick. If **Answer Allow** or **Answer Deny** is out of view, the first `Enter` scrolls to it without answering. Picking doesn’t stop the clock.
+
 On a fresh **Shep picked** plan or plain commit, tap `o` (**OK**) to adopt the pick or, when offered, `r` (**Undo**) to ask Shep to undo its work. `n` skips **Undoing** cards. Use an arrow to highlight one for Discuss. To name a different choice, open Decisions and use **Reverse**.
 
-Use Decisions for guard, review, land and merge cards and writes Home can’t identify. In both views a plan or action with no deadline starts with nothing selected.
+Use Decisions for review, land and merge cards and writes Home can’t identify. In both views a plan or action with no deadline starts with nothing selected.
 
 **Work in progress** groups the other live desks by project. Click a desk to visit its lead.
 

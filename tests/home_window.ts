@@ -51,6 +51,9 @@ export async function homeWindow(cards: () => any[]) {
     const body = byId(root, "home-body");
     herdr.list.laid = body.kids.map(() => 100);
     for (const child of body.kids) elementRecord(child).on.on_size_change?.({ width: 316, height: 100 }, cx);
+    for (const el of all(root)) {
+      if (el.id?.startsWith("home-answer-")) el.on.on_size_change?.({ width: 282, height: 32 }, cx);
+    }
     return root;
   }
   function press(key: string) {

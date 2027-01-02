@@ -27,8 +27,8 @@ then oldest first among those without a default. Show time left or Waiting.
 Highlight a card to read its effects, warnings and keys. `d` opens Discuss.
 
 **Answer on Home** (B7 parts 3–4, Q2685, Q2686). Accept answers on plan cards
-and on write cards with a known action. Guard, review (including LGTM
-commits), land and merge cards say **Answer in Decisions**. On a fresh
+and on write cards with a known action. Review (including LGTM commits),
+land and merge cards say **Answer in Decisions**. On a fresh
 **Shep picked** plan or plain commit, `o` adopts the pick. `r` requests
 Undo without another choice, only on the current card for that topic.
 **Undoing** stays visible but no longer counts as waiting on Simon.
@@ -180,10 +180,12 @@ there is one (Q2313, Q2319). After a reversible default, show **Shep picked**.
 OK adopts the pick. Undo requests Reverse. Keep the card until Shep undoes
 only what it did, then ask again (Q2316).
 
-**Guard** (`273:2565`, B10 part 1, Q2763). Home shows the worker’s full
+**Guard** (`273:2565`, B10 parts 1–2, Q2763). Home shows the worker’s full
 brief, both consequences and any **Shep suggests** line before highlight.
-Allow and Deny are plain text. Open Decisions to answer. A qualifying local
-or private step counts down to Allow after an hour (Q2317). Other new cards
+Nothing starts selected. Pick **Allow** or **Deny**, then submit the named
+choice through the [same recorder and worker as Decisions](../shep.md#answering-on-home).
+A pick doesn’t stop the clock. A qualifying local or private step counts
+down to Allow after an hour (Q2317). Other new cards
 wait for Simon without a deadline (Q2591). Older cards keep their original
 expiry. A policy exemption that needs no card is not a pick.
 

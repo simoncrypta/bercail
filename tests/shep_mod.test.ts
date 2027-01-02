@@ -282,10 +282,14 @@ const draw = (d: any) => {
   herdr.els.length = 0;
   d.render(cx);
   const z = herdr.settings?.zoom ?? 1;
-  const body = el("home-body");
+  const body: El = el("home-body");
   if (body) {
-    L().laid = body.kids.map(() => 100);
-    for (const child of body.kids) elementRecord(child).on.on_size_change?.({ width: 316, height: 100 }, cx);
+    L().laid = body.kids.map((child) => L().heights[elementRecord(child).id!] ?? 100);
+    body.kids.forEach((child, i) =>
+      elementRecord(child).on.on_size_change?.({ width: 316, height: z * L().laid[i] }, cx),
+    );
+    for (const button of herdr.els.filter((e) => e.id?.startsWith("home-answer-")))
+      button.on.on_size_change?.({ width: 282, height: z * 32 }, cx);
     return;
   }
   const cards = herdr.els.filter((e) => /^decision-Q\d+@\d+$/.test(e.id ?? ""));
@@ -1146,7 +1150,7 @@ it("Home directs approvals and defaults to Decisions without turning worker advi
     recommendation: null,
   });
   const home = await browsing([
-    card("Q1@1", { ...worker, kind: "guard", guard: { defaults: false } }),
+    card("Q1@1", { ...worker, kind: "action", target: { action: "guard" } }),
     card("Q2@1", { ...worker, kind: "land" }),
     card("Q3@1"),
     card("Q4@1", action("commit", "LGTM, commit it")),
@@ -1170,7 +1174,7 @@ it("Home directs approvals and defaults to Decisions without turning worker advi
       expect(read()).not.toContain("★");
     }
   }
-  press(home, "n", "2", "enter"); // Even a guard Deny stays in Decisions.
+  press(home, "n", "2", "enter"); // Only the worker's own card can take a guard answer.
   await tick();
   expect(columns()).toContain("shep");
   expect(answers()).toEqual([]);
@@ -1213,12 +1217,18 @@ it("Home shows the whole guard card before and after highlight, without answerin
     expect(two).toMatch(/Allow: .+run/i);
     expect(two).toMatch(/Deny: .+not run/i);
     expect(two).not.toContain("Shep suggests");
-    const controls = herdr.els.filter((e) => /^home-(choice|answer|ok|undo)-/.test(e.id ?? ""));
-    expect(controls, `${when}: no controls, even disabled`).toEqual([]);
+    expect(homeActions().filter((id) => id.startsWith("home-choice-"))).toHaveLength(4);
   };
   check("before highlight");
-  press(home, "n", "1", "2");
+  press(home, "n");
+  expect(clicks()).not.toContain("home-answer-Q1@1");
+  press(home, "right");
+  expect(text(el("home-answer-Q1@1"))).toContain("Answer Allow");
+  press(home, "left");
+  expect(text(el("home-answer-Q1@1"))).toContain("Answer Deny");
   check("after highlight and keys");
+  press(home, "escape");
+  expect(clicks()).not.toContain("home-answer-Q1@1");
   expect([answers(), columns()], "keys answer nothing").toEqual([[], ["home"]]);
   later = Date.parse(soon) - start;
   draw(home);
@@ -1247,6 +1257,110 @@ const homeClick = (id: string) => {
   el("home-root").on.on_window_mouse_up?.({}, cx);
   expect(stop, "don't also open Decisions").toHaveBeenCalled();
 };
+
+const homeGuard = (extra = {}) =>
+  card("Q1@1", {
+    kind: "guard",
+    guard: { expires: null, defaults: false },
+    options: ["Allow", "Deny"],
+    recommendation: null,
+    ...extra,
+  });
+
+it.each([{ status: "stale" }, { status: "unavailable" }, { brief: "" }])(
+  "Home guard keeps only 2 Deny for %j",
+  async (extra) => {
+    const home = await browsing([homeGuard(extra)]);
+    press(home, "n", "1");
+    expect(homeActions()).toEqual(["home-choice-Q1@1-1"]);
+    expect(texts().join(" ")).toMatch(/Allow unavailable/);
+    press(home, "2", "enter");
+    await tick();
+    expect(answers()).toMatchObject([{ choice: "Deny" }]);
+  },
+);
+
+it("Home guard rechecks expiry on release without a poll, but still lets a click deny", async () => {
+  const home = await browsing([
+    homeGuard({ guard: { expires: new Date(start + 60000).toISOString(), defaults: true } }),
+  ]);
+  press(home, "n", "1");
+  later = 59900;
+  down(home, "enter");
+  up(home, "enter"); // A short press that ends exactly at zero.
+  await tick();
+  expect(answers()).toEqual([]);
+  draw(home);
+  expect(homeActions()).toEqual(["home-choice-Q1@1-1"]);
+  homeClick("home-choice-Q1@1-1");
+  draw(home);
+  later += 600;
+  homeClick("home-answer-Q1@1");
+  await tick();
+  expect(answers()).toMatchObject([{ choice: "Deny" }]);
+});
+
+it("Home guard clears on blur, ignores repeats on return and never answers a script or across search", async () => {
+  const home = await browsing([homeGuard()]);
+  press(home, "n", "1");
+  expect(clicks()).toContain("home-answer-Q1@1");
+  await v.command("answer:Q1@1:Allow");
+  await v.command("home");
+  v.sync();
+  expect(answers()).toEqual([]);
+  leave();
+  for (const timer of herdr.timers) timer(cx);
+  herdr.panelFocused = true;
+  draw(home);
+  expect(clicks()).not.toContain("home-answer-Q1@1");
+  down(home, "1");
+  down(home, "1");
+  up(home, "1");
+  draw(home);
+  expect(clicks()).not.toContain("home-answer-Q1@1");
+  press(home, "1");
+  expect(clicks()).toContain("home-answer-Q1@1");
+  down(home, "enter");
+  await v.command("search");
+  await v.command("search-closed");
+  up(home, "enter");
+  draw(home);
+  expect(clicks()).not.toContain("home-answer-Q1@1");
+  expect(answers()).toEqual([]);
+});
+
+it("Home guard reveals the measured Answer before submitting a tall card", async () => {
+  const home = await browsing([homeGuard()]);
+  Object.assign(L(), { heights: { "home-Q1@1": 1200 }, view: 600 });
+  press(home, "n", "1");
+  L().y = 148; // top: padding, heading and gap
+  press(home, "enter");
+  await tick();
+  expect(answers()).toEqual([]);
+  const anchor = elementRecord(el("home-body").kids[2]).styles;
+  expect(anchor.top).toEqual([148 + 1200 - 17 - 32]);
+  expect(herdr.scrolls.at(-1)).toBe(2);
+  L().y = anchor.top[0] + anchor.h[0] - L().view;
+  press(home, "enter");
+  await tick();
+  expect(answers()).toMatchObject([{ choice: "Allow" }]);
+});
+
+it("Home guard clears a pick on new advice and a failed panel disables even Deny", async () => {
+  const cards = [homeGuard()];
+  const home = await browsing(cards);
+  press(home, "n", "1");
+  expect(clicks()).toContain("home-answer-Q1@1");
+  cards[0] = homeGuard({ advice: { choice: "Deny", why: "Wait" } });
+  await loadDecisions();
+  draw(home);
+  expect(clicks()).not.toContain("home-answer-Q1@1");
+  press(home, "2");
+  herdr.exec = panelExec({ cards: null });
+  await loadDecisions();
+  draw(home);
+  expect(homeActions()).toEqual([]);
+});
 
 it("Home answers only the displayed pick on release, then n resumes where the card left", async () => {
   const cards = [homePlan("Q1@1"), homePlan("Q2@3"), homePlan("Q3@1")];
