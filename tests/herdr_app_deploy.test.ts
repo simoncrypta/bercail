@@ -505,6 +505,50 @@ it("update keeps the app's layout edits and restores the mod", async () => {
 
 const oldLayout = `jq '.background = "old"' "$ROOT/bercail/layouts/bercail.json" >"$BERCAIL_SHARE_DIR/herdr-app/layouts/bercail.json"`;
 
+linux.each([
+  ["layout", "layouts/bercail.json", '{"background":"old"}', '.background == "chrome"'],
+  [
+    "keys",
+    "keys.json",
+    '{"layout:bercail":{"ctrl-shift-r":"old.review"}}',
+    '.["layout:bercail"]["ctrl-shift-r"] == "bercail-desk.review"',
+  ],
+])("a failed compiled %s copy keeps the old record so the next update retries", async (step, file, old, updated) => {
+  const { direct, stub, bash, predicate } = await compiled();
+  // A linked layout, like the keymap, is copied in place.
+  await direct(
+    `mkdir -p "$APP/layouts" "$BERCAIL_SHARE_DIR/herdr-app/layouts"
+    live="$APP/$1"; record="$BERCAIL_SHARE_DIR/herdr-app/$1"
+    echo "$2" >"$HOME/old"
+    cp "$HOME/old" "$record"
+    cp "$HOME/old" "$HOME/live"
+    ln -s "$HOME/live" "$live"`,
+    file,
+    old,
+  );
+  stub(
+    "cp",
+    `for dest; do :; done
+    if [ "$dest" = "$HOME/.config/herdr-app/${file}" ]; then
+      echo 'cp: simulated app write failure' >&2; exit 1
+    fi
+    exec /usr/bin/cp "$@"`,
+  );
+  const failed = await bash("deploy_herdr_app");
+  expect(failed.status, failed.output).toBe(0);
+  expect(failed.output).toContain("cp: simulated app write failure");
+  if (step === "keys") expect(failed.output).toContain("key ctrl-shift-r: yours is old.review");
+  expect(await predicate('cmp "$HOME/old" "$live"')).toBe(true);
+  expect.soft(await predicate('cmp "$HOME/old" "$record"')).toBe(true);
+
+  stub("cp", 'exec /usr/bin/cp "$@"');
+  const retried = await bash("deploy_herdr_app");
+  expect(retried.status, retried.output).toBe(0);
+  expect(await predicate(`[[ $(grep -cx "install herdr $1" "$HOME/calls") == 2 ]]`, step)).toBe(true);
+  expect(await predicate('jq -e "$1" "$live" >/dev/null', updated)).toBe(true);
+  expect(await predicate('jq -e "$1" "$record" >/dev/null', updated)).toBe(true);
+});
+
 it("a new shipped layout replaces the installed one", async () => {
   const { appEditsThenUpdate, direct, same, reported } = await fixture();
   await appEditsThenUpdate();

@@ -34,12 +34,12 @@ const temporary = Effect.gen(function* () {
   );
 });
 
-// Both steps are best effort. Even when a destination copy fails the installer
-// still records the shipped bytes, and reports conflicts against the live file.
+// A failed copy must leave the old record in place for the next update.
 const publish = Effect.fn(function* (src: string, dest: string, dry: boolean, record = false) {
   const { copy } = yield* copier(dry);
-  yield* copy(src, dest, record ? null : dest).pipe(
-    Effect.catch(({ message }) => Console.error(message.startsWith("cp:") ? message : `error: ${message}`)),
+  return yield* copy(src, dest, record ? null : dest).pipe(
+    Effect.tapError(({ message }) => Console.error(message.startsWith("cp:") ? message : `error: ${message}`)),
+    Effect.isSuccess,
   );
 });
 
@@ -117,8 +117,8 @@ const layout = Effect.fn(function* ({ source, dest, shipped, lib, force, dry }: 
       return yield* failure("merge live desks");
     }
   }
-  yield* publish(out, dest, dry);
-  if (!dry) {
+  const installed = yield* publish(out, dest, dry);
+  if (installed && !dry) {
     yield* publish(next, shipped, false, true);
   }
 });
@@ -178,11 +178,10 @@ const keys = Effect.fn(function* ({ source, dest, shipped, lib, dry }: Install) 
   if (dry) {
     return;
   }
-  if (!same) {
-    // Unlike the layout, an existing keymap is always updated in place.
-    yield* proc.run("cp", ["--", tmp, dest], { inheritOutput: true });
+  // Unlike the layout, an existing keymap is always updated in place.
+  if (same || (yield* proc.run("cp", ["--", tmp, dest], { inheritOutput: true })).exitCode === 0) {
+    yield* publish(ours, shipped, false, true);
   }
-  yield* publish(ours, shipped, false, true);
   if (yield* isFile(dest)) {
     for (const line of yield* keyConflicts("jq", dest, section, Buffer.from(defaults.stdout))) {
       yield* Console.error(`warning: ${line}`);
