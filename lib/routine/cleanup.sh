@@ -145,8 +145,8 @@ while IFS= read -r rec; do
   if ((rc == 0)); then
     finding "cleanup:$top" "$issue: ${job#*$'\t'} is closed; bercail cleanup can retire its worktree" \
       "$top${branch:+ (branch $branch)}" "$main" "$issue"
-  elif ((rc == 1 || rc == 2 || rc == 127 || rc > 128)); then
-    # 3 is a refusal. These are a check that could not read, never ran or was killed.
+  elif ((rc != 3)); then
+    # Only 3 is a refusal. A failed check must not erase a saved finding.
     _source_failed "cleanup --check $top could not read what it needs: $(sed -n 's/^error: //p' <<<"$err" | tail -n 1)"
   fi
 done < <(jq -c 'group_by(.path) | map(last) | .[]' <<<"$records")

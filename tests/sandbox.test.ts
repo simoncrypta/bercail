@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -117,6 +118,47 @@ it("bercail sandbox refuses a box others can write to", (ctx) => {
   const result = run([cli, "sandbox", box, "--", "true"]);
   expect(result.status, result.output).toBe(1);
   expect(result.output).toContain("others can write to it");
+});
+
+it("bercail sandbox rejects a writable box even when its name is just a newline", () => {
+  const { dir, run } = isolate();
+  const box = join(dir, "\n");
+  mkdirSync(box);
+  chmodSync(box, 0o777);
+  const result = run([cli, "sandbox", "\n", "--", "true"]);
+  expect(result.status, result.output).toBe(1);
+  expect(result.output).toContain("others can write to it");
+});
+
+it("bercail sandbox stops before the command if find cannot check permissions", () => {
+  const { dir, run, stub } = isolate();
+  const box = join(dir, "box");
+  const ran = join(dir, "ran");
+  mkdirSync(box);
+  chmodSync(box, 0o777);
+  stub("find", "exit 1");
+  const result = run([cli, "sandbox", box, "--", "touch", ran]);
+  expect(existsSync(ran)).toBe(false);
+  expect(result.status, result.output).toBe(1);
+  expect(result.output).toContain(`cannot check permissions on ${realpathSync(box)}`);
+});
+
+it.each(["my box\n", "\n"])("bercail sandbox keeps a trailing newline in %j", (name) => {
+  const { dir, run } = isolate();
+  const box = join(realpathSync(dir), name);
+  const script = `printf '%s\\n' "$HOME" "$XDG_RUNTIME_DIR" "$TMPDIR"`;
+  const result = run([cli, "sandbox", name, "--", "bash", "-c", script]);
+  expect(result.status, result.output).toBe(0);
+  expect(result.output).toBe(`${box}/home\n${box}/run\n${box}/tmp\n`);
+});
+
+it("a relative launcher finds its libs with CDPATH set", (ctx) => {
+  const { run, needCompiled } = isolate();
+  needCompiled(ctx);
+  // run's exec can turn the program name into an absolute path.
+  const result = run(["bash", "bin/bercail", "version"], { cwd: ROOT, env: { CDPATH: "." } });
+  expect(result.status, result.output).toBe(0);
+  expect(result.output).toMatch(/^bercail \d+\.\d+\.\d+/);
 });
 
 it("a deployed bercail, whose libs are not beside it or under the scratch HOME, still runs a sandbox", (ctx) => {

@@ -484,7 +484,7 @@ ledger() {
   mv "$BATS_TEST_TMPDIR/bin/node" "$BATS_TEST_TMPDIR/bin/node.real"
   printf '#!/bin/sh\ncase "$*" in *"cleanup check"*) exit "$STATUS" ;; esac\nexec "$0.real" "$@"\n' >"$BATS_TEST_TMPDIR/bin/node"
   chmod +x "$BATS_TEST_TMPDIR/bin/node"
-  for status in 1 127 137; do
+  for status in 1 2 126 127 128 137; do
     rc=0
     out="$(STATUS="$status" query 2>&1)" || rc=$?
     assert_eq 1 "$rc" "a check that exits $status: $out"
