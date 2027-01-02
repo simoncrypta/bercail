@@ -101,9 +101,20 @@ it("doctor exits zero on a complete deployed install with no recorded source", (
   writeFileSync(join(pi, "../stat"), "btime 1000\n");
   writeFileSync(join(pi, "cmdline"), `pi\0-e\0${share}/pi/extensions/guard.ts\0`);
   writeFileSync(join(pi, "stat"), `4242 (pi) S 1 ${"0 ".repeat(17)}0\n`);
-  const update = run([...isolated, `INSTALL_SRC=${ROOT}`, "BERCAIL_NO_PROMPT=1", join(ROOT, "bin/bercail"), "update"], {
-    cwd: ROOT,
-  });
+  // Keep tests/run.sh's bundle for the clone's many installer calls. The
+  // installed doctor below must run the bundle that update itself built.
+  const update = run(
+    [
+      ...isolated,
+      `TESTS_BUNDLE=${env.TESTS_BUNDLE ?? ""}`,
+      `TESTS_BUNDLE_OF=${env.TESTS_BUNDLE_OF ?? ""}`,
+      `INSTALL_SRC=${ROOT}`,
+      "BERCAIL_NO_PROMPT=1",
+      join(ROOT, "bin/bercail"),
+      "update",
+    ],
+    { cwd: ROOT },
+  );
   expect(update.status, update.output).toBe(0);
   expect(update.output).toContain("\n  - pid 4242: quit it and start it again · changed: guard.ts\n");
   rmSync(source);
