@@ -112,16 +112,16 @@ const description = (root: string, raw: Uint8Array | undefined, tree: string | n
   });
 
 // A stamp in an example, or a second stamp, can't vouch for the report.
-function reportCurrent(report: string | null, tree: string | null) {
+function reportFooter(report: string | null, tree: string | null) {
   const stamp =
     /(?:^|\r?\n)Review-Tree: ([0-9a-f]+)(?:\r?\nDecision-Reply: Q[1-9]\d*@[1-9]\d* [0-9a-f]{64})?(?:\r?\n)?$/;
   const match = report && stamp.exec(report);
   if (!match || match[1] !== tree) {
-    return false;
+    return { reportCurrent: false };
   }
   const body = match.input.slice(0, match.index);
   if (/^[ \t]*(?:Review-Tree|Decision-Reply)\b/im.test(body)) {
-    return false;
+    return { reportCurrent: false };
   }
   let open = "";
   for (const [, fence = "", rest = ""] of body.matchAll(/^[ \t]*(`{3,}|~{3,})(.*)$/gm)) {
@@ -131,7 +131,18 @@ function reportCurrent(report: string | null, tree: string | null) {
       open = "";
     }
   }
-  return !open;
+  if (open) {
+    return { reportCurrent: false };
+  }
+  const choices = [];
+  for (const line of body.split(/\r?\n/).slice(-3).reverse()) {
+    const [, choice, cost] = /^Desk-Choice: (.+?) \| Cost: (.+)$/.exec(line) ?? [];
+    if (!choice?.trim() || !cost?.trim() || Array.from(line).length > 100) {
+      break;
+    }
+    choices.unshift({ choice: choice.trim(), cost: cost.trim() });
+  }
+  return choices.length ? { reportCurrent: true, choices } : { reportCurrent: true };
 }
 
 export const deskJob = (desk: string) =>
@@ -140,13 +151,18 @@ export const deskJob = (desk: string) =>
     const { space, repo, worktree, issue } = key;
     const before = yield* stagedTree(worktree);
     const details = yield* jobDetails(repo, issue, desk);
-    const { change, readable, classified } = yield* stagedMeasure(worktree, yield* policyAt(worktree));
+    const { change, readable, classified, split, readFirst } = yield* stagedMeasure(
+      worktree,
+      yield* policyAt(worktree),
+    );
     const staged =
       readable && classified
         ? {
             files: change.files - change.left_out.files,
             lines: change.lines,
             leftOut: change.left_out.files,
+            split,
+            readFirst,
             highStakes: change.high_stakes,
             review: change.review,
           }
@@ -173,7 +189,7 @@ export const deskJob = (desk: string) =>
     const overview = {
       tree,
       description: yield* description(worktree, raw, tree),
-      reportCurrent: reportCurrent(details.report, tree),
+      ...reportFooter(details.report, tree),
       unstaged: /^.[^ ]/m.test(status.out),
     };
     return { ...job, overview };

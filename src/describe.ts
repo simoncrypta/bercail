@@ -336,6 +336,19 @@ export interface Change {
   readonly over_budget: boolean;
 }
 
+function reviewGroup(path: string, binary: boolean, generated: Set<string>) {
+  if (generated.has(path)) {
+    return "generated";
+  }
+  if (binary || DESC_LOCKFILES.has(path.split("/").at(-1) ?? "")) {
+    return "other";
+  }
+  if (/(^|\/)(tests?|__tests__|specs?)\/|(^|[/._-])(test|spec)[._-][^/]+$/i.test(path)) {
+    return "tests";
+  }
+  return /(^|\/)docs?\/|\.(mdx?|markdown)$/i.test(path) ? "docs" : "code";
+}
+
 // desc_change: the staged change at ROOT as its reviewer meets it. With BASE,
 // from that commit to the index; a merge of the trunk from the trunk's side.
 const measure = (root: string, policy: Readonly<Record<string, PolicyValue>>, base: string, against = "") =>
@@ -405,18 +418,33 @@ const measure = (root: string, policy: Readonly<Record<string, PolicyValue>>, ba
       high.push(POLICY_FILE);
     }
     const highStakes = (yield* sortUnique(high)).filter((path) => path !== "");
-    const files = rows.map(([a, d, p]) => ({
-      out: a === "-" || generated.has(p) || DESC_LOCKFILES.has(p.split("/").at(-1) ?? ""),
-      n: a === "-" ? 0 : Number(a) + Number(d),
-    }));
-    const counted = files.filter((f) => !f.out).reduce((sum, f) => sum + f.n, 0);
-    const left = files.filter((f) => f.out);
+    const split = {
+      code: { files: 0, lines: 0 },
+      tests: { files: 0, lines: 0 },
+      docs: { files: 0, lines: 0 },
+      generated: { files: 0, lines: 0 },
+      other: { files: 0, lines: 0 },
+    };
+    const code: Array<{ path: string; lines: number }> = [];
+    for (const [a, d, path] of rows) {
+      const group = reviewGroup(path, a === "-", generated);
+      const n = a === "-" ? 0 : Number(a) + Number(d);
+      split[group].files++;
+      split[group].lines += n;
+      if (group === "code") {
+        code.push({ path, lines: n });
+      }
+    }
+    const counted = split.code.lines + split.tests.lines + split.docs.lines;
     const stakes = highStakes.length > 0 ? "high" : "low";
     const budget = policy.diff_budget ?? POLICY_DEFAULTS.diff_budget ?? 400;
     const change: Change = {
-      files: files.length,
+      files: rows.length,
       lines: counted,
-      left_out: { files: left.length, lines: left.reduce((sum, f) => sum + f.n, 0) },
+      left_out: {
+        files: split.generated.files + split.other.files,
+        lines: split.generated.lines + split.other.lines,
+      },
       stakes,
       high_stakes: highStakes,
       against: against === "" ? null : against,
@@ -425,7 +453,8 @@ const measure = (root: string, policy: Readonly<Record<string, PolicyValue>>, ba
       diff_budget: budget,
       over_budget: (typeof budget === "number" || typeof budget === "bigint") && counted > budget,
     };
-    return { change, readable, classified };
+    const readFirst = code.sort((a, b) => b.lines - a.lines || byBytes(a.path, b.path)).slice(0, 3);
+    return { change, readable, classified, split, readFirst };
   });
 
 // Shep's queue and brief ask for the staged patch, even on a committed branch.

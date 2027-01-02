@@ -392,8 +392,28 @@ it("job view waits for a visible visit, drops stale reads and gives back the sam
   await press("r");
   expect(calls("tab.new")[0]?.[1]).toMatchObject({ space: "s1", folder: "/work", argv: ["hunk", "diff"] });
   const body = "## Summary\n\nRead on demand.\n\n## Why\n\nLess waiting.\n\n## Tests\n\nThe proof";
-  const overview = { tree: "a", description: { title: "Faster", body }, reportCurrent: true };
-  snapshot = { overview, staged: { files: 1, lines: 2, highStakes: ["risk.ts"], review: "required" } };
+  const overview = {
+    tree: "a",
+    description: { title: "Faster", body },
+    reportCurrent: true,
+    choices: [{ choice: "Cache reads", cost: "More memory" }],
+  };
+  const staged = {
+    files: 3,
+    lines: 9,
+    leftOut: 1,
+    highStakes: ["risk.ts"],
+    review: "required",
+    split: {
+      code: { files: 1, lines: 2 },
+      tests: { files: 1, lines: 4 },
+      docs: { files: 1, lines: 3 },
+      generated: { files: 1, lines: 12 },
+      other: { files: 0, lines: 0 },
+    },
+    readFirst: [{ path: "cache.ts", lines: 2 }],
+  };
+  snapshot = { overview, staged };
   lead.status = "done";
   await frame();
   const finish = async () => {
@@ -409,8 +429,11 @@ it("job view waits for a visible visit, drops stale reads and gives back the sam
   await d.command("job");
   await frame();
   const ready = await finish();
-  for (const s of ["Faster", "Read on demand.", "Less waiting.", "╭─ A ─╮", "risk.ts", "LGTM", "2 lines"])
+  for (const s of ["Faster", "Read on demand.", "Less waiting.", "╭─ A ─╮", "risk.ts", "LGTM", "9 lines"])
     expect(ready).toContain(s);
+  expect(ready).toMatch(/Cache reads.*More memory/);
+  expect(ready).toMatch(/Code 2 lines.*Tests 4.*Docs 3.*Generated 12/);
+  expect(ready).toMatch(/cache\.ts.*2 lines/);
   expect(ready).not.toMatch(/proof|Asked/);
   await press("d");
   expect(text(await frame()).join(" ")).toMatch(/proof.*Asked.*Before/);
@@ -423,7 +446,19 @@ it("job view waits for a visible visit, drops stale reads and gives back the sam
   expect(report).toMatch(/Before.*stateDiagram-v2.*A --> B: start.*Between.*gantt.*After/);
   expect(report).not.toContain("╭─ A ─╮");
   await press("d");
-  expect(text(await frame()).join(" ")).not.toMatch(/Before|stateDiagram-v2|╭─ A ─╮/);
+  expect(text(await frame()).join(" ")).not.toMatch(/Before|stateDiagram-v2|╭─ A ─╮|Cache reads/);
+  snapshot = {
+    overview: { ...overview, description: null },
+    staged,
+    report: "Old summary\nDesk-Choice: Cache reads | Cost: More memory",
+    reportBlocks: undefined,
+  };
+  await press("u");
+  await frame();
+  const fallback = await finish();
+  expect(fallback).toContain("Old summary");
+  expect(fallback).not.toContain("Cache reads");
+  snapshot = { overview, staged };
   await press("q");
   async function revisit() {
     herdr.focused.tab = "review";

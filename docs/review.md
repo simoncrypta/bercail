@@ -4,7 +4,11 @@ Agents stage their changes and leave them uncommitted. When a desk finishes with
 
 Review is a tab in the space. Own work → `tuicr -w` (everything uncommitted: staged, unstaged, and untracked; agents stage and never commit unreviewed work); someone else's PR on this checkout → `tuicr pr <n>`. Bercail adds `-w` or `pr <n>` only with `review = "tuicr"` (see [config](config.md)); any other `review` runs as written.
 
-The overview shows the size and stakes of the staged change, which paths make it high stakes and whether the policy requires your LGTM. It shows the opening of `.bercail/description.md` only when stamped for this staged tree. Otherwise it says why and shows the desk report instead. A chart appears only when the report's final `Review-Tree: <full tree ID>` matches. Older reports are marked unverified.
+The overview shows the size and stakes of the staged change, which paths make it high stakes and whether the policy requires your LGTM. It shows the opening of `.bercail/description.md` only when stamped for this staged tree. Otherwise it says why and shows the desk report instead. The overview shows the chart and any desk choices only when the report's final `Review-Tree: <full tree ID>` matches. Older reports are marked unverified.
+
+- **Staged** shows the file total and the lines added plus removed. The next line splits those lines into code, tests and docs. Generated files, lockfiles and binaries appear separately and don’t count toward the total. **Read first** lists up to three code files with the most changed lines.
+- **Desk choices** lists tradeoffs the desk made on its own. The desk puts up to three consecutive lines of `Desk-Choice: <choice> | Cost: <tradeoff>` immediately above `Review-Tree`, each at most 100 characters. No lines, no section.
+- **Charts** keep the steps below the drawing. An arrow can disappear even when every label fits.
 
 Press `d` for the full description, proof, request and report, `u` to refresh or `q` for [Shell](keys.md). `Ctrl+Shift+R` opens Review from anywhere. Opening it approves nothing. A live Review tab is selected, not restarted. A tab whose tool has quit opens fresh. An agent can open and close it with `herdr-app do bercail-desk.review:$HC_TERMINAL_ID` and `bercail-desk.close-review:$HC_TERMINAL_ID`.
 

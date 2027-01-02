@@ -1151,15 +1151,30 @@ export default class BercailDesk extends View {
       if (!overview || v.details) section("Asked", j.request || "No request recorded", j.requestBlocks);
       if (!overview || v.details || !desc?.body) {
         let blocks = j.reportBlocks;
-        if (overview && !v.details) blocks = blocks?.filter((part) => typeof part === "string");
-        else if (overview && !overview.reportCurrent)
+        let report = j.report || "None yet";
+        if (overview && !v.details) {
+          // Even a short unverified report can put its footer in the preview.
+          report = (blocks?.filter((part) => typeof part === "string").join("") ?? report).replace(
+            /^Desk-Choice:.*$/gm,
+            "",
+          );
+          blocks = undefined;
+        } else if (overview && !overview.reportCurrent)
           blocks = blocks?.map((part) => (typeof part === "string" ? part : { source: part.source }));
-        section("Desk report", j.report || "None yet", blocks);
+        section("Desk report", report, blocks);
       }
       const s = j.staged;
       const count = (n, unit) => `${n} ${unit}${n === 1 ? "" : "s"}`;
       const extra = s?.leftOut ? ` + ${s.leftOut} excluded` : "";
-      section("Staged", s ? `${count(s.files, "file")} · ${count(s.lines, "line")}${extra}` : "Count unavailable");
+      const size = s ? `${count(s.files, "file")} · ${count(s.lines, "line")}${extra}` : "Count unavailable";
+      if (overview && s?.split) {
+        line(`Staged   ·   ${size}`, t.accent, 13);
+        const { code, tests, docs, generated, other } = s.split;
+        const groups = [`Code ${count(code.lines, "line")}`, `Tests ${tests.lines}`, `Docs ${docs.lines}`];
+        if (generated.files) groups.push(`Generated ${generated.lines}`);
+        if (other.files) groups.push(`Locks/binary ${other.lines}`);
+        line(groups.join("  ·  "));
+      } else section("Staged", size);
       if (overview && s) {
         const stakes = s.highStakes.length ? "High" : "Low";
         line(`${stakes} stakes   ·   LGTM ${s.review}   ·   Check Decisions`, t.muted);
@@ -1169,6 +1184,14 @@ export default class BercailDesk extends View {
       if (!v.details && overview?.reportCurrent) {
         const diagram = j.reportBlocks?.find((part) => typeof part !== "string");
         if (diagram) chart(diagram);
+        if (overview.choices?.length) {
+          line("Desk choices", t.accent, 13);
+          for (const { choice, cost } of overview.choices) line(`${choice}  ·  Cost: ${cost}`);
+        }
+      }
+      if (overview && s?.readFirst?.length) {
+        line("Read first", t.accent, 13);
+        line(s.readFirst.map(({ path, lines }) => `${path} (${count(lines, "line")})`).join("   ·   "));
       }
       if (v.details) section("Source", j.url || j.issue);
     }

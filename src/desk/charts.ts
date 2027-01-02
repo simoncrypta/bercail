@@ -1,11 +1,8 @@
-import type { Span } from "lovely-mermaid";
 import { render } from "lovely-mermaid";
 import { filterDiagram } from "../shep/diagram.ts";
 
-// An overwritten label can still be a substring of another, or appear once
-// on two edges. Account for one whole span per label. Keep aliases with the
-// arrows and, for syntax we don't recognise, keep the statements as written.
-function transitions(source: string, spans: Array<Span>) {
+// Keep the steps even when all labels fit: the renderer can silently drop an arrow.
+function transitions(source: string) {
   const lines = source
     .split("\n")
     .map((s) => s.trim())
@@ -13,24 +10,7 @@ function transitions(source: string, spans: Array<Span>) {
   if (!/^stateDiagram(?:-v2)?$/i.test(lines[0] ?? "")) {
     return lines;
   }
-  const body = lines.slice(1).filter((s) => !/^direction (TB|LR|RL|BT)$/i.test(s));
-  const labels = spans.flatMap((s) => (s.role === "edgeLabel" ? [s.text.trim()] : []));
-  const nodes = new Set(spans.flatMap((s) => (s.role === "text" ? [s.text.trim()] : [])));
-  nodes.add("[*]");
-  for (const line of body) {
-    const arrow = /^([\w.-]+|\[\*\])\s*-->\s*([\w.-]+|\[\*\])(?:\s*:\s*(.+))?$/.exec(line);
-    if (!arrow || !nodes.has(arrow[1] ?? "") || !nodes.has(arrow[2] ?? "")) {
-      return body;
-    }
-    if (arrow[3]) {
-      const index = labels.indexOf(arrow[3]);
-      if (index < 0) {
-        return body;
-      }
-      labels.splice(index, 1);
-    }
-  }
-  return undefined;
+  return lines.slice(1).filter((s) => !/^direction (TB|LR|RL|BT)$/i.test(s));
 }
 
 function chart(source: string, ordinal: number) {
@@ -49,7 +29,7 @@ function chart(source: string, ordinal: number) {
       const label = spans.find((s) => s.role === "text" || s.role === "edgeLabel");
       return { text, role: label?.role ?? spans.find((s) => s.role !== "none")?.role };
     });
-    return { source, width: art.width, art: rows, transitions: transitions(source, art.styled.flat()) };
+    return { source, width: art.width, art: rows, transitions: transitions(source) };
   } catch {
     return { source };
   }

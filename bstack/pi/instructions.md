@@ -154,6 +154,9 @@ run, any reviewing model worked on the change or the review is incomplete.
   report on the job too: `bd comment <id>` or `bercail job comment trail:<n>`
   (report on stdin). For a validated staged change, end the report with
   `Review-Tree: <full tree ID from validate.json>`, before any Decision-Reply.
+  Immediately above Review-Tree, list up to three choices you made on your
+  own, one per line: `Desk-Choice: <choice> | Cost: <tradeoff>` (100 characters
+  per line at most). If none, omit these lines.
 - When the final Beads report answers one `decision` follow-up whose request
   ID is a card token, end the comment with `Decision-Reply: Qn@rev PAYLOAD`.
   Copy `request.id` and `request.payload` from that dispatch. Omit the line

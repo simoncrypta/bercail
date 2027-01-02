@@ -345,7 +345,67 @@ it("desk job reads the named desk's request, report and staged counts in a share
   expect(out).not.toMatch(/META-SECRET|screen line|Allow git push|bercail handoff/);
 });
 
+it("desk job splits staged lines and suggests the three largest counted code paths", (ctx) => {
+  const { wt, checked, git } = briefFixture(ctx);
+  for (const dir of ["tests", "docs"]) mkdirSync(join(wt, dir));
+  writeFileSync(join(wt, ".gitattributes"), "generated.ts linguist-generated\n");
+  const code = { "c.ts": 2, "b.ts": 2, "a.ts": 2, "z.ts": 3 };
+  const tests = { "tests/data": 5, "a.test.ts": 6, "a.spec.js": 7 };
+  const docs = { "docs/page": 3, "README.md": 4 };
+  const paths = { ...code, ...tests, ...docs, "package-lock.json": 8, "generated.ts": 9 };
+  for (const [path, lines] of Object.entries(paths)) writeFileSync(join(wt, path), "x\n".repeat(lines));
+  writeFileSync(join(wt, "binary"), "\0");
+  git(wt, "add", "binary", ...Object.keys(paths));
+  expect(JSON.parse(checked(job)).staged).toMatchObject({
+    files: 9,
+    lines: 34,
+    leftOut: 3,
+    split: {
+      code: { files: 4, lines: 9 },
+      tests: { files: 3, lines: 18 },
+      docs: { files: 2, lines: 7 },
+      generated: { files: 1, lines: 9 },
+      other: { files: 2, lines: 8 },
+    },
+    readFirst: [
+      { path: "z.ts", lines: 3 },
+      { path: "a.ts", lines: 2 },
+      { path: "b.ts", lines: 2 },
+    ],
+  });
+});
+
 const fence = (source: string) => `\`\`\`mermaid\n${source}\n\`\`\``;
+
+it("desk job shows only consecutive choices with costs at the current report footer", (ctx) => {
+  const { wt, comments, checked, git } = briefFixture(ctx);
+  writeFileSync(join(wt, "login"), "first");
+  git(wt, "add", "login");
+  const stamp = `Review-Tree: ${git(wt, "write-tree")}`;
+  const choices = (body: string, tree = stamp) => {
+    const text = `${body}\n${tree}\nDecision-Reply: Q3@1 ${"a".repeat(64)}\n`;
+    writeJson(comments, [{ author: "desk t9", text }]);
+    return JSON.parse(checked(job)).overview.choices;
+  };
+  const line = "Desk-Choice: Cache | Cost: Memory";
+  const last = "Desk-Choice: Wait | Cost: Time";
+  expect(choices(`${line}\n${line}\n${last}\n${line}`)).toEqual([
+    { choice: "Cache", cost: "Memory" },
+    { choice: "Wait", cost: "Time" },
+    { choice: "Cache", cost: "Memory" },
+  ]);
+  expect(choices(line, `Review-Tree: ${"0".repeat(40)}`)).toBeUndefined();
+  for (const body of [
+    fence(line),
+    `${line}\nOther`,
+    `~~~\n${line}`,
+    "Desk-Choice:  | Cost: X",
+    "Desk-Choice: X | Cost:  ",
+    line.padEnd(101, "x"),
+  ]) {
+    expect(choices(body), body).toBeUndefined();
+  }
+});
 
 it("desk job binds the description and the last report to the staged tree, not unstaged edits", (ctx) => {
   const { wt, comments, checked, git, beforeRead } = briefFixture(ctx);
@@ -431,7 +491,7 @@ it("desk job splits fenced charts in place and filters controls and links withou
   writeJson(issue, { id: "app-1", title: "Login", description });
   const result = JSON.parse(checked(job));
   expect(result.request).toBe(description);
-  const chart = { source, width: expect.any(Number), art: expect.any(Array) };
+  const chart = { source, width: expect.any(Number), art: expect.any(Array), transitions: ["A --> B: café"] };
   expect(result.requestBlocks).toEqual([before, chart, "\nBetween\n", chart, "\nAfter"]);
   expect(result.requestBlocks[1].art).toContainEqual({ role: "edgeLabel", text: expect.stringContaining("café") });
   expect(result).not.toHaveProperty("reportBlocks");
