@@ -1596,6 +1596,7 @@ function reviewJudge() {
   vi.stubEnv("BERCAIL_BLOCK_REVIEW_JUDGE", pin);
   vi.stubEnv("BERCAIL_REVIEW_TASK", createHash("sha256").update("review").digest("hex"));
   vi.stubEnv("BERCAIL_REVIEW_INPUT", join(dir, "review.input"));
+  vi.stubEnv("BERCAIL_REVIEW_BASE", "unborn");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q");
   git("config", "diff.ignoreSubmodules", "all");
@@ -1608,6 +1609,14 @@ function reviewJudge() {
   };
   return { judge: fresh(), fresh, git, pin };
 }
+
+it("a changed comparison HEAD stops GLM even with the same staged tree", async () => {
+  const { judge, git } = reviewJudge();
+  expect(await judge.emit("input", { text: "review" })).toBeUndefined();
+  git("-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "--allow-empty", "-qm", "base");
+  expect(git("write-tree")).toBe(process.env.BERCAIL_CANDIDATE);
+  expect(await judge.emit("tool_call")).toMatchObject({ block: true, terminate: true });
+});
 
 it("a staged gitlink outside the judge's subdirectory stops the verdict even when Git hides it", async () => {
   const { judge, git } = reviewJudge();

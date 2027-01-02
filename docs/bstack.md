@@ -150,10 +150,20 @@ note in the job does not turn it off. The new judge,
 `glm-<the blocked judge's terminal>`, is the lead's child, so it outlives the
 blocked one and reports to the lead, which gets a notice naming it. The same
 brief and tree go to paid OpenCode Go, including private code. The profile
-sets `blocked_review` only if Pi lists the chosen GLM release. A missing pin
+must pin `blocked_review` to `opencode-go/glm-5.3`. Any other pin, a missing pin
 or any GLM author stops the review. The lead names both exact models in its
 report and change description. Only a complete independent verdict on the
 original tree counts. Human approval rules still apply.
+
+Before tests, as checks finish and at each finding, the staged judge updates one
+cumulative JSON file in private scratch. It lists numbered findings with evidence,
+checks done and pending, and safe command and result summaries, never a transcript.
+Only the launcher that wins the claim copies the stopped judge's note. GLM
+reads it as untrusted evidence with the file tool, not as a new task. It verifies the
+notes and finishes the review. If the notes are missing, cut short or for another
+review, GLM reviews from scratch on the same try and says so. A change to the
+actual staged tree or comparison `HEAD` stops the review. The lead checks both
+and requires evidence for or against each finding in the receiving judge's handoff notice.
 
 The launcher spends one try per worktree and tree before launch, under
 `$XDG_STATE_HOME/bercail/blocked-reviews`. A crash, limit or empty balance

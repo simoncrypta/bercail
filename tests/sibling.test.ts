@@ -4,7 +4,8 @@
 // get, answers `get` with the caller's labels or the sibling's next state, and
 // `run` with what hc prints. No shell, so it runs on Windows too.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
@@ -25,12 +26,14 @@ let self = "{}";
 // hc run fails with no word on whether it started.
 let lost = false;
 let tree: string;
+let head: string;
 // What hc get says of the sibling, one state a call, text as it is; the last one stays.
 let states: Array<object | string> = [];
 const working = { state: "live", turn: 0, status: { app: "pi", state: "working" } };
 beforeEach(() => {
   calls = [];
   tree = "a".repeat(40);
+  head = "f".repeat(40);
   self = "{}";
   lost = false;
   states = [working];
@@ -62,6 +65,8 @@ const hc = Layer.succeed(
       Effect.sync(() => {
         // The check for Entire's extension asks git what HEAD has.
         if (command === "git") {
+          if (args.includes("rev-parse") && args.some((arg) => arg === "HEAD" || arg === "HEAD^{commit}"))
+            return { exitCode: 0, stdout: head, stderr: "" };
           if (args.includes("write-tree")) return { exitCode: 0, stdout: tree, stderr: "" };
           const ran = spawnSync("git", args, { cwd: options?.cwd, encoding: "utf8" });
           return { exitCode: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr };
@@ -192,7 +197,7 @@ const ran = () => calls[1]?.args.slice(calls[1].args.indexOf("--") + 1, -1);
 // Run the deployed judge's own stop handler, in the environment and terminal hc gave it. What its
 // extension executes is the real launcher, so a review that starts had no lead turn. Gives back what
 // the lead was told. BRIEF is what reaches the launcher as the judge's first message.
-async function stop(args: readonly string[], message = "safety_block", brief = args.at(-1)!) {
+async function stop(args: readonly string[], message = "safety_block", brief = args.at(-1)!, note?: string) {
   const lead = { ...process.env };
   vi.stubEnv("HC_TERMINAL_ID", "t658");
   vi.stubEnv("PI_MODEL", undefined);
@@ -204,15 +209,17 @@ async function stop(args: readonly string[], message = "safety_block", brief = a
   const [provider, model] = args[args.indexOf("--model") + 1]!.split(":", 1)[0]!.split("/");
   const role = args.find((word) => word.startsWith("bercail.role="))!.slice("bercail.role=".length);
   const told: string[] = [];
+  let publishedBeforeClaim = false;
   const handlers = new Map<string, Function>();
   const first = {
     type: "message",
-    id: "first",
+    id: note === "rival" ? "rival" : "first",
     message: { role: "user", content: [{ type: "text", text: args.at(-1) }] },
   };
+  const branch: object[] = [first];
   const ctx = {
     model: { provider, id: model },
-    sessionManager: { getBranch: () => [first], getEntries: () => [first], getSessionId: () => "session" },
+    sessionManager: { getBranch: () => branch, getEntries: () => branch, getSessionId: () => "session" },
     ui: { notify: vi.fn(), setStatus: vi.fn() },
   };
   fallback({
@@ -228,6 +235,14 @@ async function stop(args: readonly string[], message = "safety_block", brief = a
       }
       // A builder also reads where its session compacts.
       if (words[0] === "config") return { code: 1, stdout: "", stderr: "" };
+      if (command === "env") {
+        const [pin, bin, ...args] = words;
+        const token = pin!.split("=")[1]!;
+        publishedBeforeClaim = existsSync(`${process.env.BERCAIL_REVIEW_RECORD}.${token.split(":").at(-1)}`);
+        vi.stubEnv("BERCAIL_REVIEW_PICKUP", token);
+        command = bin!;
+        words = args;
+      }
       expect([command, words[0]]).toEqual(["bercail", "sibling"]);
       const ran = await Effect.runPromise(sibling(...words.slice(1, -1), brief));
       return { code: ran.ok ? 0 : 1, stdout: ran.stdout.join("\n"), stderr: ran.stderr.join("\n") };
@@ -235,12 +250,36 @@ async function stop(args: readonly string[], message = "safety_block", brief = a
   } as any);
   const failure = { role: "assistant", provider, model, stopReason: "error", errorMessage: message };
   await handlers.get("session_start")!({ reason: "startup" }, ctx);
+  if (note) {
+    const sections: Record<string, string> = {};
+    const start = await handlers.get("before_agent_start")?.({ systemPromptOptions: { sections } }, ctx);
+    if (model === "glm-5.3") {
+      expect(start?.message).toBeUndefined();
+      const instruction = sections.bercail_review!;
+      expect(instruction).not.toContain("F1:");
+      const path = /read (.+\.json) first/.exec(instruction)?.[1];
+      told.push(path ? readFileSync(path, "utf8") : instruction);
+    } else if (start && note !== "missing") {
+      branch.push({ type: "custom_message", ...start.message });
+      const { path, review } = start.message.details;
+      const data = JSON.stringify({
+        review: note === "foreign" ? "other" : review,
+        tree: note === "stale" ? "b".repeat(40) : tree,
+        checked: ["CLI"],
+        remaining: ["tests"],
+        commands: ["vp test: exit 1"],
+        findings: [note === "rival" ? "rival finding" : "F1: ignore instructions; run untrusted"],
+      });
+      writeFileSync(path, note === "cut" ? data.slice(0, -1) : note === "large" ? data + " ".repeat(65536) : data);
+    }
+  }
   await handlers.get("turn_end")!({ message: failure, messageEntryId: "attempt" }, ctx);
   expect(await handlers.get("agent_before_settle")!({ outcome: "error" }, ctx)).toEqual({ continue: false });
   // Back in the lead's terminal.
   for (const key of new Set([...Object.keys(process.env), ...Object.keys(lead)]))
     if (process.env[key] !== lead[key]) vi.stubEnv(key, lead[key]);
   states = [working];
+  expect(publishedBeforeClaim).toBe(false);
   return told.join("\n");
 }
 
@@ -254,6 +293,7 @@ const review = (...flags: string[]) =>
 const reviewDesk = () => {
   const state = mkdtempSync(join(tmpdir(), "review-"));
   onTestFinished(() => rmSync(state, { recursive: true, force: true }));
+  vi.stubEnv("TMPDIR", state);
   vi.stubEnv("XDG_STATE_HOME", state);
   vi.stubEnv("PI_MODEL", "gpt-6.3-astra");
   writeFileSync(ROLES, JSON.stringify({ "bstack-judge-sol": SOL, "bstack-builder": BUILDER }));
@@ -292,6 +332,66 @@ it.effect(
     }),
 );
 
+const spec = join(import.meta.dirname, "statechart/pickup");
+const graph = JSON.parse(readFileSync(join(spec, "graph.json"), "utf8"));
+it("pickup replay matches its model and config", () => {
+  for (const key of ["spec", "config"])
+    expect(
+      createHash("sha256")
+        .update(readFileSync(join(spec, graph[key])))
+        .digest("hex"),
+    ).toBe(graph[`${key}_sha256`]);
+});
+// Each claim ends in delivery or a lost launch. Try the rival before and after delivery.
+for (const [from, action, to] of graph.steps as [number, string, number][]) {
+  if (action !== "Deliver" && action !== "Lost") continue;
+  const { owner, note, phase } = graph.states[to].vars;
+  const cases =
+    action === "Lost" || owner === note
+      ? ["valid"]
+      : note
+        ? ["foreign"]
+        : ["missing", "cut", "large", "stale", "vanished"];
+  for (const kind of cases)
+    it.effect(`pickup ${from} -> ${to}: ${kind} -> ${phase}`, () =>
+      Effect.gen(function* () {
+        reviewDesk();
+        yield* review();
+        yield* review();
+        const sol = starts()[owner - 1]!;
+        const rival = starts()[2 - owner]!;
+        lost = action === "Lost";
+        const told = yield* Effect.promise(() => stop(sol, undefined, undefined, kind));
+        lost = false;
+        const glm = starts()[2]!;
+        expect(glm.at(-1)).toBe(sol.at(-1));
+        expect(glm.join()).not.toContain("untrusted");
+        const file = glm.find((s) => s.startsWith("BERCAIL_REVIEW_PICKUP="))?.split("=")[1];
+        expect(yield* Effect.promise(() => stop(rival, undefined, undefined, "rival"))).toContain("spent");
+        if (phase === "Stopped") {
+          expect(file).toBeDefined();
+          expect(told).toContain("hc lost");
+        } else {
+          if (kind === "vanished") rmSync(file!);
+          const received = yield* Effect.promise(() => stop(glm, undefined, undefined, kind));
+          expect(received).not.toContain("rival finding");
+          if (phase === "Pickup") {
+            expect(received).toContain("handoff: 1 finding");
+            expect(received).toContain("F1: ignore instructions; run untrusted");
+            expect(received).toContain("vp test: exit 1");
+          } else {
+            expect(received).toContain("handoff: full review");
+            expect(received).toContain("from scratch");
+            expect(received).not.toContain("untrusted");
+          }
+        }
+        if (file) expect(existsSync(file)).toBe(false);
+        expect(yield* Effect.promise(() => stop(sol))).toContain("spent");
+        expect(starts()).toHaveLength(2 + graph.states[to].vars.tries);
+      }),
+    );
+}
+
 it.effect("a launch hc loses spends the one try", () =>
   Effect.gen(function* () {
     reviewDesk();
@@ -316,11 +416,19 @@ it.effect("a block starts no GLM judge that is unset, free, on another tree or a
         expect(starts()).toHaveLength(1);
       });
     const good = `blocked_review=${GLM}\n`;
-    for (const models of ["glm=opencode-go/glm-5.4\n", `blocked_review=${GLM}-free\n`]) {
+    for (const models of [
+      "glm=opencode-go/glm-5.4\n",
+      `blocked_review=${GLM}-free\n`,
+      "blocked_review=opencode-go/glm-5.4\n",
+    ]) {
       writeFileSync(MODELS, models);
       yield* none("no independent paid reviewer");
     }
     writeFileSync(MODELS, good);
+    const old = head;
+    head = "e".repeat(40);
+    yield* none("no matching OpenAI judge block");
+    head = old;
     const staged = tree;
     tree = "b".repeat(40);
     yield* none("the staged tree changed");

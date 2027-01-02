@@ -14,6 +14,11 @@ tests/statechart/heavy-queue/graph-lane.json linguist-generated=true
 tests/statechart/heavy-queue/sha256sums linguist-generated=true
 tests/statechart/heavy-queue/chart/** linguist-generated=true
 tests/statechart/heavy-queue/proof/** linguist-generated=true
+# Written by tests/statechart/pickup/check.sh.
+tests/statechart/pickup/graph.json linguist-generated=true
+# The replay checks both inputs byte for byte, including on Windows.
+tests/statechart/pickup/Pickup.tla text eol=lf
+tests/statechart/pickup/replay.cfg text eol=lf
 # Written by tests/statechart/home-pick/check.sh.
 tests/statechart/home-pick/graph.json linguist-generated=true
 # Written by tests/statechart/dispatch-lock/check.sh.

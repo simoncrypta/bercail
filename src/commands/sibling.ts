@@ -4,6 +4,8 @@
 // with no shell, and the brief goes to Pi as its first message. In a repo with
 // Entire on, the argv also loads Entire's extension.
 import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, openSync, readSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { Clock, Console, Effect, Option, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
@@ -33,6 +35,35 @@ const hcError = (error: { readonly message: string; readonly stderr?: string | u
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const spent = "The one GLM try for this change was spent. Simon decides what happens next.";
+
+// Publish only the bytes the stopped judge validated, and only after winning the claim.
+function publish(token: string, record: string, binding: string) {
+  const match = /^([a-f0-9-]{36}):([a-f0-9-]{36}):([0-9a-f]{64})$/.exec(token);
+  if (!match) {
+    return [];
+  }
+  const [, id, nonce, digest] = match;
+  const key = binding + nonce;
+  const path = `${record}.${digest}`;
+  const fd = openSync(
+    resolve(tmpdir(), `${id}.json`),
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 12 * 1024) {
+      return [];
+    }
+    const bytes = Buffer.alloc(stat.size + 1);
+    if (readSync(fd, bytes) !== stat.size || hash(key + bytes.toString("utf8", 0, stat.size)) !== digest) {
+      return [];
+    }
+    writeFileSync(path, bytes.subarray(0, stat.size), { flag: "wx", mode: 0o600 });
+    return [`BERCAIL_REVIEW_PICKUP=${path}`, `BERCAIL_REVIEW_BINDING=${key}`];
+  } finally {
+    closeSync(fd);
+  }
+}
 
 export const siblingCommand = Command.make(
   "sibling",
@@ -143,21 +174,36 @@ export const siblingCommand = Command.make(
           if ("error" in current || current.tree !== tree) {
             return yield* new SiblingError({ message: "the staged tree changed; start a fresh review" });
           }
-          pins.push(`BERCAIL_CANDIDATE=${tree}`, `BERCAIL_REVIEW_TASK=${hash(task)}`);
+          const head = yield* Effect.result(git(dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"));
+          if (head._tag === "Failure") {
+            if (head.failure.status !== 1) {
+              return yield* head.failure;
+            }
+            const branch = yield* git(dir, "symbolic-ref", "--quiet", "--no-recurse", "HEAD");
+            const ref = yield* Effect.result(git(dir, "show-ref", "--exists", branch));
+            if (!branch.startsWith("refs/heads/") || ref._tag === "Success") {
+              return yield* head.failure;
+            }
+            if (ref.failure.status !== 2) {
+              return yield* ref.failure;
+            }
+          }
+          const base = head._tag === "Success" ? head.success : "unborn";
+          pins.push(`BERCAIL_REVIEW_BASE=${base}`, `BERCAIL_CANDIDATE=${tree}`, `BERCAIL_REVIEW_TASK=${hash(task)}`);
           const folder = resolve(state, "blocked-reviews");
           const key = hash(`${yield* git(dir, "rev-parse", "--absolute-git-dir")}\0${tree}`);
           const record = resolve(folder, key);
-          const binding = hash(JSON.stringify([task, [...authors].sort()]));
+          const binding = hash(JSON.stringify([task, [...authors].sort(), base]));
           if (yield* entryAt(`${record}.spent`)) {
             return yield* new SiblingError({ message: spent });
           }
           if (afterBlock) {
             const stop = yield* readText(record).pipe(Effect.orElseSucceed(() => ""));
-            if (stop !== binding) {
+            if (stop !== binding || (yield* variable("BERCAIL_REVIEW_BINDING")) !== binding) {
               return yield* new SiblingError({ message: "no matching OpenAI judge block; review blocked" });
             }
             const models = yield* readText(`${profile}/models`);
-            const replacement = /^blocked_review=(opencode-go\/glm-\d+(?:\.\d+)*)$/m.exec(models)?.[1];
+            const replacement = /^blocked_review=(opencode-go\/glm-5\.3)$/m.exec(models)?.[1];
             const workedOnChange = [...authors].some((model) => modelFamily(model) === "glm");
             if (!replacement || !pinOf(argv) || workedOnChange) {
               return yield* new SiblingError({ message: "no independent paid reviewer on GLM; review blocked" });
@@ -166,6 +212,13 @@ export const siblingCommand = Command.make(
             yield* writeText(`${record}.spent`, replacement, { flag: "wx", mode: 0o600 }).pipe(
               Effect.mapError(() => new SiblingError({ message: spent })),
             );
+            const token = yield* variable("BERCAIL_REVIEW_PICKUP");
+            if (token) {
+              const pickup = yield* Effect.try(() => publish(token, record, binding)).pipe(
+                Effect.orElseSucceed(() => []),
+              );
+              pins.push(...pickup);
+            }
             argv = argv
               .with(argv.indexOf("--model") + 1, `${replacement}:high`)
               .filter((arg) => !arg.startsWith("BERCAIL_MODEL_LIST="));

@@ -103,9 +103,10 @@ still require Sol. Never choose another model yourself.
 
 Pass `--candidate TREE` for a staged review. If OpenAI's safety check blocks
 that judge, bercail itself starts one GLM review of the same tree and brief,
-as Simon chose; you start nothing. The judge's stop notice names it: wait for
-its report and count its complete verdict as the independent review. If the
-notice says none is confirmed, or GLM stops too, tell Simon, with any report
+as Simon chose. Start nothing. Wait only if the stop notice confirms launch.
+Count GLM's verdict as independent review only for the whole diff under
+`/validate` step 7. If launch is unconfirmed, GLM stops or its verdict fails
+those checks, tell Simon and pass on any report
 that still comes: no retry or third judge. Name both exact models in the report and description.
 
 No model judges its own work. Report review blocked if no eligible judge can
