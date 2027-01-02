@@ -517,3 +517,8 @@ posixOnly("the diff is GNU diff -u's, line for line, on each edit", () => {
     }
   }
 });
+
+it("the diff of identical texts is empty, as GNU diff prints nothing", () => {
+  expect(unifiedDiff("x", "same\n", "same\n")).toBe("");
+  expect(unifiedDiff("x", "", "")).toBe("");
+});
