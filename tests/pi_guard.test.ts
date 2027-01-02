@@ -729,6 +729,7 @@ test("gh's help of its own pr, release and repo commands runs unasked, for read-
     "gh repo sync --help",
   ])
     for (const input of [headless, tui, judge]) assertDeepEqual(decision(command, input), { action: "allow" }, command);
+  noHelp("gh stack merge --help; gt submit --help");
   // A name gh lacks under pr may be a shell alias, and another gh is another program:
   // neither is help, so neither keeps the alias proof for the gt after it.
   for (const command of ["gh pr foo --help; gt submit --help", "./gh pr create --help", "/tmp/x/gh pr create --help"])
@@ -4164,6 +4165,14 @@ for (const command of [
   "gt merge",
   "gt mg",
   "gt downstack merge",
+  "gh stack merge 6 --yes --squash",
+  "gh -R o/r stack merge 6",
+  'gh stack "" merge 6',
+  "bercail heavy -- gh stack merge 6",
+  "bercail sandbox /b -- gh stack merge 6",
+  "bercail scratch run -- gh stack merge 6",
+  "sh -c 'gh stack merge 6'",
+  "gh stack merge --help=false",
   "gh api -X PUT repos/o/r/pulls/5/merge",
   "gh api --method=PUT /repos/o/r/pulls/5/merge",
   "gh api repos/o/r/pulls/5/merge -f merge_method=squash",
@@ -4197,6 +4206,7 @@ for (const command of [
   "gt log",
   "gt ls",
   "gh stack status",
+  "gh stack merge --help",
   "origin stack list",
 ]) {
   test(`publisher read stays allowed: ${command}`, () => allowed(command, judge));

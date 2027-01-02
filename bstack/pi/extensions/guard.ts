@@ -207,7 +207,7 @@ const hooksPath = "Skipping git hooks with core.hooksPath is blocked. Run the co
 const configKey = (key: string) =>
   `Setting ${key} changes what a later git push or commit does without the guard seeing it. Leave it as it is.`;
 const prMerge =
-  "Pull request merging is blocked (gh pr merge, gt merge, gh api .../pulls/N/merge). Do not merge the pull request.";
+  "Pull request merging is blocked (gh pr merge, gh stack merge, gt merge, gh api .../pulls/N/merge). Do not merge the pull request.";
 const toMain = "A push to main or master is blocked. Push the pull request branch instead.";
 const headless = "A headless run stages its changes and leaves the push to the person.";
 const deskCommit =
@@ -2160,7 +2160,7 @@ function isForgeMerge(words: string[]): boolean {
   const plain = plainWords(words);
   return (
     (words[0] === "gt" && plain[1] === "merge") ||
-    (words[0] === "gh" && plain[1] === "pr" && plain[2] === "merge") ||
+    (words[0] === "gh" && (plain[1] === "pr" || plain[1] === "stack") && plain[2] === "merge") ||
     (words[0] === "gh" &&
       plain[1] === "api" &&
       ghApiWrites(words) &&
@@ -5682,7 +5682,10 @@ function readBash(
               return [{ words: run, dir: form.dir }, form];
             })
         : [forge];
-    if (!help && forms.some((form) => isForgeMerge(form.words))) return block(prMerge);
+    if (!help && forms.some((form) => isForgeMerge(form.words))) {
+      // gh-stack is an extension: allow its help without preserving the Graphite alias proof.
+      if (!bareForm || command.includes("\\") || raw.join(" ") !== "gh stack merge --help") return block(prMerge);
+    }
     // The words as written go last, so a block names what the agent wrote.
     // entire's own words keep --repo: it is one of entire's value flags, and can itself be
     // another flag's value, so stripping it with the next word could drop the verb. forge.dir
