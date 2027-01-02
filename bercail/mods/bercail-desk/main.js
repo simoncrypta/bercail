@@ -391,7 +391,7 @@ function shellOf(space) {
 
 // Header selects the stack; its job child owns the keys. A new visit (even back
 // to the same desk) invalidates the last one, but never frees its reader slot.
-const dismissed = new Set();
+const jobs = new Map(); // per client: last ready tree seen and whether Shell was requested
 let visit, jobFocus, reading;
 
 function jobTarget(space) {
@@ -411,8 +411,12 @@ function jobTarget(space) {
   const on = space.machine ?? null;
   if (!cwd || cwd !== space.folder || p.cwd !== cwd || machineOf(address) !== on) return;
   const id = JSON.stringify([on, space.id, issue]);
-  const key = JSON.stringify([id, address, cwd, tab.id, p.pane, shell.pid, status]);
-  return { key, id, on, cwd, issue, desk: strip(address, on), space: strip(space.id, on), pane: p.pane, tab: tab.id };
+  const finished = status === "done" || status === "idle";
+  const key = JSON.stringify([id, address, cwd, tab.id, p.pane, shell.pid, lead.turn, finished || status]);
+  if (!jobs.has(id)) jobs.set(id, {});
+  const job = jobs.get(id);
+  const desk = strip(address, on);
+  return { key, job, on, cwd, issue, finished, desk, space: strip(space.id, on), pane: p.pane, tab: tab.id };
 }
 
 function current(v) {
@@ -423,13 +427,17 @@ function current(v) {
     f?.tab === v.tab &&
     !f.shown &&
     !findNode(tree, "work")?.hidden &&
-    findNode(tree, "job-stack")?.active === "job" &&
+    (!v.probe || !f.pane) &&
+    findNode(tree, "job-stack")?.active === (v.probe ? "main" : "job") &&
     jobTarget(spaces().find((s) => s.id === f.space))?.key === v.key
   );
 }
 
 function reveal(v) {
-  dismissed.add(v.id);
+  v.job.dismissed = true;
+  // null: dismissed before ready. undefined: first probe must establish a baseline.
+  if (v.finished && visit?.data?.overview !== null) v.job.tree = visit?.data?.overview?.tree || undefined;
+  else v.job.tree ??= null;
   visit = null;
   run("layout.select", { stack: "job-stack", child: "main" });
   run("pane.focus", { pane: v.pane });
@@ -461,7 +469,16 @@ async function readJob(v, cx) {
     // Transport and tracker errors can contain raw hc JSON. Show one retryable state.
   } finally {
     reading = false;
-    if (current(v)) v.data = data;
+    if (current(v)) {
+      v.data = data;
+      const tree = v.finished && data?.overview?.tree;
+      if (v.probe && tree && v.job.tree !== undefined && tree !== v.job.tree) {
+        v.job.dismissed = false;
+        v.probe = false;
+        run("layout.select", { stack: "job-stack", child: "job" });
+      } else if (v.probe) visit = null;
+      if (tree) v.job.tree = tree;
+    }
     if (current(visit)) cx.notify();
   }
 }
@@ -476,10 +493,7 @@ export default class BercailDesk extends View {
       return;
     }
     this.cfg = readConfig("");
-    this.prev = {}; // desk address -> last status
-    this.pendingReview = {}; // space id -> folder, opened when the space is shown
     this.starting = {}; // space id -> true while hc run is in flight
-    this.lastAuto = {}; // space id -> when Review last opened on its own (ms)
     this.lastPane = null; // the pane the keyboard was last in, to come back from the desk
     this.git = {}; // [machine, folder] -> { at, git: { repo, linked } | null }
     this.hadDesk = new Set(); // space ids that had a desk or got one started: no auto-start again
@@ -569,7 +583,7 @@ export default class BercailDesk extends View {
         else await this.start(space);
         break;
       case "review":
-        await this.review(space, desk?.cwd ?? space.folder, true);
+        await this.review(space, desk?.cwd ?? space.folder);
         break;
       case "close-review": {
         const tab = space.tabs.find((t) => t.name === "Review");
@@ -800,8 +814,7 @@ export default class BercailDesk extends View {
   // Select the space's Review tab, or open the review tool in a new one. A live Review
   // is never restarted (tuicr's watch keeps it current). Quitting the tool leaves a
   // shell in the tab: that tab is replaced.
-  // always: open even on a clean tree (asked for, not on agent done).
-  async review(space, folder, always) {
+  async review(space, folder) {
     const shown = focused()?.space === space.id;
     const tab = space.tabs.find((t) => t.name === "Review");
     if (tab) {
@@ -814,10 +827,6 @@ export default class BercailDesk extends View {
     }
     try {
       const on = space.machine ?? null;
-      if (!always) {
-        const st = await exec("git", ["status", "--porcelain"], { cwd: folder, on });
-        if (st.code !== 0 || !st.stdout.trim()) return;
-      }
       run("tab.new", { space: space.id, name: "Review", folder, argv: await reviewArgv(this.cfg.review, folder, on) });
     } catch (e) {
       notify({ title: "bercail: Review did not open", body: String(e?.message ?? e), level: "error" });
@@ -933,26 +942,6 @@ export default class BercailDesk extends View {
       /* a layout without the agent column: show nothing extra */
     }
 
-    // Review when a desk finishes with uncommitted changes. A short turn can
-    // finish between renders, so any arrival at done counts (first sight too).
-    for (const t of terminals()) {
-      if (t.labels?.["bercail.role"] !== "agent") continue;
-      const before = this.prev[t.address];
-      this.prev[t.address] = t.status;
-      const finished = (t.status === "done" && before !== "done") || (before === "working" && t.status === "idle");
-      if (finished && this.cfg.autoReview) {
-        this.pendingReview[deskSpace(t)] = t.cwd;
-      }
-    }
-    const folder = this.pendingReview[space.id];
-    if (folder) {
-      delete this.pendingReview[space.id];
-      const now = Date.now();
-      if (now - (this.lastAuto[space.id] ?? 0) > 15000) {
-        this.lastAuto[space.id] = now;
-        this.review(space, folder, false);
-      }
-    }
     return { desk, team, mountSent };
   }
 
@@ -1019,32 +1008,43 @@ export default class BercailDesk extends View {
       );
   }
 
-  selectJob(space, open = false) {
+  selectJob(space, open = false, cx) {
     const tree = layout(),
       stack = findNode(tree, "job-stack");
     if (!stack || checking()) return;
     const f = focused();
     if (!appWindow()?.visible || findNode(tree, "work")?.hidden) {
       visit = null;
+      if (!f?.pane) this.jobTab = null;
       return;
     }
     const v = jobTarget(space);
     const eligible = v && v.tab === f?.tab && !f.shown;
     if (open && !eligible) return notify({ title: "bercail", body: "No job is available on this tab.", level: "info" });
-    if (open) dismissed.delete(v.id);
+    if (open) v.job.dismissed = false;
     // Never cover a prompt in use when a command ends or a binding arrives late.
     const prompt = this.jobTab === f?.tab || (visit === undefined && f?.pane);
     const staying = prompt && !visit && stack.active === "main";
     this.jobTab = f?.tab;
-    if (!eligible || dismissed.has(v.id) || (staying && !open)) visit = null;
-    else if (visit?.key !== v.key) visit = { ...v, header: this };
-    const child = visit ? "job" : "main";
+    if (!eligible || (staying && !open)) visit = null;
+    else if (v.job.dismissed) {
+      // Check once on re-entry, with Pi still holding the keyboard. Keep Shell
+      // visible until we know there's a new tree, and drop a late answer.
+      if (f.pane || visit?.key !== v.key) visit = null;
+      if (!prompt && !f.pane && v.finished && this.cfg.autoReview) visit = { ...v, header: this, probe: true };
+    } else if (visit?.key !== v.key || visit.probe) visit = { ...v, header: this };
+    const child = visit && !visit.probe ? "job" : "main";
     if (stack.active !== child) run("layout.select", { stack: stack.id, child });
+    if (visit?.probe && !reading) {
+      const pending = visit;
+      reading = true;
+      cx.spawn((cx) => readJob(pending, cx));
+    }
   }
 
   jobView(cx, t) {
     const v = visit;
-    if (!current(v)) return div();
+    if (v?.probe || !current(v)) return div();
     if (this.shown !== v) {
       this.shown = v;
       this.scroll.scroll_to_item(0);
@@ -1127,18 +1127,49 @@ export default class BercailDesk extends View {
       }
     };
     const j = v.data;
-    if (!j) line(j === null ? "This desk’s job is unavailable. Press r to retry." : "Reading the job…");
+    if (!j) line(j === null ? "This desk’s job is unavailable. Press u to retry." : "Reading the job…");
     else {
-      line(j.title, t.foreground, 21);
-      const state = { working: "Working", blocked: "Blocked", error: "Blocked", idle: "Idle", done: "Done" }[j.state];
-      line(`${state ?? "Status unknown"}   ·   Check Decisions`, t.muted);
-      section("Asked", j.request || "No request recorded", j.requestBlocks);
-      section("Desk report", j.report || "None yet", j.reportBlocks);
+      const overview = v.header.cfg.autoReview && v.finished && j.overview;
+      const desc = overview?.description;
+      line(desc?.title || j.title, t.foreground, 21);
+      if (overview) {
+        line("Ready for review", t.accent, 13);
+        if (desc?.body) {
+          const intro = desc.body.split(/^#+ +(?:tests?|validation|proof|how to test)\b/im, 1)[0];
+          const paragraphs = intro
+            .replace(/^#+ .*$/gm, "")
+            .trim()
+            .split(/\n{2,}/, 2);
+          const summary = paragraphs.join(" ").replaceAll("\n", " ");
+          section(v.details ? "Description and proof" : "What changed and why", v.details ? desc.body : summary);
+        } else line(desc === "stale" ? "The description is for another version." : "No description for this change.");
+        if (j.report && !overview.reportCurrent) line("Desk report unverified for this version.", t.muted);
+      } else {
+        const state = { working: "Working", blocked: "Blocked", error: "Blocked", idle: "Idle", done: "Done" }[j.state];
+        line(`${state ?? "Status unknown"}   ·   Check Decisions`, t.muted);
+      }
+      if (!overview || v.details) section("Asked", j.request || "No request recorded", j.requestBlocks);
+      if (!overview || v.details || !desc?.body) {
+        let blocks = j.reportBlocks;
+        if (overview && !v.details) blocks = blocks?.filter((part) => typeof part === "string");
+        else if (overview && !overview.reportCurrent)
+          blocks = blocks?.map((part) => (typeof part === "string" ? part : { source: part.source }));
+        section("Desk report", j.report || "None yet", blocks);
+      }
       const s = j.staged;
       const count = (n, unit) => `${n} ${unit}${n === 1 ? "" : "s"}`;
       const extra = s?.leftOut ? ` + ${s.leftOut} excluded` : "";
       section("Staged", s ? `${count(s.files, "file")} · ${count(s.lines, "line")}${extra}` : "Count unavailable");
+      if (overview && s) {
+        const stakes = s.highStakes.length ? "High" : "Low";
+        line(`${stakes} stakes   ·   LGTM ${s.review}   ·   Check Decisions`, t.muted);
+      }
+      if (overview?.unstaged) line("Unstaged changes aren’t counted here.", t.muted);
       if (s?.highStakes?.length) section("High stakes", s.highStakes.join(", "));
+      if (!v.details && overview?.reportCurrent) {
+        const diagram = j.reportBlocks?.find((part) => typeof part !== "string");
+        if (diagram) chart(diagram);
+      }
       if (v.details) section("Source", j.url || j.issue);
     }
     const body = v_flex()
@@ -1148,7 +1179,7 @@ export default class BercailDesk extends View {
       .overflow_y_scrollbar()
       .track_scroll(this.scroll)
       .on_size_change((_size, cx) => cx.notify());
-    const keys = `q  Shell     d  ${v.details ? "Summary" : "Details"}     r  Refresh`;
+    const keys = `r  Review     d  ${v.details ? "Summary" : "Details"}     u  Refresh     q  Shell`;
     return v_flex()
       .id("job-view")
       .size_full()
@@ -1167,7 +1198,8 @@ export default class BercailDesk extends View {
         if (!jobFocus.is_focused() || !current(v) || e.is_held) return;
         const k = e.keystroke;
         if (k === "q") return reveal(v);
-        if (k === "r") visit = { ...v, data: undefined };
+        if (k === "r") return cx.spawn(() => current(v) && v.header.command("review"));
+        if (k === "u") visit = { ...v, data: undefined };
         if (k === "d") {
           v.details = !v.details;
           this.scroll.scroll_to_item(0);
@@ -1228,7 +1260,7 @@ export default class BercailDesk extends View {
     const switching = this.renderedSpace !== undefined && this.renderedSpace !== space?.id;
     if (space) this.renderedSpace = space.id;
     const { desk, team } = this.sync(space, switching);
-    this.selectJob(space);
+    this.selectJob(space, false, cx);
     if (this.retry && switching) cx.notify();
     // An idle window doesn't render: wake this copy when a change it sent is due again.
     else if (this.retry && !this.retryTimer) {

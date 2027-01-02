@@ -20,10 +20,11 @@ spend your attention on reading changes and answering cards.
 4. **Staged change.** The desk finishes with `/validate`. It runs the tests and the
    repo's verify skill, cleans the diff, stages everything with `git add`, writes
    the change's description, and has the judge check both. It does not commit.
-5. **Review.** By default, when the desk is done and its checkout has
-   uncommitted changes, tuicr opens in a Review tab of its space the next time
-   you look at that space. Your comments go back to the desk, pasted into it or
-   sent by Shep as a follow-up, and it stages again.
+5. **Review.** When the desk is done and its checkout has uncommitted changes,
+   its Shell tab shows the review overview on the next visit: what changed, why,
+   how it was proved, size, stakes and LGTM. Press `r` there to open Review
+   (tuicr by default) when you want the code. Your comments go back to the desk,
+   pasted into it or sent by Shep as a follow-up, and it stages again.
 6. **Land.** When you ask to ship, Shep commits and lands the change the way the
    repo's [git policy](config.md#git-policy-per-repo) says: straight to main, a
    PR, or a trail merge on Entire. A change to a high-stakes path waits for your
@@ -56,7 +57,7 @@ Drawn by hand, not model-checked. Each arrow:
 - `Working -> Blocked`: the guard asks before a command the policy does not allow (`bstack/pi/extensions/guard.ts:6780`), or Pi reports itself blocked.
 - `Blocked -> Working: answered`: you answer at the desk, or Shep answers from outside it with `bercail desk answer` (`src/commands/desk.ts:288`).
 - `Working -> Staged: /validate`: its step 5 stages everything and commits nothing (`bstack/pi/prompts/validate.md:14`).
-- `Staged -> Review: desk done`: the desk mod opens Review when a desk finishes with uncommitted changes (`bercail/mods/bercail-desk/main.js:744`).
+- `Staged -> Review: desk done`: the desk mod shows the review overview when a desk finishes with uncommitted changes; `r` opens Review (`bercail/mods/bercail-desk/main.js`).
 - `Review -> Working`: you send comments back; dispatch queues them into the same desk's session (`src/dispatch/queue.ts:52`).
 - `Review -> Landing: you ship it`: your pick on the land card starts its chain (`src/landCard.ts:1599`).
 - `Landing -> Stopped`: CI fails, or the trunk moved, and the chain stops at `ci-failed` or `behind` (`src/landCard.ts:1314`, `src/landCard.ts:1363`). Nothing is retried. The job stays open, and Shep asks a new card once the desk has fixed it or caught up.

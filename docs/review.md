@@ -1,12 +1,14 @@
 # review
 
-Agents stage their changes and leave them uncommitted. When the desk agent finishes, [tuicr](https://github.com/agavra/tuicr) opens that work so you can read it in the terminal. Comments stay human vs AI, and you choose what gets a GitHub comment.
+Agents stage their changes and leave them uncommitted. When a desk finishes with uncommitted changes, its Shell tab shows the review overview; press `r` to open [tuicr](https://github.com/agavra/tuicr) when you want the code. Comments stay human vs AI, and you choose what gets a GitHub comment.
 
 Review is a tab in the space. Own work → `tuicr -w` (everything uncommitted: staged, unstaged, and untracked; agents stage and never commit unreviewed work); someone else's PR on this checkout → `tuicr pr <n>`. Bercail adds `-w` or `pr <n>` only with `review = "tuicr"` (see [config](config.md)); any other `review` runs as written.
 
-It opens when the desk agent finishes a turn (done, or working → idle) and the checkout has uncommitted changes, the next time you look at that space. A clean tree does not auto-open. `Ctrl+Shift+R` opens it anytime; `auto_review = false` keeps only the key and the agent action. A live Review tab is not restarted: tuicr's diff watch, which bercail turns on, keeps a `-w` review current. A Review tab whose tool has quit opens fresh. An agent opens and closes it with `herdr-app do bercail-desk.review:$HC_TERMINAL_ID` and `bercail-desk.close-review:$HC_TERMINAL_ID`.
+The overview shows the size and stakes of the staged change, which paths make it high stakes and whether the policy requires your LGTM. It shows the opening of `.bercail/description.md` only when stamped for this staged tree. Otherwise it says why and shows the desk report instead. A chart appears only when the report's final `Review-Tree: <full tree ID>` matches. Older reports are marked unverified.
 
-The desk mod reads `config.toml` when it loads, so a change to `review` or `auto_review` reaches it after the mod reloads (an app restart does it). With [focus follows the mouse](config.md#focus-follows-the-mouse) on, the keyboard goes to the desk or the Review tab, whichever is under the pointer.
+Press `d` for the full description, proof, request and report, `u` to refresh or `q` for [Shell](keys.md). `Ctrl+Shift+R` opens Review from anywhere. Opening it approves nothing. A live Review tab is selected, not restarted. A tab whose tool has quit opens fresh. An agent can open and close it with `herdr-app do bercail-desk.review:$HC_TERMINAL_ID` and `bercail-desk.close-review:$HC_TERMINAL_ID`.
+
+`auto_review = true` (the default) now shows the overview rather than opening Review. `false` keeps the ordinary job view. The desk mod reads the client's `config.toml` on load. Restart the app after edits. The job read and review tool run on the space's machine. An older host shows the ordinary job. An older client keeps its old behavior until updated. With [focus follows the mouse](config.md#focus-follows-the-mouse) on, the keyboard goes to the desk or the Review tab, whichever is under the pointer.
 
 To see which lines are staged in `tuicr -w` (tuicr 0.31.0 or later), add `staged_markers = true` at the top level of `~/.config/tuicr/config.toml`. Filled dots mark staged lines and hollow dots mark unstaged lines. With markers on, watch mode reads two extra diffs on each refresh.
 

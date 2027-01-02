@@ -1,13 +1,14 @@
+import { Buffer, isUtf8 } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
-import { Effect } from "effect";
-import { policyAt, stagedMeasure } from "../describe.ts";
+import { Effect, FileSystem } from "effect";
+import { bodyBytes, DESC_FILE, descRange, meta, policyAt, stagedMeasure, stagedTree, title } from "../describe.ts";
 import type { Terminal } from "../dispatch/history.ts";
 import { terminal, terminals } from "../dispatch/history.ts";
 import { fail } from "../dispatch/host.ts";
 import { gitOut } from "../git.ts";
 import { isTrail } from "../jobs/trails.ts";
 import { at } from "../json.ts";
-import { mainCheckoutPaths, physical } from "../repo.ts";
+import { isFile, mainCheckoutPaths, physical } from "../repo.ts";
 import { jobDetails } from "../shep/brief.ts";
 import { RequireComplete } from "../shep/context.ts";
 import { handoffs } from "../shep/sources.ts";
@@ -89,10 +90,55 @@ const binding = (desk: string) =>
     return { key, state: typeof current === "string" && current ? current : "unknown" };
   });
 
+const description = (root: string, raw: Uint8Array | undefined, tree: string | null) =>
+  Effect.gen(function* () {
+    if (!raw) {
+      return null;
+    }
+    const bytes = Buffer.from(raw).toString("latin1");
+    const [header, body] = bytes.split("\n---\n", 2);
+    const base = meta(bytes, "base");
+    const valid = isUtf8(raw) && body && header?.match(/^[ \t]*tree\b/gim)?.length === 1;
+    if (!valid || !tree || meta(bytes, "tree") !== tree) {
+      return "stale";
+    }
+    if (base) {
+      const range = yield* descRange(root, tree, bytes);
+      if ("error" in range || base !== range.base) {
+        return "stale";
+      }
+    }
+    return { title: title(bytes), body: Buffer.from(bodyBytes(bytes), "latin1").toString().trimEnd() };
+  });
+
+// A stamp in an example, or a second stamp, can't vouch for the report.
+function reportCurrent(report: string | null, tree: string | null) {
+  const stamp =
+    /(?:^|\r?\n)Review-Tree: ([0-9a-f]+)(?:\r?\nDecision-Reply: Q[1-9]\d*@[1-9]\d* [0-9a-f]{64})?(?:\r?\n)?$/;
+  const match = report && stamp.exec(report);
+  if (!match || match[1] !== tree) {
+    return false;
+  }
+  const body = match.input.slice(0, match.index);
+  if (/^[ \t]*(?:Review-Tree|Decision-Reply)\b/im.test(body)) {
+    return false;
+  }
+  let open = "";
+  for (const [, fence = "", rest = ""] of body.matchAll(/^[ \t]*(`{3,}|~{3,})(.*)$/gm)) {
+    if (!open) {
+      open = fence.startsWith("`") && rest.includes("`") ? "" : fence;
+    } else if (!rest.trim() && fence.startsWith(open)) {
+      open = "";
+    }
+  }
+  return !open;
+}
+
 export const deskJob = (desk: string) =>
   Effect.gen(function* () {
     const { key } = yield* binding(desk);
     const { space, repo, worktree, issue } = key;
+    const before = yield* stagedTree(worktree);
     const details = yield* jobDetails(repo, issue, desk);
     const { change, readable, classified } = yield* stagedMeasure(worktree, yield* policyAt(worktree));
     const staged =
@@ -107,9 +153,28 @@ export const deskJob = (desk: string) =>
         : null;
     const requestBlocks = jobBlocks(details.request);
     const reportBlocks = jobBlocks(details.report);
-    const now = yield* binding(desk);
-    if (!isDeepStrictEqual(key, now.key)) {
+    const file = `${worktree}/${DESC_FILE}`;
+    const raw = (yield* isFile(file))
+      ? yield* FileSystem.FileSystem.use((fs) => fs.readFile(file)).pipe(Effect.orElseSucceed(() => undefined))
+      : undefined;
+    const { key: current, state } = yield* binding(desk);
+    if (!isDeepStrictEqual(key, current)) {
       return yield* fail(`${desk}'s job changed during the read; refresh it`);
     }
-    return { desk, space, repo, worktree, issue, state: now.state, ...details, staged, requestBlocks, reportBlocks };
+    const job = { desk, space, repo, worktree, issue, state, ...details, staged, requestBlocks, reportBlocks };
+    const status = yield* gitOut(["-C", worktree, "--no-optional-locks", "status", "--porcelain", "-unormal"]);
+    if (!status.ok || !status.out) {
+      return { ...job, overview: null };
+    }
+    const after = yield* stagedTree(worktree);
+    const same = "tree" in before && "tree" in after && before.tree === after.tree;
+    // After a commit the same index tree no longer describes a staged change.
+    const tree = same && readable && change.files > 0 && /^[^ ?]/m.test(status.out) ? after.tree : null;
+    const overview = {
+      tree,
+      description: yield* description(worktree, raw, tree),
+      reportCurrent: reportCurrent(details.report, tree),
+      unstaged: /^.[^ ]/m.test(status.out),
+    };
+    return { ...job, overview };
   });

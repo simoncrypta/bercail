@@ -60,8 +60,8 @@ add a --json flag to this command. the text output stays byte-identical. prove b
 Watch the todo list. Its first items are the feature playbook's steps. When the
 agent skips one, it says why.
 
-When the agent finishes, its desk goes `done` and tuicr opens on the
-uncommitted change. That is your [review](../review.md).
+When the desk finishes with changes, read the overview beside Pi.
+Press `r` for the code in [tuicr](../review.md).
 
 ## Keep the cost in check
 

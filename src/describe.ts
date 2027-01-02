@@ -567,7 +567,7 @@ const descriptionBase = (root: string, tree: string, bytes: string, heads: Array
     return yield* comparisonBase(root, ref, [head]);
   });
 
-const descriptionChange = (root: string, policy: Readonly<Record<string, PolicyValue>>, tree: string, bytes: string) =>
+export const descRange = (root: string, tree: string, bytes: string) =>
   Effect.gen(function* () {
     const heads = yield* readMergeHeads(root);
     if (!heads) {
@@ -597,7 +597,16 @@ const descriptionChange = (root: string, policy: Readonly<Record<string, PolicyV
     if (side && "error" in side) {
       return side;
     }
-    const { base } = from;
+    return { ...from, side };
+  });
+
+const descriptionChange = (root: string, policy: Readonly<Record<string, PolicyValue>>, tree: string, bytes: string) =>
+  Effect.gen(function* () {
+    const from = yield* descRange(root, tree, bytes);
+    if ("error" in from) {
+      return from;
+    }
+    const { base, side } = from;
     const result = yield* measure(root, policy, base, side?.commit === base ? side.name : undefined);
     if (!result.readable) {
       const partial = result.change.stakes === "high" ? `; partial diff: ${changeLine(result.change)}` : "";

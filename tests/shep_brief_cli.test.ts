@@ -339,12 +339,87 @@ it("desk job reads the named desk's request, report and staged counts in a share
     url: null,
     report: "latest line one\nlatest line two",
     reportedAt: "2026-11-10T12:00:00Z",
+    overview: { tree: git(wt, "write-tree"), description: null, reportCurrent: false, unstaged: false },
     staged: { files: 2, lines: 3, leftOut: 1, highStakes: [".bercail/policy.toml"], review: "required" },
   });
   expect(out).not.toMatch(/META-SECRET|screen line|Allow git push|bercail handoff/);
 });
 
 const fence = (source: string) => `\`\`\`mermaid\n${source}\n\`\`\``;
+
+it("desk job binds the description and the last report to the staged tree, not unstaged edits", (ctx) => {
+  const { wt, comments, checked, git, beforeRead } = briefFixture(ctx);
+  const overview = () => JSON.parse(checked(job)).overview;
+  expect(overview()).toBeNull();
+  writeFileSync(join(wt, "login"), "first");
+  expect(overview()).toMatchObject({ unstaged: true, description: null, reportCurrent: false });
+  git(wt, "add", "login");
+  const tree = git(wt, "write-tree");
+  const stamp = `Review-Tree: ${tree}`;
+  const report = (text: string) => writeJson(comments, [{ author: "desk t9", text }]);
+  const file = join(wt, ".bercail/description.md");
+  mkdirSync(join(wt, ".bercail"));
+  const description = `---\ntitle: "Café"\ntree: ${tree}\n---\n\nRésumé.\n`;
+  writeFileSync(file, description);
+  report(`${fence("graph TD\nA --> B")}\n${stamp}\nDecision-Reply: Q3@1 ${"a".repeat(64)}\n`);
+  expect(overview()).toEqual({
+    tree,
+    description: { title: "Café", body: "Résumé." },
+    reportCurrent: true,
+    unstaged: true,
+  });
+  writeFileSync(file, description.replace("title:", `base: ${tree}\ntitle:`));
+  expect(overview().description).toBe("stale");
+  writeFileSync(file, description.replace("title:", `tree: ${tree}\ntitle:`));
+  for (const text of [`${stamp}\n${stamp}`, `${stamp}\nMore`, `~~~~md\n~~~\n${stamp}`, stamp.slice(0, -1)]) {
+    report(text);
+    expect(overview(), text).toMatchObject({ description: "stale", reportCurrent: false });
+  }
+  writeFileSync(file, description);
+  report(stamp);
+  expect(overview().reportCurrent).toBe(true);
+  writeFileSync(join(wt, "login"), "second");
+  beforeRead("bd", `if [ "$1" = comments ]; then git -C "${wt}" add login; fi`);
+  expect(overview()).toMatchObject({ tree: null, description: "stale", reportCurrent: false });
+  expect(overview()).toMatchObject({ tree: git(wt, "write-tree"), description: "stale", reportCurrent: false });
+});
+
+it("desk job accepts the description stamped against the trunk side of a staged merge", (ctx) => {
+  const { wt, app, checked, git } = briefFixture(ctx);
+  git(wt, "commit", "--allow-empty", "-m", "desk");
+  writeFileSync(join(app, "notes"), "trunk");
+  git(app, "add", "notes");
+  git(app, "commit", "-m", "notes");
+  git(wt, "merge", "--no-commit", "--no-ff", "main");
+  writeFileSync(join(wt, "login"), "first");
+  git(wt, "add", "login");
+  mkdirSync(join(wt, ".bercail"));
+  writeFileSync(join(wt, ".bercail/description.md"), "---\ntitle: Add login\n---\nAllow sign-in.\n");
+  const tree = git(wt, "write-tree");
+  const checks = [{ kind: "test", command: "login", exit_code: 0, evidence: "passed" }];
+  writeJson(join(wt, ".bercail/validate.json"), { tree, checks });
+  for (const action of ["stamp", "check"]) checked([join(ROOT, "bin/bercail"), "describe", action], 0, { cwd: wt });
+  expect(read(join(wt, ".bercail/description.md"))).toContain(`\nbase: ${git(app, "rev-parse", "main")}\n`);
+  expect(JSON.parse(checked(job)).overview.description).toMatchObject({ title: "Add login" });
+});
+
+it("desk job never presents committed work as the pending edit or a clean checkout as ready", (ctx) => {
+  const { wt, comments, checked, git, beforeRead } = briefFixture(ctx);
+  writeFileSync(join(wt, "login"), "first");
+  git(wt, "add", "login");
+  const tree = git(wt, "write-tree");
+  git(wt, "commit", "-m", "done");
+  writeFileSync(join(wt, "login"), "second");
+  writeJson(comments, [{ author: "desk t9", text: `Review-Tree: ${tree}` }]);
+  mkdirSync(join(wt, ".bercail"));
+  writeFileSync(join(wt, ".bercail/description.md"), `---\ntitle: Old\ntree: ${tree}\n---\nOld`);
+  const overview = () => JSON.parse(checked(job)).overview;
+  expect(overview()).toMatchObject({ tree: null, description: "stale", reportCurrent: false });
+  rmSync(join(wt, ".bercail/description.md"));
+  git(wt, "add", "login");
+  beforeRead("bd", `if [ "$1" = comments ]; then git -C "${wt}" restore --source=HEAD --staged --worktree login; fi`);
+  expect(overview()).toBeNull();
+});
 
 it("desk job splits fenced charts in place and filters controls and links without changing the request", (ctx) => {
   const { issue, checked } = briefFixture(ctx);

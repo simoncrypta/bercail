@@ -56,7 +56,7 @@ function setup({ terminals, legacy = false }: { terminals: any[]; legacy?: boole
     terminals,
   });
   const d = new Desk();
-  Object.assign(d, { cfg: { autoReview: false }, prev: {}, pendingReview: {}, lastAuto: {}, hadDesk: new Set() });
+  Object.assign(d, { cfg: { autoReview: false }, hadDesk: new Set() });
   return d;
 }
 function show(d: any, space: string, renders = 3) {
@@ -286,6 +286,7 @@ it("job view waits for a visible visit, drops stale reads and gives back the sam
   const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
   const timeouts: number[] = [];
   let launches = 0;
+  let snapshot: Record<string, unknown> = {};
   herdr.exec = async (cmd, args, opts) => {
     timeouts.push(opts?.timeout ?? Infinity);
     if (cmd === "git" && args[0] === "rev-parse") return ok("/work\n/repo/.git\n");
@@ -309,10 +310,11 @@ it("job view waits for a visible visit, drops stale reads and gives back the sam
       "\nAfter",
     ];
     const report = reportBlocks.map((b) => (typeof b === "string" ? b : "```mermaid\n" + b.source + "\n```")).join("");
-    return ok(JSON.stringify({ ...binding, title, state: "working", request, report, reportBlocks, staged: null }));
+    return ok(JSON.stringify({ ...binding, title, state: lead.status, request, report, reportBlocks, ...snapshot }));
   };
   const focus = vi.fn();
   const cx = {
+    timer: { after: () => 1 },
     focus_handle: () => ({ focus, is_focused: () => focus.mock.calls.length > 0 }),
     spawn: (f: any) => f(cx),
     notify: vi.fn(),
@@ -323,11 +325,10 @@ it("job view waits for a visible visit, drops stale reads and gives back the sam
   view.init({}, cx);
   const active = () => find(herdr.layout, "job-stack")?.active;
   const frame = async () => {
-    header();
-    if (active() !== "job") return;
-    view.render(cx);
+    d.render(cx);
+    if (active() === "job") view.render(cx);
     await new Promise((r) => setImmediate(r));
-    return byId(view.render(cx), "job-view");
+    if (active() === "job") return byId(view.render(cx), "job-view");
   };
 
   herdr.panes.push({ ...herdr.panes[0], pane: "p2", terminal: "t2" });
@@ -386,6 +387,65 @@ it("job view waits for a visible visit, drops stale reads and gives back the sam
   const error = text(await frame()).join(" ");
   expect(error).toMatch(/unavailable|could not|couldn’t|cannot/i);
   expect(error).not.toMatch(/raw failure|Speed up startup/);
+  const press = async (keystroke: string) => (await frame()).on.on_key_down({ keystroke }, cx);
+  d.cfg.review = "hunk diff";
+  await press("r");
+  expect(calls("tab.new")[0]?.[1]).toMatchObject({ space: "s1", folder: "/work", argv: ["hunk", "diff"] });
+  const body = "## Summary\n\nRead on demand.\n\n## Why\n\nLess waiting.\n\n## Tests\n\nThe proof";
+  const overview = { tree: "a", description: { title: "Faster", body }, reportCurrent: true };
+  snapshot = { overview, staged: { files: 1, lines: 2, highStakes: ["risk.ts"], review: "required" } };
+  lead.status = "done";
+  await frame();
+  const finish = async () => {
+    reads.at(-1)!("The request");
+    await frame();
+    return text(await frame()).join(" ");
+  };
+  await press("q"); // the first ready read is still loading
+  await finish();
+  await revisit();
+  await finish();
+  expect(active()).toBe("main");
+  await d.command("job");
+  await frame();
+  const ready = await finish();
+  for (const s of ["Faster", "Read on demand.", "Less waiting.", "╭─ A ─╮", "risk.ts", "LGTM", "2 lines"])
+    expect(ready).toContain(s);
+  expect(ready).not.toMatch(/proof|Asked/);
+  await press("d");
+  expect(text(await frame()).join(" ")).toMatch(/proof.*Asked.*Before/);
+  overview.reportCurrent = false;
+  await press("u");
+  await frame();
+  const old = await finish();
+  expect(old).toMatch(/unverified/i);
+  const report = old.slice(old.indexOf("Before")); // Details, after the request's own chart
+  expect(report).toMatch(/Before.*stateDiagram-v2.*A --> B: start.*Between.*gantt.*After/);
+  expect(report).not.toContain("╭─ A ─╮");
+  await press("d");
+  expect(text(await frame()).join(" ")).not.toMatch(/Before|stateDiagram-v2|╭─ A ─╮/);
+  await press("q");
+  async function revisit() {
+    herdr.focused.tab = "review";
+    await frame();
+    herdr.focused.tab = "tab1";
+    await frame();
+  }
+  await revisit();
+  await finish();
+  expect(active()).toBe("main");
+  overview.tree = "b";
+  await revisit();
+  herdr.focused.pane = "p1"; // starts typing during the read
+  await finish();
+  expect(active()).toBe("main");
+  herdr.focused.pane = null;
+  await revisit();
+  expect(await finish()).toContain("Faster");
+  expect(calls("tab.new")).toHaveLength(1);
+  d.cfg.autoReview = false;
+  await revisit();
+  expect(await finish()).not.toContain("Faster");
 });
 
 it("the strip shows this lead and its live bstack children, keeping done, blocked and idle distinct", () => {
@@ -1287,9 +1347,7 @@ it("Start the agent in a space on another machine starts it there, with that mac
   ).toBeFalsy();
 });
 
-it("Review in a space on another machine: git and gh ask that machine, and a desk finishing there opens it", async () => {
-  // The desk box/t5 (bercail.space=sp1) finishes with changes: Review opens in box/sp1,
-  // after git status and gh run on box, in the desk's folder there.
+it("a remote finish leaves Review alone until requested on that machine", async () => {
   const ran: any[] = [];
   herdr = state({
     layout: structuredClone(shipped),
@@ -1306,9 +1364,6 @@ it("Review in a space on another machine: git and gh ask that machine, and a des
   d = new Desk();
   Object.assign(d, {
     cfg: { review: "tuicr", autoReview: true },
-    prev: {},
-    pendingReview: {},
-    lastAuto: {},
     starting: {},
     hadDesk: new Set(["box/sp1"]),
   });
@@ -1316,12 +1371,9 @@ it("Review in a space on another machine: git and gh ask that machine, and a des
   herdr.terminals[0].status = "done";
   show(d, "box/sp1", 1);
   for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
-  expect(JSON.stringify(ran), "asked on box").toEqual(
-    JSON.stringify([
-      ["git", "status", "/w/job", "box"],
-      ["gh", "pr", "/w/job", "box"],
-    ]),
-  );
+  expect(calls("tab.new")).toEqual([]);
+  await d.command("review");
+  expect(ran).toEqual([["gh", "pr", "/w/job", "box"]]);
   expect(JSON.stringify(calls("tab.new")), "Review opened in box/sp1").toEqual(
     JSON.stringify([
       ["tab.new", { space: "box/sp1", name: "Review", folder: "/w/job", argv: ["tuicr", "-w", "--no-update-check"] }],

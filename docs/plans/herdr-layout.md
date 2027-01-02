@@ -56,8 +56,9 @@ actions by more than color (Q2351).
 ## Opening a card
 
 Click the card body, Open, Expand or press Enter with no choice selected.
-With a desk, go to its regular Herdr space: Pi and a shell, with tuicr when the
-work is ready for review. The card opens in a side panel with the brief,
+With a desk, go to its regular Herdr space: Pi and a shell, with the review
+overview when the work is ready. Press `r` to open tuicr (Q2779).
+The card opens in a side panel with the brief,
 choices, history, chat and **Ask the desk**. The terminal narrows to make
 room. Hide the card to get the width back. There’s no intermediate page,
 second live-desk button or separate terminal preview. Without a desk, the

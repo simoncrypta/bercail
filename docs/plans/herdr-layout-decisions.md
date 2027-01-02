@@ -27,8 +27,8 @@ desk has a card on the board (Q2314).
 
 **What opens when I click a card?** `Q2310@1` **Review:** “actully I should
 open the regular herdr view with pi of the desk and shell, tuicr when ready
-for review”. D14 puts the card beside the work or on its own page if
-there’s no desk.
+for review”. `Q2779@1` replaces automatic tuicr with the review overview.
+D14 puts the card beside the work or on its own page if there’s no desk.
 
 **Which choices can I make on the small card?** **Review:** Simon questioned
 the limit to Plans without writes (`Q2311@1`). D15 allows every choice the
@@ -284,7 +284,7 @@ changes, with one line saying what changed.
 **D14. What opens with a card?** `Q2527@1` Open the desk with the card in
 a side panel. It narrows the terminal until hidden. Include the brief,
 choices, history, chat and Ask the desk. A card without a desk opens as a
-full page.
+full page. On a ready desk, press `r` in the overview to open tuicr.
 
 **D15. What can I answer on Home?** `Q2529@1` Every Decisions panel choice.
 Pick, then Answer. Guard, land and other hard-to-undo cards start with

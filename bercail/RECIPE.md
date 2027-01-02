@@ -4,8 +4,8 @@ Run several coding agents at once and see every one of them. From Home,
 open a space or Shep, the orchestrator. You ask Shep for a job, and
 it starts a desk for it: a coding agent in its own worktree and Herdr space,
 pinned in a column beside the space's tabs. A desk stages its work and leaves
-the commit to you or Shep. When one is done, Review opens on its change in tuicr
-the next time you look at its space. What Shep needs from you waits as a card
+the commit to you or Shep. When one is done, read the overview and press `r`
+for the code in tuicr. What Shep needs from you waits as a card
 in the Decisions panel, with Shep's recommendation and why when it has one.
 
 ![Shep's earlier layout with Decisions and Routines to the left of the terminal](preview.png)
@@ -204,13 +204,9 @@ lights at 12,16).
 - **Statuses** show in the header dot and word: working `working`, blocked
   `blocked`, done `done`, idle `idle` (each its theme color); no status is
   `dim`.
-- **Review**: when a desk agent arrives at `done` (or goes working → idle)
-  and its checkout has uncommitted changes, the space gets a tab named
-  Review running the review tool (default `tuicr -w`, watching the
-  uncommitted tree; `tuicr pr N` when the checkout's PR is someone else's).
-  A live Review tab is only selected, never restarted; one whose tool quit
-  is replaced. At most one automatic open per space every 15s; a space that
-  isn't shown opens it the next time it is.
+- **Review**: a finished desk with changes shows an overview on Shell.
+  Press `u` to refresh or `r` to select or open Review (`tuicr -w` for your
+  work, `tuicr pr N` for someone else's PR). A live tool isn't restarted.
 - **Keys** (keys.json section `layout:bercail`):
   - `ctrl-shift-h` goes Home. From Home it opens Shep. Esc stays with the program.
   - `ctrl-space` opens Herdr's Go to… search (`mod.open {name: "picker"}`).
@@ -457,7 +453,7 @@ lights at 12,16).
   handling. The mod's own start runs inside the app and doesn't set it.
 - Review assumes [tuicr](https://github.com/agavra/tuicr) (≥ 0.29); set
   `[layout] review` in `~/.config/bercail/config.toml` to use another tool,
-  or `auto_review = false` to open Review only by key.
+  or `auto_review = false` to keep the job view instead of the overview.
 - Without a Shell terminal in the space's first tab, no desk can start (the
   desk is its sub-agent); the mod says so.
 - The desk follower is only started when `bercail` is on PATH.
@@ -489,9 +485,8 @@ lights at 12,16).
   switching back shows the first agent, still running.
 - `ctrl-shift-a` from a pane puts the keyboard in the desk;
   `ctrl-alt-right` returns it to that pane.
-- With uncommitted changes in the checkout, the agent finishing a turn opens
-  a Review tab running `tuicr -w`; a second finish selects it again instead
-  of opening another.
+- With uncommitted changes, finishing a turn leaves Review alone. Press `r`
+  in the job view to open `tuicr -w`.
 - `ctrl-shift-g` shows Changes, pressing it again hides the panel.
 - With a repo space and two of its worktree spaces, `alt-down` skips the
   worktrees, `ctrl-alt-down` cycles the three, and `alt-shift-down` from a

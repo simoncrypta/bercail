@@ -40,9 +40,8 @@ default_user_config() {
   cat <<'EOF'
 [layout]
 review = "tuicr"
-# Open Review when the desk agent finishes (`tuicr -w`: uncommitted changes
-# only, watching; agents stage and do not commit). Someone else's PR uses `tuicr pr`.
-# Set false to open Review only with Ctrl+Shift+R.
+# Show the overview when a desk finishes with changes. False keeps the job view.
+# Press r in either view to open Review, or Ctrl+Shift+R anywhere.
 auto_review = true
 
 [bstack]

@@ -837,8 +837,6 @@ it("a plain repo with a stray config spawns with no gt and no gt intro", async (
   grep -q 'Use gt' "$BD_COMMENTS" && fail "no gt intro in a plain repo: $(cat "$BD_COMMENTS")"
   grep -q 'bercail handoff: stage bstack' "$BD_COMMENTS" || fail "intro missing: $(cat "$BD_COMMENTS")"
   grep -q "git policy says (bercail policy show)" "$BD_COMMENTS" || fail "intro does not name the policy: $(cat "$BD_COMMENTS")"
-  grep -q 'when the desk agent finishes, Review opens itself in this space' "$BD_COMMENTS" \
-    || fail "handoff intro should say Review opens itself"
   grep -q 'post your final report on this issue with bd comment' "$BD_COMMENTS" \
     || fail "a desk reports on the issue, where headless runs and Shep read it"
   grep -q 'leave them uncommitted for human review' "$BD_COMMENTS" \

@@ -46,7 +46,7 @@ Choose a space in **/ Search** to open the **space view**: the navigator moves t
 │ Home        │ tabs: Shell | Review* | …     Ctrl+Shift+S / R      │
 │             ├──────────────┬────────────────────────┬─────────────┤
 │ Desks       │ desk agent   │ the tab's panes        │ changes     │
-│ Other spaces│ Ctrl+Shift+A │ (tuicr on agent done)  │ or files    │
+│ Other spaces│ Ctrl+Shift+A │ (overview; r=tuicr)    │ or files    │
 │             │              │                        │ +G / +F     │
 └─────────────┴──────────────┴────────────────────────┴─────────────┘
 ```
@@ -77,11 +77,11 @@ In the bercail layout (`~/.config/herdr-app/keys.json`, section `layout:bercail`
 | `Ctrl+Shift+J` | Next space whose work waits on your review, in the review queue's order ([Review in the Herdr app](shep.md#review-in-the-herdr-app)) |
 | `Ctrl+Shift+Q` | Close this space |
 
-When you visit a desk with a job, its Shell tab shows a read-only summary. A split Shell or one running a command stays as it is. Click the summary or move right from Pi. Press `d` for details, `r` to refresh, and use the wheel or `PgUp`/`PgDn` to scroll. Check **Decisions** for approvals.
+When you visit a desk with a job, its Shell tab shows a read-only summary. A split Shell or one running a command stays as it is. Click the summary or move right from Pi. Press `d` for details (request, report and proof), `u` to refresh, and `r` for Review in any state, including loading, error or details; use the wheel or `PgUp`/`PgDn` to scroll. Check **Decisions** for approvals.
 
-The request and report draw fenced Mermaid charts. Press `d` to see a chart that wouldn’t fit in the summary. If labels overlap, read the transitions below the chart. If the chart is too wide, you’ll see its source instead. Widen the pane to try the drawing again.
+The [review overview](review.md) leaves out the chart if it can't match the report to the staged change. The request and report draw fenced Mermaid charts. Press `d` to see a chart that wouldn’t fit in the summary. If labels overlap, read the transitions below the chart. If the chart is too wide, you’ll see its source instead. Widen the pane to try the drawing again.
 
-Press `q` in the summary or `Ctrl+Shift+S` to use the same shell. The summary stays closed for that job until you press `Ctrl+Shift+I` on Shell or restart Herdr.
+Press `q` in the summary or `Ctrl+Shift+S` to use the same shell. The summary stays closed for that job until you press `Ctrl+Shift+I` on Shell or restart Herdr. One exception: a new staged version can bring the overview back once when you revisit with Pi focused. It won’t cover a Shell prompt in use or a running command.
 
 From Home or Shep, `Ctrl+Space` and the desk shortcuts open the space view first. For example, `Alt+Down` opens the space after the last one you were in. In a terminal, `Esc` and `/` go to the program. `Esc` interrupts Pi's turn without leaving the desk or Shep.
 

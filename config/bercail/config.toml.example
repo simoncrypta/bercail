@@ -2,7 +2,8 @@
 # Bare "tuicr" expands to `tuicr -w` (uncommitted changes only, watching;
 # agents stage and do not commit) or `tuicr pr N` for someone else's PR.
 review = "tuicr"
-# Open Review when the desk agent finishes. Set false to open it only with Ctrl+Shift+R.
+# Show the review overview when a desk finishes with uncommitted changes (true
+# or unset). false keeps the job view; r opens Review either way, never on its own.
 auto_review = true
 # true: the terminal under the pointer gets the keyboard (the desk, Shell, Review, Shep).
 # Read when the Herdr app starts.
