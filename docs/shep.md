@@ -600,6 +600,13 @@ says in one line what the corresponding option does and costs, in the same order
 fields on `create` and `revise`. Older questions like the example above still
 work without a title or effects.
 
+`question panel` names the project from the common Git directory. Its
+`reversible` flag requires a fresh pending revision marked reversible, a live
+two-way door and no elapsed deadline. It does not authorize an answer.
+A guard's optional `display` carries the original command, a title, both
+outcomes and any extra details from the worker. Without it, use the full
+`brief`. Never extract the command from prose.
+
 For a pending guard or land card, Shep adds advice to the worker's exact
 revision instead of revising it. For example, on a guard card:
 

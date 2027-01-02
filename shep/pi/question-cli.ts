@@ -4,10 +4,11 @@ import { once } from "node:events";
 import { parentPort, Worker, workerData } from "node:worker_threads";
 import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   door,
   GUARD_CHOICES,
+  isDue,
   LAND_CHOICES,
   LGTM_LAND_CHOICES,
   mergeLGTM,
@@ -710,6 +711,7 @@ async function panel(store: QuestionStore, state: string) {
         ? { desk, session }
         : { desk: null, session: null };
     const note = rebaseNote(check);
+    const twoWay = door(q, () => mergesIn(check)).door === "two-way";
     // The person's Ask again, until Shep revises or withdraws it, whatever the live check
     // says now; and the trunk the desk catches up with.
     const asked = q.status === "pending" ? reasked(state, q) : null;
@@ -719,6 +721,9 @@ async function panel(store: QuestionStore, state: string) {
     cards.push({
       token: tokenOf(q),
       kind: q.kind,
+      project: basename(basename(repo) === ".git" ? dirname(repo) : repo) || undefined,
+      reversible:
+        q.reversible === true && q.status === "pending" && check.status === "fresh" && !!current && twoWay && !isDue(q),
       prompt: q.prompt,
       title: q.title,
       effects: q.effects,
@@ -727,11 +732,13 @@ async function panel(store: QuestionStore, state: string) {
       options: q.options,
       recommendation: q.recommendation ?? null,
       push: q.push ?? null,
-      guard: q.guard ? { expires: q.guard.expires, defaults: q.guard.defaults !== undefined } : null,
+      guard: q.guard
+        ? { expires: q.guard.expires, defaults: q.guard.defaults !== undefined, display: q.guard.display }
+        : null,
       discussed: discussionOf(state, q) !== null,
       createdAt: q.createdAt,
       // A deadline only while it is still a two-way door, with the policy just read.
-      deadline: q.answer || (!note && door(q, () => mergesIn(check)).door === "two-way") ? (q.deadline ?? null) : null,
+      deadline: q.answer || (!note && twoWay) ? (q.deadline ?? null) : null,
       defaulted: q.answer ? { choice: q.answer.choice, at: q.answer.at } : null,
       canUndo: unsettled(q) ? !laterInScope(q) : undefined,
       reversed: q.settled ? { choice: q.settled.choice, at: q.settled.at } : null,

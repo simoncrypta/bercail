@@ -424,6 +424,18 @@ test("a past terminal picker OK on a default still loads as the person's confirm
   expect(call("list").stdout).toMatch(/-> auth \(confirmed default, terminal picker, /);
 });
 
+test("panel follows the revision's reversible mark even with timers off", () => {
+  env.BERCAIL_SHEP_DECISION_TIMEOUT = "0";
+  const plan = spec({ kind: "planning", base: null, action: null, recommendation: { choice: "yes", why: "w" } });
+  ok("create", { ...plan, reversible: true });
+  expect(ok("panel").cards).toMatchObject([{ token: "Q1@1", project: "repo", deadline: null, reversible: true }]);
+  ok("revise", { ...plan, requestId: "unmark", token: "Q1@1" });
+  expect(ok("panel").cards).toMatchObject([{ token: "Q1@2", status: "fresh", deadline: null, reversible: false }]);
+  ok("revise", { ...plan, requestId: "mark", token: "Q1@2", reversible: true });
+  rmSync(join(dir, "policy.json"));
+  expect(ok("panel").cards).toMatchObject([{ token: "Q1@3", status: "unavailable", reversible: false }]);
+});
+
 test("a two-way door counts down on the panel, defaults by expire past its deadline, and stays until the person says OK", () => {
   const plan = (extra: Record<string, unknown> = {}) =>
     spec({
@@ -467,7 +479,7 @@ test("a two-way door counts down on the panel, defaults by expire past its deadl
     reason: "past its deadline: it takes Shep's recommendation, auth",
   });
   const due = readFileSync(file, "utf8");
-  expect(ok("panel").cards[0]).toMatchObject({ status: "fresh", defaulted: null });
+  expect(ok("panel").cards[0]).toMatchObject({ status: "fresh", defaulted: null, reversible: false });
   expect(readFileSync(file, "utf8")).toBe(due);
   expect(ok("expire")).toEqual(["Q1@1"]);
   // Shep checks it before acting: unchanged, it is fresh.
@@ -761,9 +773,9 @@ test("a commit is a two-way door; a merge is one only while the repo's policy sa
   expect(merge.deadline).toEqual(expect.any(String));
   // Revoked before its deadline: the panel promises no default for the merge.
   policy({});
-  expect(ok("panel").cards.map((c: any) => [c.token, c.deadline === null])).toEqual([
-    ["Q1@1", false],
-    ["Q2@1", true],
+  expect(ok("panel").cards.map((c: any) => [c.token, c.deadline === null, c.reversible])).toEqual([
+    ["Q1@1", false, true],
+    ["Q2@1", true, false],
   ]);
   // Past the deadline, the policy is read again: untrusted or turned off, it waits.
   const file = join(env.BERCAIL_SHEP_STATE!, "questions.json");

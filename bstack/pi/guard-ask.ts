@@ -7,7 +7,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, linkSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   argvText,
@@ -127,8 +127,7 @@ const into = (f: Extract<GuardFacts, { kind: "trail merge" }>) =>
 
 // What the card says: the operation and every fact it is pinned to, and its deadline. A desk
 // answer's starts with the desk's prompt, what the person is asked to say Yes to.
-export function brief(ticket: GuardTicket, cls: GuardDefault): string {
-  const f = ticket.facts;
+function briefParts(f: GuardFacts) {
   const facts =
     f.kind === "command"
       ? `${argvText(f.argv)} in ${f.dir}, as these ${f.argv.length} words with no shell`
@@ -158,7 +157,47 @@ export function brief(ticket: GuardTicket, cls: GuardDefault): string {
                 ? `It changes the repo's .bercail/policy.toml: once the merge ran and ${f.base} on origin holds it, your Allow fast-forwards ${f.checkout} there and trusts that file, sha256 ${f.policyTrust.sha256}, as bercail policy trust would. Its diff against ${f.base} on origin:\n${f.policyTrust.diff}\n`
                 : "";
   const desk = f.kind === "command" && "answer" in f ? `${f.answer}\n` : "";
+  return { desk, facts, diff };
+}
+
+export function brief(ticket: GuardTicket, cls: GuardDefault): string {
+  const { desk, facts, diff } = briefParts(ticket.facts);
   return `${desk}Shep ran: ${ticket.command}. On Allow, its worker guard-ask-${ticket.id} runs ${facts}, once, and only if none of that has changed. ${diff}${atDeadline(ticket, cls)}`;
+}
+
+// Home can omit repeated pins, not the command, warnings or extra effects. The same
+// parser as the run rejects hidden characters and a command that no longer matches.
+function display(ticket: GuardTicket, cls: GuardDefault) {
+  const { command, cwd, facts: f } = ticket;
+  const op = guardOperation(command, cwd, process.env.HOME);
+  if (typeof op === "string" || op.kind !== f.kind || JSON.stringify(op) !== JSON.stringify(ticket.op)) return;
+  let title, allow;
+  const details = [];
+  if (f.kind === "cleanup" && "gone" in f) {
+    title = `Retire ${basename(f.path)}`;
+    allow = `Records ${f.path} as retired with nothing lost, once if unchanged. Removes only an empty folder left there. The next dispatch can start a new desk.`;
+  } else if (f.kind === "cleanup") {
+    title = `Clean up ${basename(f.worktree)}`;
+    const target = command.endsWith(` ${f.worktree}`) ? "the checkout" : f.worktree;
+    allow = `Once if unchanged, archives .bercail/, ends the desk and its processes, removes ${target} and closes its space.`;
+    if (f.branch) allow += " May delete the local branch only if its work is on trunk.";
+  } else if (f.kind === "push" && op.kind === "push" && !f.lease && !f.deletes) {
+    title = "Push changes";
+    const shown = f.refspecs.every((spec) => op.refspecs.includes(spec));
+    allow = `Pushes ${shown ? "the listed refs" : f.refspecs.join(", ")} to ${urlText(f.url)}, once if unchanged.`;
+  } else {
+    const { desk, facts, diff } = briefParts(f);
+    title = f.kind === "trail merge" ? `Merge ${f.change}` : "Run command";
+    if (f.kind === "push") title = f.deletes ? "Delete remote refs" : "Replace remote branch";
+    allow = `Runs ${facts}, once, only if unchanged.`;
+    details.push(ticket.reason, desk + diff);
+  }
+  if (!cls.defaults) details.push(atDeadline(ticket, cls));
+  // A landed CI ref may default even on a public repo. Cleanup already says what makes it local.
+  else if (f.kind !== "cleanup") details.push(`Allow can be automatic because ${cls.why}.`);
+  const detail = details.filter(Boolean).join("\n");
+  if (/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(title + allow + detail.replace(/[\n\t]/g, ""))) return;
+  return { command, title, allow, deny: "The worker does not run it.", ...(detail ? { detail } : {}) };
 }
 
 // The facts the operation pins to now, and what changed, or why it no longer pins. A read
@@ -326,6 +365,7 @@ async function handle(ticket: GuardTicket, existing: any, phase: Phase) {
       ticket: id,
       worker,
       sha256: fingerprint(ticket),
+      display: display(ticket, cls),
       op: ticket.op,
       facts: ticket.facts,
       expires: cls.defaults ? ticket.expires : null,

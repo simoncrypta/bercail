@@ -414,6 +414,10 @@ it("on the person's Allow the worker pushes the pinned commit to the pinned URL 
   worker "$id"
   token="$(card "$id")"
   notice "notify-send Bercail Decisions: allow push of $ORIGIN refs/heads/feature?"
+  bercail shep question panel | jq -e --argjson q "$(ledger "$id")" --arg cmd "git -C $REPO push origin feature" '
+    .cards[0] | .brief == $q.brief and .reversible == false and (.guard | keys == ["defaults","display","expires"])
+      and (.guard.display | .command == $cmd and (.allow | contains($q.guard.facts.url) and contains("refs/heads/feature"))
+        and (.deny | length > 0) and (.detail | contains("merge_reversible")))' || fail "push display"
   # Allow and Deny, no recommendation; the brief names every pinned fact.
   bercail shep question json | jq -e --arg t "$token" --arg o "$ORIGIN" '.questions[] | select("\(.id)@\(.revision)" == $t)
     | .kind == "guard" and .options == ["Allow", "Deny"] and (has("recommendation") | not)
@@ -770,7 +774,9 @@ it("a command the guard now refuses runs nothing on an Allow", async (ctx) => {
   jq --arg c "git -C $REPO push --force origin feature" '.command = $c' "$ASKS/$id.json" >"$ASKS/$id.tmp"
   mv "$ASKS/$id.tmp" "$ASKS/$id.json"
   worker "$id"
-  pick "$(card "$id")" Allow >/dev/null
+  token="$(card "$id")"
+  bercail shep question panel | jq -e '.cards[0].guard | has("display") | not' || fail "command no longer matches"
+  pick "$token" Allow >/dev/null
   jq -e '.outcome == "refused" and (.why | test("Force-push is blocked"))' <<<"$(event "$id")" >/dev/null || fail "refused"
   [[ "$(pushes)" -eq 0 ]] || fail "pushed"`,
   );
@@ -927,9 +933,14 @@ it("a cleanup, a trail merge and a trail job merge run their pinned argv on an A
     || fail "job merge: $(cat "$INBOX/guard-$id.json")"
   grep -qx "job $REPO|job merge trail:41 --change repo/7 --repo $REPO" "$LOG" || fail "argv: $(cat "$LOG")"
 
-  id="$(ticket "bercail cleanup $WT")"
+  cmd="cd $BATS_TEST_TMPDIR && bercail cleanup repo.topic"
+  id="$(ticket "$cmd")"
   cleanup_worker "$id"
-  pick "$(card "$id")" Allow >/dev/null
+  token="$(card "$id")"
+  bercail shep question panel | jq -e --arg cmd "$cmd" --arg wt "$WT" '.cards[0] | .project == "repo"
+    and (.guard.display | .title == "Clean up repo.topic" and .command == $cmd and (.allow | contains($wt) and contains("trunk")))' \
+    || fail "cleanup display"
+  pick "$token" Allow >/dev/null
   assert_cleanup "$id"`,
   );
 });
@@ -1003,6 +1014,8 @@ it("on the person's Allow a trail merge that edits the policy file fast-forwards
   id="$(ticket "cd $REPO && entire trail merge 41")"
   worker "$id"
   token="$(card "$id")"
+  bercail shep question panel | jq -e --arg h "$hash" '.cards[0].guard.display.detail
+    | contains("trusts that file, sha256 \($h)") and contains("+push = \"main\"")' || fail "trust display"
   ledger "$id" | jq -e --arg h "$hash" '(.brief | contains("trusts that file, sha256 \($h)") and contains("+push = \"main\""))
     and (.guard | has("defaults") | not)' >/dev/null || fail "card: $(ledger "$id")"
 
@@ -1134,6 +1147,8 @@ it("a cleanup --gone of an empty leftover folder goes on the card as a record th
   BERCAIL_BIN="$BATS_TEST_TMPDIR/bin/bercail-logged" worker "$id"
   token="$(card "$id")"
   notice "notify-send Bercail Decisions: allow cleanup --gone of $GONE?"
+  bercail shep question panel | jq -e --arg cmd "bercail cleanup --gone '$GONE'" '.cards[0].guard.display
+    | .command == $cmd and (.allow | contains("empty folder") and contains("nothing lost") and (contains("trunk") | not))' || fail "gone display"
   bercail shep question json | jq -e --arg t "$token" --arg g "$GONE" --arg r "$REPO" '.questions[] | select("\(.id)@\(.revision)" == $t)
     | .brief | contains("bercail cleanup --gone \($g), the gone checkout a handoff of \($r) names (branch feature): it records it as retired and removes nothing but an empty folder left there")' \
     >/dev/null || fail "brief: $(bercail shep question json | jq -c '.questions[-1].brief')"
@@ -1705,6 +1720,8 @@ SH
   pending_poll "$id" 60
   ledger "$id" | jq -e '.guard.defaults.why == "it pushes to the private GitHub repo acme/app (R_1)"' >/dev/null \
     || fail "card: $(ledger "$id")"
+  bercail shep question panel | jq -e --arg why "$(ledger "$id" | jq -r '.guard.defaults.why')" '
+    .cards[0].guard.display.detail | contains($why)' || fail "private destination"
   before "$id" -60
   default_push "$id"`,
   );
@@ -1726,6 +1743,8 @@ it("a landed CI ref delete nobody answers runs at its deadline in a repo with no
   ledger "$id" | jq -e --arg o "$ORIGIN" '.guard.defaults.why
     == "each ref it deletes is land'"'"'s own, at a commit on the default branch of the repo \($o) on this machine, or one whose change it made again, at the last check"' \
     >/dev/null || fail "card: $(ledger "$id")"
+  bercail shep question panel | jq -e --arg why "$(ledger "$id" | jq -r '.guard.defaults.why')" '
+    .cards[0].guard.display.detail | contains($why)' || fail "land delete default"
   before "$id" 5
   jq -e '.outcome == "ran" and .exit == 0 and .defaulted == true' <<<"$(event "$id")" >/dev/null \
     || fail "event: $(cat "$INBOX/guard-$id.json")"
@@ -1758,6 +1777,8 @@ it("a failed deadline check leaves the card waiting for a person and never retri
   token="$(card "$id")"
   reversible false
   waiting "$id" -30 "does not say merge_reversible"
+  bercail shep question panel | jq -e '.cards[0] | (.guard | has("display") | not)
+    and (.brief | contains("does not say merge_reversible"))' || fail "retired default"
   reversible
   waiting "$id" -60 "does not say merge_reversible"
   if grep -Fq "guard-default $token" "$LOG"; then fail "retried the default: $(cat "$LOG")"; fi
@@ -1804,6 +1825,8 @@ it("an origin whose visibility cannot be read waits, and the person's Deny on a 
   id="$(ticket "git -C $REPO push origin feature")"
   worker "$id"
   card "$id" >/dev/null
+  bercail shep question panel | jq -e '.cards[0].guard.display | (.detail | contains("could not read whether gh/acme/app is private"))
+    and (tostring | contains("public") | not)' || fail "unknown visibility"
   ledger "$id" | jq -e '(.guard | has("defaults") | not) and (.brief | test("could not read whether gh/acme/app is private"))' \
     >/dev/null || fail "card: $(ledger "$id")"
   pick "$(card "$id")" Deny >/dev/null
@@ -1887,6 +1910,8 @@ it("losing a worker retires the default before a failed start, then racing sweep
   mv "$HCDIR/down" "$HCDIR/fail"
   run bercail shep question expire
   [[ $status -ne 0 ]] || fail "start did not fail: $output"
+  bercail shep question panel | jq -e '.cards[0] | (.guard | has("display") | not)
+    and (.brief | contains("worker was lost"))' || fail "lost worker display"
   ledger "$id" | jq -e '.status == "pending" and .guard.expires == null and (.guard | has("defaults") | not)
     and .advice.choice == "Deny" and (.brief | contains("It defaults") | not)' >/dev/null || fail "ledger: $(ledger "$id")"
   rm "$HCDIR/fail"

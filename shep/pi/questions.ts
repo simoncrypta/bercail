@@ -191,6 +191,8 @@ export interface QuestionGuard {
   /** What Shep's command asked, and what it acts on, as the guard pinned them. */
   op: Record<string, unknown>;
   facts: Record<string, unknown>;
+  /** Home's short form, from the same ticket as the full brief. */
+  display?: { command: string; title: string; allow: string; deny: string; detail?: string };
   /** Null waits for the person. Older cards without a default keep their original expiry. */
   expires: string | null;
   /** The worker found what it runs private or local (guard.ts guardDefault), and the card says
@@ -617,15 +619,13 @@ function landTrail(tr: LandTrail, issue: string | null) {
 // One ticket, no recommendation. Only a timed card can default.
 function guard(value: QuestionSpec) {
   const g = value.guard;
-  shape(g, [
-    "ticket",
-    "worker",
-    "op",
-    "facts",
-    "expires",
-    ...optional((g ?? {}) as Record<string, unknown>, ["defaults"]),
-    ...optional((g ?? {}) as Record<string, unknown>, ["sha256"]),
-  ]);
+  shape(g, ["ticket", "worker", "op", "facts", "expires", ...optional(g, ["defaults", "sha256", "display"])]);
+  if (g.display !== undefined) {
+    shape(g.display, ["command", "title", "allow", "deny", ...optional(g.display, ["detail"])], "display");
+    for (const [key, value] of Object.entries(g.display)) text(value, `display.${key}`);
+    if (!g.display.command.isWellFormed() || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(g.display.command))
+      fail("expected a visible command", "display.command");
+  }
   if (g.defaults !== undefined) {
     shape(g.defaults, ["why"], "defaults");
     text(g.defaults.why, "defaults.why");
@@ -1759,6 +1759,7 @@ export class QuestionStore {
       if (q.guard?.ticket !== ticket || q.status !== "pending" || !q.guard.defaults)
         return { question: q, accepted: false, reason: "not this ticket's pending default" };
       delete q.guard.defaults;
+      delete q.guard.display; // The new brief explains why the default was retired.
       q.guard.expires = null;
       q.brief = brief;
       return { question: q, accepted: true };
