@@ -99,7 +99,7 @@ For changing `handoff-spawn`; agents follow the [handoff skill](../skills/handof
 6. The desk: `wt_herdr_handoff_agent` runs `hc run --bg --keep --outlive-parent` of `bercail-desk-agent --prompt <the one line>` under the space's first terminal, labelled `bercail.role=agent`, `bercail.space`, and the issue when known. It refuses a live desk in that space. A failed start keeps the worktree and reports partial facts.
 7. The spawn JSON on stdout, appended to `handoffs.jsonl`.
 
-Within the repository reservation, steps 1 and 6 hold a lock per checkout (`flock` on `bercail-space-<hash>.lock` in `$XDG_RUNTIME_DIR`), so two spawns or hooks at once on one checkout make one space and one desk.
+Within the repository reservation, steps 1 and 6 share a checkout lock with the desk mod (`flock` on `bercail-space-<hash>.lock` in `~/.local/state/bercail`, keyed by the space's original folder). Both callers check for a live desk and start none if the lookup fails. If either lacks `flock`, it still checks but runs unlocked. Both can then see an empty space and start a desk.
 
 ### No window on this machine
 

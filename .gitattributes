@@ -22,6 +22,8 @@ tests/statechart/dispatch-lock/graph.json linguist-generated=true
 tests/statechart/cleanup/graph.json linguist-generated=true
 # Written by tests/statechart/todo-add/check.sh.
 tests/statechart/todo-add/graph.json linguist-generated=true
+# Written by tests/statechart/desk-start/check.sh.
+tests/statechart/desk-start/graph.json linguist-generated=true
 # git archive (packaging/build.sh, GitHub source archives) writes the commit into build-id.
 build-id export-subst
 # Written by tests/trace.sh: which files each test file read.

@@ -761,7 +761,7 @@ export default class BercailDesk extends View {
       if (auto && (explore || (await onMain(space.folder)))) return;
       const bercail = await bercailArgv(on);
       const argv = bercail ? [...bercail, "desk", "agent"] : ["pi"];
-      const r = await exec("hc", [
+      const args = [
         "run",
         "--bg",
         "--json",
@@ -779,7 +779,14 @@ export default class BercailDesk extends View {
         `bercail.space=${strip(space.id, on)}`,
         "--",
         ...argv,
-      ]);
+      ];
+      // When installed, share handoff's lock on the original folder, not the Shell's live cwd.
+      const helper = home() + "/.config/worktrunk/herdr-layout.sh";
+      const start = 'source "$1" && _wt_herdr_locked "$2" bercail_run_desk "${@:3}"';
+      const r =
+        !on && !explore && (await readTextFile(helper)) !== null
+          ? await exec("bash", ["-c", start, "desk", helper, space.folder || cwd, space.id, "keep", ...args])
+          : await exec("hc", args);
       if (r.code !== 0) throw new Error(r.stderr || r.stdout);
       const first = space.tabs[0];
       if (first && !first.named) run("tab.rename", { id: first.id, name: "Shell" });

@@ -56,7 +56,9 @@ _wt_herdr_locked() {
   key="$(_wt_realpath "$1" | cksum | cut -d' ' -f1)"
   shift
   command -v flock >/dev/null 2>&1 || { "$@"; return; }
-  lock="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/bercail-space-$key.lock"
+  # Two callers on the same core can have different runtime and scratch directories.
+  mkdir -p "$HOME/.local/state/bercail" || return 1
+  lock="$HOME/.local/state/bercail/bercail-space-$key.lock"
   (
     flock -w 30 9 || { echo "another bercail hook has held $lock for 30s; try again" >&2; exit 1; }
     "$@"
@@ -131,7 +133,8 @@ _wt_herdr_space_shell() {
 _wt_herdr_space_desk() {
   local snapshot desks
   snapshot="$("$HC" ls --json --label bercail.role=agent --label "bercail.space=$1" 2>/dev/null)" || return 1
-  desks="$(jq -ec '.terminals | arrays | map(select(.state == "live") | .address)
+  desks="$(jq -esc 'select(length == 1) | .[0].terminals | arrays | select(all(.state == "live" or .state == "finished"))
+    | map(select(.state == "live") | .address)
     | select(all(type == "string" and test("^[A-Za-z0-9_-]+$")))' <<<"$snapshot")" || return 1
   [[ "$(jq length <<<"$desks")" -le 1 ]] || { echo "Space $1 has ambiguous desks" >&2; return 1; }
   jq -j '.[0] // empty' <<<"$desks"
@@ -215,10 +218,25 @@ _wt_herdr_resolve_space() {
   printf '%s' "$space"
 }
 
+bercail_run_desk() {
+  local space="$1" mode="$2" old
+  old="$(_wt_herdr_space_desk "$space")" || { echo "Desk ownership UNKNOWN in $space; no agent started" >&2; return 1; }
+  if [[ -n "$old" ]]; then
+    [[ "$mode" != keep ]] || return 0
+    if [[ "${WT_HERDR_CREATE_ONLY:-0}" == 1 ]]; then
+      echo "Space $space already has desk $old; continue its original session with bercail shep task dispatch" >&2
+      return 1
+    fi
+    "$HC" kill "$old" >/dev/null 2>&1 || true
+    "$HC" rm "$old" >/dev/null 2>&1 || true
+  fi
+  "$HC" "${@:3}"
+}
+
 # Start the space's desk agent, replacing a live one. $3: its first message
 # (optional). bercail-desk-agent runs bstack's Pi lead.
 _wt_herdr_start_desk() {
-  local space="$1" workdir="$2" prompt="${3:-}" shell old created
+  local space="$1" workdir="$2" prompt="${3:-}" shell created
   local -a argv=("$DESK_AGENT")
   if _wt_herdr_app_running; then
     shell="$(_wt_herdr_space_shell "$space")"
@@ -229,15 +247,6 @@ _wt_herdr_start_desk() {
     echo "Space $space has no terminal to start the desk agent from" >&2
     return 1
   }
-  old="$(_wt_herdr_space_desk "$space")" || { echo "Desk ownership UNKNOWN in $space; no agent started" >&2; return 1; }
-  if [[ -n "$old" && "${WT_HERDR_CREATE_ONLY:-0}" == 1 ]]; then
-    echo "Space $space already has desk $old; continue its original session with bercail shep task dispatch" >&2
-    return 1
-  fi
-  if [[ -n "$old" ]]; then
-    "$HC" kill "$old" >/dev/null 2>&1 || true
-    "$HC" rm "$old" >/dev/null 2>&1 || true
-  fi
   [[ -z "${WT_HERDR_SESSION_ID:-}" ]] || argv=(env "WT_HERDR_SESSION_ID=$WT_HERDR_SESSION_ID" "${argv[@]}")
   [[ -z "$prompt" ]] || argv+=(--prompt "$prompt")
   [[ -z "${WT_HERDR_ROLE:-}" ]] || argv+=(--role "$WT_HERDR_ROLE")
@@ -255,7 +264,7 @@ _wt_herdr_start_desk() {
   fi
   # hc passes on the caller's environment; a headless caller (Shep) has
   # TERM=dumb, which leaves the desk without colors or key handling.
-  created="$(TERM=xterm-256color COLORTERM=truecolor "$HC" run --bg --json --keep --outlive-parent --no-notify \
+  created="$(TERM=xterm-256color COLORTERM=truecolor bercail_run_desk "$space" hook run --bg --json --keep --outlive-parent --no-notify \
     --parent "$shell" --cwd "$(_wt_realpath "$workdir")" \
     --label bercail.role=agent --label "bercail.space=$space" \
     "${labels[@]}" \
