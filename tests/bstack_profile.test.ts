@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   accessSync,
   appendFileSync,
@@ -379,6 +380,81 @@ it("Pi deploy leaves a template without the marker alone", (ctx) => {
   writeFileSync(file, "my own builder\n");
   deploy();
   expect(read(file)).toBe("my own builder\n");
+});
+
+it("every bstack role and the lead start Pi with the deployed profile on a private scratch directory", (ctx) => {
+  const { dir, home, env, profile, stub, deploy, resolve } = configured(
+    ctx,
+    "claude-bridge openai opencode-go",
+    "basename",
+    "flock",
+    "sleep",
+    ...(process.platform === "linux" ? ["setsid"] : []),
+  );
+  env.FAKE_NEW_MODELS = "opencode-go/deepseek-v4.1-flash";
+  deploy();
+  stub("bercail", 'exec "$ROOT/bin/bercail" "$@"');
+  env.ANTHROPIC_API_KEY = "secret";
+  env.ANTHROPIC_BASE_URL = "https://wrong";
+  env.ANTHROPIC_AUTH_TOKEN = "secret";
+
+  const roles: Record<string, string[]> = json(join(profile, "roles.json"));
+  expect(Object.keys(roles).sort()).toEqual([
+    "bstack-autopilot",
+    "bstack-builder",
+    "bstack-builder-deepseek",
+    "bstack-judge",
+    "bstack-judge-claude",
+    "bstack-judge-sol",
+  ]);
+  const lead = ["bercail", "scratch", "run", "--", join(ROOT, "bin/bercail-desk-agent")];
+  for (const [name, [command, ...args]] of Object.entries({ ...roles, lead })) {
+    const log = join(dir, `pi-launch-${name}`);
+    execFileSync(command, args, { cwd: dir, env: { ...env, FAKE_PI_LAUNCH_LOG: log }, timeout: 120_000 });
+    const envLines = read(`${log}.env`).split("\n");
+    const value = (key: string) => envLines.find((line) => line.startsWith(`${key}=`))?.slice(key.length + 1);
+    const scratch = value("TMPDIR") ?? "";
+    expect(dirname(scratch), name).toBe(env.BERCAIL_SCRATCH_ROOT);
+    expect(existsSync(scratch), `${name} left its scratch directory`).toBe(false);
+    const proof = /^bstack-(builder|judge)/.test(name);
+    const root = proof ? scratch : env.BERCAIL_SCRATCH_ROOT;
+    const tmp = proof ? join(scratch, "tmp") : env.BERCAIL_TMP_ROOT;
+    expect(value("BERCAIL_SCRATCH_ROOT"), `${name} scratch root`).toBe(root);
+    expect(value("BERCAIL_TMP_ROOT"), `${name} temp sweep root`).toBe(tmp);
+    expect(
+      envLines.some((line) => line.startsWith("ANTHROPIC_")),
+      name,
+    ).toBe(false);
+
+    const argv = read(log).split("\n");
+    hasArgs(argv, "-e", bridge);
+    hasArgs(
+      argv,
+      "-e",
+      join(profile, "extensions/fallback.ts"),
+      "-e",
+      join(profile, "extensions/web-search.ts"),
+      "-e",
+      join(profile, "extensions/guard.ts"),
+    );
+    hasArgs(argv, "-e", join(profile, "extensions/pi-emphasis/index.ts"));
+    hasArgs(argv, "-e", join(profile, "extensions/actor.ts"));
+    hasArgs(argv, "-e", join(profile, "extensions/web-fetch.ts"));
+    hasArgs(argv, "--prompt-template", join(profile, "prompts"));
+    hasArgs(argv, "--append-system-prompt", join(profile, "instructions.md"));
+    hasArgs(argv, "--skill", join(home, ".agents/skills/bstack"));
+  }
+  expect(resolve().claude, "Claude auth probe also sanitizes env").toBe("claude-bridge/claude-opus-5-5#high");
+});
+
+it("a builder or judge without a scratch lease refuses to start Pi on inherited roots", (ctx) => {
+  const { dir, run, stub } = bstack(ctx);
+  stub("flock", "exit 1");
+  for (const name of ["builder", "judge"]) {
+    const log = join(dir, `lease-${name}`);
+    run('"$ROOT/bin/bercail" scratch run -- pi', { BERCAIL_ROLE: name, FAKE_PI_LAUNCH_LOG: log }, 1);
+    expect(existsSync(log), `${name} ran Pi without a lease`).toBe(false);
+  }
 });
 
 it("git in a role's Pi opens no editor: a commit with no -m returns at once", (ctx) => {
