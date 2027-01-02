@@ -1036,9 +1036,10 @@ valid_machine_name() {
 # backend line goes, the new one goes right under [herdr], or a new [herdr] ends the file.
 set_herdr_backend() {
   local dest="$BERCAIL_USER_CONFIG" src=/dev/null tmp
+  local error="could not write $dest; the Herdr backend did not change. Check write permissions and try again."
   [[ ! -f "$dest" ]] || src="$dest"
-  tmp="$(mktemp)"
-  awk -v v="$1" '
+  tmp="$(mktemp)" || { warn "$error"; return 1; }
+  if ! awk -v v="$1" '
     function section(line) {
       sub(/#.*/, "", line)
       gsub(/[[:space:]"\047]/, "", line)
@@ -1053,7 +1054,11 @@ set_herdr_backend() {
     sec == "[herdr]" && /^[[:space:]]*backend[[:space:]]*=/ { next }
     { print }
     END { if (!done) { if (NR) print ""; print "[herdr]"; print "backend = \"" v "\"" } }
-  ' "$src" >"$tmp"
+  ' "$src" >"$tmp"; then
+    rm -f "$tmp"
+    warn "$error"
+    return 1
+  fi
   # Hand-written TOML the scan does not follow (a [herdr] inside a multi-line
   # string) reads back otherwise: leave the file as it is.
   if [[ "$(toml_value "$tmp" herdr backend "" 2>/dev/null)" != "$1" ]]; then
@@ -1071,9 +1076,11 @@ set_herdr_backend() {
     info "[dry-run] would set [herdr] backend = \"$1\" in $dest"
     return 0
   fi
-  ensure_dir "$BERCAIL_CONFIG_DIR"
-  # Written through, not moved over: the file may be a link into someone's dotfiles.
-  cat "$tmp" >"$dest"
+  if ! replace_config_file "$tmp" "$dest"; then
+    rm -f "$tmp"
+    warn "$error"
+    return 1
+  fi
   rm -f "$tmp"
   info "set [herdr] backend = \"$1\" in $dest"
 }

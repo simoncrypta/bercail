@@ -38,12 +38,12 @@ remove_desk_restore() {
   local staged="${BERCAIL_SHARE_DIR}/omarchy/bercail-desk-restore.hook"
   if [[ -e "$OMARCHY_POST_BOOT_HOOK" ]]; then
     info "remove: $OMARCHY_POST_BOOT_HOOK"
-    run rm -f "$OMARCHY_POST_BOOT_HOOK"
+    run rm -f "$OMARCHY_POST_BOOT_HOOK" || return
   fi
-  [[ ! -e "$staged" ]] || run rm -f "$staged"
+  [[ ! -e "$staged" ]] || run rm -f "$staged" || return
   if [[ -e "$DESK_RESTORE_UNIT" ]]; then
     info "remove: $DESK_RESTORE_UNIT"
     run systemctl --user disable bercail-desk-restore.service || true
-    run rm -f "$DESK_RESTORE_UNIT"
+    run rm -f "$DESK_RESTORE_UNIT" || return
   fi
 }

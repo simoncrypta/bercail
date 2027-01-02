@@ -30,7 +30,8 @@ _bootstrap_marker() {
     fi
     info "amending marker block in $rc"
   else
-    has_marker_block "$rc" || return 0
+    # grep returns 1 for no marker, but a read error must stop uninstall.
+    has_marker_block "$rc" || { [[ $? == 1 ]]; return; }
     info "removing marker block from $rc"
   fi
   [[ "$DRY_RUN" -ne 1 ]] || return 0
@@ -67,7 +68,14 @@ _edit_marker() {
 upsert_marker_block() { _edit_marker upsert "$@"; }
 
 remove_marker_block() {
-  [[ -f "$1" ]] || return 0
+  # A missing rc is fine, but an inaccessible one may still source our files.
+  if [[ ! -f "$1" ]]; then
+    local dir="$1"
+    while [[ "$dir" == */* && ! -e "$dir" && ! -L "$dir" ]]; do dir="${dir%/*}"; done
+    [[ -d "$dir" && -x "$dir" ]] && return 0
+    warn "cannot check the shell marker in $1; check the path and its permissions"
+    return 1
+  fi
   _edit_marker remove "$1"
 }
 

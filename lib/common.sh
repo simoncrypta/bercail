@@ -185,7 +185,20 @@ copy_file() {
   tmp="$(mktemp -d "$dir/.bc-XXXXXX")" || return 1
   { [[ ! -f "$dest" ]] || cp -p "$dest" "$tmp/f"; } && cp "$src" "$tmp/f" && mv -f "$tmp/f" "$dest" \
     || { rm -rf "$tmp"; return 1; }
-  rm -rf "$tmp"
+  # The rename already succeeded. Cleanup cannot undo it.
+  rm -rf "$tmp" || warn "wrote $dest but could not remove the empty folder $tmp"
+}
+
+# Give copy_file the real file so it stages the edit beside it, even for a
+# dotfiles link. Keep trailing newlines in the target name.
+replace_config_file() {
+  local target="$2"
+  if [[ -L "$target" ]]; then
+    target="$(realpath "$target" && printf .)" || return
+    target="${target%$'\n.'}"
+  fi
+  [[ ! -e "$target" || ( -f "$target" && -w "$target" ) ]] || return 1
+  copy_file "$1" "$target" >/dev/null
 }
 
 # Readies DIR for a deploy that copies RELS into it, as the remove-and-copy it

@@ -443,6 +443,62 @@ expect_client_only() {
     || fail "config.toml: $(cat "$CONFIG")"
 }
 
+@test "install --client stops when the linked config is read-only" {
+  mkdir -p "${CONFIG%/*}"
+  printf '[herdr]\nbackend = "old"\n' >"$HOME/dotfiles.toml"
+  chmod 444 "$HOME/dotfiles.toml"
+  ln -s "$HOME/dotfiles.toml" "$CONFIG"
+  run bash "$ROOT/install.sh" --yes --client box
+  [[ "$status" -ne 0 ]] || fail "went on: $output"
+  [[ "$output" == *"$CONFIG"*"backend did not change"* ]] || fail "no reason: $output"
+  [[ "$output" != *'set [herdr] backend = "box"'* ]] || fail "claimed success: $output"
+  [[ -L "$CONFIG" && "$(cat "$CONFIG")" == $'[herdr]\nbackend = "old"' ]] || fail "changed the link or its target"
+  [[ ! -e "$HOME/.local/share/bercail/install-mode" ]] || fail "recorded a client"
+}
+
+@test "install --client keeps the linked config intact after a short write" {
+  mkdir -p "${CONFIG%/*}"
+  printf '[herdr]\nbackend = "old"\n\n[layout]\nreview = "tuicr"\n' >"$HOME/dotfiles.toml"
+  ln -s "$HOME/dotfiles.toml" "$CONFIG"
+  cp "$CONFIG" "$BATS_TEST_TMPDIR/before"
+  sed 's/"old"/"box"/' "$CONFIG" >"$BATS_TEST_TMPDIR/after"
+  # Fail only the write of the new config, after the backend but before [layout].
+  cat >"$B/cp" <<'EOF'
+#!/bin/sh
+cmd=${0##*/}
+if [ -f "$1" ] && cmp -s "$1" "$BATS_TEST_TMPDIR/after"; then
+  if [ "$cmd" = cp ]; then exec >"$2"; fi
+  head -n 2 "$1"
+  echo "short write from $cmd" >&2
+  exit 1
+fi
+exec "/bin/$cmd" "$@"
+EOF
+  chmod +x "$B/cp"
+  ln -s cp "$B/cat"
+  run bash "$ROOT/install.sh" --yes --client box
+  [[ "$status" -ne 0 && "$output" == *"short write from "* ]] || fail "missed the write: $output"
+  [[ "$output" == *"$CONFIG"*"backend did not change"* ]] || fail "no reason: $output"
+  [[ "$output" != *"install: $HOME/dotfiles.toml"* ]] || fail "claimed an install: $output"
+  [[ "$(readlink "$CONFIG")" == "$HOME/dotfiles.toml" ]] || fail "changed the link"
+  cmp -s "$CONFIG" "$BATS_TEST_TMPDIR/before" || fail "config.toml changed: $(cat "$CONFIG")"
+}
+
+@test "a cleanup error after replacing config does not undo the backend change" {
+  mkdir -p "${CONFIG%/*}"
+  printf '[herdr]\nbackend = "old"\n' >"$HOME/dotfiles.toml"
+  ln -s "$HOME/dotfiles.toml" "$CONFIG"
+  cat >"$B/rm" <<'EOF'
+#!/bin/sh
+case "$2" in "$HOME"/.bc-*) echo 'cleanup failed' >&2; exit 1 ;; esac
+exec /bin/rm "$@"
+EOF
+  chmod +x "$B/rm"
+  run bash "$ROOT/install.sh" --yes --client box
+  [[ "$output" == *'cleanup failed'* && "$(cat "$CONFIG")" == $'[herdr]\nbackend = "box"' ]] || fail "$output"
+  [[ "$status" -eq 0 && "$output" != *'backend did not change'* ]] || fail "$output"
+}
+
 @test "install --client leaves a config it cannot follow as it is, and stops" {
   mkdir -p "${CONFIG%/*}"
   printf '[policy."~/r"]\nrules = """\n[herdr]\n"""\n' >"$CONFIG"

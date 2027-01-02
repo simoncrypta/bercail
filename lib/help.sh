@@ -61,6 +61,11 @@ Install order:
   [beads] dolt = true: install a missing dolt via mise on install, update or
   reconfigure. This never switches a repo. See docs/install.md for the move.
 
+Uninstall:
+  Choose what to remove first. A no keeps that group. Any no, or a Herdr
+  keys.json that points inside ~/.config/bercail/ or ~/.local/share/bercail/,
+  keeps both folders. Check your own links between groups before removing files.
+
 Ubuntu / Debian:
   Uses apt for git, fzf, jq, curl when mise is unavailable
   Downloads worktrunk, beads and tuicr from upstream when needed
