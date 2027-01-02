@@ -51,6 +51,10 @@ Install order:
   Fish: conf.d/bercail.fish sets up PATH only. Shell helpers need Bash or Zsh.
   then omarchy pkg add on Omarchy, then brew / apt / pacman / upstream
 
+  Linux x86-64 with glibc 2.36+: install and update require Git >=2.46.0
+  and enclos 0.1.0. A missing enclos installs from a SHA-256 pinned archive.
+  Move a conflicting enclos aside first. Client installs skip it.
+
   Herdr: deploy the layout and mods, then merge the keys. Check each mod
   with a private hc that cannot start a core. A dry run skips the checks.
 

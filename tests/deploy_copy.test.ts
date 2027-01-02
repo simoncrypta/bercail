@@ -131,8 +131,9 @@ const PRIVATE_COPY_CASES: LibCase[] = [
 
 function libCase(engine: string, [name, fn, deploys]: LibCase) {
   it(`${name} (${engine})`, (ctx) => {
-    const { run, dir, needCompiled } = isolate();
+    const { run, dir, needCompiled, stub } = isolate();
     if (process.platform === "linux") needCompiled(ctx);
+    stub("getconf", "echo glibc 2.35");
     const script = `set -e
       capture() { ${BATS_RUN}; }
       source "$ROOT/tests/deploy_lib_cases.bash"

@@ -58,7 +58,8 @@ case "\$url" in
   *) exit 7 ;;
 esac
 EOF
-  chmod +x "$BATS_TEST_TMPDIR/bin/curl"
+  printf '#!/bin/sh\necho glibc 2.35\n' >"$BATS_TEST_TMPDIR/bin/getconf"
+  chmod +x "$BATS_TEST_TMPDIR/bin/curl" "$BATS_TEST_TMPDIR/bin/getconf"
 }
 
 # Pipe install.sh (or $1) to bash the way the one-liner does, with --help so it

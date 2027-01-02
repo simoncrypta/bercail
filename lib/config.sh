@@ -1124,6 +1124,7 @@ deploy_configs() {
   )
   local entry rel dest running lib_first
 
+  ensure_enclos
   describe_install_source
   prompt_user_config
   migrate_graphite_config

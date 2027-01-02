@@ -72,11 +72,6 @@ fetch_release_tree() {
     printf 'error: %s is not a bercail release that installs from an archive (v0.14.0 and older are not); install an older one with its own install.sh: curl -fsSL https://raw.githubusercontent.com/simoncrypta/bercail/<tag>/install.sh | BERCAIL_REF=<tag> bash\n' "$url" >&2
     return 1
   fi
-  if ! publish_release_tree "$tmp"; then
-    rm -rf "$tmp"
-    printf 'error: could not publish %s/release; retry the install\n' "$share" >&2
-    return 1
-  fi
   printf '%s' "$tmp"
 }
 
@@ -88,7 +83,23 @@ local_root() {
 }
 
 # A local directory name may end in newlines. Protect them through $(...).
-if ROOT="$(local_root)"; then ROOT="${ROOT%.}"; else ROOT="$(fetch_release_tree)" || exit 1; fi
+pending_release=
+if ROOT="$(local_root)"; then
+  ROOT="${ROOT%.}"
+else
+  ROOT="$(fetch_release_tree)" || exit 1
+  # Keep the download private until the incoming installer has checked enclos.
+  # Older pins and the Mac runtime re-exec need the release link immediately.
+  if [[ "$OSTYPE" == linux* ]] && grep -q '^ensure_enclos()' "$ROOT/lib/deps.sh"; then
+    pending_release="$ROOT"
+    trap 'rm -rf "$pending_release"' EXIT
+    rm -f "$ROOT/.bercail-package"
+  elif ! publish_release_tree "$ROOT"; then
+    rm -rf "$ROOT"
+    printf 'error: could not publish %s/release; retry the install\n' "${ROOT%/*}" >&2
+    exit 1
+  fi
+fi
 # Unpacked from a release by mise or packslip: that tool owns the bercail command.
 if [[ -f "$ROOT/.bercail-package" ]]; then
   export BERCAIL_PACKAGED=1
@@ -122,10 +133,22 @@ for lib in "${BERCAIL_LIBS[@]}"; do
   source "$ROOT/lib/$lib.sh"
 done
 
+publish_download() {
+  [[ -n "$pending_release" ]] || return 0
+  trap - EXIT
+  if ! publish_release_tree "$pending_release"; then
+    rm -rf "$pending_release"
+    die "could not publish $BERCAIL_SHARE_DIR/release; retry the install"
+  fi
+  BERCAIL_RELEASE_DIR="$pending_release"
+  prune_release_trees
+}
+
 parse_install_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -h|--help)
+        publish_download
         show_help
         exit 0
         ;;
@@ -161,6 +184,7 @@ main() {
 
   # A client stays one: a plain install over it does not add the rest.
   if [[ -n "$CLIENT_BACKEND" ]] || is_client_install; then
+    publish_download
     install_client_dependencies
     deploy_client "$CLIENT_BACKEND"
     show_client_summary installed
@@ -168,6 +192,10 @@ main() {
   fi
 
   install_dependencies
+  if [[ -n "$pending_release" ]]; then
+    ensure_enclos
+    publish_download
+  fi
   deploy_configs
   deploy_omarchy_integration
   if ! install_shell_integration; then

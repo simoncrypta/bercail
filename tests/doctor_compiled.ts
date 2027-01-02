@@ -156,6 +156,7 @@ exit "$FAKE_STATUS_EXIT"`,
   }
 
   function healthyHost() {
+    tool("getconf", "glibc 2.35");
     for (const name of ["hc", "git", "bd", "fzf", "bgrep", "my-review"]) tool(name);
     script(
       "pi",

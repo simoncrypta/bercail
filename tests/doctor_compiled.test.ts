@@ -2,6 +2,7 @@ import {
   appendFileSync,
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -381,6 +382,63 @@ it("doctor looks for exactly what a deploy installs: the profile's files, Herdr'
   const unknown = setup('"$ROOT/bin/bercail" todo list --target home 2>&1 || test "$?" = 1');
   expect(unknown).toContain("which bercail does not have (it has: fizzy)");
   expect(output).toContain(unknown.replace(/^bercail todo: /, ""));
+});
+
+it("doctor reports unknown libc unless ldd identifies musl", (ctx) => {
+  if (process.platform !== "linux" || process.arch !== "x64") ctx.skip();
+  const { healthyHost, bin, home, script, report } = doctorHost(ctx);
+  healthyHost();
+  script("enclos", 'touch "$HOME/probed"; exit 1');
+  rmSync(join(bin, "getconf"));
+  for (const probe of ["", "echo glibc 2.35; exit 1", "echo glibc unknown"]) {
+    if (probe) script("getconf", probe);
+    expect(report()).toMatchObject({ status: 1, output: expect.stringContaining("getconf GNU_LIBC_VERSION") });
+  }
+  script("getconf", "echo musl libc; exit 1");
+  expect(report().status).toBe(0);
+  rmSync(join(bin, "getconf"));
+  for (const stream of [1, 2]) {
+    script("ldd", `[ "$*" = --version ] && echo 'musl libc (x86_64)' >&${stream}; exit 1`);
+    expect(report().status).toBe(0);
+  }
+  expect(existsSync(join(home, "probed"))).toBe(false);
+});
+
+it("doctor requires the enclos pin and its Git floor on supported hosts only", (ctx) => {
+  const { healthyHost, home, share, script, tool, report } = doctorHost(ctx);
+  healthyHost();
+  script("enclos", 'touch "$HOME/probed"; exit 1');
+  for (const libc of ["musl 2.40", "glibc 2.35"]) {
+    tool("getconf", libc);
+    expect(report().status).toBe(0);
+  }
+  script("getconf", '[ "$*" = GNU_LIBC_VERSION ] && echo glibc 2.36');
+  writeFileSync(join(share, "install-mode"), "client\n");
+  expect(report({ client: true }).output).toContain("client install");
+  rmSync(join(share, "install-mode"));
+  expect(existsSync(join(home, "probed"))).toBe(false);
+  if (process.platform !== "linux" || process.arch !== "x64") {
+    expect(report().status).toBe(0);
+    expect(existsSync(join(home, "probed"))).toBe(false);
+    return;
+  }
+  const version = (cmd: string, banner: string, exit = 0) =>
+    script(cmd, `[ "$*" = --version ] || exit 1; echo '${banner}'; exit ${exit}`);
+  version("git", "git version 2.46.0");
+  version("enclos", "enclos 0.1.0");
+  expect(report()).toMatchObject({ status: 0, output: expect.stringContaining("ok  enclos 0.1.0") });
+  const reject = (cmd: string, banner: string, exit = 0) => {
+    version(cmd, banner, exit);
+    const repair = cmd === "git" ? "install Git 2.46.0" : "bercail update";
+    expect(report()).toMatchObject({ status: 1, output: expect.stringContaining(repair) });
+  };
+  reject("enclos", "enclos 0.1.1");
+  reject("enclos", "enclos 0.1.0\nextra");
+  reject("enclos", "enclos 0.1.0", 1);
+  version("enclos", "enclos 0.1.0");
+  reject("git", "git version 2.45.9");
+  reject("git", "not git 3.0.0");
+  reject("git", "git version 2.47.0", 1);
 });
 
 it("missing and old tools, no shell block, and a statechart with no tla-ts are said, and fail", (ctx) => {

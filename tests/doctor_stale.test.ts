@@ -60,6 +60,7 @@ it("doctor exits zero on a complete deployed install with no recorded source", (
   );
   stub("claude", `echo '{"loggedIn":true,"authMethod":"claude.ai"}'`);
   stub("curl", "exit 1");
+  stub("getconf", "echo glibc 2.35");
   // An update from before bgrep: only mise can put it on PATH.
   stub(
     "mise",

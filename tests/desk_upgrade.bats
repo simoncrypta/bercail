@@ -16,7 +16,8 @@ setup() {
     sleep stat cut tee xargs ls cksum gzip timeout || return
   printf '#!/bin/sh\nexit 1\n' >"$TOOLS/curl"
   printf '#!/bin/sh\nexit 0\n' >"$TOOLS/tuicr"
-  chmod +x "$TOOLS/curl" "$TOOLS/tuicr"
+  printf '#!/bin/sh\necho glibc 2.35\n' >"$TOOLS/getconf"
+  chmod +x "$TOOLS/curl" "$TOOLS/tuicr" "$TOOLS/getconf"
 
   new_version="$(sed -n 's/^BERCAIL_VERSION="\(.*\)"$/\1/p' "$ROOT/lib/common.sh")"
   [[ -n "$new_version" ]] || fail "could not read BERCAIL_VERSION from lib/common.sh"

@@ -383,6 +383,17 @@ fetch_release_tree() {
     warn "$url is not a bercail release that updates from an archive (v0.14.0 and older are not); install an older one with its own install.sh: curl -fsSL https://raw.githubusercontent.com/simoncrypta/bercail/<tag>/install.sh | BERCAIL_REF=<tag> bash"
     return 1
   fi
+  # An update runs the incoming tree, but publishing its link can already
+  # retire the old one. Check the incoming pin first, not this install's.
+  if [[ "$OSTYPE" == linux* ]] && ! is_client_install && grep -q '^ensure_enclos()' "$tmp/lib/deps.sh"; then
+    if ! (
+      # shellcheck source=/dev/null
+      source "$tmp/lib/detect.sh" && source "$tmp/lib/deps.sh" && ensure_enclos
+    ); then
+      rm -rf "$tmp"
+      return 1
+    fi
+  fi
   if ! publish_release_tree "$tmp"; then
     rm -rf "$tmp"
     warn "could not publish $BERCAIL_SHARE_DIR/release; retry the update"

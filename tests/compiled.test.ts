@@ -769,6 +769,7 @@ describe("doctor", () => {
       writeFileSync(join(bin, cmd), "#!/bin/sh\n");
       chmodSync(join(bin, cmd), 0o755);
     }
+    writeFileSync(join(bin, "getconf"), "#!/bin/sh\necho glibc 2.35\n", { mode: 0o755 });
     // pi passes bstack's minimum as this host's sort -V orders it, and lists
     // the bridge's models.
     writeFileSync(

@@ -59,7 +59,8 @@ case "$1" in
   *) exit 1 ;;
 esac
 SH
-  chmod +x "$TOOLS/curl" "$TOOLS/tuicr" "$TOOLS/pi"
+  printf '#!/bin/sh\necho glibc 2.35\n' >"$TOOLS/getconf"
+  chmod +x "$TOOLS/curl" "$TOOLS/tuicr" "$TOOLS/pi" "$TOOLS/getconf"
   src="$BATS_TEST_TMPDIR/this"
   this_tree "$src"
 

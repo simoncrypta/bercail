@@ -15,6 +15,7 @@ async function fixture() {
   env.PATH = `${bin}:${env.PATH}`;
   env.INSTALL_SRC = env.ROOT;
   writeFileSync(join(bin, "node"), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$@"\n`);
+  writeFileSync(join(bin, "getconf"), "#!/bin/sh\necho glibc 2.35\n", { mode: 0o755 });
   for (const tool of ["pi", "claude", "opencode", "herdr-app", "omarchy-hook-install"]) {
     writeFileSync(join(bin, tool), "#!/bin/sh\nexit 0\n", { mode: 0o777 });
   }

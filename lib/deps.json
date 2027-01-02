@@ -53,6 +53,23 @@
     "install": { "linux": "worktrunk", "macos": "worktrunk", "windows": "worktrunk" }
   },
   {
+    "name": "enclos",
+    "source": "github:simoncrypta/enclos",
+    "min": "0.1.0",
+    "why": "First release with strict create --existing and remove --check.",
+    "known": "0.1.0",
+    "pinned_in": ["lib/deps.json:enclos"],
+    "notes": "Exact pin. Update the archive URL and SHA-256 together, and check the Git and glibc floors in the release's metadata.txt.",
+    "git": "2.46.0",
+    "artifacts": {
+      "linux-x64": {
+        "glibc": "2.36",
+        "url": "https://github.com/simoncrypta/enclos/releases/download/v0.1.0/enclos-0.1.0-linux-x64.tar.gz",
+        "sha256": "31a14de2435e1745fd125fcbc0f442122285c98627a507ff407b1b18995102e6"
+      }
+    }
+  },
+  {
     "name": "tuicr",
     "source": "github:agavra/tuicr",
     "min": "0.29.0",

@@ -10,6 +10,7 @@ import type { ProcOptions } from "../platform/capabilities.ts";
 import { Env, Host, Hyprland, Paths, Proc, Processes, ShellProfile, Which } from "../platform/capabilities.ts";
 import { configValue, json, problems, text, UserConfig } from "../platform/config.ts";
 import { ambiguousEnv, variable } from "../platform/env.ts";
+import { Platform } from "../platform/Platform.ts";
 import { records as tomlRecords } from "../platform/toml.ts";
 import {
   exists,
@@ -1244,6 +1245,42 @@ const sections = Effect.gen(function* () {
       Effect.map((ran) => ({ ok: ran.exitCode === 0, out: captured(utf8(ran.stdout)), stdout: utf8(ran.stdout) })),
       Effect.orElseSucceed(() => ({ ok: false, out: "", stdout: "" })),
     );
+  // Unlike versioned, a failed probe or anything but the expected banner fails the check.
+  const banner = Effect.fn(function* (cmd: string) {
+    const path = yield* found(cmd);
+    if (path === undefined) {
+      return "";
+    }
+    const { ok, stdout } = yield* said(path, ["--version"], BOUNDED);
+    return ok ? stdout.replace(/\n$/, "") : "";
+  });
+  const worktreeGit = Effect.gen(function* () {
+    const pin = deps.find((dep) => dep.name === "enclos");
+    const artifacts: Partial<Record<string, { glibc: string }>> = pin?.artifacts ?? {};
+    const floor = artifacts[(yield* Platform).target]?.glibc;
+    const getconf = floor ? yield* found("getconf") : undefined;
+    const conf = getconf ? yield* said(getconf, ["GNU_LIBC_VERSION"], BOUNDED) : undefined;
+    const libc = conf?.ok && /^glibc (\d+\.\d+)\n?$/.exec(conf.stdout)?.[1];
+    if (floor && !libc && !/^musl( |$)/.test(conf?.out ?? "")) {
+      // musl's ldd prints its banner on stderr and exits 1.
+      const ldd = yield* found("ldd");
+      const ran = ldd && (yield* proc.run(ldd, ["--version"], BOUNDED).pipe(Effect.orElseSucceed(() => undefined)));
+      if (!ran || ![ran.stdout, ran.stderr].some((text) => /^musl libc\b/.test(text))) {
+        yield* fail("  unknown  libc (repair getconf GNU_LIBC_VERSION so bercail can check enclos)");
+      }
+    }
+    if (!libc || !pin?.git || !versionAtLeast(`${libc}.0`, `${floor}.0`)) {
+      return yield* present("git");
+    }
+    const git = /^git version (\d+\.\d+\.\d+)$/.exec(yield* banner("git"))?.[1];
+    yield* git && versionAtLeast(git, pin.git)
+      ? log(`  ok  git ${git}`)
+      : fail(`  unusable  git (install Git ${pin.git} or newer for enclos)`);
+    const expected = `enclos ${pin.known}`;
+    yield* (yield* banner("enclos")) === expected
+      ? log(`  ok  ${expected}`)
+      : fail(`  unusable  enclos (put ${expected} first on PATH or move enclos aside and run bercail update)`);
+  });
   const exaKey = Effect.gen(function* () {
     const notice = yield* webNotice;
     if (notice) {
@@ -2069,6 +2106,10 @@ const sections = Effect.gen(function* () {
   yield* log("");
   yield* log("Dependencies:");
   for (const cmd of ["herdr-app", "hc", "git", host.worktrunk, "bd", "fzf", "jq", "bgrep"]) {
+    if (cmd === "git") {
+      yield* worktreeGit;
+      continue;
+    }
     yield* cmd === host.worktrunk ? versioned(cmd, minimum("worktrunk")) : present(cmd);
   }
   if ((yield* found("herdr-app")) === undefined && (yield* found("herdr")) !== undefined) {

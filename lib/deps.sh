@@ -435,6 +435,66 @@ _other_dolt() {
   return 1
 }
 
+# Extract only after verification. A hard link publishes the complete file or
+# fails if anything (even a dangling symlink) already owns that name.
+install_enclos_archive() (
+  local url="$1" sha="$2" version="$3" tmp banner
+  mkdir -p "$LOCAL_BIN" || exit 1
+  tmp="$(mktemp -d "$LOCAL_BIN/.enclos-XXXXXX")" || exit 1
+  trap 'rm -rf "$tmp"' EXIT
+  curl -fsSL "$url" -o "$tmp/archive.tar.gz" || exit 1
+  if ! (cd "$tmp" && printf '%s  archive.tar.gz\n' "$sha" | sha256sum -c -); then
+    die "enclos SHA-256 check failed; check the release against $BERCAIL_DEPS_JSON before retrying"
+  fi
+  tar -xzf "$tmp/archive.tar.gz" -C "$tmp" enclos || exit 1
+  banner="$("$tmp/enclos" --version)" && [[ "$banner" == "enclos $version" ]] || exit 1
+  ln -T "$tmp/enclos" "$LOCAL_BIN/enclos"
+)
+
+# Required before deployment, even on update (which skips install_dependencies).
+# Both installers ask here, never in the best-effort compiled tool loop.
+ensure_enclos() {
+  local libc pin version git_min glibc url sha git_banner path banner
+  [[ "$(detect_os)" == linux && "$(detect_arch)" == x86_64 ]] || return 0
+  if ! libc="$(getconf GNU_LIBC_VERSION 2>/dev/null)" || [[ ! "$libc" =~ ^glibc\ [0-9]+\.[0-9]+$ ]]; then
+    # musl's ldd identifies itself on stderr and exits nonzero.
+    [[ "$libc" == 'musl '* || "$(ldd --version 2>&1)" == 'musl libc'* ]] && return 0
+    die "cannot identify libc for enclos; check getconf GNU_LIBC_VERSION and retry"
+  fi
+  pin="$(jq -er '.[] | select(.name == "enclos") |
+    [.known, .git, (.artifacts["linux-x64"] | .glibc, .url, .sha256)] | @tsv' "$BERCAIL_DEPS_JSON")" \
+    || die "cannot read the enclos pin in $BERCAIL_DEPS_JSON; install jq and retry"
+  IFS=$'\t' read -r version git_min glibc url sha <<<"$pin"
+  [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "invalid enclos pin in $BERCAIL_DEPS_JSON; reinstall bercail"
+  version_at_least "${libc#glibc }.0" "$glibc.0" || return 0
+  if [[ "$DRY_RUN" == 1 ]]; then
+    info "[dry-run] would require Git $git_min or newer and enclos $version, installing enclos if missing"
+    return 0
+  fi
+  # A curl update starts the new tree in a fresh shell after preflight.
+  dep_present enclos || ensure_mise_shims
+  if ! git_banner="$(git --version)" || [[ "$git_banner" != 'git version '* ]] \
+    || ! version_at_least "${git_banner#git version }" "$git_min"; then
+    die "enclos needs Git $git_min or newer; install it on PATH and retry"
+  fi
+  if ! dep_present enclos; then
+    confirm "install enclos $version from $url?" </dev/null \
+      || die "enclos $version is required; install it on PATH or retry in a terminal and accept the install prompt"
+    if has_mise; then
+      mise_use_global "http:enclos[url=$url,checksum=sha256:$sha]@$version" \
+        || die "mise could not install enclos $version; check the download and retry"
+    else
+      install_enclos_archive "$url" "$sha" "$version" \
+        || die "could not install enclos $version to $LOCAL_BIN/enclos; check the download and destination and retry"
+      ensure_mise_shims
+    fi
+  fi
+  path="$(command -v enclos)" || die "put enclos $version on PATH and retry"
+  if ! banner="$("$path" --version)" || [[ "$banner" != "enclos $version" ]]; then
+    die "need enclos $version; move $path aside or put the pinned version first on PATH and retry"
+  fi
+}
+
 # bgrep for desks' search, on update as on install: the build lib/deps.json pins
 # for this OS and CPU, through mise. Without it, desks search with rg.
 ensure_bgrep() {

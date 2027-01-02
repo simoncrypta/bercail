@@ -32,6 +32,7 @@ it("update preserves the keyboard config and never restarts the input method", (
   for (const tool of ["herdr-app", "hc", "wt", "bd", "fzf", "pi", "tuicr"])
     stub(tool, '[ "$1" != --version ] || echo 99.0.0\nexit 0');
   stub("curl", "exit 1");
+  stub("getconf", "echo glibc 2.35");
   const result = run([
     "bash",
     "-ec",
