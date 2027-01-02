@@ -112,6 +112,9 @@ const show = (mark: string, line: string) =>
   line.endsWith("\n") ? `${mark}${line}` : `${mark}${line}\n\\ No newline at end of file\n`;
 
 export const unifiedDiff = (label: string, was: string, now: string) => {
+  if (was === now) {
+    return "";
+  }
   const [a, b] = [linesOf(was), linesOf(now)];
   const ids = new Map<string, number>();
   const id = (line: string) => ids.get(line) ?? ids.set(line, ids.size).size - 1;
