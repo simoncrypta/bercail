@@ -1335,6 +1335,19 @@ export default class BercailShep extends View {
     if (this.role === "settings") {
       this.h = cx.focus_handle();
       this.sel = 0;
+      this.notes = {};
+      this.heights = {};
+      this.scroll = ScrollHandle.new();
+      cx.spawn(async (cx) => {
+        try {
+          await readBackend();
+          const r = await bercail(["config", "settings"], { on: S.backend, timeout: 30000 });
+          this.saved = r.code === 0 ? JSON.parse(r.stdout) : null;
+        } catch {
+          this.saved = null;
+        }
+        cx.notify();
+      });
       // GPUI handles Tab before on_key_down. Bind it once, only inside this panel.
       const app = (globalThis.bercailShep ??= {});
       if (!app.settingsKeys) {
@@ -2390,14 +2403,7 @@ export default class BercailShep extends View {
       return div();
     }
     const actions = [
-      [
-        "edit",
-        "Request edit",
-        (cx) => {
-          this.denied = true;
-          cx.notify();
-        },
-      ],
+      ["close", "Close", close],
       [
         "herdr",
         "Open Herdr Settings",
@@ -2407,15 +2413,32 @@ export default class BercailShep extends View {
           run("app.settings");
         },
       ],
-      ["close", "Close", close],
     ];
+    const labels = { "layout.auto_review": "Review overview", "layout.focus_follows_mouse": "Focus follows mouse" };
+    const machine = S.backend ? `Backend: ${S.backend}` : "This computer";
+    const groups = { layout: "Configuration", models: "Model routing", rules: "Standing rules" };
+    for (const [key, heading] of Object.entries(groups)) {
+      const rows = this.saved?.[key];
+      const empty = this.saved === undefined ? "Loading…" : "Unavailable";
+      if (!rows?.length) actions.push([key, rows ? "None" : empty, null, heading]);
+      rows?.forEach(({ id, value }, i) => {
+        let label = value ?? empty;
+        if (key === "models") label = `${id.slice(7)}: ${value ? value.join(" → ") || "Default" : empty}`;
+        if (key === "layout") label = `${labels[id]}: ${value === null ? empty : value ? "On" : "Off"}`;
+        actions.push([id, label, value === null ? null : (cx) => this.ask(id, cx), i ? null : heading]);
+      });
+    }
     const move = (step, cx) => {
-      this.sel = (this.sel + step + actions.length) % actions.length;
+      if (this.asking) return;
+      do this.sel = (this.sel + step + actions.length) % actions.length;
+      while (!actions[this.sel][2]);
+      this.scroll.scroll_to_item(this.sel + 1);
       cx.stop_propagation();
       cx.notify();
     };
     return v_flex()
       .id("settings-host")
+      .track_scroll(this.scroll)
       .when(props().embedded, (el) =>
         el.on_size_change(() => {
           if (!fitsSettings()) {
@@ -2432,27 +2455,22 @@ export default class BercailShep extends View {
       .text_color(t.foreground)
       .text_size(13)
       .track_focus(this.h)
-      .on_mouse_down("left", () => this.h.focus())
+      .on_mouse_down("left", () => !this.asking && this.h.focus())
       .key_context(SETTINGS_CONTEXT)
       .on_action("settings-next", (_e, cx) => move(1, cx))
       .on_action("settings-prev", (_e, cx) => move(-1, cx))
       .on_key_down(({ keystroke: key }, cx) => {
+        if (this.asking) return;
         if (key === "down" || key === "up") return move(key === "down" ? 1 : -1, cx);
         if (key === "escape") close();
         else if (key === "enter" || key === "space") actions[this.sel][2](cx);
         else return;
         cx.stop_propagation();
       })
-      .child(div().text_size(16).font_semibold().child("bercail"))
-      .children(["Configuration", "Routing", "Standing rules"].map((label) => div().font_medium().child(label)))
-      .child(
-        div()
-          .text_color(this.denied ? t.ansi3 : t.muted)
-          .child(this.denied ? "Edit denied. Nothing changed." : "Read-only"),
-      )
+      .child(div().font_semibold().child(`bercail · ${machine}`))
       .children(
-        actions.map(([id, label, act], i) =>
-          div()
+        actions.map(([id, label, act, heading], i) =>
+          v_flex()
             .id(`settings-${id}`)
             .flex_none()
             .p(8)
@@ -2460,13 +2478,17 @@ export default class BercailShep extends View {
             .border(1)
             .border_color(i === this.sel ? t.accent : t.border)
             .bg(t.raised)
-            .hover((s) => s.bg(t.hover))
-            .cursor_pointer()
+            .when(act && !this.asking, (el) => el.hover((s) => s.bg(t.hover)).cursor_pointer())
             .on_click((_e, cx) => {
+              if (!act || this.asking) return;
               this.sel = i;
               act(cx);
             })
-            .child(label),
+            .when(heading, (el) => el.child(div().font_semibold().child(heading)))
+            .child(label)
+            .when(act && i > 1 && !this.asking, (el) => el.child(div().text_color(t.accent).child("Ask Shep")))
+            .when(this.notes[id], (el) => el.child(this.notes[id].text))
+            .when(this.asking?.name === id, (el) => el.gap(12).child(this.askField(t, this.asking))),
         ),
       );
   }
@@ -2733,21 +2755,8 @@ export default class BercailShep extends View {
     cx.notify();
   }
 
-  routineCard(t, r) {
-    const w = routineWords(r);
-    const color =
-      {
-        running: t.working,
-        "running, paused": t.working,
-        paused: t.unknown,
-        invalid: t.blocked,
-        unreadable: t.blocked,
-      }[w.word] ?? t.dim;
-    const asking = this.asking?.name === r.name ? this.asking : null;
-    // Shep's inbox takes only a name the runner can run (inbox.ts, routineAskLine).
-    const askable = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(r.name);
-    const note = this.notes[r.name];
-    const button = (id, label, enabled, onClick) =>
+  askButton(t) {
+    return (id, label, enabled, onClick) =>
       div()
         .id(id)
         .flex_none()
@@ -2763,6 +2772,23 @@ export default class BercailShep extends View {
             .on_click(onClick),
         )
         .child(label);
+  }
+
+  routineCard(t, r) {
+    const w = routineWords(r);
+    const color =
+      {
+        running: t.working,
+        "running, paused": t.working,
+        paused: t.unknown,
+        invalid: t.blocked,
+        unreadable: t.blocked,
+      }[w.word] ?? t.dim;
+    const asking = this.asking?.name === r.name ? this.asking : null;
+    // Shep's inbox takes only a name the runner can run.
+    const askable = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(r.name);
+    const note = this.notes[r.name];
+    const button = this.askButton(t);
     const line = (text, c = t.dim) => div().text_color(c).child(text);
     const card = v_flex()
       .id(`routine-${r.name}`)
@@ -2800,7 +2826,12 @@ export default class BercailShep extends View {
       .children(w.findings.map((f) => line(f, t.foreground)))
       .when(Boolean(w.more), (el) => el.child(line(w.more)))
       .when(Boolean(note), (el) => el.child(line(note.text, note.error ? t.blocked : t.dim)));
-    if (!asking) return [card];
+    return asking ? [card, this.askField(t, r)] : [card];
+  }
+
+  askField(t, r) {
+    const asking = this.asking;
+    const button = this.askButton(t);
     const field = h_flex()
       // Not routine-…: a routine may be named field-<another's name>.
       .id(`ask-field-${r.name}`)
@@ -2830,7 +2861,7 @@ export default class BercailShep extends View {
         button(`routine-send-${r.name}`, this.sending ? "Sending…" : "Send", !this.sending, (_e, cx) => this.send(cx)),
       )
       .child(button(`routine-cancel-${r.name}`, "Cancel", !this.sending, (_e, cx) => this.cancelAsk(cx)));
-    return [card, field];
+    return field;
   }
 
   // Whether the open Ask Shep field showed whole in the last frame, by the items' heights and
@@ -2852,10 +2883,11 @@ export default class BercailShep extends View {
   ask(name, cx) {
     if (this.sending) return;
     this.asking?.input.release();
-    const input = InputState.new({ placeholder: "What should change: its schedule, what it runs, pause or resume…" });
+    const input = InputState.new({ placeholder: "What should change?" });
     input.on("submit", (_e, cx) => this.send(cx));
     this.asking = { name, input };
-    this.reveal = FIELD;
+    if (this.role === "settings") this.scroll.scroll_to_item(this.sel + 1);
+    else this.reveal = FIELD;
     input.focus();
     cx.notify();
   }
@@ -2867,7 +2899,8 @@ export default class BercailShep extends View {
     if (this.sending) return;
     this.asking?.input.release();
     this.asking = null;
-    focusShep();
+    if (this.role === "settings") this.h.focus();
+    else focusShep();
     cx.notify();
   }
 
@@ -2882,9 +2915,12 @@ export default class BercailShep extends View {
     cx.spawn(async (cx) => {
       let r;
       try {
-        r = await readBackend().then(() =>
-          bercail(["routine", "ask", a.name, text], { timeout: 30000, on: S.backend }),
-        );
+        await readBackend();
+        const setting = this.role === "settings";
+        if (setting && !shepTerminal(terminals().filter((t) => machineOf(t.address) === S.backend)))
+          throw new Error("Shep is not running");
+        const args = setting ? ["--setting", a.name, "--", text] : [a.name, text];
+        r = await bercail(["routine", "ask", ...args], { timeout: 30000, on: S.backend });
       } catch (e) {
         r = { code: 1, stdout: "", stderr: String(e?.message ?? e) };
       }
@@ -2893,10 +2929,12 @@ export default class BercailShep extends View {
         this.notes[a.name] = { text: `Sent to Shep at ${clock(new Date().toISOString())}`, error: false };
         a.input.release();
         if (this.asking === a) this.asking = null;
-        if (!a.away) focusShep();
+        if (this.role === "settings") this.h.focus();
+        else if (!a.away) focusShep();
       } else {
         this.notes[a.name] = { text: `Not sent: ${r.stderr.trim() || `exit ${r.code}`}`, error: true };
       }
+      if (this.role === "settings") this.scroll.scroll_to_item(this.sel + 1);
       cx.notify();
     });
   }

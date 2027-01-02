@@ -16,10 +16,11 @@ import type { ConfigChange } from "../platform/configEdit.ts";
 import { editConfig } from "../platform/configEdit.ts";
 import { holdFlock } from "../platform/flock.ts";
 import { section } from "../platform/toml.ts";
+import { settingsRows } from "../shep/settingsRows.ts";
 import { die, Failed, usage as usageError } from "./failed.ts";
 
 const USAGE =
-  "usage: bercail config get <section> <key> | set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run] | search";
+  "usage: bercail config get <section> <key> | set <section> <key> <value> [--dry-run] | unset <section> <key> [--dry-run] | search | settings";
 
 const usage = usageError(`error: ${USAGE}`);
 
@@ -37,6 +38,10 @@ const get = Command.make("get", { name: Argument.String("section"), key: Argumen
     yield* Console.log(value);
   }),
 ).pipe(Command.withDescription("Read a TOML table and literal key. Put -- before flag-like names."));
+
+const settings = Command.make("settings", {}, () =>
+  Effect.flatMap(settingsRows, (rows) => Console.log(JSON.stringify(rows))),
+).pipe(Command.withDescription("Saved layout switches, model routing and standing rules as JSON"));
 
 // One snapshot for Pi, independent of the repo policy. Neither secret is read here.
 const search = Command.make("search", {}, () =>
@@ -224,5 +229,5 @@ const unset = Command.make("unset", target, ({ flags, ...args }) => change(flags
 
 export const configCommand = Command.make("config", {}, () => usage).pipe(
   Command.withDescription("bercail's config.toml"),
-  Command.withSubcommands([get, set, unset, search]),
+  Command.withSubcommands([get, set, unset, search, settings]),
 );

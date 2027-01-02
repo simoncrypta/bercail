@@ -185,7 +185,7 @@ lights at 12,16).
 - **Home.** `n` selects the next decision in Needs you. Enter or a click opens
   it in Decisions. Work in progress groups the remaining live desks by project.
   Click a desk to visit its lead. Routines opens the panel beside Shep. Settings shows bercail’s
-  read-only page beside Herdr’s settings. In a narrow window, click Open Herdr
+  saved values beside Herdr’s settings. In a narrow window, click Open Herdr
   Settings to see them separately. Cards stack. Shep’s status and the compose
   line stay at the bottom. Click the line or press `c` to type in Shep’s
   terminal. `c` works on Home, `/` on Home or with sidebar focus.
@@ -299,7 +299,7 @@ lights at 12,16).
   - `home`, `button`: the launch cards and the sidebar Home button send
     `.show`, `.goto`, `.search` or `.home` to the navigator. `.routines`
     opens the panel once the Shep view shows. `.settings` opens the dialog.
-  - `settings`: the bercail page denies edit requests. The dialog embeds
+  - `settings`: Ask Shep sends a request, never approval. The dialog embeds
     `frame-settings` when it fits. Open Herdr Settings runs `app.settings`.
   - `search`: the dialog opened by `bercail-shep.search` or `/` on Home.
     Match live desks and their job labels to spaces by machine and space ID.

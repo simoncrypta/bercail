@@ -2046,23 +2046,33 @@ function settingsPanel() {
   return nav();
 }
 
-it.each(["click", "enter"])(
-  "Settings denies a requested edit by %s without reading config or starting Shep",
-  async (how) => {
-    const read = (herdr.readTextFile = vi.fn());
-    const panel = settingsPanel();
-    await tick();
-    draw(panel);
-    expect(texts()).toEqual(expect.arrayContaining(["Configuration", "Routing", "Standing rules", "Request edit"]));
-    expect(texts().join(" ")).not.toMatch(/denied/i);
-    if (how === "click") el("settings-edit").on.on_click({}, cx);
-    else stroke(panel, "enter");
-    expect(text(panel.render(cx)).join(" ")).toMatch(/denied/i);
-    expect(read).not.toHaveBeenCalled();
-    expect(herdr.execs).toEqual([]);
-    expect(herdr.calls).toEqual([]);
-  },
-);
+it("Settings keeps the request while Shep is offline and sends it to the backend on retry", async () => {
+  const models = [{ id: "models.lead", value: ["opus", "astra"] }];
+  const stdout = JSON.stringify({ layout: [{ id: "layout.auto_review", value: false }], models, rules: [] });
+  herdr.files = { "/home/me/.config/bercail/config.toml": '[herdr]\nbackend = "box"\n' };
+  herdr.exec = (cmd, args) => (said([cmd, ...args]) === "config settings" ? { ...okExec(), stdout } : okExec());
+  const panel = settingsPanel();
+  await tick();
+  expect(herdr.execs.filter((e) => said(e) === "config settings").map(coreOn)).toEqual(["box"]);
+  expect(text(panel.render(cx)).join(" ")).toMatch(/box.*opus.*astra/);
+  expect(texts()).toContain("Ask Shep");
+  el("settings-models.lead").on.on_click({}, cx);
+  draw(panel);
+  const field = () => herdr.els.find((e) => e.input).input;
+  const words = "put 'astra' first; keep opus";
+  field().set_value(words);
+  field().handlers.submit({}, cx);
+  await tick();
+  draw(panel);
+  expect(asks()).toEqual([]);
+  expect(field().value()).toBe(words);
+  herdr.terminals = [SHEP("box/t9")];
+  field().handlers.submit({}, cx);
+  await tick();
+  const sent = asks().map((e) => [coreOn(e), ...coreArgv(e)]);
+  expect(sent).toEqual([["box", "bercail", "routine", "ask", "--setting", "models.lead", "--", words]]);
+  expect(text(panel.render(cx)).join(" ")).toContain("Sent to Shep");
+});
 
 it("Tab in Settings reaches the native command even if the other block never loads", async () => {
   const bind = vi.spyOn(cx, "bind_keys");

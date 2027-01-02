@@ -20,7 +20,7 @@ Use Decisions for review, land and merge cards and writes Home can’t identify.
 
 **Work in progress** groups the other live desks by project. Click a desk to visit its lead.
 
-Click **Settings** for bercail’s read-only page. Herdr’s settings appear beside it when there’s room. Click **Open Herdr Settings** or press `Ctrl+,` to open Herdr’s settings separately.
+Click **Settings** for the named machine’s saved layout, model order and standing rules. **Ask Shep** sends a request about one row, not approval. Changes need your pick on a card. If Shep is offline, start it before sending. Herdr’s settings appear beside it when there’s room. Click **Open Herdr Settings** or press `Ctrl+,` to open Herdr’s settings separately.
 
 Click **Without a desk** in the top bar to open Shep’s board filtered to those jobs. **Back to Home** returns to the cards. Home checks the board every 30 seconds while it shows. This view never types in Shep’s terminal.
 

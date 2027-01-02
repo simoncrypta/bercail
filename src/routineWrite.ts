@@ -10,6 +10,7 @@ import { UserConfig } from "./platform/config.ts";
 import { holdFlock } from "./platform/flock.ts";
 import { failed, out, routineFiles } from "./routineList.ts";
 import { routineEntries, routineLabel } from "./routines.ts";
+import { settingsRows } from "./shep/settingsRows.ts";
 
 // routine_entry NAME: its entry, valid or not, or the error that says how to declare it.
 export const entryOf = (name: string) =>
@@ -80,9 +81,7 @@ const trim = (text: string) => text.replace(LEADING, "").replace(TRAILING, "");
 
 const two = (n: number) => String(n).padStart(2, "0");
 
-// routine_ask NAME [TEXT]: TEXT, else stdin, trimmed and at most 500
-// characters, as one bercail.routine_ask/v1 event in Shep's inbox.
-export const routineAsk = (name: string, given: string | undefined) =>
+const checkRoutine = (name: string) =>
   Effect.gen(function* () {
     const { file: config } = yield* entryOf(name);
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name)) {
@@ -90,14 +89,27 @@ export const routineAsk = (name: string, given: string | undefined) =>
         `routine ${routineLabel(name)}: a name is letters, digits, - and _, at most 64 of them, so Shep's inbox cannot take it; rename [routine.${name}] in ${config}`,
       );
     }
+  });
+
+export const panelAsk = (kind: "routine" | "setting", name: string, given: string | undefined) =>
+  Effect.gen(function* () {
+    if (kind === "setting") {
+      const groups = yield* settingsRows;
+      if (!Object.values(groups).some((rows) => rows?.some((row) => row.id === name && row.value !== null))) {
+        return yield* failed("setting changed or unavailable; reopen Settings and check the row");
+      }
+    } else {
+      yield* checkRoutine(name);
+    }
     const read =
       given ??
       (yield* Stdio.Stdio.use((stdio) => Stream.mkString(Stream.decodeText(stdio.stdin))).pipe(
         Effect.orElseSucceed(() => ""),
       ));
-    const text = trim(read);
+    const text = kind === "setting" ? read.trim() : trim(read);
     if (text === "") {
-      return yield* failed(`say what should change on ${name}: its schedule, what it runs, pause or resume`);
+      const hint = kind === "setting" ? "" : ": its schedule, what it runs, pause or resume";
+      return yield* failed(`say what should change on ${name}${hint}`);
     }
     const length = Array.from(text).length;
     if (length > 500) {
@@ -116,15 +128,15 @@ export const routineAsk = (name: string, given: string | undefined) =>
     }
     const now = new Date(yield* Clock.currentTimeMillis);
     const stamp = `${now.getUTCFullYear()}${two(now.getUTCMonth() + 1)}${two(now.getUTCDate())}T${two(now.getUTCHours())}${two(now.getUTCMinutes())}${two(now.getUTCSeconds())}Z`;
-    const id = `routine-ask:${name}:${stamp}-${process.pid}`;
+    const id = `${kind}-ask:${name}:${stamp}-${process.pid}`;
     const event = {
       source: "bercail",
-      schema: "bercail.routine_ask/v1",
-      kind: "routine_ask",
+      schema: `bercail.${kind}_ask/v1`,
+      kind: `${kind}_ask`,
       sink: "shep",
       at: now.toISOString().replace(/\.\d{3}Z$/, "Z"),
       event_id: id,
-      routine: name,
+      [kind]: name,
       text,
     };
     yield* writeWhole(inbox, ".event.", `${inbox}/${id.replaceAll(":", "_")}.json`, `${compact(event)}\n`).pipe(

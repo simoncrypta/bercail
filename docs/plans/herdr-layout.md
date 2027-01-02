@@ -244,9 +244,9 @@ unmodified `frame-settings` beside the bercail page. Keep a button to open
 Herdr Settings separately for narrow windows or if an update breaks the
 embedded page. Ctrl+, still opens Herdr Settings directly.
 
-The bercail page shows configuration, routing and standing rules. Every
-bercail edit goes through a guard card (Q2353@1). Until B17, show empty
-sections and turn down edit requests without writing anything.
+Ask Shep about a saved layout setting, model order or standing rule
+(Q2794@1). Config edits require the existing guard card (Q2353@1).
+Shep asks a no-default card before replacing a rule.
 
 ## Shep’s terminal and mark
 

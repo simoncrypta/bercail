@@ -66,6 +66,39 @@ posixOnly("bercail config get prints a value as bercail reads it, and exits 1 fo
   expect(cli("set", "layout", "review")).toEqual({ stdout: "", stderr: usage, status: 2 });
 });
 
+const settings = () => JSON.parse(cli("settings").stdout);
+const layout = (review: boolean, focus: boolean) => [
+  { id: "layout.auto_review", value: review },
+  { id: "layout.focus_follows_mouse", value: focus },
+];
+const roles = "lead autopilot shep discuss background builder builder_small judge web_reader".split(" ");
+const models = (saved: Record<string, string[] | null> = {}) =>
+  roles.map((role) => ({ id: `models.${role}`, value: role in saved ? saved[role] : [] }));
+const preferences = () => join(dir, ".local/state/bercail/shep/preferences.md");
+
+posixOnly("config settings distinguishes missing files from unreadable ones", () => {
+  expect(settings()).toEqual({ layout: layout(true, false), models: models(), rules: [] });
+  mkdirSync(preferences(), { recursive: true });
+  for (const bad of ["[broken", Buffer.from([0xff])]) {
+    writeFileSync(configFile(), bad);
+    expect(settings()).toEqual({ layout: null, models: null, rules: null });
+  }
+});
+
+posixOnly("config settings shows only layout switches, saved model order and numbered rules", () => {
+  const switches = "[layout]\nauto_review = false\nfocus_follows_mouse = true";
+  const routes = '[models]\nlead = ["opus", "openai/gpt-6.2-sol"]\njudge = "secret"\nshep = []';
+  writeFileSync(configFile(), `${switches}\n${routes}\nbuilder = ["/key/file"]\n[bstack]\nexa_key_ref = "dummy-key"`);
+  mkdirSync(dirname(preferences()), { recursive: true });
+  const rule = "2025-01-01 [app] keep this";
+  writeFileSync(preferences(), `# private note\n- ${rule}\n`);
+  expect(settings()).toEqual({
+    layout: layout(false, true),
+    models: models({ lead: ["opus", "openai/gpt-6.2-sol"], judge: null, shep: null, builder: null }),
+    rules: [{ id: expect.stringMatching(/^rule\.1\.[0-9a-f]{64}$/), value: `1. ${rule}` }],
+  });
+});
+
 posixOnly("config search keeps an unsafe path protected but never prints a pasted key or token", () => {
   const file = join(dir, "agents.op");
   writeFileSync(file, "dummy-token");

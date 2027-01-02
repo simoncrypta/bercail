@@ -18,7 +18,7 @@ export const posixOnly = it.skipIf(process.platform === "win32");
 export const posixEffect = it.effect.skipIf(process.platform === "win32");
 export const tools = join(process.env.HOME!, "tools");
 export const USAGE =
-  "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when> [--command <json>]] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start\n";
+  "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when> [--command <json>]] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | ask --setting <row> -- <request> | tick | loop | start\n";
 
 // Each case's HOME, and the routines folder in its state dir.
 export const home = { dir: "", state: "" };

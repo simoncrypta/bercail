@@ -18,13 +18,13 @@ import { routineBoard, routineList } from "../routineList.ts";
 import { routineRestart, routineStart } from "../routineLoop.ts";
 import { routineSchedule } from "../routineSchedule.ts";
 import { routineShow } from "../routineShow.ts";
-import { routineAsk, routinePause } from "../routineWrite.ts";
+import { panelAsk, routinePause } from "../routineWrite.ts";
 import { AT, NAME, ROUTINE_BUILTINS, routineEntries, routineLabel } from "../routines.ts";
 import { editArg, editConfigFile, editFlags } from "./config.ts";
 import { die, ExitWith, Failed, usage as usageError } from "./failed.ts";
 
 const usage = usageError(
-  "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when> [--command <json>]] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start",
+  "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when> [--command <json>]] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | ask --setting <row> -- <request> | tick | loop | start",
 );
 
 // The launcher passes the pinned query folder and literal words after --.
@@ -251,16 +251,19 @@ const pausing = (verb: "pause" | "resume") =>
     ),
   );
 
-// ask NAME [REQUEST]: the person's request about it, else on stdin, to Shep.
+// Keep both panels behind the guard's existing routine ask restriction.
 const ask = Command.make("ask", { words }, ({ words }) =>
   Effect.gen(function* () {
-    const [name, text] = words;
-    if (name === undefined || words.length > 2) {
+    const setting = words[0] === "--setting";
+    const [name, text] = setting ? [words[1], words[3]] : words;
+    if (name === undefined || (setting ? words.length !== 4 || words[2] !== "--" : words.length > 2)) {
       return yield* usage;
     }
-    yield* routineAsk(name, text).pipe(Effect.catchTag("RoutineListError", (error) => die(error.message)));
+    yield* panelAsk(setting ? "setting" : "routine", name, text).pipe(
+      Effect.catchTag("RoutineListError", (error) => die(error.message)),
+    );
   }),
-).pipe(Command.withDescription("Ask Shep to change a routine: <name> [<request>] (else on stdin)"));
+).pipe(Command.withDescription("Ask Shep: <routine> [<request>] (else on stdin) or --setting <row> -- <request>"));
 
 // Use the same lib/routine folder the caller loaded, even across a deploy.
 const run = Command.make("run", { words }, ({ words }) =>

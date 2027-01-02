@@ -425,7 +425,7 @@ main() {
       cmd_shep "$@"
       ;;
     config)
-      if [[ "${1:-}" == get || "${1:-}" == set || "${1:-}" == unset || "${1:-}" == search ]]; then
+      if [[ "${1:-}" == get || "${1:-}" == set || "${1:-}" == unset || "${1:-}" == search || "${1:-}" == settings ]]; then
         compiled config "$@"
       else
         compiled config

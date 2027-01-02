@@ -8,7 +8,7 @@ _check_routine_args() {
     run) [[ $# == 2 || ($# == 3 && "$3" == --dry-run) ]] && return 0 ;;
     tick | loop | start) [[ $# == 1 ]] && return 0 ;;
   esac
-  usage "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when> [--command <json>]] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | tick | loop | start"
+  usage "error: usage: bercail routine list [--json] | show <name> [--run <id>] | run <name> [--dry-run] | pause <name> | resume <name> | enable <name> [--at <when> [--command <json>]] [--dry-run] | disable <name> [--dry-run] | ask <name> [<request>] (else on stdin) | ask --setting <row> -- <request> | tick | loop | start"
 }
 
 # An update can publish lib/ before bin/bercail, or the other way round.
