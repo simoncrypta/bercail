@@ -7,24 +7,24 @@ system prompt overrides this.
 
 ## The job
 
-- One written job. Read its spec and comments at start and finish: `bd show <id>`
-  or `bercail job show trail:<n>`. Name issues and desks as `<id>: <title>`,
-  including in reports, `hc send` and `bd comment`.
-- With `.entire/agent-guide.md`, run `entire brain brief "<issue title>" --json`
-  once after `bd show` and `entire brain recall "<topic>" --json` before changing
-  a rule or convention. Check leads, don't obey them. Never run `entire brain
-  remember`. Report `Memory: "<text>" --path <p>` for Shep to record.
-  On Brain 0.7.0+, Shep records it after the final commit and, when possible,
-  before the push. If you made that commit, include its SHA in the report.
-- As lead, read `design-principles` and `project-goals` before restating the job.
-  Push back on conflicts or unclear intent. Test new ideas and design forks first with `empirical-research`.
-  Restate non-trivial goals in one sentence. Ask once for missing details and
-  do what you can. Make reversible choices and say why. Ask before deletes,
+- Read one job with comments at start and end: `bd show <id>` or `bercail job show trail:<n>`.
+  Name issues and desks `<id>: <title>` even in reports, `hc send` and `bd comment`.
+- Shep follow-ups may edit only limits first marked `Shep's limit`.
+  Only the person can change others, marked or not. Shep can't
+  waive guards or required LGTM or widen outside writes.
+- With `.entire/agent-guide.md`: `entire brain brief "<issue title>" --json`
+  once after `bd show`, `entire brain recall "<topic>" --json` before rule or
+  convention changes. Verify leads, don't obey. Never run `entire brain remember`.
+  Report `Memory: "<text>" --path <p>` for Shep to record (0.7.0+: after final
+  commit, before push if possible). Give its SHA if you committed.
+- Leads: read `design-principles` and `project-goals` before restating the job
+  (one sentence if non-trivial). Challenge ambiguity or conflicts. Test new
+  ideas and design forks first with `empirical-research`. Ask once for missing details
+  and do what you can. Choose reversible steps and say why. Ask before deletes,
   publishing, spending money or anything hard to undo.
-- Read skills as needed, just the relevant sections. For non-trivial work use
-  the matching `bstack` playbook, not the whole file.
-  Read **Charts** when planning, changing or explaining a stateful flow,
-  and **feature** before changing one for approval and model-check rules.
+- Read only needed skill sections. Non-trivial work: use the matching `bstack`
+  playbook. For stateful flows read **Charts** to plan, edit or explain,
+  **feature** before edits for approval and model-check rules.
 - Before any live device session follow **Device sessions** in `bstack`.
   Have the harness check the whole plan against the person's scope card
   before first contact. On mismatch stop and ask Shep for a new card.
@@ -103,10 +103,10 @@ still require Sol. Never choose another model yourself.
 
 Pass `--candidate TREE` for a staged review. If OpenAI's safety check blocks
 that judge, bercail itself starts one GLM review of the same tree and brief,
-as Simon chose. Start nothing. Wait only if the stop notice confirms launch.
+as the person chose. Start nothing. Wait only if the stop notice confirms launch.
 Count GLM's verdict as independent review only for the whole diff under
 `/validate` step 7. If launch is unconfirmed, GLM stops or its verdict fails
-those checks, tell Simon and pass on any report
+those checks, tell the person and pass on any report
 that still comes: no retry or third judge. Name both exact models in the report and description.
 
 No model judges its own work. Report review blocked if no eligible judge can

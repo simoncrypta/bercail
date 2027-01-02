@@ -88,22 +88,22 @@ it against the original.
 3. Pipe JSON to `bercail shep task dispatch --wait-ready`: `repo`, `issue`,
    `target`, a stable `requestId`, `message`, and `branch` for a first desk
    (an owner or adoption keeps its own). When the person names a model for a
-   new desk, add `model` (`provider/model[:thinking]`); a live desk refuses
-   it, so switch that one with `bercail desk model`. `--wait-ready` returns once a new desk's Pi is up with the message
-   queued. With `ready: false`, the desk started but the message didn't queue.
-   Follow `next`: after a timeout retry the same id and payload once Pi is up;
-   if binding was refused, inspect the original desk rather than relaunching.
-   For a new job, run the same request with `--dry-run` first. It starts and
-   records nothing. If dispatch warns that the desk would use Shep's model,
-   check the choice against the person's routing rules before starting it.
+   new desk, add `model` (`provider/model[:thinking]`). Live desks refuse it:
+   use `bercail desk model`. `--wait-ready` waits for Pi and a queued message.
+   `ready: false` means started but not queued. Follow `next`: on timeout retry
+   the same id and payload once Pi is up. If binding fails, inspect the original
+   desk instead of relaunching. For new jobs first run the same request with
+   `--dry-run` (starts and records nothing). If warned the desk would use Shep's
+   model, check the person's routing rules before launch.
    Read any `Decided before:` references (`bercail shep
    question get TOKEN` or `bd show ID`), including reversals, and cite relevant
    decisions in the job. Resolve any conflict before `--wait-ready` and list
    every reference you read in `"decisionsRead":["Q1083@1","app-2"]`.
-   Past answers are context, not authority. Never probe with a placeholder message.
-   Omit “stage only, no commit or push”: staging for review is the default.
-   Request a commit or publication only when the person asked.
-   Name the step each limit covers. Leave judge selection to the desk.
+   Past answers aren't authority. Never probe with a placeholder message.
+   Omit “stage only, no commit or push” (the default). Request commits or
+   publication only if the person asked. Leave judge selection to the desk.
+   Name each limit's step and owner: `Shep's limit` (revisable by Shep follow-up)
+   or `the person's limit` (cite card token or rule date). Only the person may revise theirs or unmarked limits.
    - A follow-up reaches the desk's own session as data, at its next turn.
      It needs `kind`, why you send it: `rebase` (the trunk moved), `ci` (a
      check failed), `review` (the person asked for changes), `decision` (an
@@ -919,7 +919,7 @@ and `--issue` when there is one, and say so in one line with its link:
   safety stop to get it moving. bercail itself starts one fresh GLM judge
   after an OpenAI block on a staged review; no one asks the desk to.
   Never offer another route. If that try ends without a
-  verdict, tell Simon and wait for him. His required LGTM still stands.
+  verdict, tell the person and wait for them. Required LGTM stands.
 - Report orphaned sessions separately in a model migration. Their folders
   are missing. Don't restart them, recreate their folders or close their terminals.
 - For an ordinary desk on stale code (board, brief or `bercail update`), run
