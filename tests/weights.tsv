@@ -170,7 +170,7 @@ tests/review_stack.test.ts	31.011
 tests/review_summary.test.ts	19.409
 tests/review_timeout.test.ts	7.146
 tests/root.test.ts	17.106
-tests/routine_cleanup.bats	164.575
+tests/routine_cleanup.test.ts	164.575
 tests/routine_deps.test.ts	26.730
 tests/routine_enable.test.ts	0.821
 tests/routine_entire_dispatch.test.ts	15.863

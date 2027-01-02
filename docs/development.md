@@ -44,7 +44,8 @@ Keep Bats smoke tests where a TypeScript unit test would miss the shell entry po
 | `desk_upgrade.bats` | A v0.15.0 install, from a clone or curl, and a clone install of the latest release update to this tree with its libs, binary and skills, and lose the Pi skill links the old release made. A v0.14.0 install reinstalls, a curl install of this tree runs `job list` and `shep task dispatch` on the compiled bercail it brought, and a bad or failed archive leaves the release it had. |
 | `install_compiled.bats` | `install.sh` hands the tools to the compiled install, and a tool the person declined there stays uninstalled through the deploy after. |
 
-Move Bats tests outside the smoke and live sets to Vitest a few files at a time. Use `tests/shell.ts` to drive Bash. `suite.bats` and `run.bats` check the runner's isolation, and `live` selects the real-tool proofs separately.
+Move Bats tests outside the smoke and live sets to Vitest a few files at a time. Use `tests/shell.ts` to drive Bash. The `live` tag selects the real-tool proofs separately.
+Keep `tests/run.bats` and `tests/suite.bats` in Bats because they start real Bats runs to check the runner's isolation.
 
 For each call, compare the Bats setup with the Vitest fixture. Check which commands are real, stubbed or missing. Before review, break the behavior behind each moved check, one at a time. Run the old Bats case and its Vitest replacement against the same fault. Both must fail at that check. In the slice report, list each difference in stubs, `PATH` entries and copied files (including modes) alongside the fault and both failures.
 
